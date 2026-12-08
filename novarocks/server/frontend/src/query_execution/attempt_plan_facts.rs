@@ -183,17 +183,12 @@ impl AttemptPlanFacts {
         }
     }
 
-    pub(crate) fn with_detail_nodes(
-        mut self,
-        nodes: Option<StatementDetailNodes>,
-    ) -> Self {
+    pub(crate) fn with_detail_nodes(mut self, nodes: Option<StatementDetailNodes>) -> Self {
         self.detail_nodes = nodes.map(Arc::new);
         self
     }
 
-    pub(crate) fn detail_nodes(
-        &self,
-    ) -> Option<Arc<StatementDetailNodes>> {
+    pub(crate) fn detail_nodes(&self) -> Option<Arc<StatementDetailNodes>> {
         self.detail_nodes.clone()
     }
 

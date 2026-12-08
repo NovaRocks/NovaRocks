@@ -95,7 +95,9 @@ impl Core {
                 return DiagnosticStep::Yield;
             }
             let summary = self.execution.with_diagnostics(|collector, _| {
-                collector.take_task_summary().expect("original pending Task summary")
+                collector
+                    .take_task_summary()
+                    .expect("original pending Task summary")
             });
             self.diagnostics.publication = Some((action, PublicationApplied::TaskSummary));
             return DiagnosticStep::Effect(AttemptEffect {

@@ -206,11 +206,17 @@ impl DiagnosticRecords {
         reference: FinalTaskInfoRef,
     ) -> Result<Arc<FinalTaskInfo>, PumpRecordError> {
         let records = self.records.lock().expect("diagnostic canonical records");
-        let record = records.information.get(&reference.request()).ok_or(PumpRecordError::MissingRecord)?;
+        let record = records
+            .information
+            .get(&reference.request())
+            .ok_or(PumpRecordError::MissingRecord)?;
         if record.task != reference.task() {
             return Err(PumpRecordError::WrongIdentity);
         }
-        record.information.clone().ok_or(PumpRecordError::MissingRecord)
+        record
+            .information
+            .clone()
+            .ok_or(PumpRecordError::MissingRecord)
     }
 
     /// Idempotent disposition only for a known exact original request/Task.

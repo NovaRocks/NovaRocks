@@ -1741,10 +1741,13 @@ impl NovaRocksGrpc for TaskWirePeer {
             Status::failed_precondition("final info requires the original created Task")
         })?;
         let key = novarocks_execution_contract::FinalTaskInfoKey::new(
-            task, novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            task,
+            novarocks_execution_contract::TaskConvergenceVersion::FIRST,
         );
         if request.key() != key {
-            return Err(Status::failed_precondition("the original actual-stop address is required"));
+            return Err(Status::failed_precondition(
+                "the original actual-stop address is required",
+            ));
         }
         let original = script.final_info.get_mut(&task).ok_or_else(|| {
             Status::failed_precondition("final info payload is not declared for this Task")

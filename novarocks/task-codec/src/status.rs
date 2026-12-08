@@ -670,7 +670,8 @@ pub(crate) fn decode_final_task_info_key(
     path: FieldPath,
 ) -> Result<FinalTaskInfoKey, ProtocolError> {
     let identity_path = path.clone().field("identity");
-    let identity = identity.ok_or_else(|| missing(identity_path.clone(), "task identity required"))?;
+    let identity =
+        identity.ok_or_else(|| missing(identity_path.clone(), "task identity required"))?;
     let identity = decode_task_identity(identity, identity_path)?;
     let version = TaskConvergenceVersion::new(actual_stop_version)
         .map_err(|error| invalid(path.field("actual_stop_version"), error.to_string()))?;

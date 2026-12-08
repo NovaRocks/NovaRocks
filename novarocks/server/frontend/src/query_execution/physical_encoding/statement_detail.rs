@@ -69,11 +69,14 @@ fn project_node(
     let (kind, relation) = match &node.kind {
         NodeKind::Scan { occurrence, .. } => (
             Kind::Scan,
-            reads.get(occurrence).and_then(|read| read.detail_relation.clone()),
+            reads
+                .get(occurrence)
+                .and_then(|read| read.detail_relation.clone()),
         ),
-        NodeKind::HashJoin { distribution: JoinDistribution::Partitioned, .. } => {
-            (Kind::PartitionedJoin, None)
-        }
+        NodeKind::HashJoin {
+            distribution: JoinDistribution::Partitioned,
+            ..
+        } => (Kind::PartitionedJoin, None),
         NodeKind::ExchangeSource { .. } => (Kind::RemoteSource, None),
         other => (Kind::Other(operator_name(other)), None),
     };
@@ -92,10 +95,18 @@ fn project_node(
                 }
                 _ => "input",
             };
-            Some(StatementDetailPlanInput { role, node: detail_id(*input)? })
+            Some(StatementDetailPlanInput {
+                role,
+                node: detail_id(*input)?,
+            })
         })
         .collect::<Option<Box<[_]>>>()?;
-    Some(StatementDetailPlanNode { id: detail_id(node.id)?, kind, relation, inputs })
+    Some(StatementDetailPlanNode {
+        id: detail_id(node.id)?,
+        kind,
+        relation,
+        inputs,
+    })
 }
 
 fn operator_name(kind: &NodeKind) -> &'static str {

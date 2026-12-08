@@ -1131,7 +1131,9 @@ mod tests {
     #[test]
     fn final_task_info_checks_the_requested_task_and_stop_version() {
         use super::status::{decode_final_task_info, encode_final_task_info};
-        use novarocks_execution_contract::{FinalTaskInfo, FinalTaskInfoKey, TaskConvergenceVersion};
+        use novarocks_execution_contract::{
+            FinalTaskInfo, FinalTaskInfoKey, TaskConvergenceVersion,
+        };
 
         let process = backend();
         let task = identity(2, 3, process);
@@ -1151,7 +1153,9 @@ mod tests {
             );
         }
         assert_eq!(
-            decode_final_task_info(key, &wire, FieldPath::root("info")).unwrap().key(),
+            decode_final_task_info(key, &wire, FieldPath::root("info"))
+                .unwrap()
+                .key(),
             key
         );
     }
@@ -1180,12 +1184,9 @@ mod tests {
         )
         .expect("legal");
 
-        let decoded = decode_final_task_info(
-            key,
-            &encode_final_task_info(&info),
-            FieldPath::root("info"),
-        )
-        .expect("a half pair is legal");
+        let decoded =
+            decode_final_task_info(key, &encode_final_task_info(&info), FieldPath::root("info"))
+                .expect("a half pair is legal");
 
         let entries = decoded.operator_statistics();
         assert_eq!(entries.len(), 1);
@@ -1262,7 +1263,9 @@ mod tests {
             actual_stop_version: 0,
             ..read
         };
-        assert!(decode_get_final_task_info(&unversioned, operation, FieldPath::root("info")).is_err());
+        assert!(
+            decode_get_final_task_info(&unversioned, operation, FieldPath::root("info")).is_err()
+        );
     }
 
     fn envelope(kind: OperationKind) -> (TaskOperationId, novarocks::TaskOperationEnvelope) {

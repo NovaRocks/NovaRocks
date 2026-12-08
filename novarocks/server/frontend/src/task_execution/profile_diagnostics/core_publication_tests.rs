@@ -416,7 +416,15 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
 
     let mut bad_tasks = cut.clone();
     let mut root_info = Some(Arc::new(
-        FinalTaskInfo::try_new(novarocks_execution_contract::FinalTaskInfoKey::new(status.identity(), novarocks_execution_contract::TaskConvergenceVersion::FIRST), Vec::new(), false).unwrap(),
+        FinalTaskInfo::try_new(
+            novarocks_execution_contract::FinalTaskInfoKey::new(
+                status.identity(),
+                novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            ),
+            Vec::new(),
+            false,
+        )
+        .unwrap(),
     ));
     let sibling = bad_tasks
         .tasks
@@ -484,7 +492,15 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
         .unwrap()
         .1 = DiagnosticTaskObservation::Available(root_reference);
     let mut original_info = Some(Arc::new(
-        FinalTaskInfo::try_new(novarocks_execution_contract::FinalTaskInfoKey::new(status.identity(), novarocks_execution_contract::TaskConvergenceVersion::FIRST), Vec::new(), false).unwrap(),
+        FinalTaskInfo::try_new(
+            novarocks_execution_contract::FinalTaskInfoKey::new(
+                status.identity(),
+                novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            ),
+            Vec::new(),
+            false,
+        )
+        .unwrap(),
     ));
     let (rf, split) = sources_for_graph(&graph, original, &cut, &records).unwrap();
     let mut resolved = 0;
@@ -500,7 +516,12 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
     assert_eq!(rows.iter().filter(|(task, _)| *task != root).count(), 2);
     assert!(rows.iter().all(|(task, fact)| if *task == root {
         matches!(fact, ProfileTaskDiagnostic::Available(info) if info.key().identity() == root)
-    } else { matches!(fact, ProfileTaskDiagnostic::Missing(ProfileDiagnosticMissing::ReadPending)) }));
+    } else {
+        matches!(
+            fact,
+            ProfileTaskDiagnostic::Missing(ProfileDiagnosticMissing::ReadPending)
+        )
+    }));
     assert!(!rf.is_complete());
     assert!(matches!(split, ProfileSplitDiagnostic::Available(profile) if profile == before));
 }

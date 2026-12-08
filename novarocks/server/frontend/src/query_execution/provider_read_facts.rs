@@ -1665,7 +1665,9 @@ fn finish_read_from_opened(
                     generation: planning_pin.clone(),
                     catalog: catalog_properties,
                     encoding: FrozenReadEncoding {
-                        detail_relation: Some(detail_relation_name(relation, name).into_boxed_str()),
+                        detail_relation: Some(
+                            detail_relation_name(relation, name).into_boxed_str(),
+                        ),
                         columns: named_columns,
                         assignments: assignments.clone(),
                         offered_constraint: offered_constraint(&offer),

@@ -260,8 +260,8 @@ mod tests {
     use super::{PerKind, SummaryKind, WriteCompletionTracker, WriteVerdict};
     use crate::task_execution::error::TaskExecutionError;
     use novarocks_execution::task_execution::{
-        AbortCause, CancelReason, TaskIdentity, TaskOutputFacts, TaskState,
-        TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
+        AbortCause, CancelReason, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
+        TaskStatusVersion, TaskWriterFacts, TerminationDetail,
     };
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
