@@ -39,8 +39,8 @@ use futures::future::BoxFuture;
 use novarocks_fs::FileReadContext;
 use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::{
-    BudgetConsume, ConnectorPageStream, ConnectorPollBudget, ConnectorPreparationControl,
-    ConnectorPreparationExit, ConnectorPreparationProgress, ConnectorSourceOperations,
+    ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationExit,
+    ConnectorPreparationProgress, ConnectorSourceOperations, ConnectorTurn, Cooperate,
     FileReaderFirstBatch, OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
 };
 
@@ -50,35 +50,35 @@ use super::{
     IcebergPartitionOnlyPageSource, ParquetSplitRequest, admit_split, partition_only_source,
 };
 
-/// Build the page stream for one Iceberg data split, polled with `budget`.
+/// Build the page stream for one Iceberg data split, polled with `turn`.
 ///
 /// Admission, the partition-only fast path and the split's child operations
 /// are decided here without I/O; everything the split reads is opened in the
 /// stream's first poll.
 pub fn create_iceberg_page_stream(
     request: IcebergPageSourceRequest<'_>,
-    budget: &ConnectorPollBudget,
+    turn: &ConnectorTurn,
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
     let admitted = admit_split(&request)?;
     if let Some(fast_path) = partition_only_source(&request, &admitted)? {
         return Ok(partition_only_page_stream(
             fast_path,
-            budget,
+            turn,
             request.pending_preparation_control,
         ));
     }
-    parquet_page_stream(ParquetSplitRequest::of(request), admitted, budget)
+    parquet_page_stream(ParquetSplitRequest::of(request), admitted, turn)
 }
 
 pub(super) fn partition_only_page_stream(
     source: IcebergPartitionOnlyPageSource,
-    budget: &ConnectorPollBudget,
+    turn: &ConnectorTurn,
     pending_preparation_control: Option<Arc<dyn ConnectorPreparationControl>>,
 ) -> OwnedConnectorPageStream {
     Box::pin(IcebergPartitionOnlyPageStream {
         source,
-        budget: budget.clone(),
-        spending: None,
+        turn: turn.clone(),
+        cooperation: None,
         pending_preparation_control,
     })
 }
@@ -86,16 +86,12 @@ pub(super) fn partition_only_page_stream(
 pub(super) fn parquet_page_stream(
     mut request: ParquetSplitRequest,
     admitted: AdmittedSplit,
-    budget: &ConnectorPollBudget,
+    turn: &ConnectorTurn,
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
     let operations = SplitOperations::bind(&mut request.context)?;
-    let reader_budget = budget.clone();
+    let reader_turn = turn.clone();
     request.context.turn = Some(Arc::new(move || {
-        if reader_budget.try_take(1) {
-            None
-        } else {
-            Some(Box::pin(reader_budget.consume(1)))
-        }
+        reader_turn.cooperate().into_optional_wait()
     }));
     let successor_control = Arc::new(SuccessorPreparationGroup::new());
     // A promoted split holds its prepared input from here on.
@@ -107,7 +103,7 @@ pub(super) fn parquet_page_stream(
             admitted,
             successor_control: Arc::clone(&successor_control),
         })),
-        budget: budget.clone(),
+        turn: turn.clone(),
         operations,
         successor_control,
         metrics: PageSourceMetrics::default(),
@@ -168,7 +164,7 @@ enum StreamStep {
 /// One Iceberg data split read as a page stream.
 pub struct IcebergParquetPageStream {
     step: StreamStep,
-    budget: ConnectorPollBudget,
+    turn: ConnectorTurn,
     operations: SplitOperations,
     successor_control: Arc<SuccessorPreparationGroup>,
     pending_preparation_control: Option<Arc<dyn ConnectorPreparationControl>>,
@@ -196,11 +192,11 @@ impl Stream for IcebergParquetPageStream {
         loop {
             match std::mem::replace(&mut this.step, StreamStep::Ended) {
                 StreamStep::Unopened(init) => {
-                    let budget = this.budget.clone();
+                    let turn = this.turn.clone();
                     this.step = StreamStep::Running(Box::pin(async move {
                         match init.open().await {
                             Ok(mut source) => {
-                                let page = source.produce_page_async(&budget).await;
+                                let page = source.produce_page_async(&turn).await;
                                 (Some(source), page)
                             }
                             Err(error) => (None, Err(error)),
@@ -212,9 +208,9 @@ impl Stream for IcebergParquetPageStream {
                         this.step = StreamStep::Idle(source);
                         return Poll::Ready(None);
                     }
-                    let budget = this.budget.clone();
+                    let turn = this.turn.clone();
                     this.step = StreamStep::Running(Box::pin(async move {
-                        let page = source.produce_page_async(&budget).await;
+                        let page = source.produce_page_async(&turn).await;
                         (Some(source), page)
                     }));
                 }
@@ -331,11 +327,11 @@ impl ConnectorPageStream for IcebergParquetPageStream {
 }
 
 /// A split that needs no byte of its data file, as a page stream: every page
-/// is constants, and each spends one unit of the host's turn budget.
+/// is constants, and each cooperates with the host.
 pub struct IcebergPartitionOnlyPageStream {
     source: IcebergPartitionOnlyPageSource,
-    budget: ConnectorPollBudget,
-    spending: Option<BudgetConsume>,
+    turn: ConnectorTurn,
+    cooperation: Option<Cooperate>,
     pending_preparation_control: Option<Arc<dyn ConnectorPreparationControl>>,
 }
 
@@ -347,11 +343,13 @@ impl Stream for IcebergPartitionOnlyPageStream {
         if this.source.is_exhausted() {
             return Poll::Ready(None);
         }
-        let spending = this.spending.get_or_insert_with(|| this.budget.consume(1));
-        if Pin::new(spending).poll(cx).is_pending() {
+        let cooperation = this
+            .cooperation
+            .get_or_insert_with(|| this.turn.cooperate());
+        if Pin::new(cooperation).poll(cx).is_pending() {
             return Poll::Pending;
         }
-        this.spending = None;
+        this.cooperation = None;
         Poll::Ready(this.source.next_page().transpose())
     }
 }
@@ -446,15 +444,15 @@ pub(crate) trait MaterializedPages: Send + Unpin + 'static {
 }
 
 /// A split whose rows are all materialized by one awaited load, then handed
-/// out a page at a time; each page spends one unit of the host's turn budget.
+/// out a page at a time; each page cooperates with the host.
 ///
 /// Creating it reads nothing: the load runs in the first poll. Closing it
 /// drops an unfinished load, seals the split's operations and returns a
 /// future that observes their exit.
 pub(crate) struct MaterializedPageStream<M> {
     step: MaterializedStep<M>,
-    budget: ConnectorPollBudget,
-    spending: Option<BudgetConsume>,
+    turn: ConnectorTurn,
+    cooperation: Option<Cooperate>,
     page_in_progress: bool,
     operations: SplitOperations,
 }
@@ -472,12 +470,12 @@ impl<M: MaterializedPages> MaterializedPageStream<M> {
     pub(crate) fn new(
         load: BoxFuture<'static, Result<M, ConnectorError>>,
         operations: SplitOperations,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Self {
         Self {
             step: MaterializedStep::Loading(load),
-            budget: budget.clone(),
-            spending: None,
+            turn: turn.clone(),
+            cooperation: None,
             page_in_progress: false,
             operations,
         }
@@ -504,11 +502,13 @@ impl<M: MaterializedPages> Stream for MaterializedPageStream<M> {
                         return Poll::Ready(None);
                     }
                     if !this.page_in_progress {
-                        let spending = this.spending.get_or_insert_with(|| this.budget.consume(1));
-                        if Pin::new(spending).poll(cx).is_pending() {
+                        let cooperation = this
+                            .cooperation
+                            .get_or_insert_with(|| this.turn.cooperate());
+                        if Pin::new(cooperation).poll(cx).is_pending() {
                             return Poll::Pending;
                         }
-                        this.spending = None;
+                        this.cooperation = None;
                         this.page_in_progress = true;
                     }
                     return match pages.poll_next_page(cx) {

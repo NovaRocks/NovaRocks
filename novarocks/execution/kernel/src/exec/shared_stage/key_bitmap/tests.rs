@@ -51,7 +51,7 @@ fn fill(init: &Arc<KeyBitmapInit>, creator: &dyn InputConstructionOwner) -> KeyB
         match init.claim(creator, &Control).unwrap() {
             BitmapInitClaim::Range(mut lease) => {
                 loop {
-                    match lease.initialize(1, &Control).unwrap() {
+                    match lease.initialize(NonZeroUsize::MIN, &Control).unwrap() {
                         InitProgress::Progressed => {}
                         InitProgress::Initialized => break,
                         _ => panic!("one real word of turn budget"),
@@ -128,11 +128,10 @@ fn exact_word_domain_zero_and_pending_initialization_cannot_escape_as_ready() {
     let budgeted = initializer(130, 1, owner.as_ref());
     let mut turn = claim(&budgeted, owner.as_ref());
     let calls = CountWork(AtomicUsize::new(0));
-    assert_eq!(turn.initialize(0, &calls).unwrap(), InitProgress::Yielded);
     assert_eq!(turn.remaining_words(), 3);
     assert_eq!(calls.0.load(Ordering::Relaxed), 0);
     for remaining in [2, 1, 0] {
-        let progress = turn.initialize(1, &calls).unwrap();
+        let progress = turn.initialize(NonZeroUsize::MIN, &calls).unwrap();
         assert_eq!(turn.remaining_words(), remaining);
         assert_eq!(
             progress,
@@ -145,7 +144,7 @@ fn exact_word_domain_zero_and_pending_initialization_cannot_escape_as_ready() {
     }
     assert_eq!(calls.0.load(Ordering::Relaxed), 3);
     assert_eq!(
-        turn.initialize(0, &calls).unwrap(),
+        turn.initialize(NonZeroUsize::MIN, &calls).unwrap(),
         InitProgress::Initialized
     );
     assert_eq!(calls.0.load(Ordering::Relaxed), 3);
@@ -170,8 +169,8 @@ fn exact_word_domain_zero_and_pending_initialization_cannot_escape_as_ready() {
     // Only this private test can attempt the cross-owner lease substitution.
     // Validation must fail before either allocation is written.
     std::mem::swap(&mut left_lease.obligation, &mut right_lease.obligation);
-    assert!(left_lease.initialize(1, &Control).is_err());
-    assert!(right_lease.initialize(1, &Control).is_err());
+    assert!(left_lease.initialize(NonZeroUsize::MIN, &Control).is_err());
+    assert!(right_lease.initialize(NonZeroUsize::MIN, &Control).is_err());
     assert!(left.try_freeze().is_err());
     assert!(right.try_freeze().is_err());
     drop((left_lease, right_lease));
@@ -207,7 +206,8 @@ fn concurrent_disjoint_init_ranges_cover_each_word_once_and_freeze_only_after_ba
                             assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Pending));
                             loop {
                                 let before = lease.remaining_words();
-                                let progress = lease.initialize(1, &Control).unwrap();
+                                let progress =
+                                    lease.initialize(NonZeroUsize::MIN, &Control).unwrap();
                                 assert_eq!(before - lease.remaining_words(), 1);
                                 if progress == InitProgress::Initialized {
                                     break;
@@ -216,7 +216,7 @@ fn concurrent_disjoint_init_ranges_cover_each_word_once_and_freeze_only_after_ba
                             }
                             // A repeated call reaches the cursor end, not a second write.
                             assert_eq!(
-                                lease.initialize(1, &Control).unwrap(),
+                                lease.initialize(NonZeroUsize::MIN, &Control).unwrap(),
                                 InitProgress::Initialized
                             );
                             assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Pending));
@@ -327,11 +327,11 @@ fn partial_cancel_and_abandoned_lease_latch_first_cause_and_notify_original_obse
     let mut lease = claim(&init, owner.as_ref());
     let before = changed.generation();
     let cancelled = error(lease.initialize(
-        8,
+        NonZeroUsize::new(8).unwrap(),
         &CancelAfterTwoWords(AtomicUsize::new(0), Arc::downgrade(&init)),
     ));
     assert_eq!(lease.pending.as_ref().unwrap().words.len(), 2);
-    assert!(error(lease.initialize(1, &Control)).same_occurrence(&cancelled));
+    assert!(error(lease.initialize(NonZeroUsize::MIN, &Control)).same_occurrence(&cancelled));
     assert_eq!(
         lease.pending.as_ref().unwrap().words.len(),
         2,
@@ -373,12 +373,12 @@ fn explicit_normal_retirement_does_not_certify_partial_words_as_initialized() {
     let mut initialized = claim(&init, owner.as_ref());
     let mut untouched = claim(&init, owner.as_ref());
     assert_eq!(
-        initialized.initialize(1, &Control).unwrap(),
+        initialized.initialize(NonZeroUsize::MIN, &Control).unwrap(),
         InitProgress::Initialized
     );
     init.retire().unwrap();
     assert_eq!(
-        untouched.initialize(1, &Control).unwrap(),
+        untouched.initialize(NonZeroUsize::MIN, &Control).unwrap(),
         InitProgress::Retired
     );
     assert_eq!(untouched.pending.as_ref().unwrap().words.len(), 0);
@@ -454,7 +454,7 @@ fn ready_retains_last_original_creator_without_retaining_initializer_or_observab
     for creator in [&first_worker, &second_worker] {
         let mut lease = claim(&init, creator);
         loop {
-            if lease.initialize(1, &Control).unwrap() == InitProgress::Initialized {
+            if lease.initialize(NonZeroUsize::MIN, &Control).unwrap() == InitProgress::Initialized {
                 break;
             }
         }
@@ -537,7 +537,7 @@ fn normal_retirement_between_last_initialization_and_settle_is_not_failure() {
     let (owner, _) = fixture();
     let init = initializer(129, 2, owner.as_ref());
     let mut lease = claim(&init, owner.as_ref());
-    while lease.initialize(1, &Control).unwrap() != InitProgress::Initialized {}
+    while lease.initialize(NonZeroUsize::MIN, &Control).unwrap() != InitProgress::Initialized {}
     init.retire().unwrap();
     assert_eq!(lease.settle().unwrap(), InitProgress::Retired);
     drop(lease);

@@ -793,6 +793,9 @@ impl TransformKernel for TableWriterOperator {
         }
         if let Some(child) = self.partial_aggregate.as_mut() {
             let control = child.poll_control(ctx)?;
+            if matches!(control, ControlStep::PagePending) {
+                return Ok(control);
+            }
             if child.is_complete() && self.state == TableWriterState::Open {
                 return Err(
                     crate::exec::pipeline::writer_failure::WriterFailure::PartialDemandClosed
@@ -950,9 +953,6 @@ impl TableWriterOperator {
     ) -> ExecutionResult<StepResult> {
         if let Some(error) = self.writer.error() {
             return Err(error);
-        }
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
         }
         if let Some(mut chunk) = self.input.take()
             && !chunk.is_empty()
@@ -1726,6 +1726,7 @@ pub(crate) mod tests {
             crate::runtime::ExecutionRuntime::new(
                 crate::runtime::ExecutionRuntimeConfig {
                     driver_threads: 1,
+                    driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
                     exchange_max_transmit_batched_bytes: max_packet_bytes,
                     operator_buffer_chunks: 1,
@@ -1770,7 +1771,7 @@ pub(crate) mod tests {
     fn with_step<T>(state: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
         let error = state.error_state();
         let mut turn =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         action(&mut DriverStep::new(
             &error,
             &mut turn,
@@ -1802,7 +1803,7 @@ pub(crate) mod tests {
                     return Ok(());
                 }
                 assert!(
-                    matches!(result.next, NextStep::Runnable | NextStep::Yield),
+                    matches!(result.next, NextStep::Runnable),
                     "fixture must not need an external input-completion event"
                 );
             }
@@ -1892,7 +1893,7 @@ pub(crate) mod tests {
                 return result;
             }
             assert!(
-                matches!(result.next, NextStep::Runnable | NextStep::Yield),
+                matches!(result.next, NextStep::Runnable),
                 "an expected prefix must still be runnable"
             );
         }
@@ -3682,7 +3683,7 @@ pub(crate) mod tests {
                     completed = true;
                     break;
                 }
-                assert!(matches!(step.next, NextStep::Runnable | NextStep::Yield));
+                assert!(matches!(step.next, NextStep::Runnable));
             }
             assert!(
                 completed,
@@ -3929,10 +3930,7 @@ pub(crate) mod tests {
             let step = operator.drive_for_test(&state).expect("sparse output step");
             next = step.next;
             let Some(output) = step.output else {
-                assert!(matches!(
-                    next,
-                    NextStep::NeedInput | NextStep::Runnable | NextStep::Yield
-                ));
+                assert!(matches!(next, NextStep::NeedInput | NextStep::Runnable));
                 continue;
             };
             output_batches += 1;

@@ -8,9 +8,10 @@ partially-supersedes: [ADR-0095]
 partially-supersedes-scope:
   ADR-0095: "Only the permission to erase known non-analyze execution facts into an opaque engine failure; Analyze code/span and the separate historical MV lineage facade remain unchanged; absence of SQL source/span does not authorize erasing known execution facts."
 superseded-by: null
-partially-superseded-by: [ADR-0193]
+partially-superseded-by: [ADR-0193, ADR-0306]
 partially-superseded-by-scope:
   ADR-0193: "Only rule 5's implicit synchronous receipt contract in runtime/completion caching and notification; the single Task acceptance owner, refinement rules and every other rule remain effective."
+  ADR-0306: "Shared driver turn allowance in the execution facts, rule 3 and the scheduling compromise."
 date: 2026-10-20
 provenance:
   - "discussion: 2026-10 receiver-owned preparation, domain failure projection and single Task conclusion"
@@ -20,18 +21,18 @@ code-anchors:
   - "novarocks/proto-codec/src/error.rs (ProtocolError::from_domain)"
   - "novarocks/connector-contract/src/pure_catalogue.rs (compile_read, compile_write)"
   - "novarocks/local-compiler/src/lib.rs (ProviderPreparationError)"
-  - "novarocks/execution/src/exec/pipeline/input.rs (RawInput, AcceptedInput, PreparedInput)"
-  - "novarocks/execution/src/exec/pipeline/shape.rs (InputPreparation, ReceiverSlot, TransformKernel)"
-  - "novarocks/execution/src/exec/pipeline/shape/hydration.rs (HydrateInput)"
-  - "novarocks/execution/src/exec/pipeline/step_context.rs (StepContext, TurnWork)"
-  - "novarocks/execution/src/exec/pipeline/operator.rs (ExitObservation)"
-  - "novarocks/execution/src/runtime/fragment/execution_failure.rs (ExecutionFailure::from_domain)"
+  - "novarocks/execution/kernel/src/exec/pipeline/input.rs (RawInput, AcceptedInput, PreparedInput)"
+  - "novarocks/execution/kernel/src/exec/pipeline/shape.rs (InputPreparation, ReceiverSlot, TransformKernel)"
+  - "novarocks/execution/kernel/src/exec/pipeline/shape/hydration.rs (HydrateInput)"
+  - "novarocks/execution/kernel/src/exec/pipeline/step_context.rs (StepContext, TurnWork)"
+  - "novarocks/execution/kernel/src/exec/pipeline/operator.rs (ExitObservation)"
+  - "novarocks/execution/kernel/src/runtime/fragment/execution_failure.rs (ExecutionFailure::from_domain)"
   - "novarocks/worker/src/status.rs (TaskStatusOwner::submit_prepared_with_installed)"
   - "novarocks/worker/src/task_conclusion.rs (TaskConclusionState::accept)"
-  - "novarocks/query-application/src/execution_error.rs (ExecutionFailureInput)"
-  - "novarocks/query-application/src/coordination/runtime_registry.rs (reserve_active_native_owner, join_and_retire)"
-  - "novarocks/query-application/src/coordination/statement_native_residual.rs (StatementNativeForegroundLease)"
-  - "novarocks/frontend-application/src/task_execution/attempt_convergence.rs (NativeAttemptConvergenceOwner)"
+  - "novarocks/query/statements/src/execution_error.rs (ExecutionFailureInput)"
+  - "novarocks/query/statements/src/coordination/runtime_registry.rs (reserve_active_native_owner, join_and_retire)"
+  - "novarocks/query/statements/src/coordination/statement_native_residual.rs (StatementNativeForegroundLease)"
+  - "novarocks/server/frontend/src/task_execution/attempt_convergence.rs (NativeAttemptConvergenceOwner)"
   - "novarocks/mysql-adapter/src/error_mapping.rs (error_kind_for_domain_code)"
 ---
 

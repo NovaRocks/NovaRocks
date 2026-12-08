@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use novarocks_functions::{KernelFailure, json_value::JsonWork};
-use novarocks_spi::connector::read_stack::BudgetConsume;
+use novarocks_spi::connector::read_stack::Cooperate;
 use novarocks_spi::connector::{
     ConnectorErrorKind, ConnectorExecutionResources, ConnectorResourceClass,
     ConnectorResourceReservation, ENGINE_OUTPUT_POLICY,
@@ -29,9 +29,8 @@ use novarocks_spi::connector::{
 use super::entry_columns::{EntryColumns, row_bytes};
 use super::entry_view::{EntryPosition, EntryPositionFact};
 use super::{
-    ConnectorError, ConnectorPollBudget, FileReadContext, FilesSplitRelation,
-    IcebergSystemPageSource, Manifest, MaterializedPages, NonZeroUsize, PageSourceMetrics,
-    SourcePage, internal,
+    ConnectorError, ConnectorTurn, FileReadContext, FilesSplitRelation, IcebergSystemPageSource,
+    Manifest, MaterializedPages, NonZeroUsize, PageSourceMetrics, SourcePage, internal,
 };
 use crate::file_reader::map_file_error;
 
@@ -40,8 +39,8 @@ pub(super) struct EntryPages {
     manifest: Manifest,
     position: EntryPosition,
     context: FileReadContext,
-    budget: ConnectorPollBudget,
-    spending: Option<BudgetConsume>,
+    turn: ConnectorTurn,
+    cooperation: Option<Cooperate>,
     pending: Option<(EntryPositionFact, u128)>,
     rows: Vec<EntryPositionFact>,
     bytes: u128,
@@ -57,7 +56,7 @@ impl EntryPages {
         relation: FilesSplitRelation,
         manifest: Manifest,
         context: FileReadContext,
-        budget: ConnectorPollBudget,
+        turn: ConnectorTurn,
         max_page_rows: NonZeroUsize,
         source_bytes: u64,
         resources: Option<ConnectorExecutionResources>,
@@ -68,8 +67,8 @@ impl EntryPages {
             manifest,
             position,
             context,
-            budget,
-            spending: None,
+            turn,
+            cooperation: None,
             pending: None,
             rows: Vec::new(),
             bytes: 0,
@@ -165,11 +164,13 @@ impl EntryPages {
             && self.bytes < soft_bytes
             && self.position.has_entry(&self.manifest)
         {
-            let spending = self.spending.get_or_insert_with(|| self.budget.consume(1));
-            if Pin::new(spending).poll(cx).is_pending() {
+            let cooperation = self
+                .cooperation
+                .get_or_insert_with(|| self.turn.cooperate());
+            if Pin::new(cooperation).poll(cx).is_pending() {
                 return Poll::Pending;
             }
-            self.spending = None;
+            self.cooperation = None;
             self.context.check_active().map_err(map_file_error)?;
             let Some(row) = self
                 .position

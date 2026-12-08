@@ -155,7 +155,7 @@ impl Branch {
         if let Some(wait) = self.wait_fact() {
             return wait.is_ready();
         }
-        matches!(self.next, NextStep::Runnable | NextStep::Yield)
+        matches!(self.next, NextStep::Runnable)
             || (matches!(self.next, NextStep::NeedInput) && self.pending.is_some())
     }
 
@@ -352,8 +352,77 @@ fn subscribe(source: &Arc<Observable>, target: &Arc<Observable>) -> ObserverSubs
 
 enum ChildWork {
     Ready(usize),
-    Waiting { observed_generation: u64 },
-    Yield,
+    Idle(ChildSweep),
+    Route,
+    PagePending,
+}
+
+struct ChildSweep {
+    generation: u64,
+    scanned: usize,
+    all_finished: bool,
+    has_destination: bool,
+    can_admit: bool,
+    reason: Option<WaitReason>,
+    deadline: Option<DriverBlockDeadline>,
+}
+
+impl ChildSweep {
+    fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            scanned: 0,
+            all_finished: true,
+            has_destination: false,
+            can_admit: true,
+            reason: None,
+            deadline: None,
+        }
+    }
+
+    fn observe(&mut self, branch: &Branch, route_enabled: bool) {
+        let finished = matches!(branch.next, NextStep::Finished);
+        self.all_finished &= finished;
+        if route_enabled && !branch.input_closed && !finished {
+            self.has_destination = true;
+            self.can_admit &= matches!(branch.next, NextStep::NeedInput);
+        }
+        if let Some(wait) = branch.wait_fact() {
+            if self
+                .reason
+                .is_none_or(|current| reason_priority(wait.reason) > reason_priority(current))
+            {
+                self.reason = Some(wait.reason);
+            }
+            if let Some(deadline) = wait.deadline
+                && self
+                    .deadline
+                    .is_none_or(|earlier| deadline.at() < earlier.at())
+            {
+                self.deadline = Some(deadline);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClosePass {
+    generation: u64,
+    finishing: bool,
+}
+
+struct CloseSweep {
+    pass: ClosePass,
+    next_branch: usize,
+    changed: bool,
+}
+
+/// A control pass keeps its original notification and next unchecked branch.
+struct ControlSweep {
+    generation: u64,
+    next_branch: usize,
+    nested_pending: bool,
+    changed: bool,
 }
 
 pub(crate) struct Fanout<R: FanoutRouter> {
@@ -370,14 +439,19 @@ pub(crate) struct Fanout<R: FanoutRouter> {
     failure: Option<ExecutionFailure>,
     prepared: bool,
     finishing: bool,
-    finish_scan: Option<usize>,
+    close_scan: Option<CloseSweep>,
+    closed_pass: Option<ClosePass>,
+    exhausted_signalled: bool,
     exit_started: bool,
-    control_scan: Option<(u64, usize)>,
+    control_scan: Option<ControlSweep>,
     observed_controls: Option<u64>,
     poll_unobserved_controls: bool,
     outstanding_demand: usize,
     round_robin: usize,
-    child_scan: Option<(u64, usize)>,
+    child_scan: Option<ChildSweep>,
+    ready_child: Option<usize>,
+    admission_generation: Option<u64>,
+    pending_routes: usize,
     routed_child: Option<usize>,
     pending_rows: Option<u64>,
     receiver_exit: OperatorExitScope,
@@ -427,7 +501,9 @@ impl<R: FanoutRouter> Fanout<R> {
             failure,
             prepared: false,
             finishing: false,
-            finish_scan: None,
+            close_scan: None,
+            closed_pass: None,
+            exhausted_signalled: false,
             exit_started: false,
             control_scan: None,
             observed_controls: None,
@@ -435,6 +511,9 @@ impl<R: FanoutRouter> Fanout<R> {
             outstanding_demand,
             round_robin: 0,
             child_scan: None,
+            ready_child: None,
+            admission_generation: None,
+            pending_routes: 0,
             routed_child: None,
             pending_rows: None,
             receiver_exit: OperatorExitScope::new(),
@@ -500,6 +579,7 @@ impl<R: FanoutRouter> Fanout<R> {
                 control.report_cleanup(&error);
             }
         }
+        self.pending_routes = 0;
         self.pending_rows = None;
     }
     fn record_branch(
@@ -525,63 +605,84 @@ impl<R: FanoutRouter> Fanout<R> {
         Ok(())
     }
     fn child_work(&mut self, ctx: &mut DriverStep<'_>, generation: u64) -> ChildWork {
+        if let Some(index) = self.ready_child.take()
+            && self.branches[index].runnable()
+        {
+            return ChildWork::Ready(index);
+        }
+        let limit = ctx.pages().rows();
         if self.cursor.is_some() || self.receiver.is_occupied() {
-            // Advance the branch that just received one raw value. Branches
-            // that actually have to wait rejoin the ordinary sweep after the
-            // router has handed the current input to its other recipients.
-            if let Some(index) = self.routed_child.take() {
-                if !ctx.work().try_consume(1) {
-                    self.routed_child = Some(index);
-                    return ChildWork::Yield;
+            // A routed branch gets the next visit before routing to a sibling.
+            if let Some(index) = self.routed_child {
+                if ctx.step_work().take(limit, 1) == 0 {
+                    return ChildWork::PagePending;
                 }
+                self.routed_child = None;
                 if self.branches[index].runnable() {
                     return ChildWork::Ready(index);
                 }
             }
-            return ChildWork::Waiting {
-                observed_generation: generation,
-            };
+            return ChildWork::Route;
         }
-        let (observed_generation, start) = self.child_scan.take().unwrap_or((generation, 0));
-        for offset in start..self.branches.len() {
-            if !ctx.work().try_consume(1) {
-                self.child_scan = Some((observed_generation, offset));
-                return ChildWork::Yield;
+        let mut sweep = self
+            .child_scan
+            .take()
+            .unwrap_or_else(|| ChildSweep::new(generation));
+        while sweep.scanned < self.branches.len() {
+            if ctx.step_work().take(limit, 1) == 0 {
+                self.child_scan = Some(sweep);
+                return ChildWork::PagePending;
             }
-            let index = (self.round_robin + offset) % self.branches.len();
-            if self.branches[index].runnable() {
+            let index = (self.round_robin + sweep.scanned) % self.branches.len();
+            sweep.scanned += 1;
+            let branch = &self.branches[index];
+            if branch.runnable() {
                 return ChildWork::Ready(index);
             }
+            sweep.observe(branch, self.router.accepts_branch(index));
         }
-        ChildWork::Waiting {
-            observed_generation,
-        }
+        ChildWork::Idle(sweep)
     }
-    fn close_disabled_inputs(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<bool> {
+
+    fn close_disabled_inputs(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
         // A shared zero cannot overtake the last prefix claimed by this driver.
-        if self.receiver.is_occupied()
-            || self.cursor.is_some()
-            || self.branches.iter().any(|branch| branch.pending.is_some())
-        {
-            return Ok(false);
+        if self.receiver.is_occupied() || self.cursor.is_some() || self.pending_routes != 0 {
+            return Ok(ControlStep::Active);
         }
-        let start = match self.finish_scan {
-            Some(start) => start,
-            None if self.finishing => {
-                self.router.input_exhausted(ctx)?;
-                0
+        if self.finishing && !self.exhausted_signalled {
+            if !ctx.take_control_visit() {
+                return Ok(ControlStep::PagePending);
             }
-            None => 0,
+            self.router.input_exhausted(ctx)?;
+            self.exhausted_signalled = true;
+            self.close_scan = None;
+            return Ok(ControlStep::Runnable);
+        }
+        let pass = ClosePass {
+            generation: self.observable.generation(),
+            finishing: self.finishing,
         };
-        let mut changed = false;
-        for (index, branch) in self.branches.iter_mut().enumerate().skip(start) {
+        if self.closed_pass == Some(pass) {
+            return Ok(ControlStep::Active);
+        }
+        let mut sweep = self
+            .close_scan
+            .take()
+            .filter(|sweep| sweep.pass.finishing == self.finishing)
+            .unwrap_or(CloseSweep {
+                pass,
+                next_branch: 0,
+                changed: false,
+            });
+        while sweep.next_branch < self.branches.len() {
+            if !ctx.take_control_visit() {
+                self.close_scan = Some(sweep);
+                return Ok(ControlStep::PagePending);
+            }
+            let index = sweep.next_branch;
+            sweep.next_branch += 1;
+            let branch = &mut self.branches[index];
             if !branch.input_closed && (self.finishing || !self.router.accepts_branch(index)) {
-                if !ctx.work().try_consume(1) {
-                    if self.finishing {
-                        self.finish_scan = Some(index);
-                    }
-                    return Ok(true);
-                }
                 branch.input_closed = true;
                 if !matches!(branch.next, NextStep::Finished) {
                     ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |ctx| {
@@ -589,116 +690,93 @@ impl<R: FanoutRouter> Fanout<R> {
                     })?;
                     branch.next = NextStep::Runnable;
                     branch.refresh_wait(&self.observable);
-                    changed = true;
+                    sweep.changed = true;
                 }
             }
         }
-        if self.finishing {
-            self.finish_scan = Some(self.branches.len());
-        }
-        Ok(changed)
+        self.closed_pass = Some(sweep.pass);
+        Ok(if sweep.changed {
+            ControlStep::Runnable
+        } else {
+            ControlStep::Active
+        })
     }
 
-    fn merged_wait(&self, observed_generation: u64) -> WaitFact {
-        let mut reason = None;
-        let mut deadline: Option<DriverBlockDeadline> = None;
-        for wait in self.branches.iter().filter_map(Branch::wait_fact) {
-            if reason.is_none_or(|current| reason_priority(wait.reason) > reason_priority(current))
-            {
-                reason = Some(wait.reason);
-            }
-            if let Some(candidate) = wait.deadline
-                && deadline.is_none_or(|current| candidate.at() < current.at())
-            {
-                deadline = Some(candidate);
-            }
-        }
-        WaitFact {
-            reason: reason.unwrap_or(if self.finishing {
-                WaitReason::Finish
+    fn result(&mut self, next: NextStep) -> StepResult {
+        let rows =
+            if !self.receiver.is_occupied() && self.cursor.is_none() && self.pending_routes == 0 {
+                self.pending_rows.take().unwrap_or(0)
             } else {
-                WaitReason::Output
-            }),
-            observable: self.observable.clone(),
-            observed_generation,
-            deadline,
-        }
-    }
-
-    fn result(&mut self, observed_generation: u64, continue_work: bool) -> StepResult {
-        let routing = self.receiver.is_occupied() || self.cursor.is_some();
-        let pending = !routing
-            && (!continue_work || self.pending_rows.is_some())
-            && self.branches.iter().any(|branch| branch.pending.is_some());
-        let next = if routing || continue_work {
-            NextStep::Runnable
-        } else if self
-            .branches
-            .iter()
-            .all(|branch| matches!(branch.next, NextStep::Finished))
-        {
-            NextStep::Finished
-        } else if !self.finishing
-            && !pending
-            && self.branches.iter().enumerate().all(|(index, branch)| {
-                !self.router.accepts_branch(index)
-                    || matches!(branch.next, NextStep::NeedInput | NextStep::Finished)
-            })
-        {
-            NextStep::NeedInput
-        } else {
-            NextStep::Wait(self.merged_wait(observed_generation))
-        };
-        let rows = if !routing && !pending {
-            self.pending_rows.take().unwrap_or(0)
-        } else {
-            0
-        };
+                0
+            };
         self.next = next.clone();
         StepResult::new(None, next, rows)
     }
+
+    fn idle_result(&mut self, sweep: ChildSweep) -> StepResult {
+        let next = if sweep.all_finished {
+            NextStep::Finished
+        } else if sweep.generation != self.observable.generation() {
+            NextStep::Runnable
+        } else if !self.finishing
+            && self.pending_routes == 0
+            && sweep.has_destination
+            && sweep.can_admit
+        {
+            self.admission_generation = Some(sweep.generation);
+            NextStep::NeedInput
+        } else {
+            NextStep::Wait(WaitFact {
+                reason: sweep.reason.unwrap_or(if self.finishing {
+                    WaitReason::Finish
+                } else {
+                    WaitReason::Output
+                }),
+                observable: self.observable.clone(),
+                observed_generation: sweep.generation,
+                deadline: sweep.deadline,
+            })
+        };
+        self.result(next)
+    }
+
     fn drive_once(
         &mut self,
         ctx: &mut DriverStep<'_>,
         generation: u64,
     ) -> ExecutionResult<StepResult> {
-        if ctx.work().remaining() == 0 {
-            self.next = NextStep::Yield;
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
-        if self.close_disabled_inputs(ctx)? {
+        if !matches!(self.close_disabled_inputs(ctx)?, ControlStep::Active) {
             self.child_scan = None;
-            return Ok(self.result(generation, true));
+            return Ok(self.result(NextStep::Runnable));
         }
-        let generation = match self.child_work(ctx, generation) {
+        match self.child_work(ctx, generation) {
             ChildWork::Ready(index) => {
-                return self.drive_child(index, ctx, generation);
+                let limit = ctx.pages().rows();
+                if ctx.step_work().remaining(limit) == 0 {
+                    // The outer visit already chose this branch. Resume that
+                    // branch on the next page without another charged visit.
+                    self.ready_child = Some(index);
+                    return Ok(self.result(NextStep::Runnable));
+                }
+                self.drive_child(index, ctx)
             }
-            ChildWork::Waiting {
-                observed_generation,
-            } => observed_generation,
-            ChildWork::Yield => {
-                self.next = NextStep::Yield;
-                return Ok(StepResult::new(None, NextStep::Yield, 0));
+            ChildWork::Idle(sweep) => Ok(self.idle_result(sweep)),
+            ChildWork::PagePending => Ok(self.result(NextStep::Runnable)),
+            ChildWork::Route => {
+                let limit = ctx.pages().rows();
+                if ctx.step_work().take(limit, 1) == 0 {
+                    return Ok(self.result(NextStep::Runnable));
+                }
+                self.drive_route(ctx)
             }
-        };
-        if !self.receiver.is_occupied() && self.cursor.is_none() {
-            return Ok(self.result(generation, false));
         }
-        if !ctx.work().try_consume(1) {
-            self.next = NextStep::Yield;
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
-        self.drive_route(ctx, generation)
     }
 
     fn drive_child(
         &mut self,
         index: usize,
         ctx: &mut DriverStep<'_>,
-        generation: u64,
     ) -> ExecutionResult<StepResult> {
-        let before = ctx.work().remaining();
         if self.cursor.is_some() {
             self.routed_child = Some(index);
         }
@@ -706,6 +784,7 @@ impl<R: FanoutRouter> Fanout<R> {
         let branch = &mut self.branches[index];
         if matches!(branch.next, NextStep::NeedInput) {
             let raw = branch.pending.take().expect("pending route selected");
+            self.pending_routes -= 1;
             branch.admission = None;
             let admission =
                 ctx.perform(crate::runtime::task::PipelineOperation::Admission, |ctx| {
@@ -727,16 +806,11 @@ impl<R: FanoutRouter> Fanout<R> {
                 InputResult::Accepted(result) => self.record_branch(index, result?, ctx)?,
                 InputResult::Deferred { input, next } => {
                     branch.pending = Some(input);
+                    self.pending_routes += 1;
                     match next {
                         AdmissionNext::ResumeExisting => {
                             branch.next = NextStep::Runnable;
                             branch.admission = Some(AdmissionNext::ResumeExisting);
-                        }
-                        AdmissionNext::Yield => {
-                            branch.admission = Some(AdmissionNext::Yield);
-                            branch.refresh_wait(&self.observable);
-                            self.next = NextStep::Yield;
-                            return Ok(StepResult::new(None, NextStep::Yield, 0));
                         }
                         AdmissionNext::Wait(wait) => {
                             branch.admission = Some(AdmissionNext::Wait(wait));
@@ -747,6 +821,7 @@ impl<R: FanoutRouter> Fanout<R> {
                 InputResult::Rejected { input, failure } => {
                     ctx.report_failure(failure.clone());
                     branch.pending = Some(input);
+                    self.pending_routes += 1;
                     return Err(failure);
                 }
             }
@@ -754,17 +829,10 @@ impl<R: FanoutRouter> Fanout<R> {
             let result = branch.operator.as_mut().drive(ctx)?;
             self.record_branch(index, result, ctx)?;
         }
-        if ctx.work().remaining() == before {
-            ctx.work().try_consume(1);
-        }
-        Ok(self.result(generation, true))
+        Ok(self.result(NextStep::Runnable))
     }
 
-    fn drive_route(
-        &mut self,
-        ctx: &mut DriverStep<'_>,
-        generation: u64,
-    ) -> ExecutionResult<StepResult> {
+    fn drive_route(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if self.receiver.is_occupied() {
             let preparation = ctx.perform(
                 crate::runtime::task::PipelineOperation::Preparation,
@@ -788,7 +856,7 @@ impl<R: FanoutRouter> Fanout<R> {
                 }
                 ReceiverPreparation::Empty => {}
             }
-            return Ok(self.result(generation, true));
+            return Ok(self.result(NextStep::Runnable));
         }
         if let Some(cursor) = &mut self.cursor {
             let route = self.router.advance(
@@ -817,6 +885,7 @@ impl<R: FanoutRouter> Fanout<R> {
                     }
                     if !matches!(child.next, NextStep::Finished) {
                         child.pending = Some(super::super::input::derived_raw_input(chunk));
+                        self.pending_routes += 1;
                         self.routed_child = Some(branch);
                     }
                 }
@@ -825,9 +894,9 @@ impl<R: FanoutRouter> Fanout<R> {
                 }
                 RouteStep::Skip => {}
             }
-            return Ok(self.result(generation, true));
+            return Ok(self.result(NextStep::Runnable));
         }
-        Ok(self.result(generation, false))
+        Err(fault(FanoutFailure::InvalidRoute))
     }
 }
 impl<R: FanoutRouter> StepOperator for Fanout<R> {
@@ -848,46 +917,71 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
             return Ok(ControlStep::Active);
         }
         let result = (|| {
-            let mut changed = false;
             let generation = self.observable.generation();
-            if self.control_scan.is_some()
-                || self.observed_controls != Some(generation)
-                || self.poll_unobserved_controls
-            {
-                let (generation, start) = self.control_scan.take().unwrap_or((generation, 0));
-                let control = self
-                    .control
-                    .as_ref()
-                    .ok_or_else(|| fault(FanoutFailure::MissingFailurePort))?;
-                for (index, branch) in self.branches.iter_mut().enumerate().skip(start) {
-                    if !ctx.work().try_consume(1) {
-                        self.control_scan = Some((generation, index));
-                        self.next = NextStep::Runnable;
-                        return Ok(ControlStep::Runnable);
+            let needs_branch_scan =
+                self.observed_controls != Some(generation) || self.poll_unobserved_controls;
+            let mut sweep = self.control_scan.take().unwrap_or(ControlSweep {
+                generation,
+                next_branch: if needs_branch_scan {
+                    0
+                } else {
+                    self.branches.len()
+                },
+                nested_pending: false,
+                changed: false,
+            });
+            let control = self
+                .control
+                .as_ref()
+                .ok_or_else(|| fault(FanoutFailure::MissingFailurePort))?;
+            while sweep.next_branch < self.branches.len() {
+                if !sweep.nested_pending && !ctx.take_control_visit() {
+                    self.control_scan = Some(sweep);
+                    return Ok(ControlStep::PagePending);
+                }
+                let index = sweep.next_branch;
+                let branch = &mut self.branches[index];
+                let observed = if matches!(branch.next, NextStep::Finished) {
+                    ControlStep::Active
+                } else {
+                    branch.operator.as_mut().poll_control(ctx)?
+                };
+                match observed {
+                    ControlStep::PagePending => {
+                        // The branch visit has already been charged. Its
+                        // nested continuation borrows the next available work.
+                        sweep.nested_pending = true;
+                        self.control_scan = Some(sweep);
+                        return Ok(ControlStep::PagePending);
                     }
-                    if matches!(branch.next, NextStep::Finished) {
-                        continue;
+                    ControlStep::Active => {}
+                    ControlStep::Runnable => {
+                        branch.next = NextStep::Runnable;
+                        branch.refresh_wait(&self.observable);
+                        sweep.changed = true;
                     }
-                    match branch.operator.as_mut().poll_control(ctx)? {
-                        ControlStep::Active => {}
-                        ControlStep::Runnable => {
-                            branch.next = NextStep::Runnable;
-                            branch.refresh_wait(&self.observable);
-                            changed = true;
+                    ControlStep::Withdrawn => {
+                        if !branch.input_closed && self.router.requires_branch_drain(index) {
+                            return Err(fault(FanoutFailure::RequiredBranchWithdrawn));
                         }
-                        ControlStep::Withdrawn => {
-                            if !branch.input_closed && self.router.requires_branch_drain(index) {
-                                return Err(fault(FanoutFailure::RequiredBranchWithdrawn));
-                            }
-                            branch.withdraw(control);
-                            self.outstanding_demand -= 1;
-                            changed = true;
+                        if branch.pending.is_some() {
+                            self.pending_routes -= 1;
                         }
+                        branch.withdraw(control);
+                        self.outstanding_demand -= 1;
+                        sweep.changed = true;
                     }
                 }
-                self.observed_controls = Some(generation);
+                sweep.nested_pending = false;
+                sweep.next_branch += 1;
             }
-            changed |= self.close_disabled_inputs(ctx)?;
+            let close = self.close_disabled_inputs(ctx)?;
+            if matches!(close, ControlStep::PagePending) {
+                self.control_scan = Some(sweep);
+                return Ok(ControlStep::PagePending);
+            }
+            self.observed_controls = Some(sweep.generation);
+            let changed = sweep.changed || matches!(close, ControlStep::Runnable);
             if !self.finishing && self.outstanding_demand == 0 {
                 self.discard_parent();
                 self.next = NextStep::Finished;
@@ -923,37 +1017,19 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
                 next: AdmissionNext::Wait(wait.clone()),
             };
         }
-        if matches!(self.next, NextStep::Yield) {
-            return InputResult::Deferred {
-                input,
-                next: AdmissionNext::Yield,
-            };
-        }
         if !matches!(self.next, NextStep::NeedInput) {
             return InputResult::Deferred {
                 input,
                 next: AdmissionNext::ResumeExisting,
             };
         }
-        if self.branches.iter().enumerate().all(|(index, branch)| {
-            !self.router.accepts_branch(index)
-                || branch.input_closed
-                || matches!(branch.next, NextStep::Finished)
-        }) {
+        if self.control_scan.is_some()
+            || self.admission_generation != Some(self.observable.generation())
+        {
             self.next = NextStep::Runnable;
             return InputResult::Deferred {
                 input,
                 next: AdmissionNext::ResumeExisting,
-            };
-        }
-        let generation = self.observable.generation();
-        if self.branches.iter().enumerate().any(|(index, branch)| {
-            self.router.accepts_branch(index)
-                && !matches!(branch.next, NextStep::NeedInput | NextStep::Finished)
-        }) {
-            return InputResult::Deferred {
-                input,
-                next: AdmissionNext::Wait(self.merged_wait(generation)),
             };
         }
         let rows = input.rows() as u64;
@@ -977,8 +1053,14 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
         if self.control_scan.is_some() {
-            self.next = NextStep::Yield;
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
+            let next = match self.poll_control(ctx)? {
+                ControlStep::Withdrawn => NextStep::Finished,
+                ControlStep::Active | ControlStep::Runnable | ControlStep::PagePending => {
+                    NextStep::Runnable
+                }
+            };
+            self.next = next.clone();
+            return Ok(StepResult::new(None, next, 0));
         }
         let generation = self.observable.generation();
         self.drive_once(ctx, generation)
@@ -1440,7 +1522,7 @@ pub(crate) mod test_support {
     pub(crate) fn context<T>(action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
         let control = RuntimeErrorState::default();
         let mut turn =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         action(&mut DriverStep::new(
             &control,
             &mut turn,
@@ -1518,7 +1600,7 @@ pub(crate) mod test_support {
         for _ in 0..64 {
             let next = context(|ctx| fanout.drive(ctx)).unwrap().next;
             match next {
-                NextStep::Runnable | NextStep::Yield => {}
+                NextStep::Runnable => {}
                 next => return next,
             }
         }

@@ -48,7 +48,9 @@ use novarocks_value_arrays::{
 };
 
 use crate::{
-    exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner},
+    exec::pipeline::operator::{
+        ConstructionFailure, InputConstructionOwner, input_construction::ConstructionScratch,
+    },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 
@@ -86,6 +88,12 @@ impl InputConstructionOwner for SourceKeyOwner<'_> {
     }
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
         self.original.request(layout)
+    }
+    fn reserve_scratch(
+        &self,
+        layout: Layout,
+    ) -> Result<ConstructionScratch<'_>, ConstructionFailure> {
+        self.original.reserve_scratch(layout)
     }
     fn observe_opaque_upper_bound(&self, bytes: usize) -> Result<(), ConstructionFailure> {
         self.original.observe_opaque_upper_bound(bytes)

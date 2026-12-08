@@ -37,7 +37,7 @@ use super::page_source::{
 };
 
 use super::page_stream::{
-    ConnectorPageStream, ConnectorPollBudget, FileReaderFirstBatch, OwnedConnectorPageStream,
+    ConnectorPageStream, ConnectorTurn, FileReaderFirstBatch, OwnedConnectorPageStream,
 };
 use super::runtime::{
     ConnectorAdmittedReadProviderFactory, ConnectorReadBinding, ConnectorReadChangeWindow,
@@ -541,8 +541,8 @@ pub trait ProviderReadSplitManager: ProviderReadRuntime {
 }
 
 pub trait ProviderReadPageSourceProvider<P: ProviderReadRuntime>: Send + Sync {
-    /// Opens one split as a page stream the host polls with `budget`, the
-    /// CPU budget it refills every turn; nested streams share it. Opening
+    /// Opens one split as a page stream the host polls with `turn`, the
+    /// CPU turn it refills every turn; nested streams share it. Opening
     /// must not wait for I/O: the stream opens its input when first polled.
     fn create_page_stream(
         &self,
@@ -553,7 +553,7 @@ pub trait ProviderReadPageSourceProvider<P: ProviderReadRuntime>: Send + Sync {
         scheduled_split_sequence_id: u64,
         columns: &[Assignment<P::Column>],
         dynamic_filter: &Arc<dyn DynamicFilter<P::Column>>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError>;
 
     /// Return `Unsupported` when this provider has no future-split preparation
@@ -588,12 +588,12 @@ pub trait ProviderPreparedPageSource<P: ProviderReadRuntime>: Send {
 
     fn control(&self) -> Arc<dyn ConnectorPreparationControl>;
 
-    /// Transfers prepared input to a page stream polled with `budget`; see
+    /// Transfers prepared input to a page stream polled with `turn`; see
     /// [`ConnectorPreparedPageSource::promote`].
     fn promote(
         self: Box<Self>,
         dynamic_filter: &Arc<dyn DynamicFilter<P::Column>>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError>;
 }
 
@@ -1728,7 +1728,7 @@ impl<P: ProviderReadRuntime> ConnectorPreparedPageSource for AdapterPreparedPage
     fn promote(
         self: Box<Self>,
         dynamic_filter: &Arc<ConnectorReadDynamicFilter>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         if self.adapter.binding() != &self.binding {
             self.prepared.control().request_stop();
@@ -1752,7 +1752,7 @@ impl<P: ProviderReadRuntime> ConnectorPreparedPageSource for AdapterPreparedPage
         }
         let typed_filter: Arc<dyn DynamicFilter<P::Column>> = live_filter.clone();
         let control = self.prepared.control();
-        let stream = match self.prepared.promote(&typed_filter, budget) {
+        let stream = match self.prepared.promote(&typed_filter, turn) {
             Ok(stream) => stream,
             Err(error) => {
                 control.request_stop();
@@ -1781,7 +1781,7 @@ impl<P: ProviderReadRuntime> ConnectorReadPageSourceProvider for AdapterPageSour
         scheduled_split_sequence_id: u64,
         columns: &[Assignment<ConnectorReadColumnHandle>],
         dynamic_filter: &Arc<ConnectorReadDynamicFilter>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let table = self.adapter.table(relation.table())?;
         let execution = self.adapter.read_execution(relation)?;
@@ -1801,7 +1801,7 @@ impl<P: ProviderReadRuntime> ConnectorReadPageSourceProvider for AdapterPageSour
             scheduled_split_sequence_id,
             &columns,
             &typed_filter,
-            budget,
+            turn,
         )?;
         if let Err(error) = dynamic_filter.check() {
             // Closing seals the stream's operations; the task source observes
@@ -2364,7 +2364,7 @@ mod tests {
             _scheduled_split_sequence_id: u64,
             _columns: &[Assignment<Column>],
             dynamic_filter: &Arc<dyn DynamicFilter<Column>>,
-            _budget: &ConnectorPollBudget,
+            _budget: &ConnectorTurn,
         ) -> Result<OwnedConnectorPageStream, ConnectorError> {
             if self.trigger_during_create {
                 let _ = dynamic_filter.current_predicate();
@@ -3319,7 +3319,7 @@ mod tests {
             1,
             &[],
             &filter,
-            &ConnectorPollBudget::new(),
+            &crate::connector::read_stack::ConnectorTurnControl::new().1,
         ) {
             Ok(_) => panic!("latching during creation must reject the stream"),
             Err(error) => error,
@@ -3352,7 +3352,7 @@ mod tests {
                 1,
                 &[],
                 &filter,
-                &ConnectorPollBudget::new(),
+                &crate::connector::read_stack::ConnectorTurnControl::new().1,
             )
             .expect("stream is valid before its first provider callback");
 
@@ -3452,7 +3452,7 @@ mod tests {
         fn promote(
             self: Box<Self>,
             dynamic_filter: &Arc<dyn DynamicFilter<Column>>,
-            _budget: &ConnectorPollBudget,
+            _budget: &ConnectorTurn,
         ) -> Result<OwnedConnectorPageStream, ConnectorError> {
             let _ = dynamic_filter.current_predicate();
             Ok(Box::pin(TestPageStream {
@@ -3479,7 +3479,7 @@ mod tests {
             _scheduled_split_sequence_id: u64,
             _columns: &[Assignment<Column>],
             _dynamic_filter: &Arc<dyn DynamicFilter<Column>>,
-            _budget: &ConnectorPollBudget,
+            _budget: &ConnectorTurn,
         ) -> Result<OwnedConnectorPageStream, ConnectorError> {
             self.created.store(true, Ordering::SeqCst);
             Ok(Box::pin(TestPageStream {
@@ -3580,7 +3580,10 @@ mod tests {
             ConnectorPreparationProgress::Ready
         );
         assert_eq!(prepared.control().retained_input_bytes(), 4);
-        let error = match prepared.promote(&later_filter, &ConnectorPollBudget::new()) {
+        let error = match prepared.promote(
+            &later_filter,
+            &crate::connector::read_stack::ConnectorTurnControl::new().1,
+        ) {
             Ok(_) => panic!("invalid live filter cannot publish a stream"),
             Err(error) => error,
         };
@@ -3699,7 +3702,7 @@ mod tests {
             violating
                 .as_mut()
                 .advance_successor_preparation(2, 1)
-                .expect_err("over-budget input must fail")
+                .expect_err("over-turn input must fail")
                 .kind(),
             ConnectorErrorKind::Internal
         );

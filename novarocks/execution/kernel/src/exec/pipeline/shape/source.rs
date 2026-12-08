@@ -140,7 +140,7 @@ impl<K: SourceKernel> StepOperator for Source<K> {
                 match control {
                     ControlStep::Runnable => self.next = NextStep::Runnable,
                     ControlStep::Withdrawn => self.next = NextStep::Finished,
-                    ControlStep::Active => {}
+                    ControlStep::Active | ControlStep::PagePending => {}
                 }
                 Ok(control)
             }
@@ -224,11 +224,12 @@ impl<K: SourceKernel + OperatorLifecycle> OperatorLifecycle for Source<K> {
     fn on_downstream_backpressure(&mut self, paused: bool) {
         SourceKernel::on_downstream_backpressure(&mut self.kernel, paused);
     }
-    fn bind_poll_budget(
+    fn bind_connector_turn(
         &mut self,
-        budget: novarocks_spi::connector::read_stack::ConnectorPollBudget,
+        turn: novarocks_spi::connector::read_stack::ConnectorTurn,
+        observation: novarocks_spi::connector::read_stack::ConnectorTurnObservation,
     ) {
-        self.kernel.bind_poll_budget(budget);
+        self.kernel.bind_connector_turn(turn, observation);
     }
     fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
         self.kernel.set_mem_tracker(tracker);
@@ -303,7 +304,7 @@ impl<K: SourceKernel + OperatorLifecycle> OperatorLifecycle for Source<K> {
 mod tests {
     use super::*;
     use crate::exec::pipeline::{
-        driver_step::TurnWork,
+        driver_step::DriverTurn,
         schedule::observer::Observable,
         step::{WaitFact, WaitReason},
     };
@@ -366,7 +367,7 @@ mod tests {
             ],
         );
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::new(1).unwrap(), 2);
+        let mut work = DriverTurn::new(NonZeroU64::new(1).unwrap());
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -391,7 +392,7 @@ mod tests {
     fn initial_finish_and_refused_input_never_enter_source_work() {
         let (mut source, polls) = script(SourceStart::Finished, []);
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::new(1).unwrap(), 2);
+        let mut work = DriverTurn::new(NonZeroU64::new(1).unwrap());
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -410,7 +411,7 @@ mod tests {
 #[cfg(test)]
 mod exit_tests {
     use super::*;
-    use crate::exec::pipeline::{driver_step::TurnWork, schedule::observer::Observable};
+    use crate::exec::pipeline::{driver_step::DriverTurn, schedule::observer::Observable};
     use crate::runtime::runtime_state::RuntimeErrorState;
     use std::{
         num::NonZeroU64,
@@ -461,7 +462,7 @@ mod exit_tests {
             ExitProgress::Pending(_)
         ));
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::new(1).unwrap(), 8);
+        let mut work = DriverTurn::new(NonZeroU64::new(1).unwrap());
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -491,7 +492,7 @@ mod exit_tests {
             failure: Some(first.clone()),
         });
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::MIN, 8);
+        let mut work = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);

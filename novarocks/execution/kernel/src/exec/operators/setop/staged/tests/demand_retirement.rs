@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fixtures::{Fixture, turn};
+use super::fixtures::{Fixture, TEST_TAIL_ROWS, turn};
 use crate::exec::{pipeline::step::NextStep, shared_stage::tail_ranges::TailClaim};
 use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_local_program::SetOpKind;
@@ -35,18 +35,27 @@ fn missing_probe_seal_is_distinct_from_released_output_demand() {
     fixture.probe(0, 0, Arc::new(Int32Array::from(Vec::<i32>::new())));
     assert!(fixture.frame.completion.withdraw_if_pending(1).unwrap());
     assert!(matches!(
-        fixture.frame.claim_tail(&fixture.work()).unwrap(),
+        fixture
+            .frame
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+            .unwrap(),
         TailClaim::Unavailable
     ));
 
     fixture.handoff.close_consumer(0);
     assert!(matches!(
-        fixture.frame.claim_tail(&fixture.work()).unwrap(),
+        fixture
+            .frame
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+            .unwrap(),
         TailClaim::Unavailable
     ));
     fixture.handoff.close_consumer(1);
     assert!(matches!(
-        fixture.frame.claim_tail(&fixture.work()).unwrap(),
+        fixture
+            .frame
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+            .unwrap(),
         TailClaim::Withdrawn
     ));
 }
@@ -78,7 +87,10 @@ fn released_handoff_retires_pending_k_workers_and_probe_slots() {
     assert!(fixture.frame.completion.withdraw_if_pending(1).unwrap());
     assert!(fixture.frame.completion.published().unwrap().is_none());
     assert!(matches!(
-        fixture.frame.claim_tail(&fixture.work()).unwrap(),
+        fixture
+            .frame
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+            .unwrap(),
         TailClaim::Withdrawn
     ));
 }

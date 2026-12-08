@@ -28,9 +28,13 @@ use arrow::{
     array::{ArrayRef, Int32Array},
     datatypes::DataType,
 };
+use novarocks_spi::connector::ScanOutputPolicy;
 use novarocks_type_contract::FunctionValueType;
 use novarocks_value_arrays::decode::ValueConversionContext;
-use std::{collections::BTreeSet, num::NonZeroU64};
+use std::{
+    collections::BTreeSet,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 fn build_frame(tails: usize, bits: bool, work: &BulkWork<'_>) -> Arc<JoinBuildFrame> {
     build_frame_with_participants(2, 3, tails, bits, work)
@@ -97,8 +101,14 @@ fn input(frame: &JoinBuildFrame, slot: usize, values: Vec<Option<i32>>, work: &B
         .normal_input(slot, writer.seal(work).unwrap())
         .unwrap();
 }
-fn turn() -> TurnWork {
-    TurnWork::new(NonZeroU64::MIN, 9)
+fn turn() -> DriverTurn {
+    DriverTurn::with_pages(
+        NonZeroU64::MIN,
+        crate::exec::pipeline::driver_step::WorkPages::new(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(9).unwrap(),
+            soft_target_new_column_bytes: 9 * size_of::<u64>() as u64,
+        }),
+    )
 }
 
 #[test]

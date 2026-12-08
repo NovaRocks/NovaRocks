@@ -23,7 +23,7 @@ use super::super::{
     build_finalize::{BuildLookup, FinalizedBuild, JoinBuildFrame},
     build_projection::IndexedBuild,
     build_state::{ProjectionDomains, build_contract},
-    join_completion::{RemainingDemand, funded_vec},
+    join_completion::{RemainingDemand, arithmetic, funded_vec},
     naa_index::{NaaCandidateStep, NaaCandidateStore, NaaCandidates, NaaProbePage, NaaRowStart},
 };
 use super::frame::CompiledJoinFrame;
@@ -36,14 +36,64 @@ use crate::exec::{
     operators::compiled_expression::{
         evaluate_chunk_all, evaluate_projected_chunk_all, evaluate_projected_chunk_rows,
     },
-    pipeline::{driver_step::TurnWork, operator::OperatorLifecycle, shape::ControlStep},
+    pipeline::{
+        driver_step::StepWork,
+        operator::{
+            InputConstructionOwner, OperatorLifecycle, input_construction::ConstructionScratch,
+        },
+        shape::ControlStep,
+    },
 };
 use novarocks_functions::KernelEvaluationControl;
 use novarocks_value_arrays::reachability::ReachableRows;
-use std::ops::Range;
+use std::{alloc::Layout, ops::Range};
 
-// A cooperative working page, never a limit on input, keys or output extent.
-const PAIR_PAGE: usize = 512;
+/// Scratch pair storage for one call, admitted by the original Work owner.
+pub(super) struct PairPage<'a> {
+    rows: Vec<JoinPairRow>,
+    scratch: Option<ConstructionScratch<'a>>,
+    owner: &'a dyn InputConstructionOwner,
+}
+
+impl<'a> PairPage<'a> {
+    pub(super) fn new(owner: &'a dyn InputConstructionOwner) -> Self {
+        Self {
+            rows: Vec::new(),
+            scratch: None,
+            owner,
+        }
+    }
+
+    pub(super) fn rows(&self) -> &[JoinPairRow] {
+        &self.rows
+    }
+
+    pub(super) fn push(&mut self, pair: JoinPairRow) -> ExecutionResult<()> {
+        if self.rows.len() == self.rows.capacity() {
+            let capacity = self
+                .rows
+                .capacity()
+                .checked_mul(2)
+                .ok_or_else(arithmetic)?
+                .max(1);
+            let layout = Layout::array::<JoinPairRow>(capacity).map_err(|_| arithmetic())?;
+            let scratch = self.owner.reserve_scratch(layout)?;
+            let mut replacement = Vec::new();
+            replacement.try_reserve_exact(capacity).map_err(|source| {
+                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                    requested: layout.size(),
+                    source,
+                })
+            })?;
+            replacement.append(&mut self.rows);
+            // Free the old backing before its Work reservation is returned.
+            self.rows = replacement;
+            self.scratch = Some(scratch);
+        }
+        self.rows.push(pair);
+        Ok(())
+    }
+}
 
 pub(crate) struct CompiledJoinProbeProcessorFactory {
     declaration: Arc<CompiledJoinFrame>,
@@ -725,11 +775,6 @@ impl TransformKernel for JoinProbe {
             };
             self.frame()?.completion.check()?;
             self.control.checkpoint(0)?;
-            // A zero-work continuation retains its original cursor without
-            // constructing a new allocation owner or requesting scratch.
-            if ctx.work().remaining() == 0 {
-                return Ok(StepResult::new(None, NextStep::Yield, 0));
-            }
             let prep = self
                 .prepared
                 .as_ref()
@@ -748,13 +793,15 @@ impl TransformKernel for JoinProbe {
                     .ok_or(ConstructionFailure::MissingOwner)?,
                 control: &self.control,
             };
+            let limit = ctx.pages().rows();
             advance_probe(
                 cursor,
                 prep,
                 self.loaded.as_ref().expect("published build"),
                 self.roots.as_mut().expect("installed roots"),
                 self.residual_gather.as_ref(),
-                ctx.work(),
+                ctx.step_work(),
+                limit,
                 &work,
                 &self.control,
             )
@@ -971,14 +1018,15 @@ fn begin_row(
 fn next_row(
     candidate: &mut RowCandidates,
     loaded: &Loaded,
-    turn: &mut TurnWork,
+    visits: &mut StepWork,
+    limit: usize,
     work: &BulkWork<'_>,
 ) -> ExecutionResult<NaaCandidateStep> {
     work.control.checkpoint(0)?;
     match candidate {
         RowCandidates::Empty => Ok(NaaCandidateStep::Finished),
         RowCandidates::Naa(cursor) => match &loaded.lookup {
-            LoadedLookup::Naa(store) => cursor.next(store, turn, work),
+            LoadedLookup::Naa(store) => cursor.next(store, visits, limit, work),
             _ => Err(build_contract(
                 "NAA cursor lost its original candidate store",
             )),
@@ -987,8 +1035,8 @@ fn next_row(
             if range.start == range.end {
                 return Ok(NaaCandidateStep::Finished);
             }
-            if !turn.try_consume(1) {
-                return Ok(NaaCandidateStep::Yielded);
+            if visits.take(limit, 1) == 0 {
+                return Ok(NaaCandidateStep::PagePending);
             }
             let position = range.next().expect("nonempty physical range");
             let row = if let RowCandidates::Csr(_) = candidate {
@@ -1014,20 +1062,16 @@ fn advance_probe(
     loaded: &Loaded,
     roots: &mut [CompiledExpressionInstance],
     residual: Option<&ProjectedJoinGather>,
-    turn: &mut TurnWork,
+    visits: &mut StepWork,
+    limit: usize,
     work: &BulkWork<'_>,
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<StepResult> {
     let closed_start = cursor.row;
-    let mut pairs = funded_vec(work.owner, PAIR_PAGE.min(turn.remaining() as usize))?;
-    let mut yielded = false;
-    while cursor.row < cursor.input.len()
-        && pairs.len() < PAIR_PAGE
-        && cursor.row - closed_start < PAIR_PAGE
-    {
+    let mut pair_page = PairPage::new(work.owner);
+    while cursor.row < cursor.input.len() && cursor.row - closed_start < limit {
         if cursor.candidate.is_none() {
-            if !turn.try_consume(1) {
-                yielded = true;
+            if visits.take(limit, 1) == 0 {
                 break;
             }
             cursor.candidate = Some(begin_row(
@@ -1039,23 +1083,22 @@ fn advance_probe(
         match next_row(
             cursor.candidate.as_mut().expect("started original row"),
             loaded,
-            turn,
+            visits,
+            limit,
             work,
         )? {
-            NaaCandidateStep::Row(build) => pairs.push(JoinPairRow {
+            NaaCandidateStep::Row(build) => pair_page.push(JoinPairRow {
                 probe: Some(cursor.row),
                 build: Some(build),
-            }),
-            NaaCandidateStep::Yielded => {
-                yielded = true;
-                break;
-            }
+            })?,
+            NaaCandidateStep::PagePending => break,
             NaaCandidateStep::Finished => {
                 cursor.row += 1;
                 cursor.candidate = None;
             }
         }
     }
+    let pairs = pair_page.rows();
     // Only NAA pair comparison can restrict the original pair-page domain.
     let naa_selection = if let (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) =
         (&cursor.lookup, &loaded.lookup)
@@ -1064,12 +1107,16 @@ fn advance_probe(
         comparison.resize(pairs.len(), Some(true));
         let mut probe_rows = funded_vec(work.owner, pairs.len())?;
         let mut build_rows = funded_vec(work.owner, pairs.len())?;
-        for pair in &pairs {
+        for pair in pairs {
             probe_rows.push(pair.probe.expect("probe pair"));
             build_rows.push(pair.build.expect("build pair"));
         }
         store.compare_pairs(page, &probe_rows, &build_rows, &mut comparison, work)?;
-        let mut eligible = funded_vec(work.owner, pairs.len())?;
+        let eligible_count = comparison
+            .iter()
+            .filter(|&&value| value != Some(false))
+            .count();
+        let mut eligible = funded_vec(work.owner, eligible_count)?;
         for (position, &c) in comparison.iter().enumerate() {
             if c != Some(false) {
                 eligible.push(position);
@@ -1095,7 +1142,7 @@ fn advance_probe(
                 .gather(
                     &cursor.input,
                     &loaded.data.rows,
-                    &pairs,
+                    pairs,
                     work.owner,
                     &work.host,
                     control,
@@ -1138,7 +1185,7 @@ fn advance_probe(
                 .ok_or_else(|| build_contract("original join predicate did not produce Boolean"))
         })
         .transpose()?;
-    let mut output = funded_vec(work.owner, pairs.len() + (cursor.row - closed_start))?;
+    let mut output_page = PairPage::new(work.owner);
     for ordinal in 0..eligible_count {
         control.checkpoint(1)?;
         let (position, c) = match &naa_selection {
@@ -1187,10 +1234,11 @@ fn advance_probe(
                 bits.mark(pair.build.expect("actual build row").index())?;
             }
             if prep.definition.emits_pairs() {
-                output.push(pair);
+                output_page.push(pair)?;
             }
         }
     }
+    drop(pair_page);
     for row in closed_start..cursor.row {
         control.checkpoint(1)?;
         let matched = cursor.matched[row] == ProbeMatch::True;
@@ -1204,10 +1252,10 @@ fn advance_probe(
             _ => false,
         };
         if emit {
-            output.push(JoinPairRow {
+            output_page.push(JoinPairRow {
                 probe: Some(row),
                 build: None,
-            });
+            })?;
         }
     }
     if prep.definition.naa
@@ -1218,9 +1266,10 @@ fn advance_probe(
     {
         cursor.candidate = Some(RowCandidates::Empty);
     }
+    let output = output_page.rows();
     let marks = if prep.definition.kind == JoinType::LeftMark {
         let mut marks = funded_vec(work.owner, output.len())?;
-        for pair in &output {
+        for pair in output {
             marks.push(cursor.matched[pair.probe.expect("mark output preserves probe")].value());
         }
         Some(marks)
@@ -1235,7 +1284,7 @@ fn advance_probe(
                 .gather_with_marks(
                     Some(&cursor.input),
                     &loaded.data.rows,
-                    &output,
+                    output,
                     marks.as_deref(),
                     work.owner,
                     &work.host,
@@ -1248,8 +1297,6 @@ fn advance_probe(
     };
     let next = if cursor.row == cursor.input.len() {
         NextStep::NeedInput
-    } else if yielded && output.is_none() {
-        NextStep::Yield
     } else {
         NextStep::Runnable
     };

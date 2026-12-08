@@ -246,9 +246,9 @@ fn source_candidate_for_mode(
     state: &RuntimeState,
     drain: bool,
 ) -> StepResult {
-    use crate::exec::pipeline::driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork};
+    use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
     let control = state.error_state();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     source
         .as_mut()
         .drive(

@@ -34,8 +34,8 @@ use std::task::{Context, Poll};
 use crate::connector::read_stack::ConnectorMvTargetPartitionSelection;
 use crate::connector::read_stack::page_source::ConnectorPreparationStart;
 use crate::connector::read_stack::{
-    Assignment, ColumnHandle, ConnectorExpression, ConnectorPollBudget, ConnectorSession,
-    ConnectorSplitBatch, Constraint, DynamicFilter, DynamicFilterSnapshot, HostAddress,
+    Assignment, ColumnHandle, ConnectorExpression, ConnectorSession, ConnectorSplitBatch,
+    ConnectorTurn, Constraint, DynamicFilter, DynamicFilterSnapshot, HostAddress,
     OwnedConnectorPageStream, SchemaTableName, SplitWeight, SystemTableUnitHint, TupleDomain,
 };
 use crate::connector::{
@@ -1439,8 +1439,8 @@ pub trait ConnectorReadSplitManager: Send + Sync {
 pub trait ConnectorReadRegistrationPin: Send + Sync {}
 
 pub trait ConnectorReadPageSourceProvider: Send + Sync {
-    /// Opens one split as a page stream the host polls with `budget`, the
-    /// CPU budget it refills every turn. Opening must not wait for I/O: the
+    /// Opens one split as a page stream the host polls with `turn`.
+    /// Opening must not wait for I/O: the
     /// stream opens its input when it is first polled.
     fn create_page_stream(
         &self,
@@ -1450,7 +1450,7 @@ pub trait ConnectorReadPageSourceProvider: Send + Sync {
         scheduled_split_sequence_id: u64,
         columns: &[ConnectorReadAssignment],
         dynamic_filter: &Arc<ConnectorReadDynamicFilter>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError>;
 
     /// Optionally prepare an already scheduled future split without opening

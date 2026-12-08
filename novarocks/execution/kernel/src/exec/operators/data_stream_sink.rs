@@ -3543,7 +3543,7 @@ impl DataStreamSinkOperator {
             .clone()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -4107,11 +4107,8 @@ impl SinkKernel for DataStreamSinkOperator {
         self.flush_pending(false)?;
         Ok(SinkStep::new(self.next_work(generation), rows))
     }
-    fn poll(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+    fn poll(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
         let generation = self.send_observable.generation();
-        if !ctx.work().try_consume(1) {
-            return Ok(SinkStep::new(NextStep::Yield, 0));
-        }
         if let Some(error) = self.current_error() {
             return Err(error);
         }

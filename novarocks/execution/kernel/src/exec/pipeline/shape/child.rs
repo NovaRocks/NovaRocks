@@ -201,7 +201,6 @@ impl ChildStep {
         if matches!(self.next, NextStep::NeedInput) && self.pending.is_some() {
             return match &self.admission {
                 Some(AdmissionNext::Wait(wait)) => NextStep::Wait(wait.clone()),
-                Some(AdmissionNext::Yield) => NextStep::Yield,
                 _ => NextStep::Runnable,
             };
         }
@@ -212,7 +211,7 @@ impl ChildStep {
             return true;
         }
         match &self.next {
-            NextStep::Runnable | NextStep::Yield => true,
+            NextStep::Runnable => true,
             NextStep::Wait(wait) => wait.is_ready(),
             NextStep::NeedInput if self.pending.is_some() => {
                 !matches!(&self.admission, Some(AdmissionNext::Wait(wait)) if !wait.is_ready())
@@ -247,7 +246,7 @@ impl ChildStep {
             ControlStep::Runnable => {
                 self.next = NextStep::Runnable;
             }
-            ControlStep::Active => {}
+            ControlStep::Active | ControlStep::PagePending => {}
         }
         self.record_wait();
         Ok(result)
@@ -597,7 +596,7 @@ impl ChildStep {
                     std::time::Instant::now()
                         .checked_add(duration)
                         .ok_or_else(|| fault(ChildContractFailure::InvalidExitWatch))?,
-                    ctx.work().generation().get(),
+                    ctx.turn_generation().get(),
                 ),
             )),
         };
@@ -780,7 +779,7 @@ mod tests {
     }
     #[test]
     fn retirement_subscribes_then_rechecks_and_requires_join_and_successful_close() {
-        use crate::exec::pipeline::driver_step::TurnWork;
+        use crate::exec::pipeline::driver_step::DriverTurn;
         use crate::runtime::runtime_state::RuntimeErrorState;
         use std::{
             sync::atomic::{AtomicBool, AtomicUsize},
@@ -813,7 +812,7 @@ mod tests {
             let mut child = ChildStep::new(Box::new(operator), Arc::new(Observable::new()));
             child.prepare().unwrap();
             let control = RuntimeErrorState::default();
-            let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+            let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut value_conversions =
                 novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -1060,7 +1059,7 @@ mod tests {
                 None,
             );
             let mut work =
-                crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 0);
+                crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut value_conversions =
                 novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&failures, &mut work, &mut value_conversions);
@@ -1196,7 +1195,7 @@ mod tests {
             let (mut child, fixture) =
                 exit_child(&runtime, failures.clone(), None, None, None, Some(payload));
             let mut work =
-                crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 0);
+                crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut value_conversions =
                 novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&failures, &mut work, &mut value_conversions);
@@ -1324,7 +1323,7 @@ mod tests {
         assert!(repeated.iter().all(|event| event.failure.is_none()));
         fixture.gate.0.add_permits(1);
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 0);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&failures, &mut work, &mut value_conversions);

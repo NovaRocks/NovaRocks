@@ -4759,7 +4759,7 @@ impl CrossProcessCluster {
     }
 
     /// Scan stream polls on BE[`index`] that returned no page for `reason`
-    /// (`budget_yield` or `wait`). A reason no poll has hit yet has no sample,
+    /// (`cooperate` or `wait`). A reason no poll has hit yet has no sample,
     /// which is a count of zero rather than a missing metric.
     pub fn backend_scan_stream_pending(&self, index: usize, reason: &str) -> Result<f64> {
         self.ensure_be_index(index)?;

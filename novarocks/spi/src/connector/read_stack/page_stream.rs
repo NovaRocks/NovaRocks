@@ -21,9 +21,8 @@
 //! own task context, so a read waiting for I/O parks the host driver instead
 //! of a thread. Three small, runtime-neutral pieces make that safe:
 //!
-//! - [`ConnectorPollBudget`] bounds the CPU work one host scheduling turn
-//!   spends inside a stream. A provider consumes it at its natural work
-//!   units; when it runs out, the stream yields and the host ends its turn.
+//! - [`ConnectorTurn`] lets a provider cooperate at existing work boundaries
+//!   when the host's current turn has reached its end.
 //! - [`ConnectorSourceOperations`] records every operation a source started
 //!   before any work is submitted for it, so that closing the source can
 //!   stop them all and observe their actual exit.
@@ -47,6 +46,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use futures::Stream;
 use futures::future::BoxFuture;
@@ -118,111 +118,121 @@ pub trait ConnectorPageStream: Stream<Item = Result<SourcePage, ConnectorError>>
 /// A page stream owned by the one host driver that polls it.
 pub type OwnedConnectorPageStream = Pin<Box<dyn ConnectorPageStream>>;
 
-/// Cooperative CPU budget for the work one host scheduling turn does inside
-/// its streams.
-///
-/// The host refills the budget once per turn and hands the same budget to
-/// every stream and nested stream it polls in that turn. A provider calls
-/// [`Self::consume`] at its natural units of CPU work (a decoded batch, a
-/// merged key run, a skipped empty batch). While the turn has budget the
-/// call resolves at once. When the budget runs out it wakes the task and
-/// returns `Pending` once, which ends the host's turn; the provider resumes
-/// after the host polls it again in a later, refilled turn.
-///
-/// This is a cooperation point, not preemption: work between two
-/// consumptions runs to completion.
-#[derive(Clone, Default)]
-pub struct ConnectorPollBudget {
-    inner: Arc<PollBudgetInner>,
+/// Host-owned time limit and cooperation counter for one driver's streams.
+struct ConnectorTurnState {
+    epoch: Instant,
+    turn_end_nanos: AtomicU64,
+    yields: AtomicU64,
 }
 
-#[derive(Default)]
-struct PollBudgetInner {
-    remaining: AtomicU64,
-    exhaustions: AtomicU64,
+impl ConnectorTurnState {
+    fn elapsed_nanos(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    fn elapsed(&self) -> bool {
+        self.elapsed_nanos(Instant::now()) >= self.turn_end_nanos.load(Ordering::Acquire)
+    }
 }
 
-impl ConnectorPollBudget {
-    pub fn new() -> Self {
-        Self::default()
+// Design: ADR-0306 (docs/adr/ADR-0306-driver-owns-time-slices-and-bounded-work-pages.md)
+/// The host's unique authority to start a turn for a set of connector streams.
+pub struct ConnectorTurnControl(Arc<ConnectorTurnState>);
+
+impl ConnectorTurnControl {
+    pub fn new() -> (Self, ConnectorTurn) {
+        let state = Arc::new(ConnectorTurnState {
+            epoch: Instant::now(),
+            turn_end_nanos: AtomicU64::new(u64::MAX),
+            yields: AtomicU64::new(0),
+        });
+        (Self(Arc::clone(&state)), ConnectorTurn(state))
     }
 
-    /// Host: sets the budget of a new scheduling turn.
-    pub fn refill(&self, units: u64) {
-        self.inner.remaining.store(units, Ordering::Release);
+    /// Freeze the host's end time before polling any stream in this turn.
+    pub fn begin(&mut self, turn_end: Instant) {
+        self.0
+            .turn_end_nanos
+            .store(self.0.elapsed_nanos(turn_end), Ordering::Release);
     }
 
-    /// Units left in the current turn.
-    pub fn remaining(&self) -> u64 {
-        self.inner.remaining.load(Ordering::Acquire)
+    pub fn observation(&self) -> ConnectorTurnObservation {
+        ConnectorTurnObservation(Arc::clone(&self.0))
     }
+}
 
-    /// How many times a stream ran out of budget and yielded, so a host can
-    /// tell a CPU yield from waiting for I/O.
-    pub fn exhaustions(&self) -> u64 {
-        self.inner.exhaustions.load(Ordering::Acquire)
+/// Host-side observation used to distinguish a CPU yield from an I/O wait.
+#[derive(Clone)]
+pub struct ConnectorTurnObservation(Arc<ConnectorTurnState>);
+
+impl ConnectorTurnObservation {
+    pub fn yields(&self) -> u64 {
+        self.0.yields.load(Ordering::Acquire)
     }
+}
 
-    /// Provider: spends `units` of CPU work; see [`ConnectorPollBudget`].
-    pub fn consume(&self, units: u64) -> BudgetConsume {
-        BudgetConsume {
-            budget: self.clone(),
-            units,
-            yielded: false,
+/// Provider authority to cooperate at an existing work boundary.
+#[derive(Clone)]
+pub struct ConnectorTurn(Arc<ConnectorTurnState>);
+
+impl ConnectorTurn {
+    pub fn cooperate(&self) -> Cooperate {
+        Cooperate {
+            turn: self.clone(),
+            phase: CooperationPhase::Check,
         }
     }
-
-    pub fn try_take(&self, units: u64) -> bool {
-        self.inner
-            .remaining
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
-                remaining.checked_sub(units)
-            })
-            .is_ok()
-    }
 }
 
-impl fmt::Debug for ConnectorPollBudget {
+impl fmt::Debug for ConnectorTurn {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ConnectorPollBudget")
-            .field("remaining", &self.remaining())
-            .field("exhaustions", &self.exhaustions())
-            .finish()
+            .debug_struct("ConnectorTurn")
+            .finish_non_exhaustive()
     }
 }
 
-/// Future returned by [`ConnectorPollBudget::consume`].
-#[must_use = "budget is only spent when the consumption is awaited"]
-pub struct BudgetConsume {
-    budget: ConnectorPollBudget,
-    units: u64,
-    yielded: bool,
+enum CooperationPhase {
+    Check,
+    YieldOnPoll,
+    Ready,
 }
 
-impl Future for BudgetConsume {
+/// One cooperation point. It self-wakes and returns Pending at most once.
+#[must_use = "cooperation takes effect when the returned future is polled"]
+pub struct Cooperate {
+    turn: ConnectorTurn,
+    phase: CooperationPhase,
+}
+
+impl Cooperate {
+    /// Adapt this same point to a file reader's optional wait. A running turn
+    /// needs no boxed future. A chosen yield is charged only when polled.
+    pub fn into_optional_wait(mut self) -> Option<BoxFuture<'static, ()>> {
+        if matches!(self.phase, CooperationPhase::Check) && self.turn.0.elapsed() {
+            self.phase = CooperationPhase::YieldOnPoll;
+            return Some(Box::pin(self));
+        }
+        None
+    }
+}
+
+impl Future for Cooperate {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.yielded {
-            // Resumed in a later turn: charge that turn for the work that
-            // is about to run, without yielding a second time.
-            let units = self.units;
-            let _ = self.budget.inner.remaining.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |remaining| Some(remaining.saturating_sub(units)),
-            );
-            return Poll::Ready(());
+        let should_yield = match std::mem::replace(&mut self.phase, CooperationPhase::Ready) {
+            CooperationPhase::Check => self.turn.0.elapsed(),
+            CooperationPhase::YieldOnPoll => true,
+            CooperationPhase::Ready => false,
+        };
+        if should_yield {
+            self.turn.0.yields.fetch_add(1, Ordering::AcqRel);
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
         }
-        if self.budget.try_take(self.units) {
-            return Poll::Ready(());
-        }
-        self.budget.inner.remaining.store(0, Ordering::Release);
-        self.budget.inner.exhaustions.fetch_add(1, Ordering::AcqRel);
-        self.yielded = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
     }
 }
 
@@ -258,41 +268,6 @@ mod tests {
         let waker = Waker::from(Arc::clone(wakes));
         let mut context = Context::from_waker(&waker);
         Pin::new(future).poll(&mut context)
-    }
-
-    #[test]
-    fn budget_yields_once_when_the_turn_runs_out_and_resumes_next_turn() {
-        let budget = ConnectorPollBudget::new();
-        budget.refill(3);
-        let wakes = Arc::new(CountingWaker::default());
-
-        let mut first = budget.consume(2);
-        assert!(poll_once(&mut first, &wakes).is_ready());
-        assert_eq!(budget.remaining(), 1);
-
-        let mut second = budget.consume(2);
-        assert!(
-            poll_once(&mut second, &wakes).is_pending(),
-            "a turn that ran out ends"
-        );
-        assert_eq!(
-            wakes.0.load(Ordering::Acquire),
-            1,
-            "the yield wakes its own task"
-        );
-        assert_eq!(budget.remaining(), 0);
-        assert_eq!(budget.exhaustions(), 1);
-        assert!(
-            poll_once(&mut budget.consume(1), &wakes).is_pending(),
-            "nothing else runs in the exhausted turn"
-        );
-
-        budget.refill(10);
-        assert!(
-            poll_once(&mut second, &wakes).is_ready(),
-            "the next turn resumes the yielded work"
-        );
-        assert_eq!(budget.remaining(), 8, "and pays for it");
     }
 
     #[test]

@@ -26,7 +26,7 @@ use super::{
 use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
-        pipeline::operator::InputConstructionOwner,
+        pipeline::{driver_step::WorkPages, operator::InputConstructionOwner},
     },
     runtime::{
         observable::Observable,
@@ -147,7 +147,6 @@ pub(crate) enum SlotsFreeze {
 pub(crate) enum SlotsProgress {
     Initialized,
     Progressed,
-    Yielded,
     Retired,
 }
 /// Only the original phase can issue this opaque lease. Its pending Arc never
@@ -318,7 +317,7 @@ impl CsrSlotsInit {
 impl SlotsObligation {
     pub(crate) fn initialize(
         &mut self,
-        quota: usize,
+        pages: WorkPages,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<SlotsProgress> {
         let notify = self.owner.changed.defer_notify();
@@ -363,18 +362,18 @@ impl SlotsObligation {
             if segment.cells.len() == target {
                 return Ok(SlotsProgress::Initialized);
             }
-            if quota == 0 {
-                return Ok(SlotsProgress::Yielded);
-            }
-            let count = quota.min(target - segment.cells.len());
+            let count = pages
+                .words::<AtomicUsize>()
+                .get()
+                .min(target - segment.cells.len());
             let end = segment
                 .cells
                 .len()
                 .checked_add(count)
                 .ok_or_else(|| self.owner.ranges.latch(arithmetic()))?;
             // This uniquely owned Vec is already reserved for its entire
-            // physical segment. Push cannot grow allocation; each turn adds
-            // only its original quota. No global write lock or raw address.
+            // physical segment. Push cannot grow allocation. Each step adds
+            // at most one page. No global write lock or raw address.
             while segment.cells.len() < end {
                 control
                     .checkpoint(1)

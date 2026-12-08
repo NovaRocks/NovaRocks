@@ -185,7 +185,14 @@ pub(super) fn drive_finalize(
             graph,
             worker,
             weights,
-        } => match worker.step_with_delivery(graph, &observable, ctx.work(), &work, account)? {
+        } => match worker.step_with_delivery(
+            graph,
+            &observable,
+            ctx.pages(),
+            ctx.step_work(),
+            &work,
+            account,
+        )? {
             KeyWorkerStep::Finished => {
                 let ready = graph
                     .take_ready(&work)?
@@ -194,11 +201,10 @@ pub(super) fn drive_finalize(
                     Finalize::Weights(WeightFinalizer::new(ready, std::mem::take(weights), &work)?);
             }
             KeyWorkerStep::Blocked => return Ok(wait(observable, generation)),
-            KeyWorkerStep::Yielded => return Ok(StepResult::new(None, NextStep::Yield, 0)),
             KeyWorkerStep::Progressed => {}
         },
         Finalize::Weights(finalizer) => {
-            if finalizer.advance(ctx.work(), &work)? {
+            if finalizer.advance(ctx.pages(), &work)? {
                 let Finalize::Weights(finalizer) = std::mem::replace(state, Finalize::Done) else {
                     unreachable!()
                 };
@@ -215,7 +221,7 @@ pub(super) fn drive_finalize(
                 }
                 return publish_index(frame, index, &work, account);
             }
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
+            return Ok(StepResult::new(None, NextStep::Runnable, 0));
         }
         Finalize::Demand {
             index,
@@ -223,12 +229,7 @@ pub(super) fn drive_finalize(
             producer,
         } => {
             if producer.accepts_input() && *next_key < index.len() {
-                let count = (index.len() - *next_key)
-                    .min(host.stages.output_rows.get())
-                    .min(ctx.work().remaining() as usize);
-                if count == 0 || !ctx.work().try_consume(count as u32) {
-                    return Ok(StepResult::new(None, NextStep::Yield, 0));
-                }
+                let count = (index.len() - *next_key).min(ctx.pages().rows());
                 let end = *next_key + count;
                 match index.export_demand(*next_key..end, &work) {
                     Ok(demand) => {

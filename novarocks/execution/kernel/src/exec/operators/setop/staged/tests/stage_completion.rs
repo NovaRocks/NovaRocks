@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fixtures::{Fixture, turn};
+use super::fixtures::{Fixture, TEST_TAIL_ROWS, turn};
 use crate::exec::shared_stage::tail_ranges::TailClaim;
 use arrow::{
     array::{Float64Array, Int32Array},
@@ -51,7 +51,10 @@ fn parallel_build_and_probe_barriers_cover_every_input_and_tail_range() {
     fixture.probe(1, 2, Arc::new(Int32Array::from_iter_values(900..1800)));
     fixture.probe(0, 0, Arc::new(Int32Array::from_iter_values(0..900)));
     assert!(matches!(
-        fixture.frame.claim_tail(&fixture.work()).unwrap(),
+        fixture
+            .frame
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+            .unwrap(),
         TailClaim::Pending
     ));
     fixture.probe(0, 1, Arc::new(Int32Array::from_iter_values(900..1800)));
@@ -59,12 +62,16 @@ fn parallel_build_and_probe_barriers_cover_every_input_and_tail_range() {
     // Multiple range obligations may be live together; completing one cannot
     // duplicate or consume another worker's exact range.
     let [mut a, mut b, mut c] = std::array::from_fn(|_| {
-        let TailClaim::Range(range) = fixture.frame.claim_tail(&fixture.work()).unwrap() else {
+        let TailClaim::Range(range) = fixture
+            .frame
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+            .unwrap()
+        else {
             panic!("expected installed tail range");
         };
         range
     });
-    assert_eq!(a.rows().start, 0);
+    assert_eq!(a.rows(), 0..TEST_TAIL_ROWS.get());
     assert_eq!(a.rows().end, b.rows().start);
     assert_eq!(b.rows().end, c.rows().start);
     assert_eq!(a.artifact().keys.len(), 1800);
@@ -72,13 +79,20 @@ fn parallel_build_and_probe_barriers_cover_every_input_and_tail_range() {
     for range in [&mut b, &mut c, &mut a] {
         range.complete_after_output().unwrap();
     }
-    let TailClaim::Range(mut remainder) = fixture.frame.claim_tail(&fixture.work()).unwrap() else {
+    let TailClaim::Range(mut remainder) = fixture
+        .frame
+        .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+        .unwrap()
+    else {
         panic!("remaining range");
     };
     assert_eq!(remainder.rows(), c.rows().end..1800);
     remainder.complete_after_output().unwrap();
     assert!(matches!(
-        fixture.frame.claim_tail(&fixture.work()).unwrap(),
+        fixture
+            .frame
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+            .unwrap(),
         TailClaim::Finished
     ));
 }
@@ -113,7 +127,11 @@ fn nullable_float_membership_uses_grouping_equivalence() {
         Arc::new(Float64Array::from(vec![Some(-0.), Some(-f64::NAN), None])),
     );
     fixture.probe(0, 1, Arc::new(Float64Array::from(vec![None, None])));
-    let TailClaim::Range(mut range) = fixture.frame.claim_tail(&fixture.work()).unwrap() else {
+    let TailClaim::Range(mut range) = fixture
+        .frame
+        .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+        .unwrap()
+    else {
         panic!("expected surviving keys");
     };
     assert_eq!(range.rows(), 0..4);
@@ -169,7 +187,11 @@ fn changing_dictionary_codes_and_bottom_nulls_preserve_owned_view_keys() {
         1,
         Arc::new(StringViewArray::from(Vec::<Option<&str>>::new())),
     );
-    let TailClaim::Range(mut range) = fixture.frame.claim_tail(&fixture.work()).unwrap() else {
+    let TailClaim::Range(mut range) = fixture
+        .frame
+        .claim_tail(TEST_TAIL_ROWS, &fixture.work())
+        .unwrap()
+    else {
         panic!("expected class tail");
     };
     let work = fixture.work();

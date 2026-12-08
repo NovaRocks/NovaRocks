@@ -21,7 +21,6 @@
 //! compared with an oracle computed from the scripted rows.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use novarocks_local_program::LocalProgram;
 
@@ -43,7 +42,7 @@ use crate::runtime::task::scan::compiled_fixture::{
 /// nonempty chunk.
 const INPUT: [(i64, i64); 5] = [(1, 10), (8, 80), (9, 90), (7, 70), (20, 200)];
 
-fn input(program: &LocalProgram) -> Vec<Chunk> {
+pub(super) fn input(program: &LocalProgram) -> Vec<Chunk> {
     let column = |range: std::ops::Range<usize>, pick: fn(&(i64, i64)) -> i64| {
         INPUT[range].iter().map(pick).collect::<Vec<_>>()
     };
@@ -71,7 +70,7 @@ fn oracle(residual: bool) -> Vec<(i64, i64)> {
         .collect()
 }
 
-fn bound(op: &Arc<FixtureScanOp>) -> ScanBindings {
+pub(super) fn bound(op: &Arc<FixtureScanOp>) -> ScanBindings {
     let mut bindings = ScanBindings::default();
     bindings.insert(SCAN_NODE, Arc::clone(op) as Arc<dyn ScanOp>);
     bindings
@@ -99,7 +98,6 @@ fn prepare(
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     prepare_compiled_program_pipeline_execution_with_profiler(
         Arc::clone(program),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         bindings,

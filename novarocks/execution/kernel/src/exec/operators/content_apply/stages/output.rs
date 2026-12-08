@@ -63,21 +63,10 @@ pub(super) fn drive_probe(
     let cursor = pending
         .as_mut()
         .ok_or_else(|| contract("content probe has no accepted input"))?;
-    let rows = (cursor.input.len() - cursor.next)
-        .min(host.stages.output_rows.get())
-        .min(ctx.work().remaining() as usize);
-    if rows == 0 && cursor.next != cursor.input.len() {
-        return Ok(StepResult::new(None, NextStep::Yield, 0));
-    }
+    let rows = (cursor.input.len() - cursor.next).min(ctx.pages().rows());
     let output = if rows == 0 {
         None
     } else {
-        if !ctx
-            .work()
-            .try_consume(rows.try_into().expect("bounded by the u32 turn"))
-        {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let end = cursor.next + rows;
         let output = probe_page(
             host,
@@ -92,8 +81,6 @@ pub(super) fn drive_probe(
     let next = if cursor.next == cursor.input.len() {
         *pending = None;
         NextStep::NeedInput
-    } else if output.is_none() && ctx.work().remaining() == 0 {
-        NextStep::Yield
     } else {
         NextStep::Runnable
     };
@@ -414,20 +401,16 @@ pub(super) fn drive_tail(
     }
     let owner = host.owner()?;
     let work = host.work(owner.as_ref())?;
-    let (turn, conversions) = ctx.work_and_conversions();
+    let pages = ctx.pages();
+    let conversions = ctx.value_conversions();
     if host.stages.spec()?.verify_only {
-        tail.verify_next(&index, turn, conversions, &work)?;
-        let next = if tail.counts().is_some() {
-            NextStep::Runnable
-        } else {
-            NextStep::Yield
-        };
-        return Ok(StepResult::new(None, next, 0));
+        tail.verify_next(&index, pages, conversions, &work)?;
+        return Ok(StepResult::new(None, NextStep::Runnable, 0));
     }
     let page = tail.next_page(
         &index,
         host.stages.output_rows,
-        turn,
+        pages,
         conversions,
         &work,
         || host.should_drop_insert(),
@@ -435,12 +418,7 @@ pub(super) fn drive_tail(
     let output = page.map(|page| insertion_chunk(host, page)).transpose()?;
     // A subsequent admitted poll completes the summary after this output
     // (including the last page) has actually transferred to the handoff.
-    let next = if output.is_none() && tail.counts().is_none() && turn.remaining() == 0 {
-        NextStep::Yield
-    } else {
-        NextStep::Runnable
-    };
-    Ok(StepResult::new(output, next, 0))
+    Ok(StepResult::new(output, NextStep::Runnable, 0))
 }
 
 #[cfg(test)]

@@ -238,11 +238,11 @@ fn compiled_unpivot_cancel_preserves_original_caller_cause_before_candidate_crea
         &state,
     );
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::InputResult,
     };
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut context = DriverStep::new(&error, &mut work, &mut value_conversions);
     let step = operator.as_mut();

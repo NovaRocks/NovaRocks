@@ -43,8 +43,8 @@ static PENDING: Lazy<IntCounterVec> = Lazy::new(|| {
 /// Why one poll of a scan stream returned `Pending`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ScanStreamPending {
-    /// The turn budget ran out: the stream yielded and woke itself.
-    BudgetYield,
+    /// The connector cooperated at the current turn boundary and self-woke.
+    Cooperate,
     /// The stream waits on an event outside the driver.
     Wait,
 }
@@ -52,7 +52,7 @@ pub(crate) enum ScanStreamPending {
 impl ScanStreamPending {
     const fn label(self) -> &'static str {
         match self {
-            Self::BudgetYield => "budget_yield",
+            Self::Cooperate => "cooperate",
             Self::Wait => "wait",
         }
     }
@@ -97,10 +97,10 @@ mod tests {
     fn each_reason_is_counted_under_its_own_label() {
         let registry = Registry::new();
         register_scan_stream_metrics(&registry).expect("register");
-        let yields = registered_count(&registry, "budget_yield");
+        let yields = registered_count(&registry, "cooperate");
         let waits = registered_count(&registry, "wait");
-        observe_scan_stream_pending(ScanStreamPending::BudgetYield);
-        assert!(registered_count(&registry, "budget_yield") > yields);
+        observe_scan_stream_pending(ScanStreamPending::Cooperate);
+        assert!(registered_count(&registry, "cooperate") > yields);
         observe_scan_stream_pending(ScanStreamPending::Wait);
         assert!(registered_count(&registry, "wait") > waits);
     }

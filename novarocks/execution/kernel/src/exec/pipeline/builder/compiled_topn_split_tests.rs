@@ -714,7 +714,6 @@ fn run(
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     prepare_compiled_program_pipeline_execution(
         Arc::clone(program),
-        Duration::from_millis(10),
         sink,
         bindings,
         Some((instance.high(), instance.low())),

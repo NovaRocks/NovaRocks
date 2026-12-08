@@ -926,7 +926,6 @@ fn a_compiled_join_membership_gates_and_filters_its_compiled_probe_scan() {
         let output = ResultSinkBuffer::new();
         let running = prepare_compiled_program_pipeline_execution_with_profiler(
             Arc::clone(&program),
-            Duration::from_millis(10),
             Box::new(ResultSinkFactory::new(output.clone())),
             ExchangeBindings::default(),
             bindings,

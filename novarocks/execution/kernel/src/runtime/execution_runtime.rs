@@ -15,6 +15,9 @@ use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
 use novarocks_memory::MemoryAuthority;
 
+/// Production driver turn duration, shared by every execution worker.
+pub const DEFAULT_DRIVER_TIME_SLICE: Duration = Duration::from_millis(10);
+
 pub const DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_EXCHANGE_SEND_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
@@ -25,6 +28,8 @@ pub const DEFAULT_EXCHANGE_SEND_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionRuntimeConfig {
     pub driver_threads: usize,
+    pub driver_time_slice: Duration,
+    pub
     pub exchange_send_buffer_bytes: usize,
     pub exchange_max_transmit_batched_bytes: usize,
     pub operator_buffer_chunks: usize,
@@ -345,10 +350,24 @@ pub(crate) fn test_execution_runtime() -> Arc<ExecutionRuntime> {
 pub(crate) fn test_execution_runtime_with_functions(
     functions: Arc<SealedExecutionFunctionSet>,
 ) -> Arc<ExecutionRuntime> {
+    test_runtime_with_functions_and_slice(functions, DEFAULT_DRIVER_TIME_SLICE)
+}
+
+#[cfg(test)]
+pub(crate) fn test_execution_runtime_with_slice(slice: Duration) -> Arc<ExecutionRuntime> {
+    test_runtime_with_functions_and_slice(test_execution_function_set(), slice)
+}
+
+#[cfg(any(test, novarocks_dev_controls))]
+fn test_runtime_with_functions_and_slice(
+    functions: Arc<SealedExecutionFunctionSet>,
+    driver_time_slice: Duration,
+) -> Arc<ExecutionRuntime> {
     Arc::new(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                driver_time_slice,
                 exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
                 exchange_max_transmit_batched_bytes: 1024,
                 operator_buffer_chunks: 1,
@@ -436,6 +455,7 @@ mod tests {
     fn config() -> ExecutionRuntimeConfig {
         ExecutionRuntimeConfig {
             driver_threads: 1,
+            driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1,
             exchange_max_transmit_batched_bytes: 1,
             operator_buffer_chunks: 1,

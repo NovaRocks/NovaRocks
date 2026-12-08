@@ -317,14 +317,14 @@ mod tests {
 
     #[test]
     fn production_steps_keep_deferred_input_raw_and_emit_the_last_batch_with_finished() {
-        use crate::exec::pipeline::{driver_step::TurnWork, input::RawInput, step::InputResult};
+        use crate::exec::pipeline::{driver_step::DriverTurn, input::RawInput, step::InputResult};
         use crate::runtime::runtime_state::RuntimeErrorState;
         let factory = LimitProcessorFactory::new(1, Some(4), 3);
         let mut op = factory.create(1, 0);
         prepare_limit(op.as_mut());
         let step = op.as_mut();
         let control = RuntimeErrorState::default();
-        let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, 10);
+        let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn shared_limit_drains_the_accepted_receiver_after_a_sibling_claims_the_last_row() {
-        use crate::exec::pipeline::{driver_step::TurnWork, input::RawInput, step::InputResult};
+        use crate::exec::pipeline::{driver_step::DriverTurn, input::RawInput, step::InputResult};
         use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
         use arrow::array::DictionaryArray;
         use arrow::datatypes::Int32Type;
@@ -617,7 +617,7 @@ mod tests {
         );
 
         let control = state.error_state();
-        let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, 10);
+        let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut step = DriverStep::new(&control, &mut turn, &mut conversions);
         assert!(matches!(

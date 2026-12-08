@@ -40,7 +40,8 @@ use arrow::{
     datatypes::Schema,
 };
 use novarocks_functions::KernelEvaluationControl;
-use std::num::NonZeroU64;
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use std::num::NonZeroU32;
 
 struct Control;
 
@@ -76,8 +77,11 @@ fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: Arc<MemTracker>) ->
     }
 }
 
-fn next_turn(units: u32) -> TurnWork {
-    TurnWork::new(NonZeroU64::new(1).unwrap(), units)
+fn work_pages(rows: u32) -> WorkPages {
+    WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(rows).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    })
 }
 
 fn build_index(arrays: &[ArrayRef], events: Vec<i8>, work: &BulkWork<'_>) -> ContentApplyIndex {
@@ -142,7 +146,16 @@ fn build_index(arrays: &[ArrayRef], events: Vec<i8>, work: &BulkWork<'_>) -> Con
     }
     let ready = graph.take_ready(work).unwrap().unwrap();
     let mut finalizer = WeightFinalizer::new(ready, sealed_weights, work).unwrap();
-    while !finalizer.advance(&mut next_turn(2), work).unwrap() {}
+    loop {
+        let previous = finalizer.keys.values.len() + finalizer.consumed;
+        let finished = finalizer.advance(work_pages(2), work).unwrap();
+        let current = finalizer.keys.values.len() + finalizer.consumed;
+        if finished {
+            assert!(current - previous <= 2);
+            break;
+        }
+        assert_eq!(current - previous, 2);
+    }
     finalizer.finish(work).unwrap()
 }
 
@@ -222,16 +235,12 @@ fn net_weights_drive_distinct_location_selection_and_tail_counts() {
     let mut inserted = Vec::new();
     let mut conversions = ValueConversionContext::default();
     let page_rows = NonZeroUsize::new(1).unwrap();
+    let pages = work_pages(2);
     while tail.counts().is_none() {
         if let Some(page) = tail
-            .next_page(
-                &index,
-                page_rows,
-                &mut next_turn(1),
-                &mut conversions,
-                &work,
-                || Ok(false),
-            )
+            .next_page(&index, page_rows, pages, &mut conversions, &work, || {
+                Ok(false)
+            })
             .unwrap()
         {
             let values = page.arrays()[0]
@@ -256,6 +265,41 @@ fn net_weights_drive_distinct_location_selection_and_tail_counts() {
 }
 
 #[test]
+fn tail_bounds_zero_weight_visits_in_output_and_verification() {
+    let (owner, tracker) = work_owner();
+    let work = ports(owner.as_ref(), tracker);
+    let index = build_index(
+        &[Arc::new(Int64Array::from(vec![10, 10, 20, 20, 30, 30]))],
+        vec![1, -1, 1, -1, 1, -1],
+        &work,
+    );
+    assert_eq!(index.len(), 3);
+    let keys = 0..index.len();
+    let mut output = ContentApplyTail::new(keys.clone(), &index).unwrap();
+    let mut prefix = ContentApplyTail::new(keys, &index).unwrap();
+    let mut conversions = ValueConversionContext::default();
+    let output_rows = NonZeroUsize::new(3).unwrap();
+    let pages = work_pages(1);
+    for next in 1..=3 {
+        let page = output
+            .next_page(&index, output_rows, pages, &mut conversions, &work, || {
+                panic!("zero insertion weight cannot produce an output candidate")
+            })
+            .unwrap();
+        assert!(page.is_none());
+        assert_eq!(output.next, next);
+
+        prefix
+            .verify_next(&index, pages, &mut conversions, &work)
+            .unwrap();
+        assert_eq!(prefix.next, next);
+        assert_eq!(output.counts().is_some(), next == 3);
+        assert_eq!(prefix.counts().is_some(), next == 3);
+    }
+    assert_eq!(output.counts(), prefix.counts());
+}
+
+#[test]
 fn read_only_prefix_survives_later_visible_weight_cancellation() {
     let (owner, tracker) = work_owner();
     let work = ports(owner.as_ref(), tracker);
@@ -266,7 +310,7 @@ fn read_only_prefix_survives_later_visible_weight_cancellation() {
             proof
                 .verify_next(
                     index,
-                    &mut next_turn(1),
+                    work_pages(1),
                     &mut ValueConversionContext::default(),
                     &work,
                 )

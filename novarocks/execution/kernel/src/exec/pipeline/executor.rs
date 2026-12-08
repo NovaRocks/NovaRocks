@@ -31,7 +31,6 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_local_program::KernelAbiVersion;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::runtime::runtime_state::RuntimeState;
@@ -267,7 +266,6 @@ impl RunningPipelineExecution {
 #[cfg(test)]
 pub(crate) fn prepare_compiled_program_pipeline_execution(
     program: Arc<novarocks_local_program::LocalProgram>,
-    time_slice: Duration,
     sink: Box<dyn OperatorFactory>,
     exchange_bindings: ExchangeBindings,
     exchange_finst_id: Option<(i64, i64)>,
@@ -277,7 +275,6 @@ pub(crate) fn prepare_compiled_program_pipeline_execution(
 ) -> ExecutionResult<PreparedPipelineExecution> {
     prepare_compiled_program_pipeline_execution_with_profiler(
         program,
-        time_slice,
         sink,
         exchange_bindings,
         ScanBindings::default(),
@@ -298,13 +295,8 @@ pub(crate) fn prepare_compiled_program_pipeline_execution(
 /// program's runtime-filter sites bind to `runtime_state`'s runtime-filter
 /// session, which every such site requires.
 #[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The compiled program and its Task capabilities are independent inputs"
-)]
 pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler(
     program: Arc<novarocks_local_program::LocalProgram>,
-    time_slice: Duration,
     sink: Box<dyn OperatorFactory>,
     exchange_bindings: ExchangeBindings,
     scan_bindings: ScanBindings,
@@ -317,7 +309,6 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler(
 ) -> ExecutionResult<PreparedPipelineExecution> {
     prepare_compiled_program_pipeline_execution_with_profiler_and_schema_preparation(
         program,
-        time_slice,
         sink,
         exchange_bindings,
         scan_bindings,
@@ -338,7 +329,6 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler(
 #[cfg(test)]
 pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_schema_preparation(
     program: Arc<novarocks_local_program::LocalProgram>,
-    time_slice: Duration,
     sink: Box<dyn OperatorFactory>,
     exchange_bindings: ExchangeBindings,
     scan_bindings: ScanBindings,
@@ -354,7 +344,6 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_sche
 ) -> ExecutionResult<PreparedPipelineExecution> {
     prepare_compiled_program_with_sink_materializer(
         program,
-        time_slice,
         |_, authors| {
             authors.seal().map_err(compiled_pipeline_launch_error)?;
             Ok(crate::runtime::task::sink::MaterializedCompiledSink::single(sink))
@@ -365,7 +354,7 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_sche
         exchange_finst_id,
         profiler,
         pipeline_dop,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
         runtime_state,
         event_sink,
         schema_preparation,
@@ -380,7 +369,6 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_sche
 // Design: ADR-0206 (docs/adr/ADR-0206-frozen-write-placement-and-task-completion-assembly.md)
 pub(crate) fn prepare_compiled_program_with_sink_materializer(
     program: Arc<novarocks_local_program::LocalProgram>,
-    time_slice: Duration,
     materialize: impl FnOnce(
         std::num::NonZeroUsize,
         crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
@@ -394,7 +382,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
     exchange_finst_id: Option<(i64, i64)>,
     profiler: Option<Profiler>,
     pipeline_dop: i32,
-    output_batch_rows: std::num::NonZeroU32,
+    output_policy: novarocks_spi::connector::ScanOutputPolicy,
     runtime_state: Arc<RuntimeState>,
     event_sink: Arc<dyn TaskEventSink>,
     schema_preparation: Option<
@@ -471,7 +459,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         runtime_state.mem_tracker(),
         execution_runtime.config().local_exchange_buffer_mem_limit_per_driver,
         execution_runtime.config().local_exchange_max_buffered_rows,
-        output_batch_rows,
+        super::driver_step::WorkPages::new(output_policy),
     )?;
         Ok(graph)
     })().map_err(compiled_pipeline_launch_error)?;
@@ -505,7 +493,6 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         .map_err(compiled_pipeline_launch_error)?;
     prepare_pipeline_execution_from_graph(
         graph,
-        time_slice,
         sink.root,
         exchange_finst_id,
         profiler,
@@ -540,7 +527,6 @@ fn compiled_pipeline_launch_error(
 )]
 fn prepare_pipeline_execution_from_graph(
     graph: PipelineGraph,
-    time_slice: Duration,
     sink: Box<dyn OperatorFactory>,
     exchange_finst_id: Option<(i64, i64)>,
     profiler: Option<Profiler>,
@@ -625,7 +611,8 @@ fn prepare_pipeline_execution_from_graph(
             ));
         }
 
-        let pipeline = Pipeline::new(pipeline_plan.id, factories, pipeline_plan.dop);
+        let pipeline = Pipeline::new(pipeline_plan.id, factories, pipeline_plan.dop)
+            .with_work_pages(graph.work_pages);
         let drivers = match schema_preparation.as_mut() {
             Some(observer) => {
                 pipeline.instantiate_drivers_with_schema_preparation(&ctx, Some(*observer))?
@@ -642,27 +629,16 @@ fn prepare_pipeline_execution_from_graph(
         ));
     }
 
-    // Fixed time slice: 10ms (similar to StarRocks)
-    const TIME_SLICE_MS: u64 = 10;
-    let time_slice_fixed = Duration::from_millis(TIME_SLICE_MS);
-
-    let num_threads = runtime_state
+    let execution_config = runtime_state
         .execution_runtime()
-        .map(|runtime| runtime.config().driver_threads)
-        .unwrap_or(1);
-
-    // Use a shared global executor across fragments, following StarRocks' design.
-    // When `num_threads <= 1`, keep the caller-provided time slice for backward compatibility.
-    let effective_time_slice = if num_threads > 1 {
-        info!(
-            "Using global executor: threads={}, dop={}, time_slice={}ms",
-            num_threads, pipeline_dop, TIME_SLICE_MS
-        );
-        time_slice_fixed
-    } else {
-        info!("Using global executor: threads=1, dop={}", pipeline_dop);
-        time_slice
-    };
+        .ok_or(crate::runtime::runtime_state::RuntimeBindingFailure::MissingExecutionRuntime)?
+        .config();
+    info!(
+        "Using global executor: threads={}, dop={}, time_slice={}ms",
+        execution_config.driver_threads,
+        pipeline_dop,
+        execution_config.driver_time_slice.as_millis()
+    );
 
     let completion =
         DriverGroupCompletion::new_prepared(all_drivers.len(), runtime_state.error_state());
@@ -672,7 +648,7 @@ fn prepare_pipeline_execution_from_graph(
             driver,
             Arc::clone(&completion),
             Arc::clone(&ctx),
-            effective_time_slice,
+            execution_config.driver_time_slice,
         );
         tasks.push(task);
     }
@@ -812,7 +788,6 @@ fn run_compiled_component_with_writers(
         .expect("component fixture DOP fits i32");
     let prepared = prepare_compiled_program_with_sink_materializer(
         program,
-        Duration::from_millis(10),
         |_, authors| {
             authors.seal().map_err(compiled_pipeline_launch_error)?;
             Ok(crate::runtime::task::sink::MaterializedCompiledSink::single(Box::new(sink)))
@@ -823,7 +798,7 @@ fn run_compiled_component_with_writers(
         None,
         None,
         dop,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
         state,
         Arc::new(crate::runtime::task::io::NoopTaskEventSink),
         None,
@@ -880,6 +855,8 @@ mod tests {
                 ExecutionRuntime::new(
                     ExecutionRuntimeConfig {
                         driver_threads: 1,
+                        driver_time_slice:
+                            crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                         exchange_send_buffer_bytes: 1024,
                         exchange_max_transmit_batched_bytes: 1024,
                         operator_buffer_chunks: 1,
@@ -1448,7 +1425,7 @@ mod tests {
     impl crate::exec::node::scan::ScanStreamSource for ScanHolderStreamSource {
         fn claim(
             &self,
-            _: novarocks_spi::connector::read_stack::ConnectorPollBudget,
+            _: novarocks_spi::connector::read_stack::ConnectorTurn,
             _: Option<crate::runtime::profile::RuntimeProfile>,
             _: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
         ) -> ExecutionResult<crate::exec::node::scan::ScanOutputStream> {
@@ -1560,7 +1537,6 @@ mod tests {
         bindings.insert(crate::runtime::task::scan::compiled_fixture::SCAN_NODE, op);
         prepare_compiled_program_pipeline_execution_with_profiler(
             program,
-            Duration::from_millis(10),
             Box::new(crate::exec::operators::NoopSinkFactory::new()),
             ExchangeBindings::default(),
             bindings,
@@ -1706,7 +1682,6 @@ mod tests {
         let handle = ResultSinkBuffer::new();
         let prepared = super::prepare_compiled_program_pipeline_execution(
             single_values_program(),
-            Duration::from_millis(10),
             Box::new(ResultSinkFactory::new(handle.clone())),
             ExchangeBindings::default(),
             None,
@@ -1825,6 +1800,7 @@ mod tests {
             let output = ResultSinkBuffer::new();
             let graph = super::PipelineGraph {
                 root_id: 0,
+                work_pages: crate::exec::pipeline::driver_step::WorkPages::ENGINE,
                 pipelines: vec![crate::exec::pipeline::builder::PipelinePlan {
                     id: 0,
                     factories,
@@ -1834,7 +1810,6 @@ mod tests {
             };
             let prepared = super::prepare_pipeline_execution_from_graph(
                 graph,
-                Duration::from_millis(10),
                 Box::new(ResultSinkFactory::new(output.clone())),
                 None,
                 None,

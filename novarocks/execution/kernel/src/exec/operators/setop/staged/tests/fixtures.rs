@@ -29,7 +29,7 @@ use crate::{
         },
         operators::local_exchanger::LocalExchanger,
         pipeline::{
-            driver_step::TurnWork,
+            driver_step::{DriverTurn, WorkPages},
             operator::{
                 InputConstructionFactory, InputConstructionOwner, Operator,
                 input_construction::try_runtime_input_construction_factory,
@@ -49,11 +49,12 @@ use arrow::{
 };
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use novarocks_local_program::{ProgramNodeId, SetOpKind};
+use novarocks_spi::connector::ScanOutputPolicy;
 use novarocks_type_contract::FunctionValueType;
 use novarocks_types::SlotId;
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     sync::Arc,
     time::Duration,
 };
@@ -248,6 +249,12 @@ impl Fixture {
     }
 }
 
-pub(super) fn turn() -> TurnWork {
-    TurnWork::new(NonZeroU64::MIN, 64)
+pub(super) const TEST_TAIL_ROWS: NonZeroUsize = NonZeroUsize::new(500).unwrap();
+
+pub(super) fn turn() -> DriverTurn {
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(64).unwrap(),
+        soft_target_new_column_bytes: 64 * size_of::<u64>() as u64,
+    });
+    DriverTurn::with_pages(NonZeroU64::MIN, pages)
 }

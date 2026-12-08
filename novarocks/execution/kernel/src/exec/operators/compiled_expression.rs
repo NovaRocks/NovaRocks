@@ -880,7 +880,7 @@ pub(crate) fn project_chunk_with_source_observer(
     )?;
     processor.control.observe_input_adapter(observer);
     let control = RuntimeErrorState::default();
-    let mut turn = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut turn = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = crate::exec::pipeline::driver_step::DriverStep::new(
         &control,

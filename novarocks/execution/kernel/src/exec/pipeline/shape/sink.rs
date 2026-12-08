@@ -86,7 +86,7 @@ pub trait SinkKernel: Send {
     ) -> ExecutionResult<SinkStep> {
         let control = state.error_state();
         let mut turn =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
@@ -99,7 +99,7 @@ pub trait SinkKernel: Send {
     ) -> ExecutionResult<SinkStep> {
         let control = state.error_state();
         let mut turn =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);

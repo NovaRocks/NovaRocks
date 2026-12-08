@@ -82,6 +82,32 @@ struct CreatorGuard {
     profile: InputConstructionProfile,
     usage: Mutex<Usage>,
 }
+
+/// One temporary exact request on its original construction scope.
+#[must_use = "the reservation must outlive the temporary storage"]
+pub struct ConstructionScratch<'a> {
+    request: Option<(&'a CreatorGuard, usize)>,
+}
+
+impl ConstructionScratch<'_> {
+    pub(super) const fn retained_by_owner() -> Self {
+        Self { request: None }
+    }
+}
+
+impl Drop for ConstructionScratch<'_> {
+    fn drop(&mut self) {
+        if let Some((guard, bytes)) = self.request {
+            let mut usage = guard.usage.lock().expect("construction usage lock");
+            usage.exact_bytes = usage
+                .exact_bytes
+                .checked_sub(bytes)
+                .expect("scratch reservation releases its admitted bytes");
+            guard.host.release_requested_bytes(bytes);
+        }
+    }
+}
+
 impl ValueTypeStorageHold for CreatorGuard {}
 impl Drop for CreatorGuard {
     fn drop(&mut self) {
@@ -316,6 +342,15 @@ impl InputConstructionOwner for Scope {
         self.control.checkpoint(0)?;
         self.guard.request(layout)
     }
+    fn reserve_scratch(
+        &self,
+        layout: Layout,
+    ) -> Result<ConstructionScratch<'_>, ConstructionFailure> {
+        self.request(layout)?;
+        Ok(ConstructionScratch {
+            request: Some((&self.guard, layout.size())),
+        })
+    }
     fn observe_opaque_upper_bound(&self, bytes_upper: usize) -> Result<(), ConstructionFailure> {
         self.control.checkpoint(0)?;
         self.guard.opaque(OpaqueConstructionBound {
@@ -454,6 +489,49 @@ mod tests {
         assert!(tracker.current() < before);
         assert!(tracker.current() >= 64);
         drop(second_hold);
+        assert_eq!(tracker.current(), 0);
+    }
+    #[test]
+    fn scratch_replacement_charges_the_live_peak_and_refunds_only_dropped_bytes() {
+        let tracker = MemTracker::new_root("construction scratch");
+        let scope_layouts =
+            ObservedInputConstructionFactory::schema_scope_allocation_layouts().unwrap();
+        let scope_bytes = scope_layouts.iter().map(Layout::size).sum::<usize>();
+        let mut limits = profile();
+        limits.max_request_bytes = scope_bytes + 8 + 32 + 64;
+        let factory = ObservedInputConstructionFactory::try_new(
+            limits,
+            Arc::new(TrackedInputConstructionHost::new(tracker.clone())),
+            Arc::new(RuntimeInputConstructionControl::new(Arc::new(
+                RuntimeErrorState::default(),
+            ))),
+            Arc::new(LockedArrowInputConstructionModel),
+        )
+        .unwrap();
+        let owner = factory.begin_input_construction(&source()).unwrap();
+        let layout = |bytes| Layout::array::<u8>(bytes).unwrap();
+        owner.request(layout(8)).unwrap();
+        let permanent = tracker.current();
+
+        let original = owner.reserve_scratch(layout(32)).unwrap();
+        let replacement = owner.reserve_scratch(layout(64)).unwrap();
+        assert_eq!(tracker.current(), permanent + 96);
+        assert!(matches!(
+            owner.reserve_scratch(layout(1)),
+            Err(ConstructionFailure::Control(
+                CompileControlError::ResourceExhausted
+            ))
+        ));
+
+        drop(original);
+        assert_eq!(tracker.current(), permanent + 64);
+        let next = owner.reserve_scratch(layout(32)).unwrap();
+        drop(replacement);
+        assert_eq!(tracker.current(), permanent + 32);
+        drop(next);
+        assert_eq!(tracker.current(), permanent);
+        drop(owner);
+        drop(factory);
         assert_eq!(tracker.current(), 0);
     }
     #[test]

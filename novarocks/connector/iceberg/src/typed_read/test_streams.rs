@@ -16,23 +16,30 @@
 // under the License.
 
 //! Test-only: a page stream driven to its end on a test runtime, the way a
-//! host polls it, with one refilled turn budget per poll.
+//! host polls it, with one fresh turn per read.
 
 use futures::StreamExt;
 use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::{
-    ConnectorPollBudget, ConnectorPreparationProgress, OwnedConnectorPageStream, PageSourceMetrics,
-    SourcePage,
+    ConnectorPreparationProgress, ConnectorTurn, ConnectorTurnControl, OwnedConnectorPageStream,
+    PageSourceMetrics, SourcePage,
 };
 
-/// Budget units of one host turn in these tests.
-const TURN_BUDGET: u64 = 1024;
+pub(crate) fn begin_test_turn(host: &mut ConnectorTurnControl) {
+    host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+}
+
+pub(crate) fn connector_test_turn() -> (ConnectorTurnControl, ConnectorTurn) {
+    let (mut host, turn) = ConnectorTurnControl::new();
+    begin_test_turn(&mut host);
+    (host, turn)
+}
 
 /// A page stream read to its end one page at a time.
 pub(crate) struct DrivenStream<'r> {
     runtime: &'r tokio::runtime::Runtime,
     stream: Option<OwnedConnectorPageStream>,
-    budget: ConnectorPollBudget,
+    host: ConnectorTurnControl,
     ended: bool,
 }
 
@@ -40,12 +47,12 @@ impl<'r> DrivenStream<'r> {
     pub(crate) fn new(
         runtime: &'r tokio::runtime::Runtime,
         stream: OwnedConnectorPageStream,
-        budget: ConnectorPollBudget,
+        host: ConnectorTurnControl,
     ) -> Self {
         Self {
             runtime,
             stream: Some(stream),
-            budget,
+            host,
             ended: false,
         }
     }
@@ -58,7 +65,7 @@ impl<'r> DrivenStream<'r> {
         if self.ended {
             return Ok(None);
         }
-        self.budget.refill(TURN_BUDGET);
+        begin_test_turn(&mut self.host);
         match self.runtime.block_on(stream.next()) {
             Some(Ok(page)) => Ok(Some(page)),
             Some(Err(error)) => {

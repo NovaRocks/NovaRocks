@@ -892,6 +892,7 @@ impl WorkerMetricsRegistry {
         novarocks_execution::runtime::dispatch_metrics::register_driver_dispatch_metrics(
             &registry,
         )?;
+        novarocks_execution::runtime::dispatch_metrics::register_driver_turn_metrics(&registry)?;
         novarocks_execution::runtime::scan_stream_metrics::register_scan_stream_metrics(&registry)?;
         let exchange_flow = ExchangeFlowMetrics::new(&registry)?;
         Ok(Self {
@@ -2010,6 +2011,7 @@ mod tests {
             ExecutionRuntime::new_with_exchange_flow_limits(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
+                    driver_time_slice: novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 4096,
                     exchange_max_transmit_batched_bytes: 4096,
                     operator_buffer_chunks: 1,
@@ -3086,6 +3088,36 @@ mod tests {
         assert!(rendered.contains(
             "novarocks_rpc_blocking_queue_wait_seconds_count{method=\"apply_task_operations\"}"
         ));
+    }
+
+    #[test]
+    fn driver_turn_and_step_metric_families_render() {
+        use novarocks_execution::runtime::dispatch_metrics::{
+            DRIVER_STEP_DURATION_SECONDS, DRIVER_TURN_DURATION_SECONDS, DRIVER_TURN_STEPS,
+        };
+
+        let backend = BackendMetricsRegistry::new().expect("construct Backend registry");
+        let prometheus = render_metrics(&backend).expect("render Prometheus metrics");
+        let json = render_metrics_json(&backend).expect("render JSON metrics");
+        for metric in [
+            DRIVER_TURN_DURATION_SECONDS,
+            DRIVER_TURN_STEPS,
+            DRIVER_STEP_DURATION_SECONDS,
+        ] {
+            assert!(prometheus.contains(&format!("# TYPE {metric} histogram")));
+            assert!(json.contains(metric));
+        }
+        for end in [
+            "slice",
+            "wait",
+            "pending_finish",
+            "finished",
+            "failure_or_cancel",
+        ] {
+            assert!(prometheus.contains(&format!(
+                r#"{DRIVER_TURN_DURATION_SECONDS}_count{{end="{end}"}}"#
+            )));
+        }
     }
 
     #[test]

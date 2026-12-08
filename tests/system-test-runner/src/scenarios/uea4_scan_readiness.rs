@@ -649,7 +649,7 @@ const HELD_ICE_STATEMENT: usize = PAIMON_CANDIDATES.len();
 const HELD_PAIMON_STATEMENTS: usize = HELD_ICE_STATEMENT + 1;
 const INDEPENDENT_ICE_STATEMENT: usize = HELD_PAIMON_STATEMENTS + PAIMON_CANDIDATES.len();
 const INDEPENDENT_PAIMON_STATEMENT: usize = INDEPENDENT_ICE_STATEMENT + 1;
-const BUDGET_YIELD_STATEMENT: usize = INDEPENDENT_PAIMON_STATEMENT + 1;
+const SCAN_COOPERATION_STATEMENT: usize = INDEPENDENT_PAIMON_STATEMENT + 1;
 
 fn candidate_sqls() -> Vec<String> {
     PAIMON_CANDIDATES
@@ -704,10 +704,10 @@ struct ReadinessPhase {
 }
 
 #[derive(Serialize)]
-struct BudgetYieldEvidence {
+struct ScanCooperationEvidence {
     placement: SplitPlacement,
-    budget_yields_before: f64,
-    budget_yields_after: f64,
+    cooperation_points_before: f64,
+    cooperation_points_after: f64,
     waits_before: f64,
     waits_after: f64,
 }
@@ -716,7 +716,7 @@ struct BudgetYieldEvidence {
 struct ReadinessReport {
     driver_workers_per_backend: usize,
     phases: Vec<ReadinessPhase>,
-    budget_yield: BudgetYieldEvidence,
+    scan_cooperation: ScanCooperationEvidence,
     paimon_table: &'static str,
 }
 
@@ -971,13 +971,13 @@ impl Scenario for ScanProducerReadiness {
             before.push((
                 context
                     .handle()
-                    .backend_scan_stream_pending(index, "budget_yield")?,
+                    .backend_scan_stream_pending(index, "cooperate")?,
                 context
                     .handle()
                     .backend_scan_stream_pending(index, "wait")?,
             ));
         }
-        let mut control = connect(context, "connect budget-yield session")?;
+        let mut control = connect(context, "connect scan cooperation session")?;
         // `v * 3 = 1` holds for no integer and no statistic can prune it, so
         // every page is decoded and filtered to nothing.
         let sql = format!(
@@ -987,7 +987,7 @@ impl Scenario for ScanProducerReadiness {
         let result = selected_result(
             context,
             &mut control,
-            self.intent.take(BUDGET_YIELD_STATEMENT)?,
+            self.intent.take(SCAN_COOPERATION_STATEMENT)?,
             &sql,
         )?;
         let matched = Some(sql::single_integer(&result)?);
@@ -995,25 +995,20 @@ impl Scenario for ScanProducerReadiness {
             matched == Some(0),
             "all-filtered scan matched {matched:?} rows"
         );
-        let placement = await_single_split(context, &offsets, "budget-yield scan")?;
+        let placement = await_single_split(context, &offsets, "cooperation scan")?;
         let after = (
             context
                 .handle()
-                .backend_scan_stream_pending(placement.backend, "budget_yield")?,
+                .backend_scan_stream_pending(placement.backend, "cooperate")?,
             context
                 .handle()
                 .backend_scan_stream_pending(placement.backend, "wait")?,
         );
-        let (yields_before, waits_before) = before[placement.backend];
-        ensure!(
-            after.0 > yields_before,
-            "BE[{}] counted no budget yield for a scan of {LONG_TABLE_ROWS} rows in one row group",
-            placement.backend
-        );
+        let (cooperation_before, waits_before) = before[placement.backend];
         context.action(format!(
-            "BE[{}] counted {} budget yields for the all-filtered scan",
+            "BE[{}] counted {} cooperation points for the all-filtered scan",
             placement.backend,
-            after.0 - yields_before
+            after.0 - cooperation_before
         ));
 
         write_report(
@@ -1022,10 +1017,10 @@ impl Scenario for ScanProducerReadiness {
             &ReadinessReport {
                 driver_workers_per_backend: 1,
                 phases,
-                budget_yield: BudgetYieldEvidence {
+                scan_cooperation: ScanCooperationEvidence {
                     placement,
-                    budget_yields_before: yields_before,
-                    budget_yields_after: after.0,
+                    cooperation_points_before: cooperation_before,
+                    cooperation_points_after: after.0,
                     waits_before,
                     waits_after: after.1,
                 },

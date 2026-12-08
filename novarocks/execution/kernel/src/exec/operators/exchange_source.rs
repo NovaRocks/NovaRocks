@@ -543,11 +543,14 @@ impl SourceKernel for ExchangeSourceOperator {
                     .poll_drained_unit_eof(self.binding.expected_senders, &ctx.kernel_control())?
                 {
                     Some(stats) => self.finish_source(stats),
-                    None => Ok(self.wait_for_input(observed_generation)),
+                    // The drain frontier owns its wait. The receiver can
+                    // already have data that becomes eligible when intake opens.
+                    None => Ok(StepResult::new(None, NextStep::Runnable, 0)),
                 };
             }
-            if !ctx.work().try_consume(1) {
-                return Ok(StepResult::new(None, NextStep::Yield, 0));
+            let page_rows = ctx.pages().rows();
+            if ctx.step_work().take(page_rows, 1) == 0 {
+                return Ok(StepResult::new(None, NextStep::Runnable, 0));
             }
             let receiver = self.receiver.as_ref().expect("prepared receiver");
             match receiver.poll_unit(

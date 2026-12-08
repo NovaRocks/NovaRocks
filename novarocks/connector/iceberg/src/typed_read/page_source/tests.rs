@@ -29,7 +29,7 @@ use novarocks_fs::{
 };
 use novarocks_spi::connector::ConnectorErrorKind;
 use novarocks_spi::connector::read_stack::{
-    DynamicFilter, OwnedConnectorPageStream, SplitWeight, TupleDomain,
+    ConnectorTurnControl, DynamicFilter, OwnedConnectorPageStream, SplitWeight, TupleDomain,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -46,7 +46,7 @@ use crate::typed_read::split::{
 };
 use crate::typed_read::table_handle::{IcebergTableHandle, IcebergTableHandleParams};
 use crate::typed_read::test_spawners::{CountingFileIoSpawner, GatedFileIoSpawner};
-use crate::typed_read::test_streams::DrivenStream;
+use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_test_turn};
 
 const ROWS_PER_GROUP: usize = 4;
 
@@ -550,7 +550,7 @@ impl Harness {
         delete_mode: DeleteEvaluationMode,
     ) -> Result<DrivenStream<'_>, ConnectorError> {
         let relation = IcebergReadRelation::of_table(handle, split.partition_spec_id())?;
-        let budget = ConnectorPollBudget::new();
+        let (host, turn) = connector_test_turn();
         let request = IcebergPageSourceRequest {
             relation: &relation,
             split,
@@ -579,8 +579,8 @@ impl Harness {
             pending_preparation_control: None,
             output_projection: None,
         };
-        let stream = create_iceberg_page_stream(request, &budget)?;
-        Ok(DrivenStream::new(&self._runtime, stream, budget))
+        let stream = create_iceberg_page_stream(request, &turn)?;
+        Ok(DrivenStream::new(&self._runtime, stream, host))
     }
 }
 
@@ -746,7 +746,7 @@ impl Harness {
         scheduled_split_sequence_id: u64,
     ) -> Result<DrivenStream<'_>, ConnectorError> {
         let relation = IcebergReadRelation::of_table(handle, split.partition_spec_id())?;
-        let budget = ConnectorPollBudget::new();
+        let (host, turn) = connector_test_turn();
         let request = IcebergPageSourceRequest {
             relation: &relation,
             split,
@@ -771,8 +771,8 @@ impl Harness {
             pending_preparation_control: None,
             output_projection: None,
         };
-        let stream = create_iceberg_page_stream(request, &budget)?;
-        Ok(DrivenStream::new(&self._runtime, stream, budget))
+        let stream = create_iceberg_page_stream(request, &turn)?;
+        Ok(DrivenStream::new(&self._runtime, stream, host))
     }
 }
 
@@ -1648,7 +1648,7 @@ impl Harness {
         handle: &IcebergTableHandle,
         columns: &[IcebergColumnHandle],
         dynamic_filter: Arc<IcebergDynamicFilter>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let relation = IcebergReadRelation::of_table(handle, split.partition_spec_id())?;
         create_iceberg_page_stream(
@@ -1677,7 +1677,7 @@ impl Harness {
                 pending_preparation_control: None,
                 output_projection: None,
             },
-            budget,
+            turn,
         )
     }
 }
@@ -1705,13 +1705,13 @@ fn page_ids(page: SourcePage) -> Vec<i64> {
 fn drain_stream(
     harness: &Harness,
     stream: &mut OwnedConnectorPageStream,
-    budget: &ConnectorPollBudget,
+    host: &mut ConnectorTurnControl,
 ) -> Vec<i64> {
     use futures::StreamExt;
     harness._runtime.block_on(async {
         let mut ids = Vec::new();
         loop {
-            budget.refill(1024);
+            begin_test_turn(host);
             match stream.next().await {
                 Some(page) => ids.extend(page_ids(page.expect("page"))),
                 None => return ids,
@@ -1756,17 +1756,17 @@ fn a_page_stream_reads_the_rows_its_page_source_reads() {
         .page_source(&split, &handle, &id_column(&schema))
         .expect("page source");
     let expected = drain_ids(&mut source);
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     let mut stream = harness
         .page_stream_with(
             &split,
             &handle,
             &id_column(&schema),
             no_dynamic_filter(),
-            &budget,
+            &turn,
         )
         .expect("page stream");
-    assert_eq!(drain_stream(&harness, &mut stream, &budget), expected);
+    assert_eq!(drain_stream(&harness, &mut stream, &mut host), expected);
     assert_eq!(expected.len(), 3 * ROWS_PER_GROUP);
     harness
         ._runtime
@@ -1788,10 +1788,10 @@ fn a_page_stream_reads_the_rows_its_page_source_reads() {
             &handle,
             &id_column(&schema),
             no_dynamic_filter(),
-            &budget,
+            &turn,
         )
         .expect("page stream");
-    let ids = drain_stream(&harness, &mut stream, &budget);
+    let ids = drain_stream(&harness, &mut stream, &mut host);
     assert_eq!(
         ids,
         (0..(3 * ROWS_PER_GROUP) as i64)
@@ -1809,15 +1809,15 @@ fn a_filter_arriving_mid_split_prunes_the_stream_s_later_row_groups() {
     let handle = table_handle(&schema, false);
     let split = whole_file_split(&harness, 3);
     let filter = TestDynamicFilter::new(1, &schema);
-    let budget = ConnectorPollBudget::new();
-    budget.refill(1024);
+    let (mut host, turn) = connector_test_turn();
+    begin_test_turn(&mut host);
     let mut stream = harness
         .page_stream_with(
             &split,
             &handle,
             &id_column(&schema),
             Arc::clone(&filter) as Arc<IcebergDynamicFilter>,
-            &budget,
+            &turn,
         )
         .expect("page stream");
     let first = harness
@@ -1828,13 +1828,13 @@ fn a_filter_arriving_mid_split_prunes_the_stream_s_later_row_groups() {
     assert_eq!(first.position_count(), ROWS_PER_GROUP);
     filter.reject_everything();
     assert!(
-        drain_stream(&harness, &mut stream, &budget).is_empty(),
+        drain_stream(&harness, &mut stream, &mut host).is_empty(),
         "a filter that arrives mid-split prunes every row group not yet read"
     );
 }
 
 #[test]
-fn a_split_of_filtered_batches_yields_when_its_turn_runs_out() {
+fn an_expired_turn_cooperates_while_a_split_filters_all_rows() {
     use futures::StreamExt;
 
     let harness = harness(3);
@@ -1853,24 +1853,23 @@ fn a_split_of_filtered_batches_yields_when_its_turn_runs_out() {
             ..SplitOptions::whole_file(harness.file_size, (3 * ROWS_PER_GROUP) as i64)
         },
     );
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     let mut stream = harness
         .page_stream_with(
             &split,
             &handle,
             &id_column(&schema),
             no_dynamic_filter(),
-            &budget,
+            &turn,
         )
         .expect("page stream");
-    // Driven the way a driver runs it: every poll is one turn with room
-    // for one decoded batch, and a Pending turn ends until the stream's
-    // own wake -- a spent turn or a finished read -- starts the next.
+    // The expired turn forces each original cooperation point to give
+    // back control. The next poll resumes that point exactly once.
     harness._runtime.block_on(async {
         tokio::time::timeout(
             Duration::from_secs(30),
             std::future::poll_fn(|cx| {
-                budget.refill(1);
+                host.begin(Instant::now());
                 stream.poll_next_unpin(cx).map(|page| {
                     if let Some(page) = page {
                         panic!(
@@ -1884,10 +1883,10 @@ fn a_split_of_filtered_batches_yields_when_its_turn_runs_out() {
         .await
         .expect("the stream ends");
     });
+    let yields = host.observation().yields();
     assert!(
-        budget.exhaustions() >= 2,
-        "three all-deleted batches with one unit per turn must yield, saw {}",
-        budget.exhaustions()
+        yields >= 3,
+        "all-deleted batches must still cooperate, saw {yields}"
     );
 }
 
@@ -1920,15 +1919,15 @@ fn closing_a_stream_seals_its_split_alone_and_waits_for_its_held_read() {
     let schema = iceberg_schema();
     let handle = table_handle(&schema, false);
     let split = whole_file_split(&harness, 3);
-    let budget = ConnectorPollBudget::new();
-    budget.refill(1024);
+    let (mut host, turn) = connector_test_turn();
+    begin_test_turn(&mut host);
     let mut stream = harness
         .page_stream_with(
             &split,
             &handle,
             &id_column(&schema),
             no_dynamic_filter(),
-            &budget,
+            &turn,
         )
         .expect("page stream");
     // Let the footer through (its tail, then its metadata) and hold the
@@ -2019,15 +2018,15 @@ fn each_open_phase_of_a_stream_waits_on_its_own_read() {
             ..SplitOptions::whole_file(harness.file_size, (3 * ROWS_PER_GROUP) as i64)
         },
     );
-    let budget = ConnectorPollBudget::new();
-    budget.refill(1024);
+    let (mut host, turn) = connector_test_turn();
+    begin_test_turn(&mut host);
     let mut stream = harness
         .page_stream_with(
             &split,
             &handle,
             &id_column(&schema),
             no_dynamic_filter(),
-            &budget,
+            &turn,
         )
         .expect("page stream");
     let started = || spawner.started.load(std::sync::atomic::Ordering::SeqCst);
@@ -2081,17 +2080,17 @@ fn a_page_stream_issues_the_reads_its_page_source_issues() {
         let handle = table_handle(&schema, false);
         let split = whole_file_split(&harness, 3);
         let ids = if stream {
-            let budget = ConnectorPollBudget::new();
+            let (mut host, turn) = connector_test_turn();
             let mut stream = harness
                 .page_stream_with(
                     &split,
                     &handle,
                     &id_column(&schema),
                     no_dynamic_filter(),
-                    &budget,
+                    &turn,
                 )
                 .expect("page stream");
-            drain_stream(&harness, &mut stream, &budget)
+            drain_stream(&harness, &mut stream, &mut host)
         } else {
             let mut source = harness
                 .page_source(&split, &handle, &id_column(&schema))
@@ -2148,14 +2147,14 @@ fn a_page_stream_applies_a_deletion_vector_and_keeps_absolute_positions() {
     let schema = iceberg_schema();
     let handle = table_handle(&schema, false);
     let records = (3 * ROWS_PER_GROUP) as i64;
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     // Each read as a stream first, so that the stream loads the split's
     // deletes, and then as a page source.
-    let read_both_ways = |split: &IcebergSplit, columns: &[IcebergColumnHandle]| {
+    let mut read_both_ways = |split: &IcebergSplit, columns: &[IcebergColumnHandle]| {
         let mut stream = harness
-            .page_stream_with(split, &handle, columns, no_dynamic_filter(), &budget)
+            .page_stream_with(split, &handle, columns, no_dynamic_filter(), &turn)
             .expect("page stream");
-        let streamed = drain_stream(&harness, &mut stream, &budget);
+        let streamed = drain_stream(&harness, &mut stream, &mut host);
         let mut source = harness
             .page_source(split, &handle, columns)
             .expect("page source");
@@ -2208,7 +2207,7 @@ fn a_second_stream_over_a_file_reuses_its_footer() {
     let schema = iceberg_schema();
     let handle = table_handle(&schema, false);
     let split = whole_file_split(&harness, 3);
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     let spawned = || spawner.spawned.load(std::sync::atomic::Ordering::SeqCst);
     let mut reads = Vec::new();
     for _ in 0..2 {
@@ -2219,11 +2218,11 @@ fn a_second_stream_over_a_file_reuses_its_footer() {
                 &handle,
                 &id_column(&schema),
                 no_dynamic_filter(),
-                &budget,
+                &turn,
             )
             .expect("page stream");
         assert_eq!(
-            drain_stream(&harness, &mut stream, &budget).len(),
+            drain_stream(&harness, &mut stream, &mut host).len(),
             3 * ROWS_PER_GROUP
         );
         harness

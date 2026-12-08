@@ -154,10 +154,7 @@ impl SourceKernel for Pages {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         Some(self.owner.event.clone())
     }
-    fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
+    fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let admitted_pull = self.before_pull.take().map(|action| action());
         self.owner.polls.fetch_add(1, Ordering::AcqRel);
         if let Some(result) = admitted_pull {

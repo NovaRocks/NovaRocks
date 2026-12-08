@@ -2087,9 +2087,6 @@ impl TransformKernel for CompiledWindowProcessor {
             return Err(cause.clone());
         }
         if self.batched.is_some() {
-            if !ctx.work().try_consume(1) {
-                return Ok(StepResult::new(None, NextStep::Yield, 0));
-            }
             let result = (|| {
                 let schema = self.prepared_output()?.clone();
                 let factory = self
@@ -2129,9 +2126,6 @@ impl TransformKernel for CompiledWindowProcessor {
         let Some(cursor) = &self.emission else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let result = (|| {
             let factory = self
                 .construction

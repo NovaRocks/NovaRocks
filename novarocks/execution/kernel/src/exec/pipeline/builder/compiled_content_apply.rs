@@ -116,7 +116,7 @@ pub(super) fn assemble(
             handoff.clone(),
             summary,
             tracker,
-            ctx.output_batch_rows,
+            ctx.work_pages.output_rows(),
             error.clone(),
         )
         .with_demand_producer(demand),

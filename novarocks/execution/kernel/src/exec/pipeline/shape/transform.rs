@@ -44,11 +44,12 @@ impl<K: TransformKernel + InputEncodingPolicy + OperatorLifecycle, P: InputPrepa
         self.kernel.name()
     }
 
-    fn bind_poll_budget(
+    fn bind_connector_turn(
         &mut self,
-        budget: novarocks_spi::connector::read_stack::ConnectorPollBudget,
+        turn: novarocks_spi::connector::read_stack::ConnectorTurn,
+        observation: novarocks_spi::connector::read_stack::ConnectorTurnObservation,
     ) {
-        self.kernel.bind_poll_budget(budget);
+        self.kernel.bind_connector_turn(turn, observation);
     }
     fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
         self.receiver

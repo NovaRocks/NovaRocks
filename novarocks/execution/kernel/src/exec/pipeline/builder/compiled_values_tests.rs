@@ -22,7 +22,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use arrow::array::{Array, ArrayRef, Int8Array, Int16Array, Int64Array};
 use arrow::datatypes::{DataType, Field, Schema};
@@ -393,7 +392,6 @@ fn failure(program: &Arc<LocalProgram>) -> ExecutionFailure {
     let output = ResultSinkBuffer::new();
     let prepared = prepare_compiled_program_pipeline_execution(
         Arc::clone(program),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         None,

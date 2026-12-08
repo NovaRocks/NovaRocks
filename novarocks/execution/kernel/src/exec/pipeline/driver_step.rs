@@ -23,9 +23,13 @@ use crate::runtime::{
     task::{ExecutionFailure, ExecutionResult, OperatorFailureSite, PipelineOperation},
 };
 use novarocks_functions::KernelFailure;
-use novarocks_spi::connector::read_stack::ConnectorPollBudget;
+use novarocks_spi::connector::{
+    ENGINE_OUTPUT_POLICY, ScanOutputPolicy,
+    read_stack::{ConnectorTurn, ConnectorTurnControl, ConnectorTurnObservation},
+};
 use novarocks_value_arrays::decode::ValueConversionContext;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::time::{Duration, Instant};
 
 use crate::runtime::node_memory::{FundingOperation, FundingRequest};
 
@@ -35,28 +39,126 @@ pub(super) use funding::memory_wait;
 
 mod funding;
 
-pub(crate) const DEFAULT_TURN_WORK_UNITS: u32 = 64;
+const FUNDING_RECORD_VISITS: u32 = 64;
 
-/// One driver turn's shared work allowance. Nested calls cannot refill it.
-pub struct TurnWork {
+/// Work page sizes derived from the output policy frozen by Task preparation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WorkPages(ScanOutputPolicy);
+
+impl WorkPages {
+    pub(crate) const ENGINE: Self = Self(ENGINE_OUTPUT_POLICY);
+
+    pub(crate) const fn new(policy: ScanOutputPolicy) -> Self {
+        Self(policy)
+    }
+
+    pub(crate) const fn output_policy(self) -> ScanOutputPolicy {
+        self.0
+    }
+
+    pub(crate) const fn output_rows(self) -> NonZeroU32 {
+        self.0.max_rows
+    }
+
+    pub(crate) fn rows(self) -> usize {
+        self.output_rows().get() as usize
+    }
+
+    pub(crate) fn words<T>(self) -> NonZeroUsize {
+        let element_bytes = size_of::<T>().max(1) as u64;
+        let words = usize::try_from(self.0.soft_target_new_column_bytes / element_bytes)
+            .unwrap_or(usize::MAX);
+        NonZeroUsize::new(words).unwrap_or(NonZeroUsize::MIN)
+    }
+}
+
+/// Visits in the current call, shared by every nested continuation.
+#[derive(Default)]
+pub(crate) struct StepWork {
+    visited: usize,
+}
+
+impl StepWork {
+    pub(crate) fn visits(&self) -> usize {
+        self.visited
+    }
+
+    pub(crate) fn remaining(&self, limit: usize) -> usize {
+        limit.saturating_sub(self.visited)
+    }
+
+    pub(crate) fn take(&mut self, limit: usize, requested: usize) -> usize {
+        let taken = self.remaining(limit).min(requested);
+        self.visited += taken;
+        taken
+    }
+}
+
+/// Timing, notification identity and local work pages for a single driver turn.
+pub struct DriverTurn {
     generation: NonZeroU64,
-    budget: ConnectorPollBudget,
+    connector_control: ConnectorTurnControl,
+    connector_turn: ConnectorTurn,
+    pages: WorkPages,
+    step_work: StepWork,
+    started_at: Instant,
+    slice: Duration,
+    steps: usize,
     pub(super) funding: DriverFundingTurn,
 }
-impl TurnWork {
-    pub(crate) fn new(generation: NonZeroU64, units: u32) -> Self {
-        let budget = ConnectorPollBudget::new();
-        budget.refill(u64::from(units));
+impl DriverTurn {
+    pub(super) fn begin_funding_turn(&mut self) {
+        self.funding.begin(FUNDING_RECORD_VISITS);
+    }
+
+    pub(crate) fn step_count(&self) -> usize {
+        self.steps
+    }
+
+    pub(crate) fn record_step(&mut self) {
+        self.steps = self.steps.saturating_add(1);
+    }
+
+    pub(crate) fn slice_expired_after_step(&self, now: Instant) -> bool {
+        self.steps != 0 && now.saturating_duration_since(self.started_at) >= self.slice
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(generation: NonZeroU64) -> Self {
+        Self::with_pages(generation, WorkPages::ENGINE)
+    }
+
+    pub(crate) fn with_pages(generation: NonZeroU64, pages: WorkPages) -> Self {
+        let (connector_control, connector_turn) = ConnectorTurnControl::new();
         Self {
             generation,
-            budget,
-            funding: DriverFundingTurn::new(units),
+            connector_control,
+            connector_turn,
+            pages,
+            step_work: StepWork::default(),
+            started_at: Instant::now(),
+            slice: Duration::ZERO,
+            steps: 0,
+            funding: DriverFundingTurn::new(FUNDING_RECORD_VISITS),
         }
     }
-    pub(crate) fn poll_budget(&self) -> ConnectorPollBudget {
-        self.budget.clone()
+    pub(crate) fn connector_binding(&self) -> (ConnectorTurn, ConnectorTurnObservation) {
+        (
+            self.connector_turn.clone(),
+            self.connector_control.observation(),
+        )
     }
-    pub(crate) fn begin_turn(&mut self, units: u32) -> ExecutionResult<()> {
+
+    #[cfg(test)]
+    pub(crate) fn begin_turn(&mut self) -> ExecutionResult<()> {
+        self.begin_turn_at(Instant::now(), Duration::ZERO)
+    }
+
+    pub(crate) fn begin_turn_at(
+        &mut self,
+        started_at: Instant,
+        slice: Duration,
+    ) -> ExecutionResult<()> {
         self.generation = self
             .generation
             .get()
@@ -67,20 +169,19 @@ impl TurnWork {
                     "driver turn generation exhausted",
                 ))
             })?;
-        self.budget.refill(u64::from(units));
-        self.funding.begin(units);
+        self.connector_control.begin(started_at + slice);
+        self.started_at = started_at;
+        self.slice = slice;
+        self.steps = 0;
         Ok(())
+    }
+
+    pub(crate) fn pages(&self) -> WorkPages {
+        self.pages
     }
 
     pub fn generation(&self) -> NonZeroU64 {
         self.generation
-    }
-    pub fn remaining(&self) -> u32 {
-        u32::try_from(self.budget.remaining()).expect("driver work allowance has u32 width")
-    }
-    /// A refusal consumes no work. The caller yields, retaining its cursor.
-    pub fn try_consume(&mut self, units: u32) -> bool {
-        self.budget.try_take(u64::from(units))
     }
 }
 
@@ -160,27 +261,45 @@ pub(crate) fn work_failure(failure: novarocks_memory::WorkPublicationError) -> E
 
 pub struct DriverStep<'a> {
     control: &'a RuntimeErrorState,
-    work: &'a mut TurnWork,
+    work: &'a mut DriverTurn,
     value_conversions: &'a mut ValueConversionContext,
     site: Option<OperatorFailureSite>,
     delivery_account: Option<&'a novarocks_memory::Account>,
+    control_page_allowed: bool,
     draining_source: bool,
 }
 impl<'a> DriverStep<'a> {
     pub(crate) fn new(
         control: &'a RuntimeErrorState,
-        work: &'a mut TurnWork,
+        work: &'a mut DriverTurn,
         value_conversions: &'a mut ValueConversionContext,
     ) -> Self {
+        work.step_work = StepWork::default();
         Self {
             control,
             work,
             value_conversions,
             site: None,
             delivery_account: None,
+            control_page_allowed: true,
             draining_source: false,
         }
     }
+
+    pub(crate) fn with_control_page_allowed(mut self, allowed: bool) -> Self {
+        self.control_page_allowed = allowed;
+        self
+    }
+
+    pub(crate) fn visited_work(&self) -> bool {
+        self.work.step_work.visits() != 0
+    }
+
+    pub(crate) fn take_control_visit(&mut self) -> bool {
+        let limit = self.pages().rows();
+        self.control_page_allowed && self.step_work().take(limit, 1) != 0
+    }
+
     pub(crate) fn with_delivery_account(
         mut self,
         account: Option<&'a novarocks_memory::Account>,
@@ -259,7 +378,7 @@ impl<'a> DriverStep<'a> {
     }
 
     /// Current-call metadata is a short reborrow, never an indexed capability
-    /// table or a second allowance. Nested work keeps this exact turn's budget.
+    /// table or a second allowance. Nested work shares this call's page and the same turn.
     pub(crate) fn operator_step(
         &mut self,
         operator_ordinal: usize,
@@ -270,6 +389,7 @@ impl<'a> DriverStep<'a> {
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
             delivery_account: self.delivery_account,
+            control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: Some(OperatorFailureSite {
                 operator_ordinal,
@@ -294,7 +414,7 @@ impl<'a> DriverStep<'a> {
     }
 
     /// Preserve the semantic phase while a shape performs work through drive.
-    /// The ordinal, allowance and reporting owner remain the same short borrow.
+    /// The ordinal, work page and reporting owner remain the same short borrow.
     pub(crate) fn perform<T>(
         &mut self,
         operation: PipelineOperation,
@@ -305,6 +425,7 @@ impl<'a> DriverStep<'a> {
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
             delivery_account: self.delivery_account,
+            control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self
                 .site
@@ -343,13 +464,18 @@ impl<'a> DriverStep<'a> {
     ) -> (&RuntimeErrorState, &mut ValueConversionContext) {
         (self.control, self.value_conversions)
     }
-    pub(crate) fn work_and_conversions(&mut self) -> (&mut TurnWork, &mut ValueConversionContext) {
-        (self.work, self.value_conversions)
+    pub(crate) fn pages(&self) -> WorkPages {
+        self.work.pages()
     }
 
-    pub fn work(&mut self) -> &mut TurnWork {
-        self.work
+    pub(crate) fn step_work(&mut self) -> &mut StepWork {
+        &mut self.work.step_work
     }
+
+    pub(crate) fn turn_generation(&self) -> NonZeroU64 {
+        self.work.generation()
+    }
+
     /// Observing another owner's stop does not invent a user cancellation.
     pub fn checkpoint(&self) -> ExecutionResult<()> {
         match self.control.error() {
@@ -366,15 +492,15 @@ fn missing_funding_context() -> ExecutionFailure {
     .into()
 }
 
-/// Test callers get a real turn and the complete step result. Quota and
-/// cross-step custody tests retain their own explicit TurnWork instead.
+/// Test callers get a real turn and the complete call result. Tests
+/// for cross-call custody retain their original turn explicitly.
 #[cfg(test)]
 pub(super) fn with_test_step<T>(
     state: &crate::runtime::runtime_state::RuntimeState,
     action: impl FnOnce(&mut DriverStep<'_>) -> T,
 ) -> T {
     let control = state.error_state();
-    let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
+    let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
     action(&mut DriverStep::new(
         &control,
         &mut turn,
@@ -386,19 +512,19 @@ pub(super) fn with_test_step<T>(
 mod tests {
     use super::*;
     #[test]
-    fn failure_location_and_work_allowance_share_the_same_short_step() {
+    fn failure_location_and_page_share_the_same_short_step() {
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::new(9).unwrap(), 3);
+        let mut work = DriverTurn::new(NonZeroU64::new(9).unwrap());
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut work, &mut value_conversions);
         {
             let mut step = context.operator_step(7, PipelineOperation::Pull);
-            assert!(step.work().try_consume(2));
+            assert_eq!(step.step_work().take(3, 2), 2);
             step.report_failure(KernelFailure::ResourceExhausted.into());
         }
-        assert_eq!(context.work().remaining(), 1);
-        assert_eq!(context.work().generation().get(), 9);
+        assert_eq!(context.step_work().remaining(3), 1);
+        assert_eq!(context.turn_generation().get(), 9);
         let error = control.error().unwrap();
         assert_eq!(
             context.checkpoint().unwrap_err(),
@@ -419,13 +545,23 @@ mod tests {
     }
 
     #[test]
-    fn repeated_and_nested_calls_share_one_turn_allowance() {
-        let mut work = TurnWork::new(NonZeroU64::new(9).unwrap(), 3);
-        assert!(work.try_consume(2));
-        assert!(!work.try_consume(2));
-        assert_eq!(work.remaining(), 1);
-        assert!(work.try_consume(1));
-        assert!(!work.try_consume(1));
-        assert_eq!(work.generation().get(), 9);
+    fn a_new_call_starts_a_page_and_nested_phases_share_it() {
+        let control = RuntimeErrorState::default();
+        let generation = NonZeroU64::new(9).unwrap();
+        let mut turn = DriverTurn::new(generation);
+        let mut conversions = ValueConversionContext::default();
+        {
+            let mut step = DriverStep::new(&control, &mut turn, &mut conversions);
+            assert_eq!(step.step_work().take(2, 1), 1);
+            step.perform(PipelineOperation::Pull, |nested| {
+                assert_eq!(nested.step_work().take(2, 2), 1);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(step.step_work().remaining(2), 0);
+        }
+        let mut next = DriverStep::new(&control, &mut turn, &mut conversions);
+        assert_eq!(next.turn_generation(), generation);
+        assert_eq!(next.step_work().remaining(2), 2);
     }
 }

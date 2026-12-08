@@ -17,12 +17,12 @@
 
 //! RPC caller for finite CPU component fixtures. It retains one real turn,
 //! returns complete step facts, and never buffers an unpublished output. Tests
-//! with external waits, root grants, physical exits or exact per-step quotas
+//! with external waits, root grants, physical exits or exact work pages
 //! drive those owners explicitly instead. Execution's affected component tests
 //! own this helper; it uses no external process, fixture or production hook.
 
 use super::{
-    driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork},
+    driver_step::{DriverStep, DriverTurn},
     input::RawInput,
     operator::Operator,
     step::{AdmissionNext, InputResult, NextStep, StepResult},
@@ -40,9 +40,8 @@ use std::sync::Arc;
 pub(crate) struct TestDriver<'a, O: Operator + ?Sized> {
     operator: &'a mut O,
     control: Arc<RuntimeErrorState>,
-    turn: TurnWork,
+    turn: DriverTurn,
     next: NextStep,
-    turn_pending: bool,
     failure: Option<ExecutionFailure>,
 }
 impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
@@ -54,8 +53,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         Self {
             operator,
             control,
-            turn: TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS),
-            turn_pending: matches!(next, NextStep::Yield),
+            turn: DriverTurn::new(std::num::NonZeroU64::MIN),
             next,
             failure: None,
         }
@@ -86,16 +84,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     pub(crate) fn next(&self) -> &NextStep {
         &self.next
     }
-    fn next_turn(&mut self) {
-        self.turn
-            .begin_turn(DEFAULT_TURN_WORK_UNITS)
-            .expect("finite fixture turn generation");
-        self.turn_pending = false;
-    }
     pub(crate) fn try_push(&mut self, input: RawInput) -> InputResult {
-        if self.turn_pending {
-            self.next_turn();
-        }
         let result = self.operator.try_push(
             &mut DriverStep::new(
                 &self.control,
@@ -104,25 +93,14 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             ),
             input,
         );
-        match &result {
-            InputResult::Accepted(Ok(step)) => {
-                self.turn_pending = matches!(step.next, NextStep::Yield);
-                self.next = step.next.clone();
-            }
-            InputResult::Deferred {
-                next: AdmissionNext::Yield,
-                ..
-            } => self.turn_pending = true,
-            _ => {}
+        if let InputResult::Accepted(Ok(step)) = &result {
+            self.next = step.next.clone();
         }
         result
     }
     pub(crate) fn drive(&mut self) -> ExecutionResult<StepResult> {
         if let Some(original) = &self.failure {
             return Err(original.clone());
-        }
-        if self.turn_pending {
-            self.next_turn();
         }
         let result = match self.operator.drive(&mut DriverStep::new(
             &self.control,
@@ -132,16 +110,12 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             Ok(result) => result,
             Err(failure) => return Err(self.stop_failed(failure)),
         };
-        self.turn_pending = matches!(result.next, NextStep::Yield);
         self.next = result.next.clone();
         Ok(result)
     }
     pub(crate) fn signal_eos(&mut self) -> ExecutionResult<()> {
         if let Some(original) = &self.failure {
             return Err(original.clone());
-        }
-        if self.turn_pending {
-            self.next_turn();
         }
         if let Err(failure) = self.operator.finish(&mut DriverStep::new(
             &self.control,
@@ -156,12 +130,12 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         Ok(())
     }
     /// Return the actual call which produces a payload or reaches a data/wait
-    /// boundary. Intermediate CPU-only work is driven under the same allowance.
-    /// Per-step counter/quantum tests use drive, observing every call separately.
+    /// boundary. Each runnable continuation takes one work page as needed.
+    /// Fixtures that check a page drive it directly and observe each call.
     pub(crate) fn advance_to_boundary(&mut self) -> ExecutionResult<StepResult> {
         for _ in 0..100_000 {
             let step = self.drive()?;
-            if step.output.is_some() || !matches!(step.next, NextStep::Runnable | NextStep::Yield) {
+            if step.output.is_some() || !matches!(step.next, NextStep::Runnable) {
                 return Ok(step);
             }
         }
@@ -189,10 +163,14 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
                 }
                 InputResult::Deferred {
                     input: raw,
-                    next: AdmissionNext::Yield,
+                    next: AdmissionNext::ResumeExisting,
                 } => {
                     input = raw;
-                    self.next_turn();
+                    let step = self.advance_to_boundary()?;
+                    assert!(
+                        step.output.is_none() && matches!(step.next, NextStep::NeedInput),
+                        "pending fixture input requires the receiver to become admissible"
+                    );
                 }
                 InputResult::Deferred { next, .. } => {
                     panic!("CPU fixture input is not admissible: {next:?}")
@@ -212,7 +190,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         Ok(())
     }
     /// Complete an admissible blocking-operator input without publishing a
-    /// prefix. An accepted input is never pushed again, even when work yields.
+    /// prefix. An accepted input stays with its continuation until it completes.
     pub(crate) fn input_without_output(&mut self, chunk: Chunk) -> ExecutionResult<()> {
         let mut step = self.accept_admissible(chunk)?;
 
@@ -225,7 +203,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
                 return Ok(());
             }
             assert!(
-                matches!(step.next, NextStep::Runnable | NextStep::Yield),
+                matches!(step.next, NextStep::Runnable),
                 "blocking input must complete before EOS: {:?}",
                 step.next
             );
@@ -243,7 +221,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             }
             match step.next {
                 NextStep::NeedInput | NextStep::Finished => return Ok(output),
-                NextStep::Runnable | NextStep::Yield => step = self.advance_to_boundary()?,
+                NextStep::Runnable => step = self.advance_to_boundary()?,
                 other => panic!("finite CPU input needs an external event: {other:?}"),
             }
         }
@@ -266,7 +244,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             }
             match step.next {
                 NextStep::Finished => return Ok(output),
-                NextStep::Runnable | NextStep::Yield => {}
+                NextStep::Runnable => {}
                 other => panic!("finite CPU finalization/source did not complete: {other:?}"),
             }
         }
