@@ -95,6 +95,17 @@ impl OriginalQuery {
         Ok(page)
     }
 
+    fn heartbeat(&self, actor: &TrinoClient) -> Result<()> {
+        let response = actor.head(&self.uri)?;
+        ensure!(
+            response.status == 200 && response.body.is_empty(),
+            "HEAD heartbeat for {} returned HTTP {} or a body",
+            self.id,
+            response.status
+        );
+        Ok(())
+    }
+
     fn cancel(&self, actor: &TrinoClient) -> Result<()> {
         let response = actor.delete(&self.uri)?;
         ensure!(
@@ -370,6 +381,7 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
             query.open,
             "running target reached its terminal page before cancellation"
         );
+        query.heartbeat(actor)?;
         let running = await_state(context, actor, &query.id, "RUNNING", |row| {
             row["started"].is_string()
         })?;
@@ -391,6 +403,7 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
                 super::require_detail_state(&query.details, "RUNNING")?;
                 let mut rows = Vec::new();
                 while independent.open {
+                    query.heartbeat(actor)?;
                     let page = independent.get(actor)?;
                     let body = page.assert_success()?;
                     if let Some(data) = body["data"].as_array() {
@@ -407,9 +420,9 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
                     rows == [json!([233])],
                     "wrong independent query rows {rows:?}"
                 );
-                expect_terminal(&present(actor, &independent.id)?, "FINISHED", None)?;
                 super::require_detail_state(&independent.details, "FINISHED")?;
                 super::require_detail_state(&query.details, "RUNNING")?;
+                query.heartbeat(actor)?;
                 let message = "running cancellation receipt";
                 let runtime = actor
                     .with_session(&[("x-trino-catalog", "system"), ("x-trino-schema", "runtime")]);
@@ -422,6 +435,9 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
                 )?;
                 query.cancel(actor)?;
                 require_admin_result(actor, query, context.sql_user(), message)?;
+                // A system-table SELECT can share the BE running the suspended
+                // query. Read its history once the original cancellation settles.
+                expect_terminal(&present(actor, &independent.id)?, "FINISHED", None)?;
                 failed_query(actor, &kill_sql(&independent.id, None), NOT_SUPPORTED)?;
                 Ok(())
             },
