@@ -20,9 +20,12 @@ mod common;
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 use common::*;
 use novarocks_memory::attribution::{AttributingAllocator, binding, explicit::ExplicitOwner};
-use novarocks_memory::lane::{LaneShards, RecordRef, global_store};
+use novarocks_memory::lane::{
+    LaneShards, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass, global_store,
+};
 use std::{
     alloc::{Layout, System},
+    num::NonZeroU64,
     ptr::NonNull,
     sync::{
         Arc,
@@ -31,6 +34,55 @@ use std::{
 };
 #[global_allocator]
 static WRAPPED: AttributingAllocator<System> = AttributingAllocator::new(System);
+
+#[test]
+fn shared_record_indexes_grow_outside_the_callers_work() {
+    let authority = authority(16 << 20);
+    let make_work = || {
+        authority
+            .create_governed_work(
+                novarocks_memory::ExternalRef::NONE,
+                NonZeroU64::new(4 << 20).unwrap(),
+            )
+            .unwrap()
+    };
+    let first = make_work();
+    let second = make_work();
+    let store = RecordStorePin::owned(1024);
+    let mut initial: Vec<_> = (0..256)
+        .map(|origin| {
+            store
+                .acquire(
+                    origin,
+                    ResponsibilityClass::Service,
+                    RecordRegion::Observation,
+                )
+                .unwrap()
+        })
+        .collect();
+    let remaining = initial.split_off(128);
+
+    first.run_work_scope(|| drop(initial)).unwrap();
+    second.run_work_scope(|| drop(remaining)).unwrap();
+    second.check_work_publication().unwrap();
+    assert_eq!(store.store().draining_len(), 256);
+
+    assert_eq!(
+        first.run_work_scope(|| store.store().reclaim(128)).unwrap(),
+        128
+    );
+    assert_eq!(
+        second
+            .run_work_scope(|| store.store().reclaim(128))
+            .unwrap(),
+        128
+    );
+    second.check_work_publication().unwrap();
+    assert_eq!(first.work_committed_bytes(), Some(0));
+    assert_eq!(second.work_committed_bytes(), Some(0));
+    assert_eq!(store.store().draining_len(), 0);
+}
+
 fn layout(n: usize) -> Layout {
     Layout::from_size_align(n, 8).unwrap()
 }

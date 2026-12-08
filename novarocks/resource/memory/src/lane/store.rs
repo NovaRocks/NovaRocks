@@ -60,6 +60,16 @@ struct Region {
     free: Mutex<Vec<u32>>,
     published: AtomicU32,
 }
+
+// A store's indexes can grow while retiring records for unrelated callers.
+// They belong to the process even when the caller is inside query Work.
+fn grow_store_index(grow: impl FnOnce()) {
+    #[cfg(not(loom))]
+    crate::attribution::explicit::run_unattributed(grow);
+    #[cfg(loom)]
+    grow();
+}
+
 impl Region {
     #[cfg(not(loom))]
     const fn new(start: u32, end: u32) -> Self {
@@ -344,7 +354,11 @@ impl RecordStore {
     pub(crate) fn drain(&self, reference: RecordRef) {
         let record = self.resolve(reference).expect("live record owner");
         record.flags.fetch_or(DRAINING, Ordering::Release);
-        self.draining.lock().unwrap().push_back(reference);
+        let mut draining = self.draining.lock().unwrap();
+        if draining.len() == draining.capacity() {
+            grow_store_index(|| draining.reserve(1));
+        }
+        draining.push_back(reference);
     }
     /// Confirms reclamation of this exact, previously owner-dropped generation.
     /// A collector may already have reclaimed and reused it. Queue serialization
@@ -405,14 +419,15 @@ impl RecordStore {
         record.flags.store(0, Ordering::Release);
         record.origin.store(0, Ordering::Release);
         record.generation.store(generation + 1, Ordering::Release);
-        self.regions[self
+        let region = &self.regions[self
             .region_for(reference.index)
             .expect("dynamic record region")
-            .index()]
-        .free
-        .lock()
-        .unwrap()
-        .push(reference.index);
+            .index()];
+        let mut free = region.free.lock().unwrap();
+        if free.len() == free.capacity() {
+            grow_store_index(|| free.reserve(1));
+        }
+        free.push(reference.index);
         ReclaimResult::Reclaimed
     }
     /// Bounded queue visits. Hooks never call this function or acquire its locks.
