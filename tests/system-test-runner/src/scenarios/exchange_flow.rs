@@ -512,9 +512,8 @@ impl QueryJob {
                     bail!("the node query limit did not originate during Task execution: {terminal:?}");
                 };
                 ensure!(
-                    identity.query_execution_id() == held_producer.query_execution_id()
-                        && identity.backend_process_id() == held_producer.backend_process_id(),
-                    "the node query limit did not originate in the held producer's attempt and BE: {terminal:?}"
+                    *identity == held_producer,
+                    "the node query limit did not originate in the exact held producer Task: {terminal:?}"
                 );
                 let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
                 super::execution_failure::assert_node_query_memory_fact(fact, limit)?;

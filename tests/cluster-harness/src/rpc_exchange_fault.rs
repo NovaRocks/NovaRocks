@@ -1392,6 +1392,20 @@ fn non_target_delivery_output(
         ExchangeFaultAction::HoldDataBeforeForward
         | ExchangeFaultAction::HoldReplyAfterAdmission => match candidate.target {
             ExchangeFaultTarget::Unit { stream, .. } if stream != scope.stream => Ok(()),
+            // A later data-only request cannot discharge the held message.
+            // The immediate successor is tracked above and remains protected.
+            ExchangeFaultTarget::Unit { .. }
+                if capture.action == ExchangeFaultAction::HoldDataBeforeForward
+                    && candidate.caller == scope.caller
+                    && candidate.backend_index == scope.backend_index
+                    && candidate.downstream_stream != scope.downstream
+                    && scope.terminal_end.is_none()
+                    && candidate
+                        .message_range
+                        .is_some_and(|held| scope.range.first > held.last) =>
+            {
+                Ok(())
+            }
             ExchangeFaultTarget::Unit { .. } => {
                 Err(DeliveryCancelRejection::ProtectedSelectedStream)
             }
@@ -4707,6 +4721,9 @@ mod tests {
         Selected,
         SameStreamEnd,
         SameStreamSuccessor,
+        SameStreamLater,
+        SameStreamOverlap,
+        SameStreamLaterWithEnd,
         Custody,
         Subscription,
         Unknown,
@@ -4725,12 +4742,19 @@ mod tests {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let selected = stream();
+        let multi_unit_target = matches!(
+            case,
+            DeliveryResetCase::SameStreamLater
+                | DeliveryResetCase::SameStreamOverlap
+                | DeliveryResetCase::SameStreamLaterWithEnd
+        );
         let request_stream = if matches!(
             case,
             DeliveryResetCase::Selected
                 | DeliveryResetCase::SameStreamEnd
                 | DeliveryResetCase::SameStreamSuccessor
-        ) {
+        ) || multi_unit_target
+        {
             selected
         } else {
             ExchangeStreamIdentity::try_new(
@@ -4750,6 +4774,13 @@ mod tests {
         };
         control.begin_exchange_capture(action, Instant::now() + Duration::from_secs(2))?;
         if case != DeliveryResetCase::Unknown {
+            let mut held = data_frame(selected);
+            if multi_unit_target {
+                let mut second = held.units[0].clone();
+                second.range.sequence = second.range.sequence.checked_next()?;
+                second.range.start_offset = second.range.end_offset()?;
+                held.units.push(second);
+            }
             let candidate = ExchangeFaultCandidate {
                 target: if case == DeliveryResetCase::Subscription {
                     ExchangeFaultTarget::Subscription {
@@ -4765,11 +4796,11 @@ mod tests {
                 },
                 backend_index: 1,
                 caller: selected.source().task().backend_process_id(),
-                downstream_stream: 1,
-                message_range: None,
+                downstream_stream: if multi_unit_target { 3 } else { 1 },
+                message_range: multi_unit_target.then(|| held.request_range()),
                 unit_end_offset: None,
                 unit_payload_sha256: None,
-                request_sha256: hash(&data(selected)),
+                request_sha256: hash(&encoded(codec::encode_delivery_request(held))),
             };
             core.state
                 .lock()
@@ -4784,24 +4815,42 @@ mod tests {
         if matches!(
             case,
             DeliveryResetCase::SameStreamEnd | DeliveryResetCase::SameStreamSuccessor
-        ) {
+        ) || multi_unit_target
+        {
             let mut frame = codec::decode_delivery_request(
                 wire::DeliverExchangeUnitRequest::decode(single_message(&request_body)?)?,
                 FieldPath::root("delivery_reset_request_fixture"),
             )?;
-            let sequence = ExchangeUnitSequence::try_new(2)?;
             if case == DeliveryResetCase::SameStreamEnd {
                 frame.terminal_end = Some(ExchangeEnd {
-                    sequence,
+                    sequence: ExchangeUnitSequence::try_new(2)?,
                     end_offset: 4,
                 });
             } else {
-                frame.units[0].range.sequence = sequence;
-                frame.units[0].range.start_offset = 4;
+                let sequence = if matches!(
+                    case,
+                    DeliveryResetCase::SameStreamLater | DeliveryResetCase::SameStreamLaterWithEnd
+                ) {
+                    4
+                } else {
+                    2
+                };
+                frame.units[0].range.sequence = ExchangeUnitSequence::try_new(sequence)?;
+                frame.units[0].range.start_offset = (sequence - 1) * 4;
+                if case == DeliveryResetCase::SameStreamLaterWithEnd {
+                    frame.terminal_end = Some(ExchangeEnd {
+                        sequence: frame.units[0].range.sequence.checked_next()?,
+                        end_offset: frame.units[0].range.end_offset()?,
+                    });
+                }
             }
             request_body = encoded(codec::encode_delivery_request(frame));
         }
-        let should_recover = case == DeliveryResetCase::NonTarget && reason == h2::Reason::CANCEL;
+        let should_recover = matches!(
+            case,
+            DeliveryResetCase::NonTarget | DeliveryResetCase::SameStreamLater
+        ) && reason == h2::Reason::CANCEL;
+        let original = control.exchange_candidate();
         let mut drivers = JoinSet::new();
         let result = tokio::time::timeout(Duration::from_secs(3), async {
             let (up_client, up_server) = tokio::io::duplex(65536);
@@ -4943,7 +4992,13 @@ mod tests {
                                 GrantResetPhase::Body(GrantBodyPart::End) => "send-eof",
                             });
                             if reason == h2::Reason::CANCEL {
-                                assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyCancelRejected(_)));
+                                if multi_unit_target {
+                                    assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyCancelRejected(
+                                        DeliveryCancelRejection::ProtectedSelectedStream
+                                    )));
+                                } else {
+                                    assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyCancelRejected(_)));
+                                }
                             } else {
                                 assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyOther(actual) if actual == u32::from(reason)));
                             }
@@ -4975,6 +5030,13 @@ mod tests {
             if should_recover { assert_eq!(up_reset_rx.await?, h2::Reason::CANCEL); }
             else { assert!(matches!(up_reset_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty))); }
             assert_eq!(control.exchange_observation().peer_cancels, u64::from(should_recover));
+            if multi_unit_target {
+                let observation = control.exchange_observation();
+                assert_eq!(observation.candidate, original);
+                assert!(observation.armed && !observation.released);
+                assert!(observation.attempts.is_empty());
+                assert_eq!(observation.active_target_streams, 0);
+            }
             drop(reply); drop(send);
             sender = sender.ready().await?;
             let (next, next_send) = sender.send_request(Request::builder().uri("http://localhost/healthy-next").body(())?, true)?;
@@ -5017,6 +5079,23 @@ mod tests {
             GrantResetPhase::Body(GrantBodyPart::End),
         ] {
             delivery_reset_case(DeliveryResetCase::NonTarget, h2::Reason::CANCEL, phase).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn same_stream_delivery_cancel_requires_a_later_data_only_range() -> Result<()> {
+        for phase in [
+            GrantResetPhase::Headers(true),
+            GrantResetPhase::Body(GrantBodyPart::Trailers),
+        ] {
+            for case in [
+                DeliveryResetCase::SameStreamLater,
+                DeliveryResetCase::SameStreamOverlap,
+                DeliveryResetCase::SameStreamLaterWithEnd,
+            ] {
+                delivery_reset_case(case, h2::Reason::CANCEL, phase).await?;
+            }
         }
         Ok(())
     }

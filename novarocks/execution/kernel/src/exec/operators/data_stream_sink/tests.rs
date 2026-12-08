@@ -812,7 +812,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
     let work = authority
         .create_governed_work(
             novarocks_memory::ExternalRef::NONE,
-            std::num::NonZeroU64::new(64 * 1024 * 1024).unwrap(),
+            std::num::NonZeroU64::new(4 * 1024 * 1024).unwrap(),
         )
         .unwrap();
     let runtime = Arc::new(
