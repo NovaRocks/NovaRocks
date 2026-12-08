@@ -62,6 +62,7 @@ pub(super) struct HashState {
     partitions: Vec<Partition>,
     frontier: Vec<Frontier>,
     next_merge_slot: usize,
+    next_vacant_slot: usize,
     vacant_frontier: usize,
     queued_frontier: usize,
     routed: usize,
@@ -146,6 +147,7 @@ impl HashState {
             partitions,
             frontier,
             next_merge_slot: frontier_len,
+            next_vacant_slot: 0,
             vacant_frontier: frontier_len,
             queued_frontier: 0,
             routed: 0,
@@ -240,14 +242,29 @@ impl HashState {
     }
     /// Reserve before advancing a route cursor: no yielded partial exists
     /// outside this W*L frontier, including queued and currently merging data.
-    pub(super) fn reserve_frontier(&mut self) -> Option<usize> {
-        let slot = self
-            .frontier
-            .iter()
-            .position(|s| matches!(s, Frontier::Empty))?;
-        self.frontier[slot] = Frontier::Reserved;
-        self.vacant_frontier -= 1;
-        Some(slot)
+    pub(super) fn reserve_frontier(
+        &mut self,
+        quota: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<ClaimAttempt<(usize, usize)>> {
+        if self.vacant_frontier == 0 {
+            return Ok(ClaimAttempt::NoCandidate);
+        }
+        for visited in 1..=quota {
+            work.control.checkpoint(0)?;
+            let slot = self.next_vacant_slot;
+            let entry = self
+                .frontier
+                .get_mut(slot)
+                .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
+            self.next_vacant_slot += 1;
+            if matches!(entry, Frontier::Empty) {
+                *entry = Frontier::Reserved;
+                self.vacant_frontier -= 1;
+                return Ok(ClaimAttempt::Selected((slot, quota - visited)));
+            }
+        }
+        Ok(ClaimAttempt::PagePending)
     }
     pub(super) fn route_advanced(
         &mut self,
@@ -274,6 +291,7 @@ impl HashState {
                 Frontier::Queued(partial)
             }
             None => {
+                self.next_vacant_slot = self.next_vacant_slot.min(slot);
                 self.vacant_frontier += 1;
                 Frontier::Empty
             }
@@ -395,6 +413,7 @@ impl HashState {
                 part.accumulator = Some(accumulator);
                 part.busy = false;
                 self.frontier[slot] = Frontier::Empty;
+                self.next_vacant_slot = self.next_vacant_slot.min(slot);
                 self.vacant_frontier += 1;
                 self.merges -= 1;
                 // Releasing this partition can make an earlier queued
@@ -608,6 +627,7 @@ pub(super) enum HashBody {
     Route {
         worker: usize,
         cursor: RouteCursor,
+        reserved_slot: Option<usize>,
     },
     Merge {
         slot: usize,
@@ -649,6 +669,7 @@ impl HashSeed {
             } => HashBody::Route {
                 worker,
                 cursor: workspace.start(range.page, range.occurrences, &route_work(work))?,
+                reserved_slot: None,
             },
             Self::Merge {
                 slot,
@@ -693,19 +714,36 @@ impl HashBody {
             .as_mut()
             .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
         let done = match active {
-            Self::Route { cursor, .. } => {
-                let slot = {
+            Self::Route {
+                cursor,
+                reserved_slot,
+                ..
+            } => {
+                let remaining = if reserved_slot.is_some() {
+                    quota
+                } else {
                     let mut state = shared.state()?;
-                    state
+                    match state
                         .hash
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::Layout))?
-                        .reserve_frontier()
+                        .reserve_frontier(quota, work)?
+                    {
+                        ClaimAttempt::Selected((slot, remaining)) => {
+                            *reserved_slot = Some(slot);
+                            remaining
+                        }
+                        ClaimAttempt::NoCandidate => return Ok(HashAdvance::Blocked),
+                        ClaimAttempt::PagePending => return Ok(HashAdvance::Progressed),
+                    }
                 };
-                let Some(slot) = slot else {
-                    return Ok(HashAdvance::Blocked);
-                };
-                let result = cursor.advance(quota, &route_work(work))?;
+                // The same route body retains the original slot across a
+                // cutoff. Only its advance can publish to the reserved slot.
+                if remaining == 0 {
+                    return Ok(HashAdvance::Progressed);
+                }
+                let slot = reserved_slot.expect("the route owns its reserved slot");
+                let result = cursor.advance(remaining, &route_work(work))?;
                 let (partial, done) = match result {
                     RouteAdvance::Progress => (None, false),
                     RouteAdvance::Yielded(partial) => (Some(partial), false),
@@ -717,6 +755,7 @@ impl HashBody {
                     .as_mut()
                     .ok_or_else(|| invariant(ValueViolation::Layout))?
                     .route_advanced(slot, partial)?;
+                *reserved_slot = None;
                 done
             }
             Self::Build { cursor, .. } => cursor.advance(quota, &build_work(work))?,
@@ -736,7 +775,7 @@ impl HashBody {
         }
         let active = body.take().expect("advanced original hash body");
         let output = match active {
-            Self::Route { worker, cursor } => {
+            Self::Route { worker, cursor, .. } => {
                 let (workspace, range) = cursor.finish(&route_work(work))?;
                 HashOutput::Routed {
                     worker,

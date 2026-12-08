@@ -194,6 +194,54 @@ fn drive(
 }
 
 #[test]
+fn a_one_visit_route_reserves_then_advances_the_same_original_slot() {
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (input, _) = bytes_input(
+        IndexPurpose::KeyIds,
+        NullPolicy::Equal,
+        true,
+        2,
+        2,
+        false,
+        &ports,
+    );
+    let graph = BulkBuildGraph::begin(
+        input,
+        NonZeroUsize::new(2).unwrap(),
+        NonZeroUsize::MIN,
+        &ports,
+    )
+    .unwrap();
+    let mut first = task(&graph, &ports);
+    let mut second = task(&graph, &ports);
+    let route_state = |task: &BulkBuildStep| match &task.body {
+        Some(Body::Hash(Some(hash::HashBody::Route {
+            cursor,
+            reserved_slot,
+            ..
+        }))) => (*reserved_slot, cursor.position()),
+        _ => panic!("the original route body is still live"),
+    };
+    assert_eq!(route_state(&first), (None, 0));
+    assert_eq!(first.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&first), (Some(0), 0));
+    assert_eq!(second.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&second), (Some(1), 0));
+    assert_eq!(first.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&first), (None, 1));
+    assert_eq!(route_state(&second), (Some(1), 0));
+    assert_eq!(first.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&first), (Some(0), 1));
+
+    let stopped = graph.fail(KernelFailure::Cancelled.into());
+    assert!(error(second.advance(1, &ports)).same_occurrence(&stopped));
+    drop(first);
+    drop(second);
+    assert!(error(graph.take_ready(&ports)).same_occurrence(&stopped));
+}
+
+#[test]
 fn hash_materialization_charges_each_skipped_partition_to_the_shared_page() {
     use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use std::num::NonZeroU32;
