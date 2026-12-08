@@ -95,6 +95,42 @@ impl RawResponse {
         Ok(json)
     }
 }
+
+/// The original query address and submitting identity, distinct from a
+/// continuation or another client's session.
+#[derive(Clone)]
+pub(crate) struct QueryDetails {
+    actor: TrinoClient,
+    id: String,
+    uri: String,
+}
+
+impl QueryDetails {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    pub(crate) fn read(&self, pruned: Option<bool>) -> Result<RawResponse> {
+        let mut uri = reqwest::Url::parse(&self.uri)?;
+        if let Some(pruned) = pruned {
+            uri.query_pairs_mut()
+                .append_pair("pruned", if pruned { "true" } else { "false" });
+        }
+        let response = self.actor.get(uri.as_str())?;
+        if response.status == 200 {
+            ensure!(
+                response.json()?["queryId"] == self.id,
+                "query detail returned a different identity for {}",
+                self.id
+            );
+        }
+        Ok(response)
+    }
+}
 /// One original response reader, idle between explicit bounded read commands.
 /// HTTP headers, first body bytes, EOF, response Drop and reader Join are
 /// separate observations. Holding this owner never drains the response.
@@ -446,6 +482,25 @@ impl TrinoClient {
             Some(sql),
             &[],
         )
+    }
+    pub(crate) fn bind_query_details(&self, initial: &RawResponse) -> Result<QueryDetails> {
+        let body = initial.json()?;
+        let id = body["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .context("original Trino POST omitted query ID")?;
+        let uri = body["infoUri"]
+            .as_str()
+            .context("original Trino POST omitted infoUri")?;
+        ensure!(
+            uri == format!("{}/v1/query/{id}", self.base),
+            "original infoUri does not identify the submitting coordinator and query"
+        );
+        Ok(QueryDetails {
+            actor: self.clone(),
+            id: id.to_owned(),
+            uri: uri.to_owned(),
+        })
     }
     pub(crate) fn get(&self, uri: &str) -> Result<RawResponse> {
         self.request(Method::GET, uri, None, &[])

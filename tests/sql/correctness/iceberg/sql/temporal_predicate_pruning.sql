@@ -37,7 +37,7 @@ SELECT id FROM ${case_db}.trc6c_epoch
 WHERE event < TIMESTAMP '1969-12-31 23:59:59.9999996' ORDER BY id;
 
 -- query 4
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN
+-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum=0
 SELECT id FROM ${case_db}.trc6c_epoch
 WHERE event < TIMESTAMP '1969-12-31 23:59:59.9999989' ORDER BY id;
 
@@ -54,7 +54,7 @@ SELECT id FROM ${case_db}.trc6c_epoch
 WHERE event < TIMESTAMP '1969-12-31 23:59:59.9999996' ORDER BY id;
 
 -- query 8
--- @be_log_contains=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN
+-- @statement_stats=processedRows>0
 SELECT id FROM ${case_db}.trc6c_epoch
 WHERE event < TIMESTAMP '1969-12-31 23:59:59.9999989' ORDER BY id;
 

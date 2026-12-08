@@ -86,7 +86,7 @@ fn arrow_file_schema() -> Arc<ArrowSchema> {
 }
 
 /// One Parquet data file whose rows are `ids`, at positions `0..ids.len()`.
-fn write_data_file(path: &Path, ids: &[i64], region: impl FnMut(i64) -> String) -> u64 {
+fn write_data_file(path: &Path, ids: &[i64], region: impl FnMut(i64) -> Option<String>) -> u64 {
     let schema = arrow_file_schema();
     let batch = RecordBatch::try_new(
         Arc::clone(&schema),
@@ -247,6 +247,11 @@ impl Fixture {
     }
 
     fn with_regions(ids: &[i64], region: impl FnMut(i64) -> String) -> Self {
+        let mut region = region;
+        Self::with_nullable_regions(ids, |id| Some(region(id)))
+    }
+
+    fn with_nullable_regions(ids: &[i64], region: impl FnMut(i64) -> Option<String>) -> Self {
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
         let file_runtime: Arc<dyn FileIoRuntime> =
             Arc::new(TokioFileIoRuntime::new(runtime.handle().clone()));
@@ -489,6 +494,165 @@ fn added_rows_emit_every_row_that_survives_at_the_upper_endpoint_with_a_plus_one
         .page_source(&handle, &split, &id_and_change_op(&schema))
         .expect("page source");
     assert_eq!(drain(&mut source), vec![(10, 1), (11, 1), (12, 1)]);
+}
+
+#[test]
+fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() {
+    use crate::typed_read::runtime::{
+        IcebergExecutionReadRuntime, IcebergReadExecution, IcebergReadProjection, IcebergReadSplit,
+        IcebergRuntimeRelation,
+    };
+    use crate::typed_read::{
+        IcebergPageSourceProvider, IcebergPageSourceProviderOptions, IcebergPinnedDataFileSet,
+        IcebergTableHandle, IcebergTableHandleParams,
+    };
+    use arrow::array::{DictionaryArray, StringViewArray, types::Int32Type};
+    use novarocks_spi::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_spi::connector::read_stack::{Assignment, ConnectorSession, ConnectorValueType};
+
+    let cities = [
+        Some("Brighton Marina"),
+        None,
+        Some("Björk Harbour"),
+        Some("Brighton Marina"),
+    ];
+    let fixture =
+        Fixture::with_nullable_regions(&[0, 1, 2, 3], |id| cities[id as usize].map(str::to_owned));
+    let schema = iceberg_schema();
+    let window = change_window_handle(&schema);
+    let data = fixture.data_split(Vec::new());
+    let table = |pinned_data_files| {
+        IcebergTableHandle::try_new(IcebergTableHandleParams {
+            schema_table_name: SchemaTableName::try_new("sales", "orders").unwrap(),
+            snapshot_id: Some(12),
+            read_domain: Some(Arc::clone(window.to_read_domain())),
+            table_schema_json: serde_json::to_string(&schema).unwrap(),
+            spec_id: Some(0),
+            partition_spec_jsons: window.partition_spec_jsons().clone(),
+            format_version: 3,
+            unenforced_predicate: TupleDomain::all(),
+            enforced_predicate: TupleDomain::all(),
+            limit: None,
+            projected_columns: Default::default(),
+            name_mapping_json: None,
+            table_location: fixture.directory.path().to_str().unwrap().to_owned(),
+            storage_properties: Default::default(),
+            pinned_data_files,
+        })
+        .unwrap()
+    };
+    let provider = IcebergPageSourceProvider::new(
+        fixture.binding.clone(),
+        fixture.context.clone(),
+        IcebergPageSourceProviderOptions::default(),
+    );
+    let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+    let session = ConnectorSession::try_new(
+        "read-layout",
+        "fixture",
+        "UTC",
+        "en",
+        std::time::SystemTime::UNIX_EPOCH,
+    )
+    .unwrap();
+    let assignments = [Assignment::try_new(
+        "region",
+        IcebergColumnHandle::base_column_of(&schema, 2).unwrap(),
+        ConnectorValueType::Varchar,
+    )
+    .unwrap()];
+    let filter: Arc<IcebergDynamicFilter> =
+        Arc::new(CompleteAllDynamicFilter::new(Default::default()));
+    let change_split = IcebergReadSplit::ChangeWindow(IcebergChangeSplit::AddedRows(
+        IcebergAddedRows::try_new(data.clone(), Vec::new()).unwrap(),
+    ));
+    let data_split = IcebergReadSplit::Data(data);
+    let owner = Some(uuid::Uuid::from_u128(13));
+    let state_table = table(None).with_aggregate_state_owner(owner).unwrap();
+    let state_window = window.clone().with_aggregate_state_owner(owner).unwrap();
+    assert_eq!(state_table.aggregate_state_owner(), owner);
+    assert_eq!(state_window.aggregate_state_owner(), owner);
+    let rewrite_files = IcebergPinnedDataFileSet::for_data_rewrite([fixture.data_file()]).unwrap();
+    let rewrite_table = table(Some(rewrite_files));
+    for (relation, split, purpose) in [
+        (
+            IcebergRuntimeRelation::Table(table(None)),
+            &data_split,
+            IcebergReadProjection::Sql,
+        ),
+        (
+            IcebergRuntimeRelation::ChangeWindow(window),
+            &change_split,
+            IcebergReadProjection::Sql,
+        ),
+        (
+            IcebergRuntimeRelation::Table(state_table),
+            &data_split,
+            IcebergReadProjection::AggregateState,
+        ),
+        (
+            IcebergRuntimeRelation::ChangeWindow(state_window),
+            &change_split,
+            IcebergReadProjection::AggregateState,
+        ),
+        (
+            IcebergRuntimeRelation::Table(rewrite_table),
+            &data_split,
+            IcebergReadProjection::Storage,
+        ),
+    ] {
+        assert_eq!(relation.read_projection(), purpose);
+        let budget = ConnectorPollBudget::new();
+        let stream = provider
+            .create_page_stream(
+                &session,
+                &relation,
+                Some(&IcebergReadExecution::default()),
+                split,
+                1,
+                &assignments,
+                &filter,
+                &budget,
+            )
+            .unwrap();
+        let mut source = DrivenStream::new(&fixture._runtime, stream, budget);
+        let page = source.next_page().unwrap().unwrap();
+        let (rows, columns) = page.into_columns().unwrap();
+        assert_eq!(rows, cities.len());
+        let values = match purpose {
+            IcebergReadProjection::Sql => {
+                let dictionary = columns[0]
+                    .as_any()
+                    .downcast_ref::<DictionaryArray<Int32Type>>()
+                    .unwrap();
+                let bottom = dictionary
+                    .values()
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap();
+                dictionary
+                    .keys()
+                    .iter()
+                    .map(|key| key.map(|key| bottom.value(key as usize)))
+                    .collect::<Vec<_>>()
+            }
+            IcebergReadProjection::AggregateState => columns[0]
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap()
+                .iter()
+                .collect(),
+            IcebergReadProjection::Storage => columns[0]
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .iter()
+                .collect(),
+        };
+        assert_eq!(values, cities);
+        assert!(source.next_page().unwrap().is_none());
+        source.close().unwrap();
+    }
 }
 
 #[test]

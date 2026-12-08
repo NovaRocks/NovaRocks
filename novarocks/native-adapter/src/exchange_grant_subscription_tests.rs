@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::rpc_ingress::RpcIngressOwnership;
 use novarocks_execution::runtime::exchange::{
     ExchangeFailure, ExchangeReceiverPin, ExchangeReceiverSnapshot,
 };
@@ -23,7 +24,9 @@ use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_execution::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverRegistration, UnavailableExchangeReceiverPort,
 };
-use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_contract::ordered_retained_stream::exchange::{
+    ExchangeBacklog, ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
+};
 use novarocks_execution_contract::{ExchangeSource, FragmentNodeId};
 use novarocks_types::UniqueId;
 use tokio_stream::StreamExt;
@@ -109,12 +112,12 @@ impl ExchangeReceiverPort for TestPort {
         use novarocks_execution_contract::failure::FailureProjection;
         use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeReceiptError;
         let limit = self.grantable.load(Ordering::Relaxed);
-        if let ExchangeDemandOperation::Register(demand) = entry.operation
+        if let ExchangeDemandOperation::Register(demand) = &entry.operation
             && limit > 0
-            && demand.wire_bytes > limit
+            && demand.head_wire_bytes > limit
         {
             return Err(ExchangeReceiptError::UnitTooLarge {
-                requested: demand.wire_bytes,
+                requested: demand.head_wire_bytes,
                 limit,
             }
             .failure_fact());
@@ -124,9 +127,15 @@ impl ExchangeReceiverPort for TestPort {
             let facts = states.entry(entry.stream).or_default();
             match entry.operation {
                 ExchangeDemandOperation::Register(demand) if !facts.sender_stopped => {
-                    facts.granted_through = facts.granted_through.max(demand.sequence.get())
+                    facts.credit_end_offset = facts
+                        .credit_end_offset
+                        .max(demand.start_offset + demand.pending_wire_bytes)
                 }
-                ExchangeDemandOperation::Register(_) => {}
+                ExchangeDemandOperation::TerminalEnd(end) if !facts.sender_stopped => {
+                    facts.observed_end_sequence = Some(end.sequence);
+                    facts.custody_through = end.sequence.get();
+                }
+                ExchangeDemandOperation::Register(_) | ExchangeDemandOperation::TerminalEnd(_) => {}
                 ExchangeDemandOperation::StopSender => facts.sender_stopped = true,
             }
             *facts
@@ -139,21 +148,35 @@ impl ExchangeReceiverPort for TestPort {
     }
     fn receive_unit(
         &self,
-        _: ExchangeReceiverKey,
-        frame: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame,
+        key: ExchangeReceiverKey,
+        mut frame: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame,
     ) -> Result<
         novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceipt,
         FailureFact,
     > {
-        assert!(
-            frame.next_demand.is_none(),
-            "piggyback is registered once by the adapter"
-        );
+        use novarocks_execution::runtime::task::io::exchange_unit::{
+            ExchangeDemandEntry, ExchangeDemandOperation,
+        };
+        if let Some(backlog) = frame.backlog.take() {
+            self.register_unit_demand(
+                key,
+                ExchangeDemandEntry {
+                    stream: frame.stream,
+                    operation: ExchangeDemandOperation::Register(backlog),
+                },
+            )?;
+        }
         self.deliveries.fetch_add(1, Ordering::Relaxed);
-        self.accepted
-            .lock()
-            .unwrap()
-            .push((frame.item.sequence().get(), frame.payload.len()));
+        self.accepted.lock().unwrap().extend(
+            frame
+                .units
+                .iter()
+                .map(|unit| (unit.range.sequence.get(), unit.payload.len())),
+        );
+        let request_range = ExchangeBatchRange {
+            first: frame.units.first().unwrap().range.sequence,
+            last: frame.units.last().unwrap().range.sequence,
+        };
         let hold = self.delivery_hold.lock().unwrap().clone();
         if let Some(hold) = hold {
             hold.block();
@@ -161,10 +184,15 @@ impl ExchangeReceiverPort for TestPort {
         let facts = {
             let mut states = self.states.lock().unwrap();
             let facts = states.entry(frame.stream).or_default();
-            facts.custody_through = frame.item.sequence().get();
+            facts.custody_through = facts.custody_through.max(request_range.last.get());
+            if let Some(end) = frame.terminal_end {
+                facts.observed_end_sequence = Some(end.sequence);
+                facts.custody_through = end.sequence.get();
+            }
             *facts
         };
         Ok(novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceipt {
+            request_range,
             verdict: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Applied, facts,
         })
     }
@@ -255,8 +283,60 @@ fn sibling(base: ExchangeStreamIdentity, node: usize) -> ExchangeStreamIdentity 
 fn facts(c: u64, g: u64) -> ExchangeStreamFacts {
     ExchangeStreamFacts {
         custody_through: c,
-        granted_through: g,
+        credit_end_offset: g,
         ..Default::default()
+    }
+}
+fn consumed_facts(final_sequence: u64, credit_end_offset: u64) -> ExchangeStreamFacts {
+    let final_sequence = ExchangeUnitSequence::try_new(final_sequence).unwrap();
+    ExchangeStreamFacts {
+        observed_end_sequence: Some(final_sequence),
+        sender_stopped: true,
+        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed { final_sequence }),
+        ..facts(final_sequence.get(), credit_end_offset)
+    }
+}
+fn unit_range(sequence: u64, start_offset: u64, wire_bytes: u64) -> ExchangeUnitRange {
+    ExchangeUnitRange {
+        sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
+        start_offset,
+        wire_bytes,
+    }
+}
+fn backlog(range: ExchangeUnitRange) -> ExchangeBacklog {
+    ExchangeBacklog {
+        next_sequence: range.sequence,
+        start_offset: range.start_offset,
+        pending_wire_bytes: range.wire_bytes,
+        head_wire_bytes: range.wire_bytes,
+        following_wire_lengths: vec![],
+    }
+}
+fn terminal_end(range: ExchangeUnitRange) -> ExchangeEnd {
+    ExchangeEnd {
+        sequence: range.sequence.checked_next().unwrap(),
+        end_offset: range.end_offset().unwrap(),
+    }
+}
+fn single_batch(range: ExchangeUnitRange) -> ExchangeBatchRange {
+    ExchangeBatchRange {
+        first: range.sequence,
+        last: range.sequence,
+    }
+}
+fn delivery(
+    stream: ExchangeStreamIdentity,
+    range: ExchangeUnitRange,
+    payload: Bytes,
+) -> codec::DecodedExchangeUnitFrame {
+    codec::DecodedExchangeUnitFrame {
+        stream,
+        sender_count: 1,
+        sender_id: 0,
+        backend_number: 0,
+        units: vec![codec::DecodedExchangeUnit { range, payload }],
+        terminal_end: None,
+        backlog: None,
     }
 }
 fn subscription(
@@ -323,7 +403,7 @@ fn feed_publication_uses_the_service_origin_inside_query_work() {
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), Some(&owner)).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1), None).unwrap();
+    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
     let wake = Arc::new(FeedWake::default());
     let waker = Waker::from(wake.clone());
     let mut cx = Context::from_waker(&waker);
@@ -361,7 +441,7 @@ async fn snapshot_pages_complete_before_retirement_and_coalesced_live_deltas() {
             .insert(sibling(base, node), facts(0, 1));
     }
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1), None).unwrap();
+    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
     let first = stream.next().await.unwrap().unwrap();
     assert!(first.snapshot && !first.snapshot_complete);
     assert_eq!(first.states.len(), PAGE);
@@ -393,14 +473,10 @@ async fn higher_generation_stops_old_stream_and_delayed_lower_cannot_replace_it(
     let port = Arc::new(TestPort::default());
     port.states.lock().unwrap().insert(base, facts(0, 1));
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut old = publisher.subscribe(subscription(base, 4), None).unwrap();
-    let mut current = publisher.subscribe(subscription(base, 6), None).unwrap();
+    let mut old = publisher.subscribe(subscription(base, 4)).unwrap();
+    let mut current = publisher.subscribe(subscription(base, 6)).unwrap();
     for generation in [4, 5, 6] {
-        assert!(
-            publisher
-                .subscribe(subscription(base, generation), None)
-                .is_err()
-        );
+        assert!(publisher.subscribe(subscription(base, generation)).is_err());
     }
     assert_eq!(
         old.next().await.unwrap().unwrap_err().code(),
@@ -410,8 +486,8 @@ async fn higher_generation_stops_old_stream_and_delayed_lower_cannot_replace_it(
     port.publish(base, facts(1, 2));
     assert_eq!(current.next().await.unwrap().unwrap().generation, 6);
     drop(current);
-    assert!(publisher.subscribe(subscription(base, 5), None).is_err());
-    assert!(publisher.subscribe(subscription(base, 7), None).is_ok());
+    assert!(publisher.subscribe(subscription(base, 5)).is_err());
+    assert!(publisher.subscribe(subscription(base, 7)).is_ok());
 }
 
 #[tokio::test]
@@ -419,20 +495,14 @@ async fn pending_facts_survive_a_slow_subscriber_and_retirement_without_rebuild(
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1), None).unwrap();
+    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
     // Cross the former 8192-entry quota with one coalesced fact per stream.
     let stream_count = 8193;
     for node in 0..stream_count {
         port.observe(sibling(base, node), facts(0, 1));
     }
     let retired = sibling(base, stream_count - 1);
-    let terminal = ExchangeStreamFacts {
-        sender_stopped: true,
-        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-        }),
-        ..facts(2, 1)
-    };
+    let terminal = consumed_facts(2, 64);
     port.retire(retired, terminal);
     port.observe(retired, facts(0, 1));
     {
@@ -463,15 +533,9 @@ async fn delta_pages_rotate_past_continuously_refreshed_lower_streams() {
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1), None).unwrap();
+    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
     let retired = sibling(base, PAGE);
-    let terminal = ExchangeStreamFacts {
-        sender_stopped: true,
-        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-        }),
-        ..facts(2, 1)
-    };
+    let terminal = consumed_facts(2, 64);
     port.retire(retired, terminal);
     let snapshot = stream.next().await.unwrap().unwrap();
     assert!(snapshot.snapshot && snapshot.snapshot_complete);
@@ -510,7 +574,7 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
         .map(|_| {
             let mut request = subscription(base, 1);
             request.pair.sender = WorkerProcessId::new_v7();
-            publisher.subscribe(request, None).unwrap()
+            publisher.subscribe(request).unwrap()
         })
         .collect::<Vec<_>>();
     assert_eq!(publisher.peers.lock().unwrap().len(), feeds.len());
@@ -521,22 +585,23 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
 
 #[test]
 fn out_of_order_full_observations_merge_watermarks_and_sticky_termination() {
-    let terminal = ExchangeStreamFacts {
-        sender_stopped: true,
-        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: ExchangeUnitSequence::try_new(4).unwrap(),
-        }),
-        ..facts(4, 3)
-    };
-    assert_eq!(merge_facts(terminal, facts(2, 3)).unwrap(), terminal);
-    assert_eq!(merge_facts(facts(2, 2), facts(1, 3)).unwrap(), facts(2, 3));
-    assert!(merge_facts(terminal, facts(3, 4)).is_err());
+    let terminal = consumed_facts(4, 64);
+    assert_eq!(merge_facts(terminal, facts(2, 64)).unwrap(), terminal);
+    assert_eq!(
+        merge_facts(facts(2, 32), facts(1, 64)).unwrap(),
+        facts(2, 64)
+    );
+    assert_eq!(
+        merge_facts(terminal, facts(3, 96)).unwrap(),
+        consumed_facts(4, 96)
+    );
+    assert!(merge_facts(terminal, facts(5, 64)).is_err());
     assert!(
         merge_facts(
             terminal,
             ExchangeStreamFacts {
                 receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
-                ..facts(4, 3)
+                ..facts(4, 64)
             }
         )
         .is_err()
@@ -546,9 +611,9 @@ fn out_of_order_full_observations_merge_watermarks_and_sticky_termination() {
             facts(0, 0),
             ExchangeStreamFacts {
                 receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-                    final_sequence: ExchangeUnitSequence::try_new(u64::MAX).unwrap()
+                    final_sequence: ExchangeUnitSequence::try_new(4).unwrap()
                 }),
-                ..facts(u64::MAX, u64::MAX)
+                ..facts(4, 64)
             }
         )
         .is_err()
@@ -560,17 +625,9 @@ async fn contradictory_final_change_is_typed_refusal_not_reconnect() {
     let base = base_stream();
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
-    let mut stream = publisher.subscribe(subscription(base, 1), None).unwrap();
-    port.observe(
-        base,
-        ExchangeStreamFacts {
-            receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-                final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-            }),
-            ..facts(2, 1)
-        },
-    );
-    port.observe(base, facts(2, 2));
+    let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
+    port.observe(base, consumed_facts(2, 32));
+    port.observe(base, consumed_facts(3, 64));
     let error = stream.next().await.unwrap().unwrap_err();
     assert_eq!(
         status_failure(&error),
@@ -718,9 +775,6 @@ fn installed_plane(
 
 #[test]
 fn worker_exact_route_authorizes_unit_piggyback_demand_and_stop_roundtrips() {
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeUnitDemand, ExchangeUnitItem,
-    };
     let base = base_stream();
     let stream = ExchangeStreamIdentity::try_new(
         ExchangeSource::new(base.source().task(), base.source().task_key(), 0),
@@ -732,48 +786,41 @@ fn worker_exact_route_authorizes_unit_piggyback_demand_and_stop_roundtrips() {
     let port = Arc::new(TestPort::default());
     let (plane, _capabilities) = installed_plane(stream, port.clone());
     let sender = stream.source().task().worker_process_id();
-    let first = ExchangeUnitDemand {
-        sequence: ExchangeUnitSequence::try_new(1).unwrap(),
-        wire_bytes: 3,
-    };
-    let next = ExchangeUnitDemand {
-        sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-        wire_bytes: 5,
-    };
+    let first = unit_range(1, 0, 3);
+    let next = unit_range(2, 3, 5);
     let registration = codec::DecodedExchangeDemandEntry {
         stream,
-        operation: codec::ExchangeDemandOperation::Demand(first),
+        operation: codec::ExchangeDemandOperation::Backlog(backlog(first)),
     };
+    let mut repeated =
+        codec::encode_demand_request(std::slice::from_ref(&registration), FieldPath::root("test"))
+            .unwrap();
+    repeated.entries.push(repeated.entries[0].clone());
+    let error = plane.register_unit_demands(repeated, sender).unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(port.states.lock().unwrap().is_empty());
     let response = plane
         .register_unit_demands(
-            codec::encode_demand_request(&[registration], FieldPath::root("test")).unwrap(),
+            codec::encode_demand_request(
+                std::slice::from_ref(&registration),
+                FieldPath::root("test"),
+            )
+            .unwrap(),
             sender,
         )
         .unwrap();
     assert_eq!(
         codec::decode_demand_response(&response, &[stream], FieldPath::root("test")).unwrap()[0]
             .outcome,
-        Ok(facts(0, 1))
+        Ok(facts(0, 3))
     );
+    let mut frame = delivery(stream, first, Bytes::from_static(b"abc"));
+    frame.backlog = Some(backlog(next));
     let response = plane
-        .deliver_unit(
-            codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-                stream,
-                sender_count: 1,
-                sender_id: 0,
-                backend_number: 0,
-                item: ExchangeUnitItem::Unit {
-                    demand: first,
-                    end_after_unit: false,
-                },
-                payload: Bytes::from_static(b"abc"),
-                next_demand: Some(next),
-            }),
-            sender,
-        )
+        .deliver_unit(codec::encode_delivery_request(frame), sender)
         .unwrap();
     assert!(
-        matches!(codec::decode_delivery_response(&response, stream, first.sequence, FieldPath::root("test")).unwrap(), codec::DecodedExchangeDeliveryOutcome::Observed { facts: observed, .. } if observed == facts(1, 2))
+        matches!(codec::decode_delivery_response(&response, stream, single_batch(first), FieldPath::root("test")).unwrap(), codec::DecodedExchangeDeliveryOutcome::Observed { facts: observed, .. } if observed == facts(1, 8))
     );
     assert_eq!(port.deliveries.load(Ordering::Relaxed), 1);
     let stop = codec::DecodedExchangeDemandEntry {
@@ -826,7 +873,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     let request = codec::encode_grant_subscription(subscription(base, 1));
     assert_eq!(
         plane
-            .subscribe_unit_grants(request.clone(), WorkerProcessId::new_v7(), None)
+            .subscribe_unit_grants(request.clone(), WorkerProcessId::new_v7())
             .err()
             .unwrap()
             .code(),
@@ -836,7 +883,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     zero.generation = 0;
     assert_eq!(
         plane
-            .subscribe_unit_grants(zero, sender, None)
+            .subscribe_unit_grants(zero, sender)
             .err()
             .unwrap()
             .code(),
@@ -848,7 +895,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
         base.destination().worker_process_id(),
     );
     let error = unavailable
-        .subscribe_unit_grants(request, sender, None)
+        .subscribe_unit_grants(request, sender)
         .err()
         .unwrap();
     let expected = UnavailableExchangeReceiverPort
@@ -982,9 +1029,6 @@ impl novarocks_worker::WorkerAdmissionEpochAuthority for UnusedIngress {
 #[tokio::test]
 async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_methods() {
     use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeUnitDemand, ExchangeUnitItem,
-    };
     use novarocks_proto_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
 
@@ -1055,6 +1099,10 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         || {},
         crate::rpc_server::RpcIngressConfig {
             worker_threads: 2,
+            ordinary_running: 1,
+            ordinary_waiting: 0,
+            max_blocking_threads: 1,
+            control_running: 1,
             ..Default::default()
         },
         RpcTransportAdmission::new().unwrap(),
@@ -1077,20 +1125,33 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         stream.destination().worker_process_id(),
     );
     let result = tokio::time::timeout(Duration::from_secs(8), async {
-        let first = ExchangeUnitDemand { sequence: ExchangeUnitSequence::try_new(1).unwrap(), wire_bytes: 3 };
-        let entry = codec::DecodedExchangeDemandEntry { stream, operation: codec::ExchangeDemandOperation::Demand(first) };
+        let first = unit_range(1, 0, 3 );
+        let entry = codec::DecodedExchangeDemandEntry { stream, operation: codec::ExchangeDemandOperation::Backlog(backlog(first)) };
         let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[entry], FieldPath::root("test")).unwrap(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("test")).unwrap()[0].outcome, Ok(facts(0, 1)));
-        let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-            stream, sender_count: 1, sender_id: 0, backend_number: 0, item: ExchangeUnitItem::Unit { demand: first, end_after_unit: false }, payload: Bytes::from_static(b"abc"), next_demand: None,
-        }), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-        assert!(matches!(codec::decode_delivery_response(&reply, stream, first.sequence, FieldPath::root("test")).unwrap(), codec::DecodedExchangeDeliveryOutcome::Observed { facts: state, .. } if state == facts(1, 1)));
+        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("test")).unwrap()[0].outcome, Ok(facts(0, 3)));
+        let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(delivery(stream, first, Bytes::from_static(b"abc"))), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
+        assert!(matches!(codec::decode_delivery_response(&reply, stream, single_batch(first), FieldPath::root("test")).unwrap(), codec::DecodedExchangeDeliveryOutcome::Observed { facts: state, .. } if state == facts(1, 3)));
+        let end = terminal_end(first);
+        let entry = codec::DecodedExchangeDemandEntry {
+            stream,
+            operation: codec::ExchangeDemandOperation::TerminalEnd(end),
+        };
+        let end_reply = client.register_exchange_demand_async(
+            codec::encode_demand_request(&[entry], FieldPath::root("test")).unwrap(),
+            Duration::from_secs(2), CancellationToken::new(),
+        ).await.unwrap();
+        let ended = ExchangeStreamFacts {
+            observed_end_sequence: Some(end.sequence),
+            ..facts(2, 3)
+        };
+        assert_eq!(codec::decode_demand_response(&end_reply, &[stream], FieldPath::root("test"))
+            .unwrap()[0].outcome, Ok(ended));
         let subscription = subscription(stream, 1);
         let mut live = client.subscribe_exchange_grants_async(codec::encode_grant_subscription(subscription), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
         let page = live.message().await.unwrap().unwrap();
-        assert_eq!(codec::decode_grant_batch(&page, subscription, FieldPath::root("test")).unwrap().states[0].facts, facts(1, 1));
+        assert_eq!(codec::decode_grant_batch(&page, subscription, FieldPath::root("test")).unwrap().states[0].facts, ended);
         assert!(live.message().await.unwrap().unwrap().snapshot_complete);
-        port.publish(stream, ExchangeStreamFacts { sender_stopped: true, ..facts(1, 1) });
+        port.publish(stream, ExchangeStreamFacts { sender_stopped: true, ..ended });
         let delta = live.message().await.unwrap().unwrap();
         assert!(codec::decode_grant_batch(&delta, subscription, FieldPath::root("test")).unwrap().states[0].facts.sender_stopped);
         drop(live);
@@ -1119,14 +1180,12 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         drop(clients);
         // A pre-dispatch cancellation proves no request was processed.
         let cancelled = CancellationToken::new(); cancelled.cancel();
-        assert!(matches!(client.deliver_exchange_unit_async(codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-            stream, sender_count: 1, sender_id: 0, backend_number: 0, item: ExchangeUnitItem::End(ExchangeUnitSequence::try_new(2).unwrap()), payload: Bytes::new(), next_demand: None,
-        }), Duration::from_secs(2), cancelled).await, Err(crate::rpc_client::ExchangeRpcFailure::NotProcessed(_))));
+        assert!(matches!(client.deliver_exchange_unit_async(codec::encode_delivery_request(delivery(stream, first, Bytes::from_static(b"abc"))), Duration::from_secs(2), cancelled).await, Err(crate::rpc_client::ExchangeRpcFailure::NotProcessed(_))));
         // The remote handler is definitely executing before the local deadline.
         // Its blocking owner survives the caller's Unknown notification.
         let hold = Arc::new(DeliveryHold::default());
         *port.delivery_hold.lock().unwrap() = Some(hold.clone());
-        let transmitter = crate::exchange_transmitter::grpc_exchange_transmitter(runtime.clone(), Duration::from_millis(150), novarocks_worker::TaskInboundCapabilities::new(), #[cfg(novarocks_dev_controls)] None);
+        let transmitter = crate::exchange_transmitter::grpc_exchange_transmitter(runtime.clone(), Duration::from_millis(500), novarocks_worker::TaskInboundCapabilities::new(), #[cfg(novarocks_dev_controls)] None);
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let exit_flag = exited.clone();
         let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
@@ -1137,10 +1196,34 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         transmitter.deliver_unit(novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitFrame {
             destination: RuntimeEndpoint::from_socket_addr(server.bound_addr()),
             receiver: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
-                stream, sender_count: 1, sender_id: 0, backend_number: 0, item: ExchangeUnitItem::End(ExchangeUnitSequence::try_new(2).unwrap()), payload: Bytes::new(), next_demand: None,
+                stream, sender_count: 1, sender_id: 0, backend_number: 0,
+                units: vec![novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitPayload {
+                    range: first,
+                    payload: Bytes::from_static(b"abc"),
+                }],
+                terminal_end: Some(terminal_end(first)), backlog: None,
             },
         }, CancellationToken::new(), activity, Box::new(move |outcome| { let _ = done_tx.send((outcome, exited.load(Ordering::Acquire))); }));
         hold.entered.notified().await;
+        // The sole ordinary body and blocking positions remain occupied. A
+        // new subscription and short control use the original connection.
+        let next_generation = super::tests::subscription(stream, prior + 1);
+        let mut replacement = client.subscribe_exchange_grants_async(
+            codec::encode_grant_subscription(next_generation),
+            Duration::from_secs(2),
+            CancellationToken::new(),
+        ).await.unwrap();
+        assert!(replacement.message().await.unwrap().is_some());
+        let state = client.register_exchange_demand_async(
+            codec::encode_demand_request(&[codec::DecodedExchangeDemandEntry {
+                stream,
+                operation: codec::ExchangeDemandOperation::StopSender,
+            }], FieldPath::root("saturated")).unwrap(),
+            Duration::from_secs(2), CancellationToken::new(),
+        ).await.unwrap();
+        assert!(codec::decode_demand_response(&state, &[stream], FieldPath::root("saturated"))
+            .unwrap()[0].outcome.unwrap().sender_stopped);
+        drop(replacement);
         let (outcome, released_at_notification) = done_rx.await.unwrap();
         hold.release();
         assert!(matches!(outcome, novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallOutcome::Unknown(_)));
@@ -1181,35 +1264,42 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             capabilities.close_normally_with_facts(&descriptor, vec![ExchangeStreamClose {
                 stream: closed, disposition,
             }], || {}).unwrap();
-            let expected = ExchangeStreamFacts {
-                receiver_closed: Some(disposition),
-                ..if matches!(disposition, ExchangeCloseDisposition::Consumed { .. }) { facts(2, 1) } else { facts(0, 0) }
+            let expected = match disposition {
+                ExchangeCloseDisposition::Consumed { final_sequence } => ExchangeStreamFacts {
+                    custody_through: final_sequence.get(),
+                    observed_end_sequence: Some(final_sequence),
+                    receiver_closed: Some(disposition),
+                    ..Default::default()
+                },
+                ExchangeCloseDisposition::Withdrawn => ExchangeStreamFacts {
+                    receiver_closed: Some(disposition),
+                    ..Default::default()
+                },
             };
-            for item in [ExchangeUnitItem::Unit { demand: first, end_after_unit: false },
-                ExchangeUnitItem::End(ExchangeUnitSequence::try_new(2).unwrap())] {
-                let payload = if matches!(item, ExchangeUnitItem::Unit { .. }) { Bytes::from_static(b"abc") } else { Bytes::new() };
-                let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-                    stream: closed, sender_count: 1, sender_id: 0, backend_number: 0,
-                    item, payload, next_demand: None,
-                }), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-                assert!(matches!(codec::decode_delivery_response(&reply, closed, item.sequence(), FieldPath::root("test")).unwrap(),
-                    codec::DecodedExchangeDeliveryOutcome::Observed { verdict: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent, facts } if facts == expected));
-            }
-            for operation in [codec::ExchangeDemandOperation::Demand(first), codec::ExchangeDemandOperation::StopSender] {
+            let frame = self::delivery(closed, first, Bytes::from_static(b"abc"));
+            let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(frame.clone()),
+                Duration::from_secs(2), CancellationToken::new()).await.unwrap();
+            assert!(matches!(codec::decode_delivery_response(&reply, closed, single_batch(first), FieldPath::root("test")).unwrap(),
+                codec::DecodedExchangeDeliveryOutcome::Observed { verdict: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent, facts } if facts == expected));
+            for operation in [
+                codec::ExchangeDemandOperation::Backlog(backlog(first)),
+                codec::ExchangeDemandOperation::TerminalEnd(terminal_end(first)),
+                codec::ExchangeDemandOperation::StopSender,
+            ] {
                 let entry = codec::DecodedExchangeDemandEntry { stream: closed, operation };
                 let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[entry], FieldPath::root("test")).unwrap(),
                     Duration::from_secs(2), CancellationToken::new()).await.unwrap();
                 assert_eq!(codec::decode_demand_response(&reply, &[closed], FieldPath::root("test")).unwrap()[0].outcome, Ok(expected));
             }
-            let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-                stream: closed, sender_count: 2, sender_id: 0, backend_number: 0,
-                item: ExchangeUnitItem::End(ExchangeUnitSequence::try_new(2).unwrap()), payload: Bytes::new(), next_demand: None,
-            }), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-            assert!(matches!(codec::decode_delivery_response(&reply, closed, ExchangeUnitSequence::try_new(2).unwrap(), FieldPath::root("test")).unwrap(),
+            let mut frame = frame;
+            frame.sender_count = 2;
+            let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(frame),
+                Duration::from_secs(2), CancellationToken::new()).await.unwrap();
+            assert!(matches!(codec::decode_delivery_response(&reply, closed, single_batch(first), FieldPath::root("test")).unwrap(),
                 codec::DecodedExchangeDeliveryOutcome::Refused(_)));
             let absent = sibling(closed, closed.destination_node().get() as usize + 1);
             let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[
-                codec::DecodedExchangeDemandEntry { stream: absent, operation: codec::ExchangeDemandOperation::Demand(first) },
+                codec::DecodedExchangeDemandEntry { stream: absent, operation: codec::ExchangeDemandOperation::Backlog(backlog(first)) },
             ], FieldPath::root("test")).unwrap(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
             assert!(codec::decode_demand_response(&reply, &[absent], FieldPath::root("test")).unwrap()[0].outcome.is_err());
             assert!(!port.states.lock().unwrap().contains_key(&closed));
@@ -1374,7 +1464,7 @@ fn real_unit_receiver_fixture(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
-                exchange_io_max_inflight_bytes: 1,
+                exchange_send_buffer_bytes: 1,
                 exchange_max_transmit_batched_bytes: 1,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1,
@@ -1553,9 +1643,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         declared_exchange_recipe, encode_declared_exchange_unit,
     };
     use novarocks_execution::exec::chunk::Chunk;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeAdmissionVerdict, ExchangeUnitDemand, ExchangeUnitItem,
-    };
+    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
     use novarocks_execution_contract::{ExchangeCloseDisposition, ExchangeDeliveryRequirement};
 
     // If an assertion unwinds, release the actual blocking handler before the
@@ -1603,31 +1691,17 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
     payload[4..36].copy_from_slice(receiver_recipe.digest());
     assert_eq!(&payload[4..36], receiver_recipe.digest());
     let payload = Bytes::from(payload);
-    let demand = ExchangeUnitDemand {
-        sequence: ExchangeUnitSequence::FIRST,
-        wire_bytes: payload.len() as u64,
-    };
-    let frame = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-        stream,
-        sender_count: 1,
-        sender_id: 0,
-        backend_number: 0,
-        item: ExchangeUnitItem::Unit {
-            demand,
-            end_after_unit: false,
-        },
-        payload,
-        next_demand: None,
-    });
+    let demand = unit_range(1, 0, payload.len() as u64);
+    let frame = codec::encode_delivery_request(delivery(stream, demand, payload));
     let (mut server, client, _capabilities) =
         start_real_unit_receiver_service(stream, port.clone(), descriptor);
     let release_on_exit = ReleaseDecode(observation.hold.clone());
     let release_custody_on_exit = ReleaseDecode(observation.custody.clone());
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[
-            codec::DecodedExchangeDemandEntry { stream, operation: codec::ExchangeDemandOperation::Demand(demand) },
+            codec::DecodedExchangeDemandEntry { stream, operation: codec::ExchangeDemandOperation::Backlog(backlog(demand)) },
         ], FieldPath::root("real_test")).unwrap(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("real_test")).unwrap()[0].outcome, Ok(facts(0, 1)));
+        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("real_test")).unwrap()[0].outcome, Ok(facts(0, demand.wire_bytes)));
         let first_client = client.clone();
         let first_frame = frame.clone();
         let first = tokio::spawn(async move {
@@ -1639,16 +1713,16 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         assert!(owner.accepted().is_none());
 
         let replay = client.deliver_exchange_unit_async(frame.clone(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-        assert!(matches!(codec::decode_delivery_response(&replay, stream, demand.sequence, FieldPath::root("real_test")).unwrap(),
-            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts: state } if state == facts(1, 1)));
+        assert!(matches!(codec::decode_delivery_response(&replay, stream, single_batch(demand), FieldPath::root("real_test")).unwrap(),
+            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts: state } if state == facts(1, demand.wire_bytes)));
         assert_eq!(observation.starts.load(Ordering::Acquire), 0);
         observation.custody.release();
 
         let consumer = tokio::task::spawn_blocking(move || receiver.consume_unit_for_fixture(1));
         observation.hold.entered.notified().await;
         let replay = client.deliver_exchange_unit_async(frame, Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-        assert!(matches!(codec::decode_delivery_response(&replay, stream, demand.sequence, FieldPath::root("real_test")).unwrap(),
-            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts: state } if state == facts(1, 1)));
+        assert!(matches!(codec::decode_delivery_response(&replay, stream, single_batch(demand), FieldPath::root("real_test")).unwrap(),
+            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts: state } if state == facts(1, demand.wire_bytes)));
         assert_eq!(observation.starts.load(Ordering::Acquire), 1);
         assert_eq!(observation.exits.load(Ordering::Acquire), 0);
         assert!(owner.accepted().is_none());
@@ -1681,9 +1755,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
 async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_receiver() {
     use novarocks_execution::exec::chunk::Chunk;
     use novarocks_execution::runtime::exchange::encode_chunks;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeAdmissionVerdict, ExchangeUnitDemand, ExchangeUnitItem,
-    };
+    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
     use novarocks_execution_contract::{
         ExchangeCloseDisposition, ExchangeDeliveryRequirement, TaskIdentity,
     };
@@ -1728,20 +1800,18 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
             vec![Arc::new(arrow::array::Int64Array::from(vec![7]))],
         ).unwrap();
         let payload = Bytes::from(encode_chunks(&[chunk], true).unwrap());
-        let first = ExchangeUnitDemand { sequence: ExchangeUnitSequence::FIRST, wire_bytes: payload.len() as u64 };
-        assert_eq!(demand(&client, stream, codec::ExchangeDemandOperation::Demand(first)).await.unwrap(), stopped);
+        let first = unit_range(1, 0, payload.len() as u64 );
+        assert_eq!(demand(&client, stream, codec::ExchangeDemandOperation::Backlog(backlog(first))).await.unwrap(), stopped);
         // A real valid IPC payload, and then an End, must not decode, publish
         // rows, mint custody or pretend that this receiver consumed input.
-        for (item, payload) in [
-            (ExchangeUnitItem::Unit { demand: first, end_after_unit: false }, payload),
-            (ExchangeUnitItem::End(first.sequence.checked_next().unwrap()), Bytes::new()),
-        ] {
-            let response = client.deliver_exchange_unit_async(codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-                stream, sender_count: 1, sender_id: 0, backend_number: 0, item, payload, next_demand: None,
-            }), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-            assert!(matches!(codec::decode_delivery_response(&response, stream, item.sequence(), FieldPath::root("real_stop_test")).unwrap(),
-                codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts } if facts == stopped));
-        }
+        let response = client.deliver_exchange_unit_async(
+            codec::encode_delivery_request(delivery(stream, first, payload)),
+            Duration::from_secs(2), CancellationToken::new(),
+        ).await.unwrap();
+        assert!(matches!(codec::decode_delivery_response(&response, stream, single_batch(first), FieldPath::root("real_stop_test")).unwrap(),
+            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts } if facts == stopped));
+        let end = codec::ExchangeDemandOperation::TerminalEnd(terminal_end(first));
+        assert_eq!(demand(&client, stream, end).await.unwrap(), stopped);
         assert_eq!(demand(&client, stream, codec::ExchangeDemandOperation::StopSender).await.unwrap(), stopped);
 
         // Authentication of a BE process does not grant another Task or node
@@ -1760,9 +1830,13 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
             assert!(demand(&client, absent, codec::ExchangeDemandOperation::StopSender).await.is_err());
         }
         assert_eq!(registry.unit_sender_states(original.worker_process_id(), None, 2), vec![ExchangeStreamObservation { stream, facts: stopped }]);
-        let flow = registry.try_flow_snapshot().expect("original real slot ledger is observable");
+        let flow = registry.try_flow_snapshot().expect("original receive window is observable");
         assert_eq!(flow.live_instances, 1);
-        assert_eq!((flow.in_use, flow.decoding, flow.pending_demands, flow.floating_in_use, flow.max_instance_in_use), (0, 0, 0, 0, 0));
+        assert_eq!(
+            (flow.granted_not_received_bytes, flow.received_not_claimed_bytes,
+             flow.max_instance_window_used_bytes, flow.decoding, flow.preparing, flow.pending_demands),
+            (0, 0, 0, 0, 0, 0),
+        );
         let queue = fixture.port.snapshot(fixture.key).unwrap();
         assert_eq!((queue.queued_units, queue.queued_rows, queue.finished_senders), (0, Some(0), 0));
         assert!(!queue.canceled);
@@ -1780,16 +1854,20 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
             fixture.port.stream_close_facts(fixture.key, &[stream]).unwrap(),
             || fixture.port.remove(fixture.key),
         ).unwrap();
-        for operation in [codec::ExchangeDemandOperation::StopSender, codec::ExchangeDemandOperation::Demand(first)] {
+        for operation in [codec::ExchangeDemandOperation::StopSender, codec::ExchangeDemandOperation::Backlog(backlog(first))] {
             let closed = demand(&client, stream, operation).await.unwrap();
             assert_eq!(closed.receiver_closed, Some(ExchangeCloseDisposition::Withdrawn));
-            assert_eq!((closed.custody_through, closed.granted_through), (0, 0));
+            assert_eq!((closed.custody_through, closed.credit_end_offset), (0, 0));
         }
         let retired = registry.try_flow_snapshot().unwrap();
         // The original receiver handle still pins the retired ledger. An
-        // empty slot census does not mean that this actual holder exited.
+        // empty receive window does not mean that this actual holder exited.
         assert_eq!((retired.live_instances, retired.closed_instances), (1, 1));
-        assert_eq!((retired.in_use, retired.decoding, retired.pending_demands, retired.floating_in_use), (0, 0, 0, 0));
+        assert_eq!(
+            (retired.granted_not_received_bytes, retired.received_not_claimed_bytes,
+             retired.decoding, retired.preparing, retired.pending_demands),
+            (0, 0, 0, 0, 0),
+        );
         drop(receiver);
         assert_eq!(registry.try_flow_snapshot().unwrap().live_instances, 0);
     }).await;
@@ -1802,9 +1880,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
 async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiver_at_demand() {
     use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_execution_contract::failure::FailureProjection;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeReceiptError, ExchangeUnitDemand, ExchangeUnitItem,
-    };
+    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeReceiptError;
     use novarocks_proto_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let wide = 96 * 1024 * 1024;
@@ -1897,16 +1973,13 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         stream.destination().worker_process_id(),
     );
     let payload = Bytes::from(vec![7u8; payload_len]);
-    let demand = ExchangeUnitDemand {
-        sequence: ExchangeUnitSequence::try_new(1).unwrap(),
-        wire_bytes: payload.len() as u64,
-    };
+    let demand = unit_range(1, 0, payload.len() as u64);
     let reply = client
         .register_exchange_demand_async(
             codec::encode_demand_request(
                 &[codec::DecodedExchangeDemandEntry {
                     stream,
-                    operation: codec::ExchangeDemandOperation::Demand(demand),
+                    operation: codec::ExchangeDemandOperation::Backlog(backlog(demand)),
                 }],
                 FieldPath::root("test"),
             )
@@ -1923,26 +1996,20 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
     );
     let reply = client
         .deliver_exchange_unit_async(
-            codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-                stream,
-                sender_count: 1,
-                sender_id: 0,
-                backend_number: 0,
-                item: ExchangeUnitItem::Unit {
-                    demand,
-                    end_after_unit: false,
-                },
-                payload: payload.clone(),
-                next_demand: None,
-            }),
+            codec::encode_delivery_request(delivery(stream, demand, payload.clone())),
             Duration::from_secs(20),
             CancellationToken::new(),
         )
         .await
         .unwrap();
     assert!(matches!(
-        codec::decode_delivery_response(&reply, stream, demand.sequence, FieldPath::root("test"))
-            .unwrap(),
+        codec::decode_delivery_response(
+            &reply,
+            stream,
+            single_batch(demand),
+            FieldPath::root("test")
+        )
+        .unwrap(),
         codec::DecodedExchangeDeliveryOutcome::Observed { .. }
     ));
     assert_eq!(
@@ -1958,10 +2025,11 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
             codec::encode_demand_request(
                 &[codec::DecodedExchangeDemandEntry {
                     stream,
-                    operation: codec::ExchangeDemandOperation::Demand(ExchangeUnitDemand {
-                        sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-                        wire_bytes: requested,
-                    }),
+                    operation: codec::ExchangeDemandOperation::Backlog(backlog(unit_range(
+                        2,
+                        demand.end_offset().unwrap(),
+                        requested,
+                    ))),
                 }],
                 FieldPath::root("test"),
             )

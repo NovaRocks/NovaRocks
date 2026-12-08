@@ -797,6 +797,77 @@ mod tests {
     }
 
     #[test]
+    fn query_history_properties_use_trino_bounds_and_duration_rounding() {
+        let fixture = tempfile::tempdir().unwrap();
+        let prepare = |public: &str| {
+            write_config(
+                fixture.path(),
+                true,
+                "127.0.0.1",
+                (19081, 18041, 19082),
+                public,
+                "",
+            );
+            single(ClusterRole::Coordinator, fixture.path())
+        };
+        let settings = |role: RoleConfig| role.config.runtime.coordinator_workload.query_history;
+        let defaults = settings(prepare("").unwrap());
+        assert_eq!(defaults.max_history, 100);
+        assert_eq!(defaults.min_expire_age, std::time::Duration::from_secs(900));
+
+        let maxima = settings(
+            prepare("query.max-history=2147483647\nquery.min-expire-age=500us\n").unwrap(),
+        );
+        assert_eq!(maxima.max_history, 2_147_483_647);
+        assert_eq!(maxima.min_expire_age, std::time::Duration::from_millis(1));
+        let minima = settings(prepare("query.max-history=0\nquery.min-expire-age=0ms\n").unwrap());
+        assert_eq!(minima.max_history, 0);
+        assert!(minima.min_expire_age.is_zero());
+        assert!(
+            settings(prepare("query.min-expire-age=499us\n").unwrap())
+                .min_expire_age
+                .is_zero()
+        );
+
+        for (property, assigned) in [
+            ("query.max-history", "-1"),
+            ("query.max-history", "2147483648"),
+            ("query.min-expire-age", "-1ms"),
+            ("query.min-expire-age", "10000000000000000d"),
+        ] {
+            let error = launch_error(prepare(&format!("{property}={assigned}\n")));
+            assert!(error.contains(property), "{error}");
+        }
+    }
+
+    #[test]
+    fn old_query_history_sidecar_properties_explicitly_require_migration() {
+        let fixture = tempfile::tempdir().unwrap();
+        for namespace in ["coordinator-workload", "frontend-workload"] {
+            for setting in ["max-bytes", "max-age-ms"] {
+                let key = format!("novarocks.runtime.{namespace}.query-history.{setting}");
+                write_config(
+                    fixture.path(),
+                    true,
+                    "127.0.0.1",
+                    (19081, 18041, 19082),
+                    "",
+                    &format!("{key}=123\n"),
+                );
+                let error = launch_error(single(ClusterRole::Coordinator, fixture.path()));
+                for field in [
+                    key.as_str(),
+                    "query.max-history",
+                    "query.min-expire-age",
+                    "config.properties",
+                ] {
+                    assert!(error.contains(field), "Missing {field} in {error}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn exact_cli_shapes_are_enforced() {
         assert!(parse(&["run", "--etc-dir", "fe"]).is_ok());
         let parsed = parse(&["--etc-dir=dispatch", "-D", "node.id=local_1", "run"])

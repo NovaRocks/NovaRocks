@@ -27,7 +27,6 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::operation::OperationDispatchResult;
-use crate::status_validation::FinalInfoDisagreement;
 use novarocks_coordination_types::StatusObservation;
 use novarocks_execution_contract::{
     DescriptorError, DomainConflict, ExchangeEdgeId, IdentityMismatch, OperationKind,
@@ -153,9 +152,6 @@ pub enum TaskExecutionError {
         kind: OperationKind,
         result: OperationDispatchResult,
     },
-    /// A fetched final task info contradicts the terminal status this attempt
-    /// already observed.
-    FinalInfo(FinalInfoDisagreement),
     /// A backend's status subscription settled somewhere resubscribing cannot
     /// repair, so this attempt has no observation of that backend left.
     ///
@@ -425,7 +421,6 @@ impl fmt::Display for TaskExecutionError {
                     "{kind} failed before a Worker receipt: {result:?}"
                 )
             }
-            Self::FinalInfo(disagreement) => write!(formatter, "{disagreement}"),
             Self::ParticipantUnobservable { backend, state } => write!(
                 formatter,
                 "backend {backend} is no longer observable: task status subscription {}",

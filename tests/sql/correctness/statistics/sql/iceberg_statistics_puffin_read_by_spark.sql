@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- A native 1FE+3BE ANALYZE publishes an Iceberg-standard StatisticsFile.
 -- Spark loads it through its Iceberg Table API and verifies that the Puffin
 -- exposes standard Apache DataSketches Theta metadata, not a NovaRocks-only
@@ -46,7 +45,7 @@ printf 'SPARK_STATISTICS_SOURCE_READY\n'
 -- query 2
 -- REST ANALYZE publishes before returning; the exact collection nomination
 -- and independent Spark read below cover execution and the durable artifact.
--- @be_log_be_count_at_least=NOVAROCKS_TASK_CREATE_APPLIED,3
+-- @statement_stats=nodes>=3
 -- @skip_result_check=true
 ANALYZE ice_rest.${uuid0}.puffin_spark_${uuid0};
 

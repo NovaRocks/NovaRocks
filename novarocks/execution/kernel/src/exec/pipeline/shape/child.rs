@@ -237,7 +237,7 @@ impl ChildStep {
         if !self.operator.is_live() {
             return Ok(ControlStep::Active);
         }
-        let result = self.operator.as_mut().poll_control(ctx)?;
+        let result = ctx.with_new_conversions(|ctx| self.operator.as_mut().poll_control(ctx))?;
         match result {
             ControlStep::Withdrawn => {
                 self.pending = None;
@@ -253,6 +253,10 @@ impl ChildStep {
         Ok(result)
     }
     pub(crate) fn advance(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<Option<Chunk>> {
+        ctx.with_new_conversions(|ctx| self.advance_operation(ctx))
+    }
+
+    fn advance_operation(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<Option<Chunk>> {
         if self.finishing && !self.finish_signalled && self.pending.is_none() {
             self.finish_signalled = true;
             if !self.is_complete() {

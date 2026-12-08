@@ -200,11 +200,7 @@ impl OutputBatchBuilder {
             })
     }
 
-    /// Queue only accepted rows. A whole input is moved out of `input`;
-    /// partial or sparse selections leave the original for the caller's cursor.
-    ///
-    /// A zero count with a pending prefix lets the caller flush without
-    /// committing any of this input's rows to the current output.
+    #[cfg(test)]
     pub(crate) fn append(
         &mut self,
         input: &mut Option<Chunk>,
@@ -212,19 +208,21 @@ impl OutputBatchBuilder {
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<usize> {
-        self.append_with_sizing(input, selection, factory, control, None, |size| size())
+        self.append_with_memory(input, selection, factory, control, None)
     }
 
-    /// The exchange consumer may already own funding for row-sizing scratch.
-    /// Retained output and the optional tail are prepared after this call.
-    pub(crate) fn append_with_sizing(
+    /// Queue only accepted rows. A whole input is moved out of `input`;
+    /// partial or sparse selections leave the original for the caller's cursor.
+    ///
+    /// A zero count with a pending prefix lets the caller flush without
+    /// committing any of this input's rows to the current output.
+    pub(crate) fn append_with_memory(
         &mut self,
         input: &mut Option<Chunk>,
         selection: OutputBatchRows<'_>,
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
         memory: Option<&QueryMemoryBinding>,
-        size_input: impl FnOnce(&mut dyn FnMut() -> ExecutionResult<()>) -> ExecutionResult<()>,
     ) -> ExecutionResult<usize> {
         control.checkpoint(0)?;
         let chunk = input.as_ref().ok_or_else(invalid_selection)?;
@@ -247,8 +245,7 @@ impl OutputBatchBuilder {
         {
             return Ok(0);
         }
-        let mut measured = (0, BatchSize::default());
-        size_input(&mut || {
+        let (take, accepted) = {
             let mut sizing = RowSizer::new(chunk.columns(), control);
             let (take, accepted) = if selection.contiguous().is_some()
                 && let Some(width) = sizing.fixed_width()?
@@ -265,7 +262,7 @@ impl OutputBatchBuilder {
                     }
                     let next = match sizing.row(row) {
                         Ok(bytes) => accepted.add(bytes),
-                        Err(cause) if !self.is_empty() && is_resource(&cause) => return Ok(()),
+                        Err(cause) if !self.is_empty() && is_resource(&cause) => return Ok(0),
                         Err(cause) => return Err(cause),
                     };
                     if (self.rows != 0 || take != 0) && self.size.add(next).over_target(self.policy)
@@ -278,10 +275,8 @@ impl OutputBatchBuilder {
                 (take, accepted)
             };
             sizing.finish()?;
-            measured = (take, accepted);
-            Ok(())
-        })?;
-        let (take, accepted) = measured;
+            (take, accepted)
+        };
         if take == 0 {
             return Ok(0);
         }

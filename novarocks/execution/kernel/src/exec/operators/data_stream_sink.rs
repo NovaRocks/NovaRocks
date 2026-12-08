@@ -197,7 +197,9 @@ use crate::exec::operators::compiled_expression::{
 };
 use crate::runtime::endpoint::TaskDestination;
 use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
-use crate::runtime::task::io::exchange_retained_payload::ExchangeRetainedPayload;
+use crate::runtime::task::io::exchange_retained_payload::{
+    ExchangeRetainedPayload, ExchangeSendBuffer,
+};
 use crate::runtime::task::io::exchange_sender_group::{ExchangeSenderGroup, GroupPublication};
 use crate::runtime::task::io::exchange_stream_sender::ExchangeStreamSenderConfig;
 use crate::runtime::task::io::{
@@ -2024,6 +2026,7 @@ pub struct DataStreamSinkFactory {
     plan_node_id: i32,
     finish_state: Arc<DataStreamSinkFinishState>,
     send_group: Arc<ExchangeSenderGroup>,
+    send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionKeys>,
     multicast_branch: bool,
@@ -2032,12 +2035,13 @@ pub struct DataStreamSinkFactory {
 }
 
 impl DataStreamSinkFactory {
-    pub fn new(
+    pub(crate) fn new(
         input: DataStreamSinkFactoryInput,
         task_key: UniqueId,
         sender_id: Option<i32>,
         plan_node_id: i32,
         transmitter: Arc<dyn ExchangeFrameTransmitter>,
+        send_buffer: Arc<ExchangeSendBuffer>,
     ) -> Self {
         // Align with StarRocks FE ExplainAnalyzer: ExchangeSinkOperator uses the *upstream plan node id*
         // (not the destination exchange node id) as `plan_node_id`.
@@ -2058,6 +2062,7 @@ impl DataStreamSinkFactory {
             plan_node_id,
             finish_state: Arc::new(DataStreamSinkFinishState::default()),
             send_group: ExchangeSenderGroup::new(),
+            send_buffer,
             edge_gates: None,
             compiled_partition: None,
             multicast_branch: false,
@@ -2239,6 +2244,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             construction_factory: None,
             frozen_output: self.frozen_output.clone(),
             multicast_branch: self.multicast_branch,
+            multicast_measurement: None,
             retained_input: self.retained_input.clone(),
             retained_wire_schema: None,
             empty_projection: None,
@@ -2258,6 +2264,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_payload_mem_tracker: None,
             retained_payload_mem_tracker: None,
             delivery_account: None,
+            send_buffer: self.send_buffer.clone(),
             edge_gates: self.edge_gates.clone(),
             compiled_partition: self.compiled_partition.clone().map(|keys| {
                 CompiledPartitionState {
@@ -2280,7 +2287,6 @@ struct PendingPayload {
     payload: ExchangeRetainedPayload,
     payload_bytes: usize,
     rows: usize,
-    eos: bool,
 }
 
 enum PayloadEnqueue {
@@ -2355,12 +2361,14 @@ struct DataStreamSinkOperator {
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
     retained_payload_mem_tracker: Option<Arc<MemTracker>>,
     delivery_account: Option<novarocks_memory::Account>,
+    send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionState>,
     construction_factory:
         Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
     multicast_branch: bool,
+    multicast_measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     retained_input: Option<RetainedStreamInput>,
     retained_wire_schema: Option<crate::exec::chunk::ChunkSchemaRef>,
     empty_projection: Option<crate::exec::chunk::ChunkSchemaRef>,
@@ -2415,6 +2423,12 @@ impl OperatorLifecycle for DataStreamSinkOperator {
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.error_state = Some(state.error_state());
+        if self.multicast_branch {
+            self.multicast_measurement = state
+                .error_state()
+                .execution_measurements()
+                .and_then(|task| task.multicast_measurement());
+        }
         self.delivery_account = state.query_delivery_account().cloned();
         #[cfg(novarocks_dev_controls)]
         {
@@ -2455,7 +2469,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                     sender_id: self.sender_id,
                     backend_number: self.be_number,
                     delivery: self.input.delivery,
-                    retained_window: runtime.exchange_flow_limits().stream_window(),
                     max_unit_bytes: self.max_unit_payload_bytes,
                     retry_delay: std::time::Duration::from_millis(10),
                 })
@@ -2469,6 +2482,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             gates,
             state.memory_observation(),
             self.delivery_account.as_ref(),
+            Some(&self.send_buffer),
         )?;
         Ok(())
     }
@@ -2768,9 +2782,9 @@ impl DataStreamSinkOperator {
 
     fn pending_payloads_can_send(&self) -> bool {
         for (idx, payload) in self.pending_payloads_per_dest.iter().enumerate() {
-            let Some(payload) = payload.as_ref() else {
+            if payload.is_none() {
                 continue;
-            };
+            }
             match self.destination_state_at(idx) {
                 // A payload parked on an edge that has no send permission yet
                 // is the whole of a closed edge's backpressure: it keeps its
@@ -2785,7 +2799,7 @@ impl DataStreamSinkOperator {
             let Ok(stream) = self.stream_for_destination(destination) else {
                 return true; // A real publication surfaces the typed binding error.
             };
-            if !payload.eos && !self.send_group.can_publish(stream) {
+            if !self.send_group.can_publish(stream) {
                 return false;
             }
         }
@@ -3221,10 +3235,6 @@ impl DataStreamSinkOperator {
                 if self.input.delivery
                     == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
                 {
-                    if pending.eos && pending.payload_bytes == 0 && self.send_group.has_end(stream)
-                    {
-                        return Ok(PayloadEnqueue::Enqueued);
-                    }
                     return Err(stream_contract(
                         "required exchange destination withdrew before publication",
                     ));
@@ -3233,18 +3243,18 @@ impl DataStreamSinkOperator {
             }
             EdgeSendState::Open => {}
         }
-        let outcome = if pending.eos && pending.payload_bytes == 0 {
-            self.send_group.finish(stream)?
-        } else {
-            self.send_group
-                .publish(stream, pending.payload.bytes(), pending.eos)?
-        };
+        let outcome = self.send_group.publish(stream, &pending.payload)?;
         match outcome {
             GroupPublication::Backpressured => Ok(PayloadEnqueue::NoCapacity(pending)),
             GroupPublication::Withdrawn => Ok(PayloadEnqueue::Discarded),
             GroupPublication::Published => {
                 if let Some(tracker) = self.retained_payload_mem_tracker.as_ref() {
                     pending.payload.transfer_to(tracker.clone());
+                }
+                if pending.rows != 0
+                    && let Some(measurement) = &self.multicast_measurement
+                {
+                    measurement.multicast_published(pending.rows as u64);
                 }
                 if self.multicast_branch
                     && pending.rows != 0
@@ -3259,7 +3269,7 @@ impl DataStreamSinkOperator {
                     self.observe_first_multicast_enqueue(stream, &gate, pending.rows);
                 }
                 #[cfg(test)]
-                record_payload_identity_for_test(self.task_key, pending.be_number, pending.eos);
+                record_payload_identity_for_test(self.task_key, pending.be_number, false);
                 Ok(PayloadEnqueue::Enqueued)
             }
         }
@@ -3306,79 +3316,49 @@ impl DataStreamSinkOperator {
 
     fn transmit_partition(
         &mut self,
-        _dest_idx: usize,
         dest: &TaskDestination,
-        chunks: &[Chunk],
-        eos: bool,
+        chunk: &Chunk,
     ) -> ExecutionResult<PayloadEnqueue> {
         use tracing::debug;
 
         self.init_profile_if_needed();
-
-        let dest_finst_id = UniqueId::new(dest.task_key().high(), dest.task_key().low());
-
-        let row_count: usize = chunks.iter().map(|c| c.len()).sum();
+        let destination = UniqueId::new(dest.task_key().high(), dest.task_key().low());
+        let row_count = chunk.len();
         debug!(
-            "DataStreamSink::transmit_partition: destination_task_key={} node_id={} sender_id={} chunks={} rows={} eos={}",
-            dest_finst_id,
-            self.input.dest_node_id,
-            self.sender_id,
-            chunks.len(),
-            row_count,
-            eos
+            "DataStreamSink::transmit_partition: destination_task_key={} node_id={} sender_id={} rows={}",
+            destination, self.input.dest_node_id, self.sender_id, row_count
         );
 
         let factory = self
             .construction_factory
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let projection_owner;
-        let projected_storage;
-        let chunks = if chunks.is_empty()
-            || (self.input.output_columns.is_empty() && self.empty_projection.is_none())
-        {
-            projection_owner = None;
-            chunks
+        let projected = if let Some(schema) = &self.empty_projection {
+            Some(project_empty_chunk(chunk.len(), schema, factory.as_ref())?)
+        } else if !self.input.output_columns.is_empty() {
+            let output = self.input.output_columns.as_slice();
+            let (sources, wire) = match &self.retained_input {
+                Some(input) => (
+                    input.output_sources.as_ref(),
+                    Some((
+                        output,
+                        self.retained_wire_schema.as_ref().ok_or_else(|| {
+                            stream_contract("retained stream output declaration was not installed")
+                        })?,
+                    )),
+                ),
+                None => (output, None),
+            };
+            Some(project_chunk_by_slot_ids_with_creation(
+                chunk,
+                sources,
+                wire,
+                factory.as_ref(),
+            )?)
         } else {
-            let source = chunks.first().expect("nonempty branch checked");
-            let owner = factory.begin_input_construction(source)?;
-            owner.request(std::alloc::Layout::array::<Chunk>(chunks.len()).map_err(|_| crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
-            let mut projected = Vec::with_capacity(chunks.len());
-            for chunk in chunks {
-                let projected_chunk = match &self.empty_projection {
-                    Some(schema) => project_empty_chunk(chunk.len(), schema, factory.as_ref())?,
-                    None => {
-                        let output = self.input.output_columns.as_slice();
-                        let (sources, wire) = match &self.retained_input {
-                            Some(input) => (
-                                input.output_sources.as_ref(),
-                                Some((
-                                    output,
-                                    self.retained_wire_schema.as_ref().ok_or_else(|| {
-                                        stream_contract(
-                                            "retained stream output declaration was not installed",
-                                        )
-                                    })?,
-                                )),
-                            ),
-                            None => (output, None),
-                        };
-                        project_chunk_by_slot_ids_with_creation(
-                            chunk,
-                            sources,
-                            wire,
-                            factory.as_ref(),
-                        )?
-                    }
-                };
-                projected.push(projected_chunk);
-            }
-            projection_owner = Some(owner);
-            projected_storage = projected;
-            projected_storage.as_slice()
+            None
         };
-
-        let _projection_owner = projection_owner.as_ref();
+        let chunk = projected.as_ref().unwrap_or(chunk);
         let be_number = self.be_number;
         let encode_start = std::time::Instant::now();
         let error_state = self
@@ -3387,11 +3367,9 @@ impl DataStreamSinkOperator {
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let control = RuntimeKernelControl::new(error_state.clone());
         let delivery_account = self.delivery_account.clone();
-        let payload = crate::exec::pipeline::driver_step::run_work(
-            delivery_account.as_ref(),
-            || match chunks {
-                [] => Ok(Vec::new()),
-                [chunk] => crate::runtime::exchange::online_unit::encode(
+        let payload =
+            crate::exec::pipeline::driver_step::run_work(delivery_account.as_ref(), || {
+                crate::runtime::exchange::online_unit::encode(
                     self.recipe.as_deref().ok_or_else(|| {
                         stream_contract(
                             "exchange sender recipe was not installed during preparation",
@@ -3401,16 +3379,12 @@ impl DataStreamSinkOperator {
                     factory.as_ref(),
                     &control,
                 )
-                .map_err(|error| error.into_execution()),
-                _ => Err(stream_contract(
-                    "one exchange unit must contain exactly one complete batch",
-                )),
-            },
-        )?;
+                .map_err(|error| error.into_execution())
+            })?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
         if payload_bytes > self.max_unit_payload_bytes {
-            let rows = chunks.iter().map(|chunk| chunk.len()).sum::<usize>();
+            let rows = row_count;
             if rows > 1 {
                 // Drop the encoded bytes before any sequence is consumed.
                 drop(payload);
@@ -3446,27 +3420,31 @@ impl DataStreamSinkOperator {
             .pending_payload_mem_tracker
             .as_ref()
             .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
-        let retained = ExchangeRetainedPayload::new(payload, accounting);
+        let mut retained = ExchangeRetainedPayload::new(payload, accounting);
+        if !retained.charge_send_buffer(&self.send_buffer) {
+            return Err(crate::runtime::task::ExecutionFailure::from_domain(
+                novarocks_execution_contract::ordered_retained_stream::StreamError::MetadataArithmetic,
+            ));
+        }
         let payload = PendingPayload {
             be_number,
             payload: retained,
             payload_bytes,
             rows: row_count,
-            eos,
         };
 
         match self.try_enqueue_payload(dest, payload)? {
             PayloadEnqueue::Enqueued => {
                 debug!(
-                    "DataStreamSink::transmit_partition enqueued: destination_task_key={} node_id={} eos={} bytes={}",
-                    dest_finst_id, self.input.dest_node_id, eos, payload_bytes
+                    "DataStreamSink::transmit_partition enqueued: destination_task_key={} node_id={} bytes={}",
+                    destination, self.input.dest_node_id, payload_bytes
                 );
                 Ok(PayloadEnqueue::Enqueued)
             }
             PayloadEnqueue::Discarded => {
                 debug!(
-                    "DataStreamSink::transmit_partition discarded: destination_task_key={} node_id={} eos={} bytes={} reason=destination_cancelled_normally",
-                    dest_finst_id, self.input.dest_node_id, eos, payload_bytes
+                    "DataStreamSink::transmit_partition discarded: destination_task_key={} node_id={} bytes={} reason=destination_cancelled_normally",
+                    destination, self.input.dest_node_id, payload_bytes
                 );
                 Ok(PayloadEnqueue::Discarded)
             }
@@ -3633,17 +3611,20 @@ impl DataStreamSinkOperator {
         Ok(Some(chunk))
     }
 
+    fn can_start_publication(&self) -> bool {
+        self.send_buffer.can_start_publication()
+    }
+
     fn flush_pending(&mut self, force: bool) -> ExecutionResult<()> {
         self.ensure_pending_buffers_initialized();
-        let dests: Vec<TaskDestination> = self.destinations().to_vec();
-        for (i, dest) in dests.iter().enumerate() {
-            if Self::is_pseudo_destination(dest) {
+        let destinations = self.destinations().to_vec();
+        // Every staged allocation has already started publication. Move or
+        // discard it even if its output is now at the soft threshold.
+        for (index, destination) in destinations.iter().enumerate() {
+            if Self::is_pseudo_destination(destination) {
                 continue;
             }
-            let send_state = self.destination_state_at(i);
-            // A destination that left normally abandons its own edge's frames
-            // and nothing else.
-            if send_state == Some(EdgeSendState::NormallyCanceled) {
+            if self.destination_state_at(index) == Some(EdgeSendState::NormallyCanceled) {
                 if self.input.delivery
                     == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
                 {
@@ -3651,72 +3632,98 @@ impl DataStreamSinkOperator {
                         "required exchange input withdrew while output was pending",
                     ));
                 }
-                self.discard_pending_for_dest(i);
+                self.discard_pending_for_dest(index);
                 continue;
             }
-            // A closed edge must not stall the destinations that can send, so
-            // it parks its own payload and the loop moves on to the next
-            // destination instead of abandoning the whole flush.
-            // A closed edge parks its own payload and lets the loop move on:
-            // `try_enqueue_payload` reserves nothing for it, on the finishing
-            // drain exactly as on a normal one. The operator then reports
-            // finishing as still pending, so the driver comes back instead of
-            // treating a legitimate race as a failure.
-            let closed_edge = send_state == Some(EdgeSendState::AwaitingPermission);
-            let pending_payload = self
-                .pending_payloads_per_dest
-                .get_mut(i)
-                .ok_or_else(|| stream_contract("pending payload index out of range"))?
-                .take();
-            if let Some(payload) = pending_payload {
-                match self.try_enqueue_payload(dest, payload)? {
-                    PayloadEnqueue::Enqueued | PayloadEnqueue::Discarded => {}
-                    PayloadEnqueue::NoCapacity(payload) => {
-                        self.pending_payloads_per_dest[i] = Some(payload);
-                        if closed_edge {
-                            continue;
-                        }
-                        return Ok(());
-                    }
-                    PayloadEnqueue::Oversized { .. } => {
-                        return Err(stream_contract(
-                            "parked exchange payload cannot request another row split",
-                        ));
-                    }
-                }
+            if let Some(payload) = self.pending_payloads_per_dest[index].take() {
+                let outcome = self.try_enqueue_payload(destination, payload)?;
+                self.settle_enqueue(index, outcome)?;
             }
+        }
 
-            loop {
-                if !self.should_flush_pending_dest(i, force) {
-                    break;
+        let broadcast = self.input.output_partition_type == DataStreamPartitionType::Unpartitioned;
+        loop {
+            if broadcast && !self.can_start_publication() {
+                return Ok(());
+            }
+            let mut progressed = false;
+            for (index, destination) in destinations.iter().enumerate() {
+                if Self::is_pseudo_destination(destination)
+                    || self.pending_payloads_per_dest[index].is_some()
+                    || self.destination_withdrawn(index)
+                {
+                    continue;
                 }
-                let Some(chunk) = self.drain_pending_chunk(i)? else {
-                    break;
-                };
-                match self.transmit_partition(i, dest, std::slice::from_ref(&chunk), false)? {
-                    PayloadEnqueue::Enqueued => {}
-                    PayloadEnqueue::Discarded => {
-                        self.discard_pending_for_dest(i);
-                        break;
-                    }
-                    PayloadEnqueue::NoCapacity(payload) => {
-                        self.pending_payloads_per_dest[i] = Some(payload);
-                        if closed_edge {
-                            break;
-                        }
-                        return Ok(());
-                    }
-                    PayloadEnqueue::Oversized { encoded_len } => {
-                        self.requeue_encoded_oversize(i, chunk, encoded_len)?;
-                        continue;
-                    }
+                if !broadcast && !self.can_start_publication() {
+                    return Ok(());
                 }
-                if !force {
-                    break;
-                }
+                progressed |= self.flush_one_unit(index, destination, force)?;
+            }
+            if !force || !progressed {
+                return Ok(());
+            }
+        }
+    }
+
+    fn flush_one_unit(
+        &mut self,
+        index: usize,
+        destination: &TaskDestination,
+        force: bool,
+    ) -> ExecutionResult<bool> {
+        while self.should_flush_pending_dest(index, force) {
+            let Some(chunk) = self.drain_pending_chunk(index)? else {
+                return Ok(false);
+            };
+            let outcome = self.transmit_partition(destination, &chunk)?;
+            if let PayloadEnqueue::Oversized { encoded_len } = outcome {
+                self.requeue_encoded_oversize(index, chunk, encoded_len)?;
+                continue;
+            }
+            self.settle_enqueue(index, outcome)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn settle_enqueue(&mut self, index: usize, outcome: PayloadEnqueue) -> ExecutionResult<()> {
+        match outcome {
+            PayloadEnqueue::Enqueued => {}
+            PayloadEnqueue::Discarded => self.discard_pending_for_dest(index),
+            PayloadEnqueue::NoCapacity(payload) => {
+                self.pending_payloads_per_dest[index] = Some(payload);
+            }
+            PayloadEnqueue::Oversized { .. } => {
+                return Err(stream_contract(
+                    "parked exchange payload cannot request another row split",
+                ));
             }
         }
         Ok(())
+    }
+
+    fn pending_chunks_can_encode(&self, force: bool) -> bool {
+        self.can_start_publication()
+            && (0..self.pending_per_dest.len()).any(|index| {
+                self.pending_payloads_per_dest[index].is_none()
+                    && !self.destination_withdrawn(index)
+                    && self.should_flush_pending_dest(index, force)
+            })
+    }
+
+    fn end_can_publish(&self) -> bool {
+        !self.awaits_edge_permission()
+            && self
+                .destinations()
+                .iter()
+                .enumerate()
+                .all(|(index, destination)| {
+                    Self::is_pseudo_destination(destination)
+                        || self.destination_withdrawn(index)
+                        || self
+                            .stream_for_destination(destination)
+                            .map_or(true, |stream| self.send_group.can_publish(stream))
+                })
     }
 
     /// Hands every destination this sink still owes one the end-of-stream
@@ -3774,17 +3781,24 @@ impl DataStreamSinkOperator {
                 }
                 None | Some(EdgeSendState::Open) => {}
             }
-            match self.transmit_partition(i, dest, &[], true)? {
-                PayloadEnqueue::Enqueued | PayloadEnqueue::Discarded => sealed += 1,
-                PayloadEnqueue::NoCapacity(payload) => {
-                    self.pending_payloads_per_dest[i] = Some(payload);
-                    return Ok(());
+            let stream = self.stream_for_destination(dest)?;
+            if self.destination_gate(dest)?.is_none() {
+                return Err(stream_contract(
+                    "exchange End has no frozen destination gate",
+                ));
+            }
+            match self.send_group.finish(stream)? {
+                GroupPublication::Published => {
+                    sealed += 1;
+                    #[cfg(test)]
+                    record_payload_identity_for_test(
+                        self.task_key,
+                        self.send_group.backend_number(stream)?,
+                        true,
+                    );
                 }
-                PayloadEnqueue::Oversized { .. } => {
-                    return Err(stream_contract(
-                        "exchange end marker cannot request a row split",
-                    ));
-                }
+                GroupPublication::Withdrawn => skipped += 1,
+                GroupPublication::Backpressured => return Ok(()),
             }
         }
         // Latched only now that every destination this sink owes has its
@@ -3854,7 +3868,7 @@ impl DataStreamSinkOperator {
             return false;
         }
 
-        true
+        self.can_start_publication()
     }
     fn advance_finish(&mut self) -> ExecutionResult<()> {
         use tracing::debug;
@@ -3986,11 +4000,12 @@ impl DataStreamSinkOperator {
         {
             return NextStep::Finished;
         }
-        let blocked = (finishing && self.awaits_edge_permission())
-            || (self.has_pending_payloads() && !self.pending_payloads_can_send());
-        if !blocked
-            && ((finishing && (self.has_pending_data() || self.owes_end_of_stream()))
-                || (!finishing && self.has_pending_payloads() && self.pending_payloads_can_send()))
+        if self.pending_chunks_can_encode(finishing)
+            || (self.has_pending_payloads() && self.pending_payloads_can_send())
+            || (finishing
+                && !self.has_pending_data()
+                && self.owes_end_of_stream()
+                && self.end_can_publish())
         {
             return NextStep::Runnable;
         }

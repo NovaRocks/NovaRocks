@@ -1130,54 +1130,34 @@ mod tests {
     }
 
     #[test]
-    fn final_task_info_is_checked_against_the_task_the_caller_asked_about() {
-        use super::status::decode_final_task_info;
+    fn final_task_info_checks_the_requested_task_and_stop_version() {
+        use super::status::{decode_final_task_info, encode_final_task_info};
+        use novarocks_execution_contract::{
+            FinalTaskInfo, FinalTaskInfoKey, TaskConvergenceVersion,
+        };
 
         let process = backend();
-        let asked_about = identity(2, 3, process);
-        let answered_about = identity(2, 4, process);
-        let terminal = TaskStatus::try_new(
-            answered_about,
-            TaskStatusVersion::new(9).expect("nonzero"),
-            TaskState::Finished,
-            None,
-            TaskOutputFacts::new(true),
-        )
-        .expect("legal");
-        let wire = novarocks::FinalTaskInfo {
-            final_status: Some(encode_task_status(&terminal)),
-            operator_statistics: Vec::new(),
-            operator_statistics_truncated: false,
-        };
+        let task = identity(2, 3, process);
+        let version = TaskConvergenceVersion::new(9).unwrap();
+        let key = FinalTaskInfoKey::new(task, version);
+        let wire = encode_final_task_info(&FinalTaskInfo::try_new(key, Vec::new(), false).unwrap());
 
-        // The wire message carries only a status, so without the expected
-        // identity a caller would accept another task's final info.
+        for foreign in [
+            FinalTaskInfoKey::new(identity(2, 4, process), version),
+            FinalTaskInfoKey::new(task, version.next().unwrap()),
+        ] {
+            assert_eq!(
+                decode_final_task_info(foreign, &wire, FieldPath::root("info"))
+                    .expect_err("only the requested observation may be adopted")
+                    .kind(),
+                &ProtocolErrorKind::InconsistentFields
+            );
+        }
         assert_eq!(
-            decode_final_task_info(asked_about, &wire, FieldPath::root("info"))
-                .expect_err("final info must answer the task that was asked about")
-                .kind(),
-            &ProtocolErrorKind::InconsistentFields
-        );
-        let matched = decode_final_task_info(answered_about, &wire, FieldPath::root("info"))
-            .expect("the matching task is legal");
-        assert_eq!(matched.final_status().version().get(), 9);
-
-        // A non-terminal status is never a final info.
-        let running = TaskStatus::try_new(
-            answered_about,
-            TaskStatusVersion::new(9).expect("nonzero"),
-            TaskState::Running,
-            None,
-            TaskOutputFacts::default(),
-        )
-        .expect("legal");
-        let not_terminal = novarocks::FinalTaskInfo {
-            final_status: Some(encode_task_status(&running)),
-            operator_statistics: Vec::new(),
-            operator_statistics_truncated: false,
-        };
-        assert!(
-            decode_final_task_info(answered_about, &not_terminal, FieldPath::root("info")).is_err()
+            decode_final_task_info(key, &wire, FieldPath::root("info"))
+                .unwrap()
+                .key(),
+            key
         );
     }
 
@@ -1188,21 +1168,15 @@ mod tests {
     #[test]
     fn one_operator_row_count_survives_the_wire_without_the_other() {
         use super::status::{decode_final_task_info, encode_final_task_info};
-        use novarocks_execution_contract::{FinalTaskInfo, OperatorStatistics};
+        use novarocks_execution_contract::{
+            FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, TaskConvergenceVersion,
+        };
 
         let process = backend();
         let task = identity(2, 5, process);
-        let terminal = TaskStatus::try_new(
-            task,
-            TaskStatusVersion::new(3).expect("nonzero"),
-            TaskState::Finished,
-            None,
-            TaskOutputFacts::new(true),
-        )
-        .expect("legal");
+        let key = FinalTaskInfoKey::new(task, TaskConvergenceVersion::FIRST);
         let info = FinalTaskInfo::try_new(
-            task,
-            terminal,
+            key,
             vec![
                 OperatorStatistics::new(7, SafeDetail::new("SCAN").expect("fits"))
                     .with_output_rows(11),
@@ -1211,12 +1185,9 @@ mod tests {
         )
         .expect("legal");
 
-        let decoded = decode_final_task_info(
-            task,
-            &encode_final_task_info(&info),
-            FieldPath::root("info"),
-        )
-        .expect("a half pair is legal");
+        let decoded =
+            decode_final_task_info(key, &encode_final_task_info(&info), FieldPath::root("info"))
+                .expect("a half pair is legal");
 
         let entries = decoded.operator_statistics();
         assert_eq!(entries.len(), 1);
@@ -1277,16 +1248,25 @@ mod tests {
     }
 
     #[test]
-    fn final_info_read_round_trips_its_exact_task_identity() {
+    fn final_info_read_round_trips_its_exact_stop_address() {
+        use novarocks_execution_contract::{FinalTaskInfoKey, TaskConvergenceVersion};
         let process = backend();
         let root = identity(4, 7, process);
 
-        let read = encode_get_final_task_info(root);
+        let key = FinalTaskInfoKey::new(root, TaskConvergenceVersion::new(41).unwrap());
+        let read = encode_get_final_task_info(key);
         let operation = TaskOperationId::new_v7();
         let decoded = decode_get_final_task_info(&read, operation, FieldPath::root("info"))
             .expect("a legal read");
-        assert_eq!(decoded.identity(), root);
+        assert_eq!(decoded.key(), key);
         assert_eq!(decoded.envelope().operation_id(), operation);
+        let unversioned = novarocks::GetFinalTaskInfoRequest {
+            actual_stop_version: 0,
+            ..read
+        };
+        assert!(
+            decode_get_final_task_info(&unversioned, operation, FieldPath::root("info")).is_err()
+        );
     }
 
     fn envelope(kind: OperationKind) -> (TaskOperationId, novarocks::TaskOperationEnvelope) {
@@ -2914,8 +2894,7 @@ mod tests {
         })
     }
     #[test]
-    fn canonical_failure_facts_survive_status_and_final_info_protobuf_bytes() {
-        use super::status::{decode_final_task_info, encode_final_task_info};
+    fn canonical_failure_facts_survive_status_protobuf_bytes() {
         use novarocks_execution_contract::failure::*;
         let full = complete_canonical_fact();
         let reason = full.reason();
@@ -2947,24 +2926,6 @@ mod tests {
             assert_eq!(
                 decode_task_status(&decoded_wire, FieldPath::root("status")).unwrap(),
                 status
-            );
-            let info = novarocks_execution_contract::FinalTaskInfo::try_new(
-                status.identity(),
-                status,
-                Vec::new(),
-                false,
-            )
-            .unwrap();
-            let bytes = encode_final_task_info(&info).encode_to_vec();
-            let decoded_wire = novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
-            assert_eq!(
-                decode_final_task_info(
-                    info.final_status().identity(),
-                    &decoded_wire,
-                    FieldPath::root("final_info")
-                )
-                .unwrap(),
-                info
             );
         }
         // Absent facts are distinct from actual zero, through the wire DTO too.

@@ -29,7 +29,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 [case_conditions.iceberg_statistics_puffin_read_by_spark]
 explicit_only = false
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "derived" }
 
 [case_conditions.optimize_retains_statistics]
 explicit_only = false

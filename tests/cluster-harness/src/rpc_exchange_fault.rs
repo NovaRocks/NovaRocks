@@ -23,7 +23,7 @@
 use super::*;
 use novarocks_execution_contract::exchange_flow::ExchangeStreamIdentity;
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
-    ExchangeAdmissionVerdict, ExchangeUnitItem, ExchangeUnitSequence,
+    ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeEnd, ExchangeUnitSequence,
 };
 use novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 use novarocks_task_codec::exchange_unit_codec::{
@@ -50,10 +50,12 @@ pub enum ExchangeFaultAction {
 pub struct ExchangeFaultSelector {
     pub destination_node: Option<i32>,
     pub source_stage: Option<StageId>,
+    pub source_worker_process_id: Option<WorkerProcessId>,
     pub destination_stage: Option<StageId>,
     pub cross_backend_only: bool,
     pub backend_index: Option<usize>,
     pub query_execution_id: Option<QueryExecutionId>,
+    pub require_multi_unit_delivery: bool,
 }
 impl ExchangeFaultSelector {
     fn matches(self, stream: ExchangeStreamIdentity, backend: usize) -> bool {
@@ -64,6 +66,9 @@ impl ExchangeFaultSelector {
             && self
                 .source_stage
                 .is_none_or(|stage| stage == source.stage_id())
+            && self
+                .source_worker_process_id
+                .is_none_or(|process| process == source.worker_process_id())
             && self
                 .destination_stage
                 .is_none_or(|stage| stage == destination.stage_id())
@@ -131,6 +136,9 @@ pub struct ExchangeFaultCandidate {
     pub caller: WorkerProcessId,
     pub downstream_stream: u32,
     pub request_sha256: String,
+    pub message_range: Option<ExchangeBatchRange>,
+    pub unit_end_offset: Option<u64>,
+    pub unit_payload_sha256: Option<String>,
 }
 impl Serialize for ExchangeFaultCandidate {
     fn serialize<S: serde::Serializer>(
@@ -139,7 +147,11 @@ impl Serialize for ExchangeFaultCandidate {
     ) -> std::result::Result<S::Ok, S::Error> {
         serde_json::json!({"target":self.target,"backend_index":self.backend_index,
             "caller":format!("{:?}",self.caller),"downstream_stream":self.downstream_stream,
-            "request_sha256":self.request_sha256})
+            "request_sha256":self.request_sha256,
+            "first_sequence":self.message_range.map(|range| range.first.get()),
+            "last_sequence":self.message_range.map(|range| range.last.get()),
+            "unit_end_offset":self.unit_end_offset,
+            "unit_payload_sha256":self.unit_payload_sha256})
         .serialize(serializer)
     }
 }
@@ -184,12 +196,34 @@ pub struct ExchangeFaultObservation {
     pub replay_idempotent: u64,
     pub rebuilt_generation: Option<u64>,
     pub rebuilt_stream: Option<ExchangeFaultTarget>,
+    pub original_subscription_state: Option<ExchangeSubscriptionStreamState>,
     pub rebuilt_snapshot_complete: bool,
-    pub rebuilt_stream_granted_through: Option<u64>,
+    pub rebuilt_stream_state: Option<ExchangeSubscriptionStreamState>,
     pub peer_cancels: u64,
     pub custody_batches_held: u64,
     pub active_custody_batches_held: usize,
     pub custody_released_after_replay: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ExchangeSubscriptionStreamState {
+    pub credit_end_offset: u64,
+    pub custody_through: u64,
+    pub observed_end_sequence: Option<u64>,
+}
+
+impl From<novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts>
+    for ExchangeSubscriptionStreamState
+{
+    fn from(
+        facts: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts,
+    ) -> Self {
+        Self {
+            credit_end_offset: facts.credit_end_offset,
+            custody_through: facts.custody_through,
+            observed_end_sequence: facts.observed_end_sequence.map(ExchangeUnitSequence::get),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -222,8 +256,9 @@ struct CaptureReceipt {
     attempts: Vec<ExchangeFaultAttempt>,
     rebuilt_generation: Option<u64>,
     rebuilt_stream: Option<ExchangeFaultTarget>,
+    original_subscription_state: Option<ExchangeSubscriptionStreamState>,
     rebuilt_snapshot_complete: bool,
-    rebuilt_stream_granted_through: Option<u64>,
+    rebuilt_stream_state: Option<ExchangeSubscriptionStreamState>,
     peer_cancels: u64,
     custody_batches_held: u64,
     active_custody_batches_held: usize,
@@ -408,8 +443,9 @@ impl RootReplyFaultControl {
             attempts: Vec::new(),
             rebuilt_generation: None,
             rebuilt_stream: None,
+            original_subscription_state: None,
             rebuilt_snapshot_complete: false,
-            rebuilt_stream_granted_through: None,
+            rebuilt_stream_state: None,
             peer_cancels: 0,
             custody_batches_held: 0,
             active_custody_batches_held: 0,
@@ -515,10 +551,11 @@ impl RootReplyFaultControl {
                 .count() as u64,
             rebuilt_generation: capture.and_then(|capture| capture.rebuilt_generation),
             rebuilt_stream: capture.and_then(|capture| capture.rebuilt_stream),
+            original_subscription_state: capture
+                .and_then(|capture| capture.original_subscription_state),
             rebuilt_snapshot_complete: capture
                 .is_some_and(|capture| capture.rebuilt_snapshot_complete),
-            rebuilt_stream_granted_through: capture
-                .and_then(|capture| capture.rebuilt_stream_granted_through),
+            rebuilt_stream_state: capture.and_then(|capture| capture.rebuilt_stream_state),
             peer_cancels: capture.map_or(0, |capture| capture.peer_cancels),
             custody_batches_held: capture.map_or(0, |capture| capture.custody_batches_held),
             active_custody_batches_held: capture
@@ -713,9 +750,8 @@ fn select_unit(
             return Ok(None);
         }
         ensure!(
-            selected.caller == candidate.caller
-                && selected.request_sha256 == candidate.request_sha256,
-            "Cut-subscription Unit retry changed its exact signed bytes"
+            same_signed_target(selected, &candidate),
+            "Cut-subscription retry changed its exact Unit identity or payload"
         );
         let owner = add_attempt(capture, candidate, core.clone())?;
         drop(state);
@@ -724,6 +760,13 @@ fn select_unit(
     }
     if capture.candidate.is_none() {
         if capture.released || Instant::now() >= capture.deadline {
+            return Ok(None);
+        }
+        if capture.selector.require_multi_unit_delivery
+            && !candidate
+                .message_range
+                .is_some_and(|range| range.first < range.last)
+        {
             return Ok(None);
         }
         capture.candidate = Some(candidate.clone());
@@ -736,8 +779,9 @@ fn select_unit(
         let successor = frozen.target.stream() == candidate.target.stream()
             && frozen.backend_index == candidate.backend_index
             && frozen
-                .target
-                .sequence()
+                .message_range
+                .map(|range| range.last)
+                .or_else(|| frozen.target.sequence())
                 .and_then(|sequence| sequence.checked_next().ok())
                 == candidate.target.sequence();
         if successor {
@@ -750,8 +794,8 @@ fn select_unit(
         return Ok(None);
     }
     ensure!(
-        frozen.caller == candidate.caller && frozen.request_sha256 == candidate.request_sha256,
-        "Exact Exchange Unit replay changed its signed identity or request bytes"
+        same_signed_target(frozen, &candidate),
+        "Exact Exchange Unit replay changed its signed identity or payload"
     );
     let owner = add_attempt(capture, candidate, core.clone())?;
     drop(state);
@@ -819,8 +863,8 @@ async fn wait_gate(
                 && capture.rebuilt_snapshot_complete
                 && capture.rebuilt_stream.is_some()
                 && capture
-                    .rebuilt_stream_granted_through
-                    .is_some_and(|grant| grant > 0);
+                    .rebuilt_stream_state
+                    .is_some_and(|state| state.credit_end_offset > 0);
             (capture.armed, capture.released, rebuilt, capture.deadline)
         };
         if released || rebuilt || (armed && !release) {
@@ -876,7 +920,13 @@ fn same_signed_target(a: &ExchangeFaultCandidate, b: &ExchangeFaultCandidate) ->
     a.target == b.target
         && a.backend_index == b.backend_index
         && a.caller == b.caller
-        && a.request_sha256 == b.request_sha256
+        && match (&a.unit_payload_sha256, &b.unit_payload_sha256) {
+            (Some(first), Some(second)) => {
+                first == second && a.unit_end_offset == b.unit_end_offset
+            }
+            (None, None) => a.request_sha256 == b.request_sha256,
+            _ => false,
+        }
 }
 
 fn observed_open_unit_exited(attempt: &ExchangeFaultAttempt) -> bool {
@@ -955,7 +1005,9 @@ fn cut_subscription_obligation_completed(
         && Some(rebuilt_generation.get()) == capture.rebuilt_generation
         && scope.expected.generation == rebuilt_generation
         && capture.rebuilt_snapshot_complete
-        && capture.rebuilt_stream_granted_through.is_some_and(|grant| grant > 0)
+        && capture.rebuilt_stream_state.is_some_and(|state| {
+            state.credit_end_offset >= unit.unit_end_offset.unwrap_or(1)
+        })
         && matches!(unit.target, ExchangeFaultTarget::Unit { stream: held, .. } if held == stream)
         && capture.attempts.iter().any(|attempt|
             same_signed_target(&attempt.candidate, candidate) && attempt.subscription_cut
@@ -1026,7 +1078,10 @@ fn non_target_grant_headers(
                     }
                 }
                 Some(_) => Err(GrantCancelRejection::InvalidCandidateKind),
-                None => Err(GrantCancelRejection::UnknownCandidate),
+                // The actor has not selected a Unit whose custody this
+                // subscription could hold. A verified peer can still
+                // cancel a subscription left by an earlier statement.
+                None => Ok(()),
             }
         }
         // Protect both the original subscription and every same-pair generation,
@@ -1233,7 +1288,8 @@ async fn forward_grant_output(
 #[derive(Clone, Copy, Debug)]
 struct VerifiedDeliveryScope {
     stream: ExchangeStreamIdentity,
-    item: ExchangeUnitItem,
+    range: ExchangeBatchRange,
+    terminal_end: Option<ExchangeEnd>,
     caller: WorkerProcessId,
     backend_index: usize,
     downstream: u32,
@@ -1259,7 +1315,8 @@ fn verified_delivery_scope(
     let state = core.state.lock().expect("root fault state lock");
     Ok(VerifiedDeliveryScope {
         stream: frame.stream,
-        item: frame.item,
+        range: frame.request_range(),
+        terminal_end: frame.terminal_end,
         caller,
         backend_index,
         downstream,
@@ -1335,6 +1392,20 @@ fn non_target_delivery_output(
         ExchangeFaultAction::HoldDataBeforeForward
         | ExchangeFaultAction::HoldReplyAfterAdmission => match candidate.target {
             ExchangeFaultTarget::Unit { stream, .. } if stream != scope.stream => Ok(()),
+            // A later data-only request cannot discharge the held message.
+            // The immediate successor is tracked above and remains protected.
+            ExchangeFaultTarget::Unit { .. }
+                if capture.action == ExchangeFaultAction::HoldDataBeforeForward
+                    && candidate.caller == scope.caller
+                    && candidate.backend_index == scope.backend_index
+                    && candidate.downstream_stream != scope.downstream
+                    && scope.terminal_end.is_none()
+                    && candidate
+                        .message_range
+                        .is_some_and(|held| scope.range.first > held.last) =>
+            {
+                Ok(())
+            }
             ExchangeFaultTarget::Unit { .. } => {
                 Err(DeliveryCancelRejection::ProtectedSelectedStream)
             }
@@ -1476,8 +1547,8 @@ impl std::fmt::Display for DeliveryOutputFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "Exchange delivery stage={} scope={:?} item={:?} reset={}",
-            self.stage, self.scope, self.scope.item, self.reset
+            "Exchange delivery stage={} scope={:?} range={:?} end={:?} reset={}",
+            self.stage, self.scope, self.scope.range, self.scope.terminal_end, self.reset
         )
     }
 }
@@ -1739,21 +1810,38 @@ pub(super) async fn forward(
                     backend_index,
                 )
                 .context("Exchange delivery stage=verify-request-pair scope=unverified")?;
-                if matches!(frame.item, ExchangeUnitItem::Unit { .. }) {
-                    owner = select_unit(
-                        &core,
-                        ExchangeFaultCandidate {
-                            target: ExchangeFaultTarget::Unit {
-                                stream: frame.stream,
-                                sequence: frame.item.sequence(),
-                            },
-                            backend_index,
-                            caller,
-                            downstream_stream: downstream,
-                            request_sha256: hash(&body),
+                let selected = {
+                    let state = core.state.lock().expect("root fault state lock");
+                    state.exchange.live_capture().and_then(|capture| {
+                        capture
+                            .cut_unit
+                            .as_ref()
+                            .or(capture.candidate.as_ref())
+                            .filter(|candidate| candidate.target.stream() == frame.stream)
+                            .and_then(|candidate| candidate.target.sequence())
+                    })
+                };
+                let selected_unit = frame
+                    .units
+                    .iter()
+                    .find(|unit| Some(unit.range.sequence) == selected)
+                    .unwrap_or(&frame.units[0]);
+                owner = select_unit(
+                    &core,
+                    ExchangeFaultCandidate {
+                        target: ExchangeFaultTarget::Unit {
+                            stream: frame.stream,
+                            sequence: selected_unit.range.sequence,
                         },
-                    )?;
-                }
+                        backend_index,
+                        caller,
+                        downstream_stream: downstream,
+                        request_sha256: hash(&body),
+                        message_range: Some(frame.request_range()),
+                        unit_end_offset: Some(selected_unit.range.end_offset()?),
+                        unit_payload_sha256: Some(hash(&selected_unit.payload)),
+                    },
+                )?;
                 delivery = Some(verified_delivery_scope(
                     &core,
                     &frame,
@@ -1928,7 +2016,7 @@ pub(super) async fn forward(
                     codec::decode_delivery_response(
                         &decoded,
                         frame.stream,
-                        frame.item.sequence(),
+                        frame.request_range(),
                         FieldPath::root("exchange_fault_delivery_response"),
                     ),
                     Some(scope),
@@ -1953,6 +2041,7 @@ pub(super) async fn forward(
                         if owner.mutate
                             && capture.armed
                             && !capture.released
+                            && facts.custody_through >= frame.request_range().last.get()
                             && !facts.sender_stopped
                             && facts.receiver_closed.is_none()
                         {
@@ -2297,6 +2386,8 @@ async fn forward_grants(
                     ..
                 }) = capture.candidate.as_ref()
                     && capture.fired
+                    && batch.snapshot
+                    && !capture.rebuilt_snapshot_complete
                     && expected.pair == *pair
                     && expected.generation > *generation
                 {
@@ -2314,8 +2405,7 @@ async fn forward_grants(
                                 pair: *pair,
                                 generation: expected.generation,
                             });
-                            capture.rebuilt_stream_granted_through =
-                                Some(actual.facts.granted_through);
+                            capture.rebuilt_stream_state = Some(actual.facts.into());
                         }
                     }
                 }
@@ -2342,9 +2432,13 @@ async fn forward_grants(
                             caller,
                             downstream_stream: downstream,
                             request_sha256: request_sha256.clone(),
+                            message_range: None,
+                            unit_end_offset: None,
+                            unit_payload_sha256: None,
                         };
                         if capture.candidate.is_none() {
                             capture.candidate = Some(candidate.clone());
+                            capture.original_subscription_state = Some(actual.facts.into());
                         }
                         if capture.candidate.as_ref() == Some(&candidate) {
                             let owner = add_attempt(capture, candidate, core.clone())?;
@@ -2508,10 +2602,26 @@ mod tests {
         message.encode(&mut body).unwrap();
         Bytes::from(body)
     }
+    fn data_frame(stream: ExchangeStreamIdentity) -> codec::DecodedExchangeUnitFrame {
+        codec::DecodedExchangeUnitFrame {
+            stream,
+            sender_count: 1,
+            sender_id: 0,
+            backend_number: 0,
+            units: vec![codec::DecodedExchangeUnit {
+                range: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitRange {
+                    sequence: ExchangeUnitSequence::FIRST,
+                    start_offset: 0,
+                    wire_bytes: 4,
+                },
+                payload: Bytes::from_static(b"data"),
+            }],
+            terminal_end: None,
+            backlog: None,
+        }
+    }
     fn data(stream: ExchangeStreamIdentity) -> Bytes {
-        encoded(codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {stream,sender_count:1,sender_id:0,backend_number:0,
-            item:ExchangeUnitItem::Unit{demand:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitDemand {sequence:ExchangeUnitSequence::FIRST,wire_bytes:4},end_after_unit:false},
-            payload:Bytes::from_static(b"data"),next_demand:None}))
+        encoded(codec::encode_delivery_request(data_frame(stream)))
     }
     async fn candidate(control: &RootReplyFaultControl) -> Result<ExchangeFaultCandidate> {
         loop {
@@ -2612,10 +2722,12 @@ mod tests {
             ExchangeFaultSelector {
                 destination_node: Some(7),
                 source_stage: Some(stream.source().task().stage_id()),
+                source_worker_process_id: Some(stream.source().task().worker_process_id()),
                 destination_stage: Some(stream.destination().stage_id()),
                 cross_backend_only: true,
                 backend_index: Some(1),
                 query_execution_id: Some(stream.destination().query_execution_id()),
+                require_multi_unit_delivery: false,
             },
             Instant::now() + Duration::from_secs(2),
         )?;
@@ -2632,6 +2744,9 @@ mod tests {
             backend_index: 1,
             caller: stream.source().task().worker_process_id(),
             downstream_stream: 1,
+            message_range: None,
+            unit_end_offset: None,
+            unit_payload_sha256: None,
             request_sha256: hash(&data(stream)),
         };
         let mut different = exact.clone();
@@ -2657,7 +2772,21 @@ mod tests {
             source.task_key(),
             source.sender_ordinal(),
         );
-        for (sender, receiver) in [(source, other_destination), (local_source, destination)] {
+        let other_backend_source = ExchangeSource::new(
+            TaskIdentity::new(
+                source.task().query_execution_id(),
+                source.task().stage_id(),
+                source.task().task_id(),
+                WorkerProcessId::new_v7(),
+            ),
+            source.task_key(),
+            source.sender_ordinal(),
+        );
+        for (sender, receiver) in [
+            (source, other_destination),
+            (local_source, destination),
+            (other_backend_source, destination),
+        ] {
             let other_stream = ExchangeStreamIdentity::try_new(
                 sender,
                 receiver,
@@ -2836,10 +2965,17 @@ mod tests {
                         match path.as_str() {
                             DELIVER=>{
                                 let decoded=codec::decode_delivery_request(wire::DeliverExchangeUnitRequest::decode(single_message(&body)?)?,FieldPath::root("real_h2_test"))?;
-                                assert_eq!(decoded.stream,stream);let sequence=decoded.item.sequence();
-                                let applied=state.seen.lock().unwrap().insert(sequence.get());state.received.fetch_add(1,Ordering::AcqRel);state.applied.notify_waiters();
+                                assert_eq!(decoded.stream,stream);let range=decoded.request_range();let sequence=range.last;
+                                let applied = {
+                                    let mut seen = state.seen.lock().unwrap();
+                                    let before = seen.len();
+                                    seen.extend(decoded.units.iter().map(|unit| unit.range.sequence.get()));
+                                    seen.len() != before
+                                };
+                                state.received.fetch_add(1, Ordering::AcqRel);
+                                state.applied.notify_waiters();
                                 if state.pause_unit_reply.load(Ordering::Acquire) {state.unit_reply_release.notified().await;}
-                                reply_message(reply,encoded(codec::encode_delivery_response(stream,sequence,DecodedExchangeDeliveryOutcome::Observed {
+                                reply_message(reply,encoded(codec::encode_delivery_response(stream,range,DecodedExchangeDeliveryOutcome::Observed {
                                     verdict:if applied {ExchangeAdmissionVerdict::Applied}else{ExchangeAdmissionVerdict::Idempotent},
                                     facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:sequence.get(),..Default::default()}}))).await?;
                             },
@@ -2848,9 +2984,10 @@ mod tests {
                                 if action==ExchangeFaultAction::DropAcceptedReply {
                                     loop {let changed=state.applied.notified();tokio::pin!(changed);changed.as_mut().enable();if !state.seen.lock().unwrap().is_empty(){break}changed.await;}
                                 }
-                                let custody=u64::from(state.seen.lock().unwrap().contains(&1));
+                                let custody=state.seen.lock().unwrap().last().copied().unwrap_or_default();
+                                let credit_end_offset = if action == ExchangeFaultAction::DropAcceptedReply { 8 } else { 4 };
                                 let batch=codec::DecodedExchangeGrantBatch{generation:expected.generation,snapshot:true,snapshot_complete:!state.partial_snapshot.load(Ordering::Acquire),states:vec![codec::DecodedExchangeStreamState{stream,
-                                    facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:custody,granted_through:1,..Default::default()}}]};
+                                    facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:custody,credit_end_offset,..Default::default()}}]};
                                 reply_message(reply,encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("real_h2_grant_batch"))?)).await?;
                             },
                             ROOT_PATH=>{
@@ -2948,7 +3085,27 @@ mod tests {
         )?;
         let control = proxy.control();
         control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
-        control.begin_exchange_capture(action, Instant::now() + Duration::from_secs(4))?;
+        let mut unit_frame = data_frame(stream);
+        if action == ExchangeFaultAction::DropAcceptedReply {
+            unit_frame.units.push(codec::DecodedExchangeUnit {
+                range: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitRange {
+                    sequence: ExchangeUnitSequence::FIRST.checked_next()?,
+                    start_offset: 4,
+                    wire_bytes: 4,
+                },
+                payload: Bytes::from_static(b"next"),
+            });
+        }
+        let request_range = unit_frame.request_range();
+        let unit_request = encoded(codec::encode_delivery_request(unit_frame));
+        control.begin_exchange_capture_on(
+            action,
+            ExchangeFaultSelector {
+                require_multi_unit_delivery: action == ExchangeFaultAction::DropAcceptedReply,
+                ..Default::default()
+            },
+            Instant::now() + Duration::from_secs(4),
+        )?;
         let io = tokio::net::TcpStream::connect(proxy.address()).await?;
         let (sender, driver) = client::handshake(io).await?;
         let driver = tokio::spawn(driver);
@@ -2960,13 +3117,15 @@ mod tests {
         let first = if action == ExchangeFaultAction::CutGrantSubscription {
             tokio::spawn(grant_rpc(sender.clone(), stream, 1))
         } else {
-            tokio::spawn(exchange_rpc(sender.clone(), stream, data(stream)))
+            tokio::spawn(exchange_rpc(sender.clone(), stream, unit_request.clone()))
         };
         let captured = candidate(&control).await?;
         assert_eq!(captured.target.stream(), stream);
         assert_eq!(captured.caller, stream.source().task().worker_process_id());
         control.arm_exchange_exact(&captured)?;
         if action == ExchangeFaultAction::DropAcceptedReply {
+            assert_eq!(captured.message_range, Some(request_range));
+            assert!(request_range.last > request_range.first);
             let failure = first.await?.expect_err("accepted response must be lost");
             assert!(
                 failure
@@ -2993,7 +3152,8 @@ mod tests {
                 state.pause_unit_reply.store(true, Ordering::Release);
             }
             let reply = if probe {
-                let replay = tokio::spawn(exchange_rpc(sender.clone(), stream, data(stream)));
+                let replay =
+                    tokio::spawn(exchange_rpc(sender.clone(), stream, unit_request.clone()));
                 loop {
                     let changed = state.applied.notified();
                     tokio::pin!(changed);
@@ -3009,14 +3169,14 @@ mod tests {
                 state.unit_reply_release.notify_one();
                 replay.await??
             } else {
-                exchange_rpc(sender.clone(), stream, data(stream)).await?
+                exchange_rpc(sender.clone(), stream, unit_request).await?
             };
             let reply = wire::DeliverExchangeUnitResponse::decode(single_message(&reply)?)?;
             assert!(matches!(
                 codec::decode_delivery_response(
                     &reply,
                     stream,
-                    ExchangeUnitSequence::FIRST,
+                    request_range,
                     FieldPath::root("real_h2_replay")
                 )?,
                 DecodedExchangeDeliveryOutcome::Observed {
@@ -3034,7 +3194,10 @@ mod tests {
                 FieldPath::root("real_h2_custody"),
             )?;
             assert_eq!(custody.states[0].stream, stream);
-            assert_eq!(custody.states[0].facts.custody_through, 1);
+            assert_eq!(
+                custody.states[0].facts.custody_through,
+                request_range.last.get()
+            );
             let observed = control.exchange_observation();
             assert_eq!(observed.replies_dropped, 1);
             assert_eq!(observed.admissions_observed, 2);
@@ -3042,7 +3205,7 @@ mod tests {
             assert!(observed.custody_released_after_replay);
             assert_eq!(observed.active_custody_batches_held, 0);
             assert_eq!(state.received.load(Ordering::Acquire), 2);
-            assert_eq!(state.seen.lock().unwrap().len(), 1);
+            assert_eq!(state.seen.lock().unwrap().len(), 2);
             if probe {
                 wait_original_fault_callbacks(&control).await;
                 assert!(!control.exchange_observation().released);
@@ -3105,7 +3268,7 @@ mod tests {
             assert_eq!(observed.rebuilt_generation, Some(2));
             assert!(observed.rebuilt_snapshot_complete);
             assert_eq!(observed.rebuilt_stream.unwrap().stream(), stream);
-            assert_eq!(observed.rebuilt_stream_granted_through, Some(1));
+            assert_eq!(observed.rebuilt_stream_state.unwrap().credit_end_offset, 4);
             assert_eq!(state.received.load(Ordering::Acquire), 1);
             if probe {
                 wait_original_fault_callbacks(&control).await;
@@ -3272,7 +3435,7 @@ mod tests {
                     let decoded=codec::decode_grant_subscription(&wire::SubscribeExchangeGrantsRequest::decode(single_message(&body)?)?,FieldPath::root("ordinary_unarmed_subscription"))?;
                     assert_eq!(decoded,expected);drop(body);
                     let batch=codec::DecodedExchangeGrantBatch {generation:expected.generation,snapshot:true,snapshot_complete:true,
-                        states:vec![codec::DecodedExchangeStreamState {stream,facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts {granted_through:1,..Default::default()}}]};
+                        states:vec![codec::DecodedExchangeStreamState {stream,facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts {credit_end_offset:4,..Default::default()}}]};
                     let body=encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("ordinary_unarmed_snapshot"))?);
                     let mut output=response.send_response(Response::new(()),false)?;output.send_data(body,false)?;
                     let reset=poll_fn(|cx|output.poll_reset(cx)).await?;let _=up_reset_tx.send(reset);
@@ -3591,6 +3754,9 @@ mod tests {
             backend_index: 1,
             caller: stream.source().task().worker_process_id(),
             downstream_stream: 1,
+            message_range: None,
+            unit_end_offset: None,
+            unit_payload_sha256: None,
             request_sha256: hash(&data(stream)),
         };
         let target = select_unit(&control.core, candidate)?.context("original target absent")?;
@@ -3733,6 +3899,7 @@ mod tests {
     enum GrantHeaderCase {
         HeldUnit,
         HeldReply,
+        AwaitingReplayUnit,
         Custody,
         SelectedSubscription,
         Rebuild,
@@ -3774,7 +3941,9 @@ mod tests {
         control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
         let action = match case {
             GrantHeaderCase::HeldReply => ExchangeFaultAction::HoldReplyAfterAdmission,
-            GrantHeaderCase::Custody => ExchangeFaultAction::DropAcceptedReply,
+            GrantHeaderCase::AwaitingReplayUnit | GrantHeaderCase::Custody => {
+                ExchangeFaultAction::DropAcceptedReply
+            }
             GrantHeaderCase::SelectedSubscription
             | GrantHeaderCase::Rebuild
             | GrantHeaderCase::UnknownSubscription => ExchangeFaultAction::CutGrantSubscription,
@@ -3793,7 +3962,10 @@ mod tests {
         // This fixture controls the actor's target register. The request,
         // authentication, unary decoder, both H2 peers and reset remain real;
         // this is not qualification of a Receiver's custody semantics.
-        if case != GrantHeaderCase::UnknownSubscription {
+        if !matches!(
+            case,
+            GrantHeaderCase::AwaitingReplayUnit | GrantHeaderCase::UnknownSubscription
+        ) {
             let candidate = ExchangeFaultCandidate {
                 target: if matches!(
                     case,
@@ -3813,6 +3985,9 @@ mod tests {
                 backend_index: 1,
                 caller: expected.pair.sender,
                 downstream_stream: 1,
+                message_range: None,
+                unit_end_offset: None,
+                unit_payload_sha256: None,
                 request_sha256: if matches!(
                     case,
                     GrantHeaderCase::SelectedSubscription | GrantHeaderCase::Rebuild
@@ -3837,8 +4012,12 @@ mod tests {
             control.arm_exchange_exact(&candidate)?;
             assert!(control.exchange_observation().armed);
         }
-        let should_recover = matches!(case, GrantHeaderCase::HeldUnit | GrantHeaderCase::HeldReply)
-            && reason == h2::Reason::CANCEL;
+        let should_recover = matches!(
+            case,
+            GrantHeaderCase::HeldUnit
+                | GrantHeaderCase::HeldReply
+                | GrantHeaderCase::AwaitingReplayUnit
+        ) && reason == h2::Reason::CANCEL;
         grant_reset_wire(
             core,
             stream,
@@ -4043,7 +4222,7 @@ mod tests {
                                         generation: expected.generation, snapshot: true, snapshot_complete: true,
                                         states: vec![codec::DecodedExchangeStreamState { stream,
                                             facts: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts {
-                                                granted_through: 1, ..Default::default()
+                                                credit_end_offset: 4, ..Default::default()
                                             },
                                         }],
                                     };
@@ -4195,6 +4374,22 @@ mod tests {
     #[tokio::test]
     async fn grant_cancel_remains_observable_after_failed_response_headers() -> Result<()> {
         grant_pre_headers_reset_case(GrantHeaderCase::HeldUnit, h2::Reason::CANCEL, true).await
+    }
+
+    #[tokio::test]
+    async fn grant_peer_cancel_before_replay_unit_selection_retires_only_the_rpc() -> Result<()> {
+        for phase in [
+            GrantResetPhase::Headers(true),
+            GrantResetPhase::Body(GrantBodyPart::Message),
+        ] {
+            grant_reset_case(
+                GrantHeaderCase::AwaitingReplayUnit,
+                h2::Reason::CANCEL,
+                phase,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -4530,6 +4725,9 @@ mod tests {
         Selected,
         SameStreamEnd,
         SameStreamSuccessor,
+        SameStreamLater,
+        SameStreamOverlap,
+        SameStreamLaterWithEnd,
         Custody,
         Subscription,
         Unknown,
@@ -4548,12 +4746,19 @@ mod tests {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let selected = stream();
+        let multi_unit_target = matches!(
+            case,
+            DeliveryResetCase::SameStreamLater
+                | DeliveryResetCase::SameStreamOverlap
+                | DeliveryResetCase::SameStreamLaterWithEnd
+        );
         let request_stream = if matches!(
             case,
             DeliveryResetCase::Selected
                 | DeliveryResetCase::SameStreamEnd
                 | DeliveryResetCase::SameStreamSuccessor
-        ) {
+        ) || multi_unit_target
+        {
             selected
         } else {
             ExchangeStreamIdentity::try_new(
@@ -4573,6 +4778,13 @@ mod tests {
         };
         control.begin_exchange_capture(action, Instant::now() + Duration::from_secs(2))?;
         if case != DeliveryResetCase::Unknown {
+            let mut held = data_frame(selected);
+            if multi_unit_target {
+                let mut second = held.units[0].clone();
+                second.range.sequence = second.range.sequence.checked_next()?;
+                second.range.start_offset = second.range.end_offset()?;
+                held.units.push(second);
+            }
             let candidate = ExchangeFaultCandidate {
                 target: if case == DeliveryResetCase::Subscription {
                     ExchangeFaultTarget::Subscription {
@@ -4588,8 +4800,11 @@ mod tests {
                 },
                 backend_index: 1,
                 caller: selected.source().task().worker_process_id(),
-                downstream_stream: 1,
-                request_sha256: hash(&data(selected)),
+                downstream_stream: if multi_unit_target { 3 } else { 1 },
+                message_range: multi_unit_target.then(|| held.request_range()),
+                unit_end_offset: None,
+                unit_payload_sha256: None,
+                request_sha256: hash(&encoded(codec::encode_delivery_request(held))),
             };
             core.state
                 .lock()
@@ -4604,23 +4819,42 @@ mod tests {
         if matches!(
             case,
             DeliveryResetCase::SameStreamEnd | DeliveryResetCase::SameStreamSuccessor
-        ) {
+        ) || multi_unit_target
+        {
             let mut frame = codec::decode_delivery_request(
                 wire::DeliverExchangeUnitRequest::decode(single_message(&request_body)?)?,
                 FieldPath::root("delivery_reset_request_fixture"),
             )?;
-            let sequence = ExchangeUnitSequence::try_new(2)?;
             if case == DeliveryResetCase::SameStreamEnd {
-                frame.item = ExchangeUnitItem::End(sequence);
-                frame.payload = Bytes::new();
+                frame.terminal_end = Some(ExchangeEnd {
+                    sequence: ExchangeUnitSequence::try_new(2)?,
+                    end_offset: 4,
+                });
             } else {
-                frame.item = ExchangeUnitItem::Unit { demand:
-                    novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitDemand {
-                        sequence, wire_bytes: frame.payload.len() as u64 }, end_after_unit: false };
+                let sequence = if matches!(
+                    case,
+                    DeliveryResetCase::SameStreamLater | DeliveryResetCase::SameStreamLaterWithEnd
+                ) {
+                    4
+                } else {
+                    2
+                };
+                frame.units[0].range.sequence = ExchangeUnitSequence::try_new(sequence)?;
+                frame.units[0].range.start_offset = (sequence - 1) * 4;
+                if case == DeliveryResetCase::SameStreamLaterWithEnd {
+                    frame.terminal_end = Some(ExchangeEnd {
+                        sequence: frame.units[0].range.sequence.checked_next()?,
+                        end_offset: frame.units[0].range.end_offset()?,
+                    });
+                }
             }
             request_body = encoded(codec::encode_delivery_request(frame));
         }
-        let should_recover = case == DeliveryResetCase::NonTarget && reason == h2::Reason::CANCEL;
+        let should_recover = matches!(
+            case,
+            DeliveryResetCase::NonTarget | DeliveryResetCase::SameStreamLater
+        ) && reason == h2::Reason::CANCEL;
+        let original = control.exchange_candidate();
         let mut drivers = JoinSet::new();
         let result = tokio::time::timeout(Duration::from_secs(3), async {
             let (up_client, up_server) = tokio::io::duplex(65536);
@@ -4728,10 +4962,10 @@ mod tests {
                         GrantResetPhase::Body(part) => {
                             let part = match part {
                                 GrantBodyPart::Message => GrantOutput::Message(encoded(codec::encode_delivery_response(
-                                    frame.stream, frame.item.sequence(), DecodedExchangeDeliveryOutcome::Observed {
+                                    frame.stream, frame.request_range(), DecodedExchangeDeliveryOutcome::Observed {
                                         verdict: ExchangeAdmissionVerdict::Applied,
                                         facts: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts {
-                                            custody_through: frame.item.sequence().get(), ..Default::default() },
+                                            custody_through: frame.request_range().last.get(), ..Default::default() },
                                     }))),
                                 GrantBodyPart::Trailers => {
                                     let mut trailers = HeaderMap::new();
@@ -4753,7 +4987,8 @@ mod tests {
                                     "the real closed H2 output must retain its original capacity/reset cause");
                             }
                             assert_eq!(diagnostic.scope.stream, request_stream);
-                            assert_eq!(diagnostic.scope.item.sequence(), frame.item.sequence());
+                            assert_eq!(diagnostic.scope.range, frame.request_range());
+                            assert_eq!(diagnostic.scope.terminal_end, frame.terminal_end);
                             assert_eq!(diagnostic.stage, match phase {
                                 GrantResetPhase::Headers(_) => "response-headers",
                                 GrantResetPhase::Body(GrantBodyPart::Message) => "send-message",
@@ -4761,7 +4996,13 @@ mod tests {
                                 GrantResetPhase::Body(GrantBodyPart::End) => "send-eof",
                             });
                             if reason == h2::Reason::CANCEL {
-                                assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyCancelRejected(_)));
+                                if multi_unit_target {
+                                    assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyCancelRejected(
+                                        DeliveryCancelRejection::ProtectedSelectedStream
+                                    )));
+                                } else {
+                                    assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyCancelRejected(_)));
+                                }
                             } else {
                                 assert!(matches!(diagnostic.reset, DeliveryCancelProbe::ReadyOther(actual) if actual == u32::from(reason)));
                             }
@@ -4793,6 +5034,13 @@ mod tests {
             if should_recover { assert_eq!(up_reset_rx.await?, h2::Reason::CANCEL); }
             else { assert!(matches!(up_reset_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty))); }
             assert_eq!(control.exchange_observation().peer_cancels, u64::from(should_recover));
+            if multi_unit_target {
+                let observation = control.exchange_observation();
+                assert_eq!(observation.candidate, original);
+                assert!(observation.armed && !observation.released);
+                assert!(observation.attempts.is_empty());
+                assert_eq!(observation.active_target_streams, 0);
+            }
             drop(reply); drop(send);
             sender = sender.ready().await?;
             let (next, next_send) = sender.send_request(Request::builder().uri("http://localhost/healthy-next").body(())?, true)?;
@@ -4835,6 +5083,23 @@ mod tests {
             GrantResetPhase::Body(GrantBodyPart::End),
         ] {
             delivery_reset_case(DeliveryResetCase::NonTarget, h2::Reason::CANCEL, phase).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn same_stream_delivery_cancel_requires_a_later_data_only_range() -> Result<()> {
+        for phase in [
+            GrantResetPhase::Headers(true),
+            GrantResetPhase::Body(GrantBodyPart::Trailers),
+        ] {
+            for case in [
+                DeliveryResetCase::SameStreamLater,
+                DeliveryResetCase::SameStreamOverlap,
+                DeliveryResetCase::SameStreamLaterWithEnd,
+            ] {
+                delivery_reset_case(case, h2::Reason::CANCEL, phase).await?;
+            }
         }
         Ok(())
     }
@@ -4905,7 +5170,7 @@ mod tests {
             operation: codec::ExchangeDemandOperation::StopSender,
         };
         let payload = encoded(codec::encode_demand_request(
-            &[expected],
+            std::slice::from_ref(&expected),
             FieldPath::root("demand_failed_headers_fixture"),
         )?);
         let mut drivers = JoinSet::new();

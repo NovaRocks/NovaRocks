@@ -29,9 +29,8 @@ WITH (partitioning = ARRAY['part'], format_version = 3, max_commit_retry = 3,
 
 -- query 2
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
 INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES ROW(1, 10, 100), ROW(2, 10, 200), ROW(3, 20, 300);
 
 -- query 3
@@ -50,9 +49,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-pub
 -- @publication_catalog_concurrent_shell=python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-publication/verify_interleaving.py" maintenance-companion metadata_delete_append '${uuid0}' 'ns_${uuid0}.rows_under_test' append '${iceberg_rest_uri}'
 -- @skip_result_check=true
 -- @expect_update_count=3
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE part = 10;
 
 -- query 6

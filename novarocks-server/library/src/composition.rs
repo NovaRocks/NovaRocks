@@ -456,6 +456,7 @@ pub(crate) fn compose_worker_server_config(
     tracing::info!(
         ordinary_frame_envelope_bytes = frame_envelope.ordinary_bytes,
         control_frame_envelope_bytes = frame_envelope.control_bytes,
+        exchange_control_frame_envelope_bytes = frame_envelope.exchange_control_bytes,
         combined_frame_envelope_bytes = frame_envelope.combined_bytes,
         "validated BE RPC ingress frame envelope"
     );
@@ -820,12 +821,7 @@ pub(crate) fn compose_coordinator_role_config(
                 config.server.coordinator_cleanup_timeout_ms,
             ),
             trino_listener,
-            client_query_history: runtime_config
-                .coordinator_workload
-                .query_history
-                .as_ref()
-                .map(|history| history.client_query_history())
-                .transpose()?,
+            client_query_history: Some(runtime_config.coordinator_workload.query_history),
             memory_authority: std::sync::Arc::clone(&memory_authority),
             #[cfg(novarocks_dev_controls)]
             native_trust: std::sync::Arc::clone(native_trust.trust()),
@@ -1074,7 +1070,7 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
     let runtime = &config.runtime;
     ExecutionRuntimeConfig {
         driver_threads: runtime.actual_exec_threads(),
-        exchange_io_max_inflight_bytes: runtime.exchange_io_max_inflight_bytes.max(1),
+        exchange_send_buffer_bytes: runtime.exchange_send_buffer_bytes,
         exchange_max_transmit_batched_bytes: runtime.exchange_max_transmit_batched_bytes.max(1),
         operator_buffer_chunks: runtime.operator_buffer_chunks.max(1),
         local_exchange_buffer_mem_limit_per_driver: runtime

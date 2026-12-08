@@ -123,7 +123,11 @@ impl LiveParticipationCore {
             // A rejected loader never issued an execution statistics producer.
             // Closing may have published an empty final status; no shared
             // arbitrary statistics vector may be destroyed in this slice.
-            if !info.operator_statistics().is_empty() {
+            if info
+                .info
+                .as_ref()
+                .is_some_and(|info| !info.operator_statistics().is_empty())
+            {
                 return Err(CoreError::IllegalFact);
             }
             self.final_info.remove(&task);

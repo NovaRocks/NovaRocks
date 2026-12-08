@@ -205,9 +205,58 @@ pub struct ParquetMetadataInspection {
     physical_columns: Vec<ParquetPhysicalColumn>,
     row_groups: Vec<ParquetRowGroupLayout>,
     statistics: Vec<Vec<Option<ParquetColumnStatistics>>>,
+    split_layout: Option<Arc<SplitLayout>>,
+}
+
+#[derive(Debug)]
+struct SplitLayout {
+    range: FileReadRange,
+    projected_roots: Vec<usize>,
+    decoder: representation::DecoderLayout,
 }
 
 impl ParquetMetadataInspection {
+    /// Freeze this split's layout before late pruning narrows individual
+    /// decoder opens. The provider supplies the roots eligible for dictionary
+    /// output from its column bindings.
+    pub fn with_split_layout(
+        mut self,
+        range: FileReadRange,
+        projection: &FileProjection,
+        mut dictionary_roots: Vec<usize>,
+    ) -> FileResult<Self> {
+        let builder = ParquetPushDecoderBuilder::new_with_metadata(self.footer.as_ref().clone());
+        let projected_roots = projection_roots(&builder, projection)?;
+        dictionary_roots.sort_unstable();
+        dictionary_roots.dedup();
+        if !dictionary_roots
+            .iter()
+            .all(|root| projected_roots.binary_search(root).is_ok())
+        {
+            return Err(FileError::invalid(
+                "Parquet split dictionary roots must belong to its physical projection",
+            ));
+        }
+        let groups = if dictionary_roots.is_empty() {
+            Vec::new()
+        } else {
+            select_row_groups(self.footer.metadata(), range, None, &[])
+        };
+        let decoder = representation::decoder_layout(
+            &self.footer,
+            &projected_roots,
+            &groups,
+            &dictionary_roots,
+            self.policy,
+        )?;
+        self.split_layout = Some(Arc::new(SplitLayout {
+            range,
+            projected_roots,
+            decoder,
+        }));
+        Ok(self)
+    }
+
     /// The provider-selected interpretation used by this inspection.
     pub fn interpretation_policy(&self) -> ParquetInterpretationPolicy {
         self.policy
@@ -1052,6 +1101,7 @@ fn finish_inspection(
         physical_columns,
         row_groups,
         statistics,
+        split_layout: None,
     })
 }
 
@@ -1170,11 +1220,19 @@ impl ReaderOpen {
         self,
         request: FileReadRequest,
         arrow_metadata: ArrowReaderMetadata,
+        split_layout: Option<&SplitLayout>,
     ) -> FileResult<ParquetPhysicalReader> {
         let builder = ParquetPushDecoderBuilder::new_with_metadata(arrow_metadata.clone());
         request.context.check_active()?;
 
         let projected_roots = projection_roots(&builder, &request.projection)?;
+        if split_layout.is_some_and(|layout| {
+            layout.range != request.range || layout.projected_roots != projected_roots
+        }) {
+            return Err(FileError::invalid(
+                "Parquet split layout does not match the reader range or projection",
+            ));
+        }
         let metadata = builder.metadata().clone();
         let row_groups = select_row_groups(
             metadata.as_ref(),
@@ -1210,23 +1268,32 @@ impl ReaderOpen {
         let (decoder, decoder_file_schema, batch_rows) = if active_groups.is_empty() {
             (None, None, None)
         } else {
-            // The physical range owns column representation. Individual
-            // decoder runs may prune different groups from that same range.
-            let representation_groups = matches!(
-                self.policy,
-                ParquetInterpretationPolicy::DerivedByteRepresentation {
-                    preserve_top_level_dictionary: true
+            let one_open;
+            let layout = match split_layout {
+                Some(layout) => &layout.decoder,
+                None => {
+                    let groups = if matches!(
+                        self.policy,
+                        ParquetInterpretationPolicy::DerivedByteRepresentation {
+                            preserve_top_level_dictionary: true,
+                        }
+                    ) {
+                        select_row_groups(&metadata, request.range, None, &[])
+                    } else {
+                        Vec::new()
+                    };
+                    one_open = representation::decoder_layout(
+                        &arrow_metadata,
+                        &projected_roots,
+                        &groups,
+                        &projected_roots,
+                        self.policy,
+                    )?;
+                    &one_open
                 }
-            )
-            .then(|| select_row_groups(metadata.as_ref(), request.range, None, &[]));
-            let (arrow_metadata, estimated_rows) = representation::decoder_layout_and_rows(
-                arrow_metadata,
-                &projected_roots,
-                &active_groups,
-                representation_groups.as_deref().unwrap_or(&active_groups),
-                self.policy,
-                request.sizing,
-            )?;
+            };
+            let estimated_rows = layout.batch_rows(&metadata, &active_groups, request.sizing);
+            let arrow_metadata = layout.bind(arrow_metadata, self.policy)?;
             let file_rows = usize::try_from(metadata.file_metadata().num_rows()).map_err(|_| {
                 FileError::new(FileErrorKind::Corrupt, "invalid Parquet file row count")
             })?;
@@ -1290,7 +1357,11 @@ impl ParquetPhysicalReader {
                 }
             },
         };
-        open.finish(request, metadata)
+        open.finish(
+            request,
+            metadata,
+            inspection.and_then(|i| i.split_layout.as_deref()),
+        )
     }
 
     /// Awaited [`Self::try_new`]: footer and page-index ranges are awaited
@@ -1330,7 +1401,11 @@ impl ParquetPhysicalReader {
                 }
             },
         };
-        open.finish(request, metadata)
+        open.finish(
+            request,
+            metadata,
+            inspection.and_then(|i| i.split_layout.as_deref()),
+        )
     }
 
     fn take_positions(&mut self, count: usize) -> FileResult<UInt64Array> {

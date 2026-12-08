@@ -34,7 +34,8 @@ use novarocks_coordination_types::{
 use novarocks_execution_contract::{
     CancelReason, CreateTaskReceipt, ExchangeDeliveryRequirement, LeaseReceipt, OperationKind,
     OperationOutcome, ParticipationReceipt, ParticipationState, SafeDetail, TaskConvergenceReceipt,
-    TaskConvergenceVersion, TaskFailure, TaskFailurePhase, TaskResourceFacts,
+    TaskConvergenceVersion, TaskExecutionCounters, TaskFailure, TaskFailurePhase,
+    TaskResourceFacts,
     failure::{FailureClass, FailureFact, FailureReason},
     operation::OperationResult,
     root_result::RootResultEnd,
@@ -396,6 +397,19 @@ impl TerminalTrace {
         self.apply(None, Some(observation))
     }
 
+    fn observe_actual_stop(&mut self, stream: &ReceivedObservation, task: TaskIdentity) {
+        let mut observation = stream.clone();
+        observation.event = ObservationEvent::Fact {
+            source_revision: None,
+            fact: ObservationFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+                task,
+                TaskConvergenceVersion::FIRST,
+                TaskExecutionCounters::no_work(),
+            )),
+        };
+        self.apply(None, Some(observation)).unwrap();
+    }
+
     fn open_diagnostic_window(&mut self) {
         let now = self.core.execution.monotonic_now();
         let deadline = now.saturating_add(Duration::from_secs(1));
@@ -423,9 +437,10 @@ impl TerminalTrace {
             self.core.execution.with_diagnostics(|collector, _| {
                 let read = collector
                     .next_read(request, &mut Units(1))
-                    .expect("one original terminal candidate");
+                    .expect("one original actual-stop candidate");
                 assert_eq!(read.task, task);
                 assert_eq!(read.request, request);
+                assert_eq!(read.key.stop_version(), TaskConvergenceVersion::FIRST);
                 assert!(
                     collector
                         .result(
@@ -528,7 +543,7 @@ fn originating_failure(detail: &str, phase: TaskFailurePhase) -> TerminationDeta
 }
 
 #[test]
-fn first_terminal_create_reply_and_stream_duplicate_queue_one_diagnostic_read() {
+fn create_terminal_and_duplicate_stream_wait_for_one_actual_stop() {
     for preparation_failure in [false, true] {
         let mut trace = TerminalTrace::new();
         let task = trace
@@ -568,7 +583,7 @@ fn first_terminal_create_reply_and_stream_duplicate_queue_one_diagnostic_read() 
         trace.open_diagnostic_window();
 
         trace.apply(Some(receipt.clone()), None).unwrap();
-        assert!(trace.core.execution.diagnostics().read_ready());
+        assert!(!trace.core.execution.diagnostics().read_ready());
         let revision = trace.core.execution.accepted_protocol_revision();
         assert!(revision > prior);
         assert_eq!(trace.status(task), Some(&terminal));
@@ -579,6 +594,9 @@ fn first_terminal_create_reply_and_stream_duplicate_queue_one_diagnostic_read() 
         trace.apply(None, Some(observation.clone())).unwrap();
         assert_eq!(trace.core.execution.accepted_protocol_revision(), revision);
 
+        trace.observe_actual_stop(&observation, task);
+        trace.observe_actual_stop(&observation, task);
+        let revision = trace.core.execution.accepted_protocol_revision();
         let changed_metrics = TaskStatus::try_new_with_installed(
             task,
             TaskStatusVersion::new(2).unwrap(),
@@ -2069,7 +2087,7 @@ fn successful_seal_releases_queued_startup_without_backend_dispatch() {
 }
 
 #[test]
-fn stream_first_terminal_order_survives_duplicates_and_late_create_reply() {
+fn actual_stop_order_survives_duplicate_status_and_late_create_reply() {
     let mut trace = TerminalTrace::new();
     let mut order: Vec<_> = trace
         .core
@@ -2094,6 +2112,7 @@ fn stream_first_terminal_order_survives_duplicates_and_late_create_reply() {
     }
     trace.open_diagnostic_window();
     let stream_first = order[0];
+    let mut stopped = Vec::new();
     for (&task, &create) in order.iter().zip(&creates) {
         let terminal = TaskStatus::try_new(
             task,
@@ -2108,7 +2127,8 @@ fn stream_first_terminal_order_survives_duplicates_and_late_create_reply() {
         trace.apply(None, Some(observation.clone())).unwrap();
         let revision = trace.core.execution.accepted_protocol_revision();
         assert_eq!(revision, prior + 1);
-        trace.apply(None, Some(observation)).unwrap();
+        trace.apply(None, Some(observation.clone())).unwrap();
+        stopped.push((task, observation));
         assert_eq!(trace.core.execution.accepted_protocol_revision(), revision);
 
         if task == stream_first {
@@ -2138,11 +2158,16 @@ fn stream_first_terminal_order_survives_duplicates_and_late_create_reply() {
     let revision = trace.core.execution.accepted_protocol_revision();
     trace.apply(None, None).unwrap();
     assert_eq!(trace.core.execution.accepted_protocol_revision(), revision);
+    assert!(!trace.core.execution.diagnostics().read_ready());
+    for (task, frame) in stopped {
+        trace.observe_actual_stop(&frame, task);
+        trace.observe_actual_stop(&frame, task);
+    }
     trace.expect_diagnostic_reads(&order);
 }
 
 #[test]
-fn live_metrics_and_derived_refinement_queue_only_the_first_terminal() {
+fn protocol_terminal_does_not_replace_the_original_actual_stop() {
     let mut trace = TerminalTrace::new();
     let task = trace
         .core
@@ -2190,7 +2215,7 @@ fn live_metrics_and_derived_refinement_queue_only_the_first_terminal() {
     .unwrap();
     trace.apply_snapshot(&stream, &terminal).unwrap();
     assert_eq!(trace.status(task), Some(&terminal));
-    assert!(trace.core.execution.diagnostics().read_ready());
+    assert!(!trace.core.execution.diagnostics().read_ready());
     let selected = SelectedTaskTermination::new(task, failure);
     assert_eq!(
         trace.core.execution.selected_task_failure(),
@@ -2200,6 +2225,8 @@ fn live_metrics_and_derived_refinement_queue_only_the_first_terminal() {
 
     trace.apply_snapshot(&stream, &terminal).unwrap();
     assert_eq!(trace.core.execution.accepted_protocol_revision(), revision);
+    trace.observe_actual_stop(&stream, task);
+    let revision = trace.core.execution.accepted_protocol_revision();
     let overwrite = TaskStatus::try_new(
         task,
         TaskStatusVersion::new(10).unwrap(),
@@ -2226,7 +2253,7 @@ fn live_metrics_and_derived_refinement_queue_only_the_first_terminal() {
 }
 
 #[test]
-fn attempt_failure_refinement_queues_only_the_new_terminal_task() {
+fn failure_refinement_preserves_the_original_actual_stops() {
     let mut trace = TerminalTrace::new();
     let (peer, origin) = {
         let mut tasks = trace.core.execution.graph().tasks();
@@ -2261,7 +2288,7 @@ fn attempt_failure_refinement_queues_only_the_new_terminal_task() {
     trace.apply_snapshot(&peer_stream, &peer_terminal).unwrap();
     assert_eq!(trace.status(peer), Some(&peer_terminal));
     assert_eq!(trace.status(origin), None);
-    assert!(trace.core.execution.diagnostics().read_ready());
+    assert!(!trace.core.execution.diagnostics().read_ready());
     assert_eq!(
         trace.core.execution.selected_task_failure(),
         Some(&SelectedTaskTermination::new(peer, peer_failure)),
@@ -2295,6 +2322,9 @@ fn attempt_failure_refinement_queues_only_the_new_terminal_task() {
             Some(&selected)
         );
     }
+    assert!(!trace.core.execution.diagnostics().read_ready());
+    trace.observe_actual_stop(&peer_stream, peer);
+    trace.observe_actual_stop(&origin_stream, origin);
     trace.expect_diagnostic_reads(&[peer, origin]);
 }
 

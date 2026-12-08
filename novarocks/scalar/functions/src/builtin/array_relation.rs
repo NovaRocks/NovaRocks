@@ -82,6 +82,11 @@ pub(super) struct PreparedRelation {
 }
 
 impl PreparedRelation {
+    pub(super) fn permits_selected_row_reuse(&self) -> bool {
+        // Preparing nominal JSON can fail the entire original invocation.
+        !self.keys.has_json_leaves()
+    }
+
     pub(super) fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         ordinal < 2 && matches!(self.operation, Operation::Contains | Operation::Position)
     }

@@ -45,7 +45,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptConvergenceMode, AttemptRequestToken, AttemptRootProjection,
     AttemptStopReason, LogicalToAttemptBody, MonotonicInstant,
 };
-use novarocks_execution_contract::{TaskOperationId, TaskStatus};
+use novarocks_execution_contract::{TaskIdentity, TaskOperationId, TaskStatusVersion};
 use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,7 +98,7 @@ enum Phase {
 
 #[derive(Debug)]
 struct RootWork {
-    dev_observation: Option<(TaskStatus, bool)>,
+    dev_observation: Option<(TaskIdentity, TaskStatusVersion, bool)>,
     projection: Option<AttemptRootProjection>,
     seal: Option<SealSettlement>,
     publication_failure: Option<AttemptFailure>,
@@ -1572,7 +1572,7 @@ impl Core {
                 .task(root.task_id())
                 .and_then(|task| task.status().map(|status| (status, task.installed())))
                 .filter(|(status, _)| status.identity() == root)
-                .map(|(status, installed)| (status.clone(), installed))
+                .map(|(status, installed)| (status.identity(), status.version(), installed))
         } else {
             None
         };
@@ -1596,12 +1596,17 @@ impl Core {
             if !context.charge(1) {
                 return Ok(());
             }
-            let (status, installed) = root.dev_observation.take().expect("selected observation");
+            let (task, status_version, installed) =
+                root.dev_observation.take().expect("selected observation");
             let (id, _) = self.turn.issue()?;
             result.effect = Some(AttemptEffect {
                 id,
                 class: EffectClass::Publication,
-                body: EffectBody::Publish(Publication::DevRootObservation { status, installed }),
+                body: EffectBody::Publish(Publication::DevRootObservation {
+                    task,
+                    status_version,
+                    installed,
+                }),
             });
             self.turn.phase = Phase::AwaitRoot(id, PublicationApplied::DevRootObservation);
             return Ok(());
@@ -1667,6 +1672,11 @@ impl Core {
             AttemptInput::Executor(ExecutorFact::PublicationApplied { effect, result }) => {
                 self.verify_source(claim.source, self.sources.publication)?;
                 self.protocol_publication_applied(effect, result);
+                if self.execution.diagnostics().task_summary_pending() {
+                    // The Task summary uses this same result position.
+                    // Let this receipt retire before publishing it.
+                    return Ok(());
+                }
             }
             AttemptInput::Port(port) => {
                 self.verify_source(claim.source, self.sources.qa)?;

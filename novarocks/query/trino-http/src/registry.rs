@@ -287,6 +287,10 @@ impl TrinoQueryRegistry {
         Some(entry)
     }
 
+    pub(crate) fn control(&self) -> &QueryControlService {
+        &self.control
+    }
+
     fn client_activity(&self, entry: &QueryEntry) {
         entry.touch();
         self.control

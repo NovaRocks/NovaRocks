@@ -96,7 +96,7 @@ impl RpcExchangeDataPlane {
         caller: novarocks_types::WorkerProcessId,
     ) -> Result<proto::novarocks::DeliverExchangeUnitResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
-            ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitReceiverFrame,
+            ExchangeUnitPayload, ExchangeUnitReceiverFrame,
         };
         use novarocks_task_codec::exchange_unit_codec as codec;
         let frame = codec::decode_delivery_request(
@@ -106,7 +106,7 @@ impl RpcExchangeDataPlane {
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         let stream = frame.stream;
         self.check_unit_pair(codec::ExchangeProcessPair::for_stream(stream), caller)?;
-        let sequence = frame.item.sequence();
+        let request_range = frame.request_range();
         let sender_count = frame.sender_count;
         let outcome = {
             let capabilities = &self.unit_capabilities;
@@ -114,36 +114,29 @@ impl RpcExchangeDataPlane {
                 task_key: stream.destination_task_key(),
                 node_id: stream.destination_node().get(),
             };
-            let next = frame.next_demand;
             let delivery = capabilities.with_claimed_stream(stream, |admission| {
                 if admission.sender_count() != frame.sender_count {
                     return Err(unit_route_failure(460));
                 }
-                let mut receipt = self.receiver_port.receive_unit(
+                let receipt = self.receiver_port.receive_unit(
                     key,
                     ExchangeUnitReceiverFrame {
                         stream,
                         sender_count: frame.sender_count,
                         sender_id: frame.sender_id,
                         backend_number: frame.backend_number,
-                        item: frame.item,
-                        payload: frame.payload,
-                        next_demand: None,
+                        units: frame
+                            .units
+                            .into_iter()
+                            .map(|unit| ExchangeUnitPayload {
+                                range: unit.range,
+                                payload: unit.payload,
+                            })
+                            .collect(),
+                        terminal_end: frame.terminal_end,
+                        backlog: frame.backlog,
                     },
                 )?;
-                if let Some(demand) = next {
-                    let observation = self.receiver_port.register_unit_demand(
-                        key,
-                        ExchangeDemandEntry {
-                            stream,
-                            operation: ExchangeDemandOperation::Register(demand),
-                        },
-                    )?;
-                    if observation.stream != stream {
-                        return Err(unit_route_failure(462));
-                    }
-                    receipt.facts = observation.facts;
-                }
                 validate_unit_facts(stream, receipt.facts)?;
                 Ok(receipt)
             });
@@ -174,7 +167,11 @@ impl RpcExchangeDataPlane {
                 }
             }
         };
-        Ok(codec::encode_delivery_response(stream, sequence, outcome))
+        Ok(codec::encode_delivery_response(
+            stream,
+            request_range,
+            outcome,
+        ))
     }
 
     pub(crate) fn register_unit_demands(
@@ -204,9 +201,8 @@ impl RpcExchangeDataPlane {
                     ExchangeDemandEntry {
                         stream,
                         operation: match entry.operation {
-                            codec::ExchangeDemandOperation::Demand(demand) => {
-                                ExchangeDemandOperation::Register(demand)
-                            }
+                            codec::ExchangeDemandOperation::Backlog(backlog) => ExchangeDemandOperation::Register(backlog),
+                            codec::ExchangeDemandOperation::TerminalEnd(end) => ExchangeDemandOperation::TerminalEnd(end),
                             codec::ExchangeDemandOperation::StopSender => {
                                 ExchangeDemandOperation::StopSender
                             }
@@ -237,7 +233,6 @@ impl RpcExchangeDataPlane {
         &self,
         raw: proto::novarocks::SubscribeExchangeGrantsRequest,
         caller: novarocks_types::WorkerProcessId,
-        ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<crate::exchange_grant_subscription::ExchangeGrantStream, tonic::Status> {
         use novarocks_task_codec::exchange_unit_codec as codec;
         let subscription = codec::decode_grant_subscription(
@@ -249,7 +244,7 @@ impl RpcExchangeDataPlane {
         let publisher = self
             .initialize_unit_publications()
             .map_err(crate::exchange_grant_subscription::failure_status)?;
-        publisher.subscribe(subscription, ownership)
+        publisher.subscribe(subscription)
     }
 
     fn check_unit_pair(
@@ -321,10 +316,7 @@ fn unit_normal_close_facts(
     };
     if let ExchangeUnitCloseDisposition::Consumed { final_sequence } = close.disposition {
         facts.custody_through = final_sequence.get();
-        facts.granted_through = final_sequence
-            .get()
-            .checked_sub(1)
-            .ok_or_else(|| unit_route_failure(462))?;
+        facts.observed_end_sequence = Some(final_sequence);
     }
     validate_unit_facts(stream, facts)?;
     Ok(facts)
@@ -369,9 +361,16 @@ mod tests {
             sender_count: frame.sender_count,
             sender_id: frame.sender_id,
             backend_number: frame.backend_number,
-            item: frame.item,
-            payload: frame.payload,
-            next_demand: None,
+            units: frame
+                .units
+                .into_iter()
+                .map(|unit| codec::DecodedExchangeUnit {
+                    range: unit.range,
+                    payload: unit.payload,
+                })
+                .collect(),
+            terminal_end: frame.terminal_end,
+            backlog: frame.backlog,
         }
     }
     fn plane(frame: &codec::DecodedExchangeUnitFrame) -> RpcExchangeDataPlane {
@@ -394,7 +393,7 @@ mod tests {
         let outcome = codec::decode_delivery_response(
             &reply,
             frame.stream,
-            frame.item.sequence(),
+            frame.request_range(),
             FieldPath::root("test"),
         )
         .unwrap();
@@ -405,7 +404,7 @@ mod tests {
     #[test]
     fn failed_installed_route_projects_only_correlated_stop_observations() {
         use novarocks_execution::runtime::task::io::exchange_unit::{
-            EXCHANGE_ROUTE_FAILURE_STOP, ExchangeUnitSequence,
+            EXCHANGE_ROUTE_FAILURE_STOP, ExchangeBacklog, ExchangeBatchRange, ExchangeUnitSequence,
         };
         let mut frame = request();
         let plane = plane(&frame);
@@ -421,14 +420,17 @@ mod tests {
         let request = codec::encode_delivery_request(frame.clone());
         let response = plane.deliver_unit(request, caller).unwrap();
         assert!(matches!(
-            codec::decode_delivery_response(&response, stream, frame.item.sequence(), FieldPath::root("test")).unwrap(),
+            codec::decode_delivery_response(&response, stream, frame.request_range(), FieldPath::root("test")).unwrap(),
             codec::DecodedExchangeDeliveryOutcome::Refused(fact) if fact == EXCHANGE_ROUTE_FAILURE_STOP
         ));
         assert!(
             codec::decode_delivery_response(
                 &response,
                 stream,
-                ExchangeUnitSequence::FIRST,
+                ExchangeBatchRange {
+                    first: ExchangeUnitSequence::FIRST,
+                    last: ExchangeUnitSequence::FIRST
+                },
                 FieldPath::root("test"),
             )
             .is_err()
@@ -438,32 +440,40 @@ mod tests {
             .deliver_unit(codec::encode_delivery_request(frame.clone()), caller)
             .unwrap();
         assert!(matches!(
-            codec::decode_delivery_response(&wrong_count, stream, frame.item.sequence(), FieldPath::root("test")).unwrap(),
+            codec::decode_delivery_response(&wrong_count, stream, frame.request_range(), FieldPath::root("test")).unwrap(),
             codec::DecodedExchangeDeliveryOutcome::Refused(fact) if fact == unit_route_failure(460)
         ));
         for operation in [
-            codec::ExchangeDemandOperation::Demand(
-                novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitDemand {
-                    sequence: ExchangeUnitSequence::FIRST,
-                    wire_bytes: 1,
-                },
-            ),
+            codec::ExchangeDemandOperation::Backlog(ExchangeBacklog {
+                next_sequence: ExchangeUnitSequence::FIRST,
+                start_offset: 0,
+                pending_wire_bytes: 1,
+                head_wire_bytes: 1,
+                following_wire_lengths: Vec::new(),
+            }),
             codec::ExchangeDemandOperation::StopSender,
         ] {
             let request = codec::encode_demand_request(
                 &[codec::DecodedExchangeDemandEntry { stream, operation }],
                 FieldPath::root("test"),
-            ).unwrap();
+            )
+            .unwrap();
             let response = plane.register_unit_demands(request, caller).unwrap();
-            let results = codec::decode_demand_response(&response, &[stream], FieldPath::root("test")).unwrap();
+            let results =
+                codec::decode_demand_response(&response, &[stream], FieldPath::root("test"))
+                    .unwrap();
             assert_eq!(results[0].outcome, Err(EXCHANGE_ROUTE_FAILURE_STOP));
             let other = ExchangeStreamIdentity::try_new(
                 descriptor.topology().inbound()[0].sources()[0],
                 stream.destination(),
                 stream.destination_task_key(),
                 stream.destination_node(),
-            ).unwrap();
-            assert!(codec::decode_demand_response(&response, &[other], FieldPath::root("test")).is_err());
+            )
+            .unwrap();
+            assert!(
+                codec::decode_demand_response(&response, &[other], FieldPath::root("test"))
+                    .is_err()
+            );
         }
     }
     #[test]
@@ -479,11 +489,7 @@ mod tests {
                 3 => raw.sender_count = 0,
                 4 => raw.sender_count = raw.sender_ordinal,
                 5 => raw.node_id = -1,
-                _ => {
-                    raw.item = Some(proto::novarocks::deliver_exchange_unit_request::Item::End(
-                        proto::novarocks::ExchangeUnitEnd { sequence: 0 },
-                    ))
-                }
+                _ => raw.units.clear(),
             }
             assert_eq!(
                 plane

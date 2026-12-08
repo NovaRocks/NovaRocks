@@ -1,6 +1,7 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 pub use crate::exec::pipeline::global_driver_executor::DriverActivitySnapshot;
@@ -10,8 +11,12 @@ use crate::runtime::execution_services::ExecutionServices;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
 use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use crate::runtime::node_memory::NodeMemory;
+use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
 use novarocks_memory::MemoryAuthority;
+
+pub const DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES: usize = 32 * 1024 * 1024;
+pub const DEFAULT_EXCHANGE_SEND_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
 /// Frozen process-local settings used to construct one execution runtime.
 ///
@@ -20,7 +25,7 @@ use novarocks_memory::MemoryAuthority;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionRuntimeConfig {
     pub driver_threads: usize,
-    pub exchange_io_max_inflight_bytes: usize,
+    pub exchange_send_buffer_bytes: usize,
     pub exchange_max_transmit_batched_bytes: usize,
     pub operator_buffer_chunks: usize,
     pub local_exchange_buffer_mem_limit_per_driver: usize,
@@ -36,8 +41,8 @@ impl ExecutionRuntimeConfig {
         for (name, value) in [
             ("driver_threads", self.driver_threads),
             (
-                "exchange_io_max_inflight_bytes",
-                self.exchange_io_max_inflight_bytes,
+                "exchange_send_buffer_bytes",
+                self.exchange_send_buffer_bytes,
             ),
             (
                 "exchange_max_transmit_batched_bytes",
@@ -67,74 +72,38 @@ impl ExecutionRuntimeConfig {
     }
 }
 
-/// Validated structural exchange limits supplied by application composition.
-///
-/// Slots count units, not bytes of resident memory. Each installed instance has
-/// its own progress floor; registration does not consume a second process quota.
-/// `max_unit_payload_bytes` is the wire upper bound on one unit payload. It is
-/// not a memory budget.
+/// Validated exchange limits supplied by application composition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExchangeFlowLimits {
-    instance_floor_slots: usize,
-    instance_max_slots: usize,
-    floating_slots: usize,
-    stream_window: usize,
+    receive_window_bytes: NonZeroUsize,
     transport_timeout: Duration,
     max_unit_payload_bytes: NonZeroUsize,
 }
 
 impl ExchangeFlowLimits {
     pub fn try_new(
-        instance_floor_slots: usize,
-        instance_max_slots: usize,
-        floating_slots: usize,
-        stream_window: usize,
+        receive_window_bytes: usize,
         transport_timeout: Duration,
         max_unit_payload_bytes: NonZeroUsize,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
-        for (field, value) in [
-            ("exchange_instance_floor_slots", instance_floor_slots),
-            ("exchange_stream_window", stream_window),
-        ] {
-            if value == 0 {
-                return Err(ExecutionRuntimeConfigError::invalid_field(field));
-            }
-        }
-        if instance_max_slots < instance_floor_slots {
-            return Err(ExecutionRuntimeConfigError::runtime(
-                "exchange_instance_max_slots must be at least exchange_instance_floor_slots"
-                    .to_owned(),
-            ));
-        }
+        let receive_window_bytes = NonZeroUsize::new(receive_window_bytes).ok_or_else(|| {
+            ExecutionRuntimeConfigError::invalid_field("exchange_receive_window_bytes")
+        })?;
         if transport_timeout.is_zero() {
             return Err(ExecutionRuntimeConfigError::invalid_field(
                 "exchange_transport_timeout_ms",
             ));
         }
         Ok(Self {
-            instance_floor_slots,
-            instance_max_slots,
-            floating_slots,
-            stream_window,
+            receive_window_bytes,
             transport_timeout,
             max_unit_payload_bytes,
         })
     }
 
-    pub const fn instance_floor_slots(self) -> usize {
-        self.instance_floor_slots
-    }
-
-    pub const fn instance_max_slots(self) -> usize {
-        self.instance_max_slots
-    }
-
-    pub const fn floating_slots(self) -> usize {
-        self.floating_slots
-    }
-
-    pub const fn stream_window(self) -> usize {
-        self.stream_window
+    /// Wire payload bytes in one receive instance's outstanding credit window.
+    pub const fn receive_window_bytes(self) -> usize {
+        self.receive_window_bytes.get()
     }
 
     pub const fn transport_timeout(self) -> Duration {
@@ -149,19 +118,15 @@ impl ExchangeFlowLimits {
 
 impl Default for ExchangeFlowLimits {
     fn default() -> Self {
-        // Candidate defaults are calibrated before the production cutover.
         Self::try_new(
-            1,
-            32,
-            8192,
-            2,
+            DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES,
             Duration::from_secs(30),
             NonZeroUsize::new(
                 novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             )
             .expect("the default exchange unit payload bound is nonzero"),
         )
-        .expect("candidate exchange flow defaults must be valid")
+        .expect("exchange flow defaults must be valid")
     }
 }
 
@@ -190,6 +155,7 @@ pub struct ExecutionRuntime {
     exchange_registry: Arc<ExecutionExchangeRegistry>,
     driver_executor: Arc<GlobalDriverExecutor>,
     exchange_unit_scheduler: Arc<ExchangeUnitSendScheduler>,
+    exchange_send_buffer_total: Arc<AtomicUsize>,
 }
 
 /// A real, small memory authority for tests that need to build an
@@ -246,7 +212,6 @@ impl ExecutionRuntime {
         let exchange_unit_scheduler = exchange_scheduler_observation
             .run(|| {
                 ExchangeUnitSendScheduler::try_new(
-                    config.exchange_io_max_inflight_bytes,
                     peer_calls,
                     exchange_flow_limits.max_unit_payload_bytes(),
                     Some(exchange_scheduler_observation.clone()),
@@ -272,6 +237,7 @@ impl ExecutionRuntime {
             )),
             driver_executor,
             exchange_unit_scheduler,
+            exchange_send_buffer_total: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -351,6 +317,18 @@ impl ExecutionRuntime {
     pub fn exchange_unit_scheduler(&self) -> Arc<ExchangeUnitSendScheduler> {
         Arc::clone(&self.exchange_unit_scheduler)
     }
+
+    pub(crate) fn new_exchange_send_buffer(&self) -> Arc<ExchangeSendBuffer> {
+        Arc::new(ExchangeSendBuffer::new(
+            self.config.exchange_send_buffer_bytes,
+            self.exchange_send_buffer_total.clone(),
+        ))
+    }
+
+    /// Process observation across output buffers. Each output admits against its own ledger.
+    pub fn exchange_send_buffer_retained_bytes(&self) -> usize {
+        self.exchange_send_buffer_total.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
@@ -371,7 +349,7 @@ pub(crate) fn test_execution_runtime_with_functions(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
-                exchange_io_max_inflight_bytes: 1024,
+                exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
                 exchange_max_transmit_batched_bytes: 1024,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1024,
@@ -458,7 +436,7 @@ mod tests {
     fn config() -> ExecutionRuntimeConfig {
         ExecutionRuntimeConfig {
             driver_threads: 1,
-            exchange_io_max_inflight_bytes: 1,
+            exchange_send_buffer_bytes: 1,
             exchange_max_transmit_batched_bytes: 1,
             operator_buffer_chunks: 1,
             local_exchange_buffer_mem_limit_per_driver: 1,
@@ -471,14 +449,10 @@ mod tests {
     }
 
     #[test]
-    fn exchange_flow_limits_accept_zero_floating_and_preserve_explicit_values() {
-        let limits =
-            ExchangeFlowLimits::try_new(2, 5, 0, 3, Duration::from_millis(71), unit_bound())
-                .expect("instance progress does not require floating slots");
-        assert_eq!(limits.instance_floor_slots(), 2);
-        assert_eq!(limits.instance_max_slots(), 5);
-        assert_eq!(limits.floating_slots(), 0);
-        assert_eq!(limits.stream_window(), 3);
+    fn exchange_flow_limits_preserve_explicit_values() {
+        let limits = ExchangeFlowLimits::try_new(4096, Duration::from_millis(71), unit_bound())
+            .expect("a positive receive byte window is valid");
+        assert_eq!(limits.receive_window_bytes(), 4096);
         assert_eq!(limits.transport_timeout(), Duration::from_millis(71));
 
         let runtime = ExecutionRuntime::new_with_exchange_flow_limits(
@@ -496,17 +470,12 @@ mod tests {
     }
 
     #[test]
-    fn exchange_flow_limits_refuse_inverted_bounds_and_zero_progress_resources() {
-        for (floor, cap, window, timeout_ms, field) in [
-            (0, 5, 3, 71, "exchange_instance_floor_slots"),
-            (2, 1, 3, 71, "exchange_instance_max_slots"),
-            (2, 5, 0, 71, "exchange_stream_window"),
-            (2, 5, 3, 0, "exchange_transport_timeout_ms"),
+    fn exchange_flow_limits_refuse_zero_window_or_timeout() {
+        for (window, timeout_ms, field) in [
+            (0, 71, "exchange_receive_window_bytes"),
+            (4096, 0, "exchange_transport_timeout_ms"),
         ] {
             let error = ExchangeFlowLimits::try_new(
-                floor,
-                cap,
-                0,
                 window,
                 Duration::from_millis(timeout_ms),
                 unit_bound(),
@@ -519,7 +488,7 @@ mod tests {
     #[test]
     fn rejects_zero_capacity_before_runtime_construction() {
         let mut config = config();
-        config.exchange_io_max_inflight_bytes = 0;
+        config.exchange_send_buffer_bytes = 0;
         let error = ExecutionRuntime::new(
             config,
             test_execution_function_set(),
@@ -528,7 +497,7 @@ mod tests {
         .expect_err("zero queue must be rejected");
         assert_eq!(
             error.to_string(),
-            "execution runtime configuration error: exchange_io_max_inflight_bytes must be non-zero"
+            "execution runtime configuration error: exchange_send_buffer_bytes must be non-zero"
         );
     }
 

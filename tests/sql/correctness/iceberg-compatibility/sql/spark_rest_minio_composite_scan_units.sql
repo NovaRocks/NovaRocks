@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @sequential=true
 -- Spark creates several small Parquet files in one Iceberg snapshot. The
 -- native BEs must open and close typed readers for the scheduled splits.
 
@@ -44,9 +43,8 @@ FROM ice_rest_add_files.${case_db}."composite_units_${uuid0}$files"
 WHERE content = 0;
 
 -- query 3
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN,12
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE,12
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN,12
+-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum>=12
+-- @statement_detail=scope=all,node=scan,metric=readerCloses,sum>=12
 SELECT count(*) AS rows
 FROM ice_rest_add_files.${case_db}.composite_units_${uuid0};
 

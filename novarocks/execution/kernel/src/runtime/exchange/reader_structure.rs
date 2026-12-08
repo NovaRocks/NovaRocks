@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn reader_alignment_repair_keeps_original_responsibility_on_last_bare_buffer() {
+    fn reader_requires_aligned_wire_values_and_releases_the_last_bare_buffer() {
         use arrow::array::Array;
         use novarocks_type_contract::FunctionValueType;
         let storage = ValueTypeStorageLifetime::pure();
@@ -434,7 +434,7 @@ mod tests {
         .unwrap();
         let expected =
             Arc::new(crate::exec::chunk::ChunkSchema::try_new_typed(vec![slot], storage).unwrap());
-        let tracker = MemTracker::new_root("reader aligned-copy final Buffer exit");
+        let tracker = MemTracker::new_root("reader aligned wire final Buffer exit");
         let (factory, error_weak) = factory(tracker.clone());
         let chunk = Chunk::try_new_typed_with_columns_observed::<ExchangeFailure, _>(
             expected.clone(),
@@ -444,8 +444,9 @@ mod tests {
         )
         .unwrap();
         let recipe = online_unit::prepare_recipe(&expected, &[], factory.as_ref()).unwrap();
-        let mut bytes = online_unit::encode(&recipe, &chunk, factory.as_ref(), &Control).unwrap();
+        let bytes = online_unit::encode(&recipe, &chunk, factory.as_ref(), &Control).unwrap();
         drop(chunk);
+        let mut unaligned = bytes.clone();
         // Change only the verified RecordBatch's fixed-width buffer offset,
         // keeping a valid one-row source value and the exact frozen recipe.
         let (descriptor_at, body_start, old_offset) = {
@@ -476,10 +477,18 @@ mod tests {
         let original_value: [u8; 4] = bytes[body_start + old_offset..body_start + old_offset + 4]
             .try_into()
             .unwrap();
-        bytes[body_start + old_offset + 1..body_start + old_offset + 5]
+        unaligned[body_start + old_offset + 1..body_start + old_offset + 5]
             .copy_from_slice(&original_value);
-        bytes[descriptor_at..descriptor_at + 8]
+        unaligned[descriptor_at..descriptor_at + 8]
             .copy_from_slice(&((old_offset + 1) as i64).to_le_bytes());
+        let error =
+            online_unit::decode(&recipe, &unaligned, &expected, factory.as_ref()).unwrap_err();
+        assert_eq!(
+            novarocks_failure_types::FailureProjection::failure_fact(&error).class(),
+            novarocks_failure_types::FailureClass::Data
+        );
+        assert!(error.to_string().contains("align"), "{error}");
+        drop(error);
         let chunks = online_unit::decode(&recipe, &bytes, &expected, factory.as_ref()).unwrap();
         let array = chunks[0].columns()[0].clone();
         let numbers = array.as_any().downcast_ref::<Int32Array>().unwrap();
@@ -499,7 +508,7 @@ mod tests {
         assert_eq!(last.typed_data::<i32>(), &[1]);
         assert!(
             tracker.current() > 0,
-            "the repaired allocation remains physically alive"
+            "the original wire allocation remains physically alive"
         );
         drop(last);
         assert_eq!(tracker.current(), 0);
@@ -939,6 +948,8 @@ mod tests {
             assert_eq!(batch.length(), rows);
             assert_eq!(batch.nodes().unwrap().len(), nodes.len());
             assert_eq!(batch.buffers().unwrap().len(), buffers.len());
+            let alignment = novarocks_arrow_batch_codec::UNIT_IPC_ALIGNMENT;
+            metadata.resize((metadata.len() + 8).next_multiple_of(alignment) - 8, 0);
             let mut frame = Vec::new();
             frame.extend_from_slice(&[255; 4]);
             frame.extend_from_slice(&u32::try_from(metadata.len()).unwrap().to_le_bytes());
@@ -980,10 +991,8 @@ mod tests {
         struct BitmapGate {
             tracker: Arc<MemTracker>,
             bytes: usize,
-            repair_bytes: usize,
             armed: AtomicBool,
             fired: AtomicBool,
-            saw_key_repair: AtomicBool,
             original: OnceLock<ConstructionFailure>,
         }
         struct BitmapFactory {
@@ -1033,15 +1042,12 @@ mod tests {
                 self.inner.request(layout)
             }
             fn observe_opaque_upper_bound(&self, bytes: usize) -> Result<(), ConstructionFailure> {
-                if self.gate.armed.load(Ordering::Acquire) && bytes == self.gate.repair_bytes {
-                    self.gate.saw_key_repair.store(true, Ordering::Release);
-                }
                 let target = self.gate.armed.load(Ordering::Acquire)
                     && bytes == self.gate.bytes
                     && !self.gate.fired.swap(true, Ordering::AcqRel);
                 if target {
                     // Install the SMALL remaining allowance on the SAME actual tracker,
-                    // after earlier body/alignment admissions have already succeeded.
+                    // after the earlier structural observations have succeeded.
                     self.gate
                         .tracker
                         .install_limit_once(self.gate.tracker.current() + 64)
@@ -1065,16 +1071,13 @@ mod tests {
         fn gated_factory(
             tracker: Arc<MemTracker>,
             bitmap: usize,
-            repair: usize,
         ) -> (BitmapFactory, Arc<BitmapGate>) {
             let (inner, _) = factory(tracker.clone());
             let gate = Arc::new(BitmapGate {
                 tracker,
                 bytes: bitmap,
-                repair_bytes: repair,
                 armed: AtomicBool::new(false),
                 fired: AtomicBool::new(false),
-                saw_key_repair: AtomicBool::new(false),
                 original: OnceLock::new(),
             });
             (
@@ -1131,7 +1134,7 @@ mod tests {
         fn real_factory_rejects_null_key_bitmap_before_arrow_with_unused_oversized_entries() {
             let n = 1i64 << 20;
             let tracker = MemTracker::new_root("unused Null map key bitmap admission");
-            let (factory, gate) = gated_factory(tracker.clone(), n as usize / 8, 0);
+            let (factory, gate) = gated_factory(tracker.clone(), n as usize / 8);
             let carrier = map_carrier(DataType::Null);
             let expected = typed_schema_with_carrier(&carrier, &carrier, true);
             // This MUST succeed; the counterexample is under a fully prepared complete
@@ -1214,23 +1217,22 @@ mod tests {
                 &[(0, 1), (64, 12), (128, 1)],
                 &values,
             );
-            let mut body = vec![0u8; (9 + n * 4).next_multiple_of(64)];
+            let mut body = vec![0u8; 64 + (n * 4).next_multiple_of(64)];
             body[4..8].copy_from_slice(&i32::try_from(n).unwrap().to_le_bytes());
             if first_null {
-                body[9..13].copy_from_slice(&1i32.to_le_bytes());
+                body[64..68].copy_from_slice(&1i32.to_le_bytes());
             }
-            // The original keys allocation must genuinely require an alignment copy.
             let record = hand_record_message(
                 None,
                 1,
                 &[(1, 0), (n as i64, 0), (n as i64, 0), (n as i64, n as i64)],
-                &[(0, 0), (0, 8), (8, 0), (8, 0), (9, (n * 4) as i64)],
+                &[(0, 0), (0, 8), (8, 0), (8, 0), (64, (n * 4) as i64)],
                 &body,
             );
             hand_unit(recipe, &[dictionary, record])
         }
         #[test]
-        fn real_factory_funds_alignment_and_dictionary_logical_bitmap_independently() {
+        fn real_factory_funds_dictionary_logical_bitmap_under_aligned_decode() {
             let n = 16_384usize;
             let carrier = map_carrier(DataType::Dictionary(
                 Box::new(DataType::Int32),
@@ -1238,12 +1240,10 @@ mod tests {
             ));
             let expected = typed_schema_with_carrier(&carrier, &carrier, true);
             {
-                let tracker = MemTracker::new_root("key repair then independent bitmap refusal");
-                let (factory, gate) = gated_factory(
-                    tracker.clone(),
-                    (n.div_ceil(8)).next_multiple_of(64),
-                    (n * 4).next_multiple_of(64),
-                );
+                let tracker =
+                    MemTracker::new_root("independent bitmap refusal with original wire keys");
+                let (factory, gate) =
+                    gated_factory(tracker.clone(), (n.div_ceil(8)).next_multiple_of(64));
                 let recipe = online_unit::prepare_recipe(&expected, &[], &factory).unwrap();
                 let wire = dictionary_map_wire(&recipe, n, false);
                 let baseline = tracker.current();
@@ -1252,10 +1252,6 @@ mod tests {
                     .err()
                     .unwrap();
                 assert_original_memory(&error, &gate);
-                assert!(
-                    gate.saw_key_repair.load(Ordering::Acquire),
-                    "earlier repair reserve cannot pay this second allocation"
-                );
                 assert_eq!(tracker.current(), baseline);
                 drop(error);
                 drop(recipe);
@@ -1264,7 +1260,8 @@ mod tests {
                 assert_eq!(tracker.current(), 0);
             }
             {
-                let tracker = MemTracker::new_root("key repair and logical bitmap adequate budget");
+                let tracker =
+                    MemTracker::new_root("aligned keys and logical bitmap adequate budget");
                 let (factory, _) = factory(tracker.clone());
                 let recipe = online_unit::prepare_recipe(&expected, &[], factory.as_ref()).unwrap();
                 let valid = dictionary_map_wire(&recipe, n, false);

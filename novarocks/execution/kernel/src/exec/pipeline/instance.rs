@@ -46,6 +46,7 @@ pub(super) enum EdgePull {
 }
 
 pub(crate) struct OperatorInstance {
+    pub(super) measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     ordinal: usize,
     inner: OwnedOperator,
     next: NextStep,
@@ -69,6 +70,7 @@ impl OperatorInstance {
         let mut inner = OwnedOperator::new(inner);
         inner.install_control();
         Self {
+            measurement: None,
             ordinal,
             inner,
             next,

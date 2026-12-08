@@ -389,6 +389,7 @@ pub(super) struct Frame<K = ExpressionUseId> {
     boolean: Option<BooleanRows>,
     temporal: Option<TemporalValues>,
     candidate_group: Option<candidate_group::GroupRows>,
+    dictionary_probe: Option<dictionary_cache::Probe>,
     _body_memory: Option<BodyFrameMemory>,
 }
 impl<K> Frame<K> {
@@ -523,6 +524,7 @@ impl<K> Frame<K> {
             boolean: None,
             temporal,
             candidate_group: None,
+            dictionary_probe: None,
             _body_memory: body_memory,
         })
     }
@@ -1540,8 +1542,9 @@ pub(super) fn evaluate_tree<'a, R>(
     instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
     json_constants: &mut novarocks_functions::inlist::JsonConstantKeyCache,
     allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    dictionary: Option<DictionaryBatch<'_>>,
     work: &mut Work<'_, '_, R>,
-) -> Result<Value<'a>, ExprEvaluationFailure<R>> {
+) -> Result<TreeOutput<'a>, ExprEvaluationFailure<R>> {
     let flow = program.control_flow();
     let definitions = program.definitions();
     let root_use = program
@@ -1645,8 +1648,19 @@ pub(super) fn evaluate_tree<'a, R>(
         json_constants,
         root_domain: domain,
         root_reuse: Rc::new(RefCell::new(super::mapped::ScopedMap::new())),
+        dictionary,
     };
     let value = driver.drive(first, None, None, instances, work)?;
+    if let OwnedValue::Selected(array, errors) = &value
+        && matches!(array.data_type(), DataType::Dictionary(..))
+        && driver
+            .dictionary
+            .as_ref()
+            .is_some_and(|batch| batch.publish_at_root)
+    {
+        debug_assert!(errors.is_empty());
+        return Ok(TreeOutput::Dictionary(array.clone()));
+    }
     let value = value.into_value(selection, work)?;
     if let Some(custody) = &driver.source_custody {
         let ty = value.data_type()?.clone();
@@ -1660,9 +1674,22 @@ pub(super) fn evaluate_tree<'a, R>(
                 Some(owner) => value.retaining_continuation(owner, work),
                 None => Ok(value),
             })
+            .map(TreeOutput::Value)
             .map_err(ExprEvaluationFailure::Kernel);
     }
-    Ok(value)
+    Ok(TreeOutput::Value(value))
+}
+
+pub(super) enum TreeOutput<'a> {
+    Value(Value<'a>),
+    Dictionary(ArrayRef),
+}
+
+pub(super) struct DictionaryBatch<'a> {
+    pub(super) identity: std::sync::Weak<()>,
+    pub(super) dependencies: &'a BTreeMap<ExpressionUseId, dictionary_reuse::DictionaryDependency>,
+    pub(super) cache: &'a mut dictionary_cache::DictionaryCache,
+    pub(super) publish_at_root: bool,
 }
 
 struct TreeDriver<'s, 'input> {
@@ -1677,6 +1704,7 @@ struct TreeDriver<'s, 'input> {
     json_constants: &'s mut novarocks_functions::inlist::JsonConstantKeyCache,
     root_domain: Arc<input_source::ActualInvocationDomain>,
     root_reuse: ReuseCache,
+    dictionary: Option<DictionaryBatch<'s>>,
 }
 
 struct LexicalFrames<'a> {
@@ -2195,6 +2223,49 @@ impl TreeDriver<'_, '_> {
             else {
                 return Err(invalid("ordinary root cannot materialize a lambda definition").into());
             };
+            if frame.next == 0
+                && lambda.is_none()
+                && !frame.rows.is_empty()
+                && !self.needs_original.contains(&frame.occurrence)
+                && dictionary_cache::supports(result_type.data_type())
+                && let Some(dictionary) = &mut self.dictionary
+                && let Some(dependency) = dictionary.dependencies.get(&frame.occurrence)
+                && let Some(source) = dictionary_reuse::from_input(
+                    input,
+                    program
+                        .scope(input_scope)
+                        .ok_or_else(|| invalid("missing dictionary input layout"))?,
+                    dependency.input_ordinal,
+                )?
+                && let Some(mut probe) = dictionary.cache.probe(
+                    frame.occurrence,
+                    source.source(),
+                    source.len(),
+                    &dictionary.identity,
+                    &frame.rows,
+                    |row| source.key(row),
+                    !dependency.may_raise_row_error
+                        && dictionary_cache::is_text(result_type.data_type()),
+                    work,
+                )?
+            {
+                if dictionary.publish_at_root && !input.has_finite_source() {
+                    // Finite source charges cannot be split through this port.
+                    // An independently owned Arrow key array needs no such hold.
+                    probe.borrow_complete_keys(source.keys(), &frame.rows);
+                }
+                let misses = probe.first_ordinals().len();
+                if misses != frame.rows.len() {
+                    for (position, original) in probe.first_ordinals().enumerate() {
+                        frame.rows[position] = frame.rows[original];
+                        work.step()?;
+                    }
+                    frame.rows.truncate(misses);
+                    frame.remaining.truncate(misses);
+                    frame.choices.truncate(misses);
+                }
+                frame.dictionary_probe = Some(probe);
+            }
             let reuse = lambda.and_then(|lambda| {
                 if reused_use == Some(frame.occurrence)
                     || frame.rows.is_empty()
@@ -2223,6 +2294,7 @@ impl TreeDriver<'_, '_> {
             // Activated empty invocations retain their original arity behavior.
             let mut ordinals_storage = None;
             let next = if reuse.is_some()
+                || frame.dictionary_probe.is_some() && frame.rows.is_empty()
                 || frame.rows.is_empty()
                     && frame.activation
                         == novarocks_functions::ScalarInvocationActivation::ValidateOnly
@@ -2328,7 +2400,9 @@ impl TreeDriver<'_, '_> {
                     work,
                 )?
             } else if completion_rows.is_empty()
-                && frame.activation == novarocks_functions::ScalarInvocationActivation::ValidateOnly
+                && (frame.dictionary_probe.is_some()
+                    || frame.activation
+                        == novarocks_functions::ScalarInvocationActivation::ValidateOnly)
             {
                 complete_undemanded_leaf(result_type.data_type(), work)?
             } else {
@@ -2560,7 +2634,51 @@ impl TreeDriver<'_, '_> {
                     }
                 }
             };
-            let value = if completion_output_rows != completion_rows {
+            let parent_requires_original = frames.last().is_some_and(|parent| {
+                matches!(
+                    program.calls().get(&parent.occurrence).map(|call|call.prepared()),
+                    Some(PreparedPureKernel::ScalarInvocation(prepared)) if scalar_invocation::PreparedCall::Invocation(prepared).input_domain_policy() == novarocks_functions::InvocationInputDomainPolicy::OriginalActualDomain
+                )
+            });
+            let value = if let Some(probe) = frame.dictionary_probe.take() {
+                if parent_requires_original
+                    && let Some(error) = probe.first_error(value.row_errors())
+                {
+                    work.control
+                        .operation_aborted
+                        .store(true, Ordering::Relaxed);
+                    return Err(RequiredExpressionRowError::try_new(
+                        root,
+                        output_selection,
+                        error,
+                    )?
+                    .into());
+                }
+                let value = value.into_value_mapped(local_selection, work)?;
+                let computed = value.materialize(local_selection, result_type.data_type(), work)?;
+                let (_, computed, errors) = computed.into_parts();
+                let dictionary = self.dictionary.as_mut().unwrap();
+                match dictionary.cache.finish(
+                    probe,
+                    &computed,
+                    &errors,
+                    result_type,
+                    frames.is_empty()
+                        && dictionary.publish_at_root
+                        && program
+                            .root(root)
+                            .is_some_and(|root| root.use_id == frame.occurrence),
+                    allocator,
+                    work,
+                )? {
+                    dictionary_cache::Completed::Ordinary(array, errors) => {
+                        OwnedValue::Selected(array, errors)
+                    }
+                    dictionary_cache::Completed::Dictionary(array) => {
+                        return Ok(OwnedValue::Selected(array, Box::default()));
+                    }
+                }
+            } else if completion_output_rows != completion_rows {
                 project_owned(
                     value,
                     &completion_rows,
@@ -2573,27 +2691,16 @@ impl TreeDriver<'_, '_> {
             };
             // Required children become fatal at their original return boundary,
             // before any new custody/type-holder allocation can replace the cause.
-            if let Some(parent) = frames.last() {
-                let parent_requires_original = matches!(
-                    program.calls().get(&parent.occurrence).map(|call|call.prepared()),
-                    Some(PreparedPureKernel::ScalarInvocation(prepared)) if scalar_invocation::PreparedCall::Invocation(prepared).input_domain_policy() == novarocks_functions::InvocationInputDomainPolicy::OriginalActualDomain
-                );
-                let error = match value.uncontinued() {
-                    OwnedValue::Selected(_, errors) => errors.first(),
-                    OwnedValue::Mapped(value) => value.errors().first(),
-                    _ => None,
-                };
-                if parent_requires_original && let Some(error) = error {
-                    work.control
-                        .operation_aborted
-                        .store(true, Ordering::Relaxed);
-                    return Err(RequiredExpressionRowError::try_new(
-                        root,
-                        output_selection,
-                        error.clone(),
-                    )?
-                    .into());
-                }
+            if parent_requires_original && let Some(error) = value.row_errors().first() {
+                work.control
+                    .operation_aborted
+                    .store(true, Ordering::Relaxed);
+                return Err(RequiredExpressionRowError::try_new(
+                    root,
+                    output_selection,
+                    error.clone(),
+                )?
+                .into());
             }
             // Preserve the original leaf/required-child failure before any new
             // custody request. Successful scalar aliases inherit their real inputs.

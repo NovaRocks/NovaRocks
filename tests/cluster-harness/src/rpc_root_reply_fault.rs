@@ -55,7 +55,7 @@ use capacity::{BufferContext, ConnectionExit, ConnectionState};
 mod exchange_fault;
 pub use exchange_fault::{
     ExchangeFaultAction, ExchangeFaultAttempt, ExchangeFaultCandidate, ExchangeFaultObservation,
-    ExchangeFaultSelector, ExchangeFaultTarget,
+    ExchangeFaultSelector, ExchangeFaultTarget, ExchangeSubscriptionStreamState,
 };
 
 const ROOT_PATH: &str = "/novarocks.NovaRocksGrpc/FetchRootResult";

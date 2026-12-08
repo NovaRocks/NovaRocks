@@ -294,6 +294,7 @@ pub struct TaskGraph {
     execution_id: QueryExecutionId,
     root_task: TaskId,
     tasks: BTreeMap<TaskId, TaskNode>,
+    stage_order: Box<[StageId]>,
     #[cfg(test)]
     stages: BTreeMap<StageId, StageNode>,
     edges: BTreeMap<ExchangeEdgeId, EdgeNode>,
@@ -356,17 +357,58 @@ impl TaskGraph {
                 .1
                 .push(edge.producer_stage);
         }
-        stages
-            .into_iter()
-            .map(
-                |(stage, (tasks, upstream, table_scan))| StatementStagePlan {
+        self.stage_order
+            .iter()
+            .map(|&stage| {
+                let (tasks, upstream, table_scan) = stages
+                    .remove(&stage)
+                    .expect("original manifest stage has frozen tasks");
+                StatementStagePlan {
                     stage,
                     tasks: tasks.into_boxed_slice(),
                     upstream: upstream.into_boxed_slice(),
                     table_scan,
-                },
-            )
+                }
+            })
             .collect()
+    }
+
+    pub(crate) fn statement_detail_plan(
+        &self,
+        nodes: &crate::query_execution::attempt_plan_facts::StatementDetailNodes,
+    ) -> Option<novarocks_query::query_control::StatementDetailPlan> {
+        use novarocks_query::query_control::{
+            StatementDetailEdge, StatementDetailPlan, StatementDetailStagePlan,
+        };
+
+        // The manifest has already validated that each stage has one original fragment.
+        let stages = self
+            .tasks
+            .values()
+            .map(|task| (task.stage_id(), task.fragment_id()))
+            .collect::<BTreeMap<_, _>>();
+        let stages = stages
+            .into_iter()
+            .map(|(stage, fragment)| {
+                Some(StatementDetailStagePlan {
+                    stage,
+                    nodes: nodes.get(&fragment)?.clone(),
+                })
+            })
+            .collect::<Option<Box<[_]>>>()?;
+        let edges = self
+            .edges
+            .values()
+            .map(|edge| {
+                Some(StatementDetailEdge {
+                    id: edge.edge_id,
+                    source: edge.producer_stage,
+                    target: edge.consumer_stage,
+                    target_node: PlanNodeId::new(edge.destination_node_id.get()).ok()?,
+                })
+            })
+            .collect::<Option<Box<[_]>>>()?;
+        Some(StatementDetailPlan { stages, edges })
     }
 
     /// Every participation this attempt establishes: exactly one per backend
@@ -594,6 +636,7 @@ pub(crate) fn build_task_graph_from_manifest(
     let mut tasks = BTreeMap::<TaskId, TaskNode>::new();
     let mut tasks_by_identity = BTreeMap::<TaskIdentity, TaskId>::new();
     let mut stage_fragments = BTreeMap::<StageId, FragmentId>::new();
+    let mut stage_order = Vec::new();
     let mut kernel_keys = BTreeMap::<UniqueId, TaskId>::new();
     let mut participation_task_counts = BTreeMap::<ParticipationRef, usize>::new();
     for task in manifest.tasks() {
@@ -614,7 +657,8 @@ pub(crate) fn build_task_graph_from_manifest(
                     task.fragment_id()
                 )));
             }
-            _ => {}
+            None => stage_order.push(identity.stage_id()),
+            Some(_) => {}
         }
         let count = participation_task_counts
             .entry(task.participation())
@@ -860,6 +904,7 @@ pub(crate) fn build_task_graph_from_manifest(
         execution_id: manifest.execution(),
         root_task,
         tasks,
+        stage_order: stage_order.into_boxed_slice(),
         #[cfg(test)]
         stages,
         edges,

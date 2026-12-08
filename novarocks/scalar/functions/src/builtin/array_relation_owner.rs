@@ -310,6 +310,10 @@ impl PreparedScalarKernel for PreparedArrayRelation {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        self.relation.permits_selected_row_reuse()
+    }
+
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         self.relation.supports_scalar_broadcast(ordinal)
     }

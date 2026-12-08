@@ -143,6 +143,78 @@ fn active_role_bindings_distinguish_unknown_unbound_defunct_and_unsupported() {
 }
 
 #[test]
+fn worker_exchange_buffers_use_positive_trino_data_sizes() {
+    let fixture = Directory::role("be");
+    let ResolvedServerLaunch::Be(default) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    assert_eq!(
+        default.config.runtime.exchange_send_buffer_bytes,
+        33_554_432
+    );
+    assert_eq!(
+        default
+            .config
+            .runtime
+            .exchange_flow_limits()
+            .unwrap()
+            .receive_window_bytes(),
+        33_554_432
+    );
+
+    fixture.config(
+        "be",
+        "exchange.max-buffer-size=1.5MB\nsink.max-buffer-size=256kB\n",
+    );
+    let ResolvedServerLaunch::Be(explicit) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    assert_eq!(explicit.config.runtime.exchange_send_buffer_bytes, 262_144);
+    assert_eq!(
+        explicit
+            .config
+            .runtime
+            .exchange_flow_limits()
+            .unwrap()
+            .receive_window_bytes(),
+        1_572_864
+    );
+
+    let coordinator = Directory::role("fe");
+    for key in ["exchange.max-buffer-size", "sink.max-buffer-size"] {
+        coordinator.config("fe", &format!("{key}=1MB\n"));
+        coordinator.refuses("fe", DiagnosticKind::WrongBinding, Some(key));
+        for invalid in ["0B", "-1B", "1.0XB"] {
+            fixture.config("be", &format!("{key}={invalid}\n"));
+            fixture.refuses("be", DiagnosticKind::InvalidValue, Some(key));
+        }
+    }
+}
+
+#[test]
+fn worker_retired_exchange_keys_report_their_replacements() {
+    let fixture = Directory::role("be");
+    let sidecar = fixture.path().join("novarocks.properties");
+    let original = fs::read_to_string(sidecar).unwrap();
+    for (suffix, replacement) in [
+        ("instance-floor-slots", "exchange.max-buffer-size"),
+        ("instance-max-slots", "exchange.max-buffer-size"),
+        ("floating-slots", "exchange.max-buffer-size"),
+        ("stream-window", "exchange.max-buffer-size"),
+        ("io-max-inflight-bytes", "sink.max-buffer-size"),
+    ] {
+        let key = format!("novarocks.runtime.exchange-{suffix}");
+        fixture.write("novarocks.properties", format!("{original}{key}=1\n"));
+        let refusal = fixture.refuses(
+            "be",
+            DiagnosticKind::Unsupported(Impact::Performance),
+            Some(&key),
+        );
+        assert!(refusal.to_string().contains(replacement), "{refusal}");
+    }
+}
+
+#[test]
 fn observation_properties_do_not_activate_private_references() {
     let fixture = Directory::role("fe");
     fixture.config(

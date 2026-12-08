@@ -363,6 +363,35 @@ impl IcebergSchemaBinding {
         &self.root_projection
     }
 
+    pub(super) fn dictionary_roots(
+        &self,
+        outputs: usize,
+        projection: super::runtime::IcebergReadProjection,
+    ) -> Vec<usize> {
+        use super::runtime::IcebergReadProjection;
+
+        self.columns[..outputs]
+            .iter()
+            .filter_map(|column| {
+                let IcebergColumnSource::Physical {
+                    base_field_id,
+                    dereference,
+                } = &column.source
+                else {
+                    return None;
+                };
+                if !dereference.is_empty()
+                    || column.target.data_type() != &DataType::Utf8
+                    || projection.for_column(*base_field_id) != IcebergReadProjection::Sql
+                {
+                    return None;
+                }
+                let slot = self.physical[base_field_id].slot;
+                Some(self.root_projection[slot])
+            })
+            .collect()
+    }
+
     /// Whether any bound column reads a physical field at all.
     pub fn reads_any_physical_field(&self) -> bool {
         !self.physical_base_field_ids.is_empty()

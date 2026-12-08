@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Response bytes retain their source window through the actual socket flush.
+//! Response bytes retain their original backing through the actual socket flush.
 use crate::entry::Page;
 use axum::{body::Body, response::Response};
 use bytes::Bytes;
@@ -32,11 +32,10 @@ use tokio::{sync::Notify, time::Instant};
 
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// This custody is transferred out of response extensions by the transport.
-/// Keeping only a Bytes frame alive would not retain the original window alias.
+/// The transport retains these backings until it flushes or closes the socket.
 #[derive(Clone)]
-struct PageCustody {
-    _inner: Arc<PageCustodyInner>,
+struct ResponseCustody {
+    _owner: Arc<dyn Send + Sync>,
 }
 struct PageCustodyInner {
     _page: Option<Arc<Page>>,
@@ -68,13 +67,20 @@ pub(crate) fn response(page: Arc<Page>, progress: Arc<Notify>) -> Response {
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/json"),
     );
-    response.extensions_mut().insert(PageCustody {
-        _inner: Arc::new(PageCustodyInner {
+    retain_until_flush(
+        &mut response,
+        Arc::new(PageCustodyInner {
             _page: Some(page),
             progress,
         }),
-    });
+    );
     response
+}
+
+pub(crate) fn retain_until_flush(response: &mut Response, owner: Arc<dyn Send + Sync>) {
+    response
+        .extensions_mut()
+        .insert(ResponseCustody { _owner: owner });
 }
 struct PageBody {
     page: Arc<Page>,
@@ -117,7 +123,7 @@ struct WriteState {
 struct PendingWrite {
     deadline: Instant,
     body_finished: bool,
-    _custody: Option<PageCustody>,
+    _custody: Option<ResponseCustody>,
 }
 impl WriteDeadlines {
     pub(crate) fn new(timeout: Duration) -> Self {
@@ -129,7 +135,7 @@ impl WriteDeadlines {
     }
     /// Called by the connection service before handing its response to Hyper.
     pub(crate) fn wrap(&self, mut response: Response) -> Response {
-        let custody = response.extensions_mut().remove::<PageCustody>();
+        let custody = response.extensions_mut().remove::<ResponseCustody>();
         response.map(|inner| {
             Body::new(DeadlineBody {
                 inner,
@@ -139,7 +145,7 @@ impl WriteDeadlines {
             })
         })
     }
-    fn started(&self, custody: Option<PageCustody>) -> u64 {
+    fn started(&self, custody: Option<ResponseCustody>) -> u64 {
         let mut state = self.state.lock().expect("Trino response write deadlines");
         state.next_id = state
             .next_id
@@ -222,7 +228,7 @@ struct DeadlineBody {
     inner: Body,
     deadlines: WriteDeadlines,
     id: Option<u64>,
-    custody: Option<PageCustody>,
+    custody: Option<ResponseCustody>,
 }
 impl HttpBody for DeadlineBody {
     type Data = Bytes;

@@ -36,7 +36,7 @@ WITH source AS (
 SELECT count(*) AS group_size FROM source GROUP BY v ORDER BY group_size;
 
 -- query 3
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 WITH source AS (
   SELECT id, g, CASE id WHEN 1 THEN CAST(1 AS VARIANT)
                         WHEN 2 THEN CAST(DECIMAL '1.0' AS VARIANT)

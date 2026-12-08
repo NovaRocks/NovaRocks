@@ -62,6 +62,7 @@ pub(crate) fn start() -> AttemptStart {
             policy: AttemptLifecyclePolicy {
                 completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
                 retain_diagnostics: false,
+                observe_task_summaries: false,
             },
             inherited_admissions: Box::new([]),
         },

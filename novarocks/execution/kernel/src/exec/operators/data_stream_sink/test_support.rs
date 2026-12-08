@@ -29,7 +29,6 @@ use tokio_util::sync::CancellationToken;
 /// Each test owns this exact Task, runtime and scripted transport. No runner
 /// isolation or thread reuse can substitute another test's terminal state.
 pub(super) struct Fixture {
-    runtime: Arc<ExecutionRuntime>,
     error: Arc<RuntimeErrorState>,
     state: RuntimeState,
     transport: Arc<UnitTransport>,
@@ -66,11 +65,10 @@ impl Fixture {
             Some(UniqueId::new(1, 2)),
             Some(0),
             None,
-            Some(runtime.clone()),
+            Some(runtime),
             error.clone(),
         );
         Self {
-            runtime,
             error,
             state,
             transport: Arc::new(UnitTransport::default()),
@@ -80,17 +78,9 @@ impl Fixture {
         self.state.clone()
     }
     pub(super) fn state_with_backend(&self, backend: i32) -> RuntimeState {
-        let source = self.error.task_identity().unwrap();
-        RuntimeState::new(
-            None,
-            None,
-            Some(source.query_execution_id().query_id()),
-            Some(UniqueId::new(1, 2)),
-            Some(backend),
-            self.state.mem_tracker(),
-            Some(self.runtime.clone()),
-            self.error.clone(),
-        )
+        self.state
+            .clone()
+            .with_test_exchange_source(UniqueId::new(1, 2), backend)
     }
     pub(super) fn transport(&self) -> Arc<UnitTransport> {
         self.transport.clone()
@@ -131,16 +121,10 @@ pub(super) fn bind_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOpera
             open_edges(op, &edges);
         }
     }
-    let state = RuntimeState::new(
-        None,
-        None,
-        Some(source.query_execution_id().query_id()),
-        Some(op.task_key),
-        Some(op.be_number),
-        fixture.state.mem_tracker(),
-        Some(fixture.runtime.clone()),
-        error,
-    );
+    let state = fixture
+        .state
+        .clone()
+        .with_test_exchange_source(op.task_key, op.be_number);
     op.bind_runtime_state(&state)
         .expect("real runtime, Task, exact roster and gate binding");
 }
@@ -161,6 +145,8 @@ type Retry = Box<dyn FnOnce() + Send + 'static>;
 #[derive(Default)]
 struct TransportState {
     frames: Vec<ExchangeUnitFrame>,
+    ends: Vec<(ExchangeStreamIdentity, ExchangeEnd)>,
+    standalone_ends: usize,
     facts: BTreeMap<ExchangeStreamIdentity, ExchangeStreamFacts>,
     watches: BTreeMap<ExchangeStreamIdentity, ExchangeGrantWake>,
     demands: Vec<ExchangeDemandEntry>,
@@ -186,8 +172,14 @@ impl UnitTransport {
     pub(super) fn take_frames(&self) -> Vec<ExchangeUnitFrame> {
         std::mem::take(&mut self.state.lock().unwrap().frames)
     }
+    pub(super) fn take_ends(&self) -> Vec<(ExchangeStreamIdentity, ExchangeEnd)> {
+        let mut state = self.state.lock().unwrap();
+        state.standalone_ends = 0;
+        std::mem::take(&mut state.ends)
+    }
     pub(super) fn call_count(&self) -> usize {
-        self.state.lock().unwrap().frames.len()
+        let state = self.state.lock().unwrap();
+        state.frames.len() + state.standalone_ends
     }
     pub(super) fn fail_delivery(&self, fact: FailureFact) {
         self.state.lock().unwrap().refusal = Some(fact);
@@ -202,7 +194,7 @@ impl UnitTransport {
             for entry in state.demands.clone() {
                 if let ExchangeDemandOperation::Register(demand) = entry.operation {
                     let facts = state.facts.entry(entry.stream).or_default();
-                    facts.granted_through = facts.granted_through.max(demand.sequence.get());
+                    Self::grant_backlog(facts, &demand);
                 }
             }
             state
@@ -223,6 +215,24 @@ impl UnitTransport {
     pub(super) fn demands(&self) -> Vec<ExchangeDemandEntry> {
         self.state.lock().unwrap().demands.clone()
     }
+    fn grant_backlog(facts: &mut ExchangeStreamFacts, backlog: &ExchangeBacklog) {
+        let end = backlog
+            .checked_ranges()
+            .unwrap()
+            .last()
+            .unwrap()
+            .end_offset()
+            .unwrap();
+        facts.credit_end_offset = facts.credit_end_offset.max(end);
+    }
+
+    fn observe_end(facts: &mut ExchangeStreamFacts, end: ExchangeEnd) {
+        facts.observed_end_sequence = Some(end.sequence);
+        if facts.custody_through + 1 == end.sequence.get() {
+            facts.custody_through = end.sequence.get();
+        }
+    }
+
     fn complete(
         &self,
         frame: ExchangeUnitFrame,
@@ -235,23 +245,28 @@ impl UnitTransport {
             if let Some(fact) = state.refusal {
                 ExchangeCallOutcome::Refused(fact)
             } else {
-                let facts = state.facts.entry(frame.receiver.stream).or_default();
-                match frame.receiver.item {
-                    ExchangeUnitItem::Unit { demand, .. } => {
-                        assert_eq!(demand.wire_bytes, frame.receiver.payload.len() as u64);
-                        assert!(facts.granted_through >= demand.sequence.get());
-                    }
-                    ExchangeUnitItem::End(_) => assert!(frame.receiver.payload.is_empty()),
+                let stream = frame.receiver.stream;
+                if let Some(end) = frame.receiver.terminal_end {
+                    state.ends.push((stream, end));
                 }
-                facts.custody_through = facts
-                    .custody_through
-                    .max(frame.receiver.item.sequence().get());
+                let facts = state.facts.entry(stream).or_default();
+                let request_range = frame.receiver.request_range().expect("nonempty data batch");
+                for unit in &frame.receiver.units {
+                    assert_eq!(unit.range.wire_bytes, unit.payload.len() as u64);
+                    assert!(facts.credit_end_offset >= unit.range.end_offset().unwrap());
+                }
+                assert!(request_range.first.get() <= facts.custody_through + 1);
+                facts.custody_through = facts.custody_through.max(request_range.last.get());
+                if let Some(end) = frame.receiver.terminal_end {
+                    Self::observe_end(facts, end);
+                }
                 if self.grant.load(Ordering::Acquire)
-                    && let Some(demand) = frame.receiver.next_demand
+                    && let Some(backlog) = &frame.receiver.backlog
                 {
-                    facts.granted_through = facts.granted_through.max(demand.sequence.get());
+                    Self::grant_backlog(facts, backlog);
                 }
                 ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+                    request_range,
                     verdict: ExchangeAdmissionVerdict::Applied,
                     facts: *facts,
                 })
@@ -262,6 +277,12 @@ impl UnitTransport {
     }
 }
 impl ExchangeFrameTransmitter for UnitTransport {
+    fn exchange_delivery_fits(&self, _: ExchangeDeliverySizing<'_>) -> bool {
+        true
+    }
+    fn exchange_backlog_fits(&self, _: ExchangeStreamIdentity, _: &ExchangeBacklog) -> bool {
+        true
+    }
     fn deliver_unit(
         &self,
         frame: ExchangeUnitFrame,
@@ -281,18 +302,23 @@ impl ExchangeFrameTransmitter for UnitTransport {
     ) {
         let facts = {
             let mut state = self.state.lock().unwrap();
-            state.demands.extend(entries.iter().copied());
+            state.demands.extend(entries.iter().cloned());
             entries
                 .into_iter()
                 .map(|entry| {
+                    if let ExchangeDemandOperation::TerminalEnd(end) = &entry.operation {
+                        state.ends.push((entry.stream, *end));
+                        state.standalone_ends += 1;
+                    }
                     let facts = state.facts.entry(entry.stream).or_default();
                     match entry.operation {
-                        ExchangeDemandOperation::Register(demand)
+                        ExchangeDemandOperation::Register(backlog)
                             if self.grant.load(Ordering::Acquire) =>
                         {
-                            facts.granted_through = facts.granted_through.max(demand.sequence.get())
+                            Self::grant_backlog(facts, &backlog);
                         }
                         ExchangeDemandOperation::Register(_) => {}
+                        ExchangeDemandOperation::TerminalEnd(end) => Self::observe_end(facts, end),
                         ExchangeDemandOperation::StopSender => facts.sender_stopped = true,
                     }
                     (entry.stream, Ok(*facts))
@@ -339,17 +365,40 @@ pub(super) struct BlockingEosTransmitter {
     pub(super) calls: AtomicUsize,
 }
 impl ExchangeFrameTransmitter for BlockingEosTransmitter {
+    fn exchange_delivery_fits(&self, _: ExchangeDeliverySizing<'_>) -> bool {
+        true
+    }
+    fn exchange_backlog_fits(&self, _: ExchangeStreamIdentity, _: &ExchangeBacklog) -> bool {
+        true
+    }
     fn deliver_unit(
         &self,
-        frame: ExchangeUnitFrame,
-        _stop: CancellationToken,
-        activity: ExchangeCallActivity,
-        done: ExchangeDeliveryCallback,
+        _: ExchangeUnitFrame,
+        _: CancellationToken,
+        _: ExchangeCallActivity,
+        _: ExchangeDeliveryCallback,
     ) {
-        assert!(
-            matches!(frame.receiver.item, ExchangeUnitItem::End(_)),
-            "empty sink sends only End"
-        );
+        panic!("empty sink does not issue data Deliver");
+    }
+    fn register_unit_demands(
+        &self,
+        destination: RuntimeEndpoint,
+        entries: Vec<ExchangeDemandEntry>,
+        stop: CancellationToken,
+        activity: ExchangeCallActivity,
+        done: ExchangeDemandCallback,
+    ) {
+        if !matches!(
+            entries.as_slice(),
+            [ExchangeDemandEntry {
+                operation: ExchangeDemandOperation::TerminalEnd(_),
+                ..
+            }]
+        ) {
+            self.transport
+                .register_unit_demands(destination, entries, stop, activity, done);
+            return;
+        }
         self.calls.fetch_add(1, Ordering::AcqRel);
         let release = self.release.clone();
         let transport = self.transport.clone();
@@ -357,19 +406,8 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
         std::thread::spawn(move || {
             entered.send(()).expect("observe actual active call");
             let _ = release.lock().unwrap().recv();
-            transport.complete(frame, activity, done);
+            transport.register_unit_demands(destination, entries, stop, activity, done);
         });
-    }
-    fn register_unit_demands(
-        &self,
-        destination: RuntimeEndpoint,
-        entries: Vec<ExchangeDemandEntry>,
-        stop: CancellationToken,
-        activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        done: ExchangeDemandCallback,
-    ) {
-        self.transport
-            .register_unit_demands(destination, entries, stop, activity, done);
     }
     fn watch_unit_facts(
         &self,

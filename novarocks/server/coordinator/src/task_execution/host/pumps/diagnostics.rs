@@ -28,7 +28,7 @@ use novarocks_control_runtime::exit_custody::ExitCustody;
 #[cfg(test)]
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::AttemptRequestToken;
-use novarocks_execution_contract::{FinalTaskInfo, TaskIdentity};
+use novarocks_execution_contract::{FinalTaskInfo, FinalTaskInfoKey, TaskIdentity};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -37,6 +37,7 @@ use std::{
 pub(crate) struct DiagnosticRegistration {
     pub(crate) request: AttemptRequestToken,
     pub(crate) task: TaskIdentity,
+    pub(crate) key: FinalTaskInfoKey,
     pub(crate) failure: HostFailureRef,
     pub(crate) custody: ExitCustody,
     #[cfg(test)]
@@ -44,6 +45,7 @@ pub(crate) struct DiagnosticRegistration {
 }
 struct DiagnosticRecord {
     task: TaskIdentity,
+    key: FinalTaskInfoKey,
     failure: HostFailureRef,
     #[cfg(test)]
     _original_retention: Option<Box<dyn std::any::Any + Send>>,
@@ -57,7 +59,7 @@ struct DiagnosticRecord {
 /// neither the copied reference nor physical job retirement grants capacity.
 struct InformationRecord {
     task: TaskIdentity,
-    information: Option<Box<FinalTaskInfo>>,
+    information: Option<Arc<FinalTaskInfo>>,
 }
 struct Records {
     closing: bool,
@@ -88,6 +90,9 @@ impl DiagnosticRecords {
         &self,
         registration: DiagnosticRegistration,
     ) -> Result<(), (PumpRecordError, DiagnosticRegistration)> {
+        if registration.key.identity() != registration.task {
+            return Err((PumpRecordError::WrongIdentity, registration));
+        }
         let mut records = self.records.lock().expect("diagnostic canonical records");
         if records.closing {
             return Err((PumpRecordError::AlreadyStarted, registration));
@@ -108,6 +113,7 @@ impl DiagnosticRecords {
             registration.request,
             DiagnosticRecord {
                 task: registration.task,
+                key: registration.key,
                 failure: registration.failure,
                 #[cfg(test)]
                 _original_retention: registration.original_retention,
@@ -125,7 +131,7 @@ impl DiagnosticRecords {
         request: AttemptRequestToken,
         task: TaskIdentity,
     ) -> Result<ExecutorFact, PumpRecordError> {
-        {
+        let key = {
             let mut records = self.records.lock().expect("diagnostic canonical records");
             let record = records
                 .reads
@@ -138,8 +144,9 @@ impl DiagnosticRecords {
                 return Err(PumpRecordError::AlreadyStarted);
             }
             record.started = true;
-        }
-        let result = self.transport.final_task_info(task).await;
+            record.key
+        };
+        let result = self.transport.final_task_info(key).await;
         match &result {
             Ok(FinalTaskInfoRead::Available(_)) => {}
             Ok(FinalTaskInfoRead::Unavailable(outcome)) => {
@@ -156,10 +163,9 @@ impl DiagnosticRecords {
             .ok_or(PumpRecordError::MissingRecord)?;
         let result = match result {
             Ok(FinalTaskInfoRead::Available(info)) => {
-                // Keep the original allocation even if its actual status names a
-                // foreign Task. Core validates that bounded status; the custody
-                // reference remains bound to the original requested Task.
-                let final_status = info.final_status().clone();
+                // Core checks the returned address. Custody remains bound to
+                // the original request even when an implementation misroutes it.
+                let key = info.key();
                 records.information.insert(
                     request,
                     InformationRecord {
@@ -169,7 +175,7 @@ impl DiagnosticRecords {
                 );
                 DiagnosticRead::Available(FinalTaskInfoProjection {
                     reference: FinalTaskInfoRef::new(request, task),
-                    final_status,
+                    key,
                 })
             }
             Ok(FinalTaskInfoRead::Unavailable(outcome)) => DiagnosticRead::Unavailable(outcome),
@@ -190,17 +196,36 @@ impl DiagnosticRecords {
     pub(crate) fn take_information(
         &self,
         reference: FinalTaskInfoRef,
-    ) -> Result<Box<FinalTaskInfo>, PumpRecordError> {
+    ) -> Result<Arc<FinalTaskInfo>, PumpRecordError> {
         self.discard_information(reference)?
             .ok_or(PumpRecordError::MissingRecord)
     }
+    /// The profile cut and the statement each get the same original backing.
+    pub(crate) fn share_information(
+        &self,
+        reference: FinalTaskInfoRef,
+    ) -> Result<Arc<FinalTaskInfo>, PumpRecordError> {
+        let records = self.records.lock().expect("diagnostic canonical records");
+        let record = records
+            .information
+            .get(&reference.request())
+            .ok_or(PumpRecordError::MissingRecord)?;
+        if record.task != reference.task() {
+            return Err(PumpRecordError::WrongIdentity);
+        }
+        record
+            .information
+            .clone()
+            .ok_or(PumpRecordError::MissingRecord)
+    }
+
     /// Idempotent disposition only for a known exact original request/Task.
-    /// Returning the Box keeps its actual destructor outside this mutex and
+    /// Returning the shared backing keeps its actual destructor outside this mutex and
     /// outside Core. Physical read retirement and close never clear these rows.
     pub(crate) fn discard_information(
         &self,
         reference: FinalTaskInfoRef,
-    ) -> Result<Option<Box<FinalTaskInfo>>, PumpRecordError> {
+    ) -> Result<Option<Arc<FinalTaskInfo>>, PumpRecordError> {
         let mut records = self.records.lock().expect("diagnostic canonical records");
         let record = records
             .information

@@ -29,10 +29,12 @@ pub use take_host::{
 };
 #[path = "selected_copy/byte_view_projection.rs"]
 mod byte_view_projection;
+pub use byte_view_projection::{
+    ByteCopyValue, copy_owned_byte_rows_in, copy_single_utf8_view_in, selected_utf8_offsets_as_view,
+};
 pub(crate) use byte_view_projection::{
     ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
 };
-pub use byte_view_projection::{copy_single_utf8_view_in, selected_utf8_offsets_as_view};
 #[path = "selected_copy/fixed_binary.rs"]
 mod fixed_binary;
 pub use fixed_binary::preflight_fixed_binary_constructor_extent;

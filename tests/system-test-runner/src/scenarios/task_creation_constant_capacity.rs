@@ -913,6 +913,7 @@ mod tests {
             "      n0:e3 = builtin.scalar/rpad/v1#fixture",
         ];
         let mut result = StatementResult {
+            terminal_stats: None,
             columns: vec![Column {
                 name: "Explain String".into(),
                 type_name: "varchar".into(),

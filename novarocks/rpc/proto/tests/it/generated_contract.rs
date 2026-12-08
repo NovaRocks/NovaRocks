@@ -1491,15 +1491,23 @@ fn final_task_info_carries_no_result_credential_or_commit_payload() {
     let info = pool
         .get_message_by_name("novarocks.FinalTaskInfo")
         .expect("FinalTaskInfo descriptor");
-    assert_eq!(
-        info.get_field_by_name("final_status")
-            .expect("the terminal status it must agree with")
-            .kind()
-            .as_message()
-            .expect("TaskStatus message")
-            .full_name(),
-        "novarocks.TaskStatus"
-    );
+    assert!(info.get_field_by_name("final_status").is_none());
+    assert!(info.reserved_ranges().any(|range| range.contains(&1)));
+    assert!(info.reserved_names().any(|name| name == "final_status"));
+    let request = pool
+        .get_message_by_name("novarocks.GetFinalTaskInfoRequest")
+        .expect("GetFinalTaskInfoRequest descriptor");
+    for (message, identity_tag, version_tag) in [(&info, 4, 5), (&request, 1, 2)] {
+        let identity = message.get_field_by_name("identity").unwrap();
+        assert_eq!(identity.number(), identity_tag);
+        assert_eq!(
+            identity.kind().as_message().unwrap().full_name(),
+            "novarocks.TaskIdentity"
+        );
+        let version = message.get_field_by_name("actual_stop_version").unwrap();
+        assert_eq!(version.number(), version_tag);
+        assert!(matches!(version.kind(), prost_reflect::Kind::Uint64));
+    }
     assert!(
         info.get_field_by_name("operator_statistics_truncated")
             .is_some(),

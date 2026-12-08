@@ -188,7 +188,7 @@ impl ProfileTerminalBuilder {
         if info.operator_statistics().is_empty() && !info.operator_statistics_truncated() {
             return Ok(());
         }
-        let identity = info.final_status().identity();
+        let identity = info.key().identity();
         let task = RuntimeProfile::new(format!(
             "Task (stage={} task={})",
             identity.stage_id(),
@@ -1094,8 +1094,8 @@ mod tests {
     };
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler, SCAN_SOURCE_ROWS_READ};
     use novarocks_execution::task_execution::{
-        FinalTaskInfo, OperatorStatistics, SafeDetail, TaskIdentity, TaskOutputFacts, TaskState,
-        TaskStatus, TaskStatusVersion,
+        FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, SafeDetail, TaskConvergenceVersion,
+        TaskIdentity,
     };
     use novarocks_physical_plan::FragmentId;
     use novarocks_proto::{common, novarocks};
@@ -2008,15 +2008,8 @@ mod tests {
             TaskId::new(task).expect("nonzero task"),
             WorkerProcessId::new_v7(),
         );
-        let status = TaskStatus::try_new(
-            identity,
-            TaskStatusVersion::new(1).expect("nonzero version"),
-            TaskState::Finished,
-            None,
-            TaskOutputFacts::new(true),
-        )
-        .expect("a legal terminal snapshot");
-        FinalTaskInfo::try_new(identity, status, operators, false).expect("a matching final info")
+        let key = FinalTaskInfoKey::new(identity, TaskConvergenceVersion::FIRST);
+        FinalTaskInfo::try_new(key, operators, false).expect("a matching final info")
     }
 
     /// The task protocol's own carrier produces the same runtime-filter

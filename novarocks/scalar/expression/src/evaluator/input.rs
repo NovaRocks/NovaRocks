@@ -20,7 +20,11 @@ use novarocks_functions::KernelFailure;
 use novarocks_type_contract::{
     ValueTypeStorageLifetime, owned_resources::layout::LayoutResourceError,
 };
-use std::{alloc::Layout, cell::RefCell, sync::Arc};
+use std::{
+    alloc::Layout,
+    cell::{OnceCell, RefCell},
+    sync::{Arc, Weak},
+};
 
 /// A checked storage layout can fail independently of the request callback.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,6 +69,7 @@ pub enum EvaluationInput<'a> {
 pub struct EvaluationBatch<'a> {
     pub(super) input: EvaluationInput<'a>,
     schema: RefCell<Option<SchemaRef>>,
+    identity: OnceCell<Arc<()>>,
     #[cfg(test)]
     inspections: std::cell::Cell<usize>,
 }
@@ -74,9 +79,14 @@ impl<'a> EvaluationBatch<'a> {
         Self {
             input,
             schema: RefCell::new(None),
+            identity: OnceCell::new(),
             #[cfg(test)]
             inspections: std::cell::Cell::new(0),
         }
+    }
+
+    pub(super) fn identity(&self) -> Weak<()> {
+        Arc::downgrade(self.identity.get_or_init(|| Arc::new(())))
     }
 
     pub(super) fn has_structure(

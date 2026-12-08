@@ -29,7 +29,7 @@ use super::result_delivery_support::{await_idle, metric};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::scenario::ScenarioFeatures;
 use crate::{
-    actors::trino_protocol::{RawResponse, TrinoClient},
+    actors::trino_protocol::{QueryDetails, RawResponse, TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
 };
 use anyhow::{Context, Result, ensure};
@@ -39,8 +39,8 @@ use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use novarocks_failpoint::observation_marker::{
-    ObservationAction, TASK_CONVERGENCE_OBSERVED, TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED,
-    TASK_PREPARED_CLIENT_ROOT,
+    CONNECTOR_READER_CLOSE_HELD, ObservationAction, TASK_CONVERGENCE_OBSERVED,
+    TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED, TASK_PREPARED_CLIENT_ROOT,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -59,6 +59,8 @@ const POLL: Duration = Duration::from_millis(25);
 const ROW_DELETE: &str = "DELETE FROM trc1_catalog.first.row_delete WHERE p = 10 AND v = 100";
 const METADATA_DELETE: &str = "DELETE FROM trc1_catalog.first.metadata_delete WHERE p = 10";
 const APPEND_HOLD: &str = "connector-write-append-hold";
+const READER_CLOSE_SQL: &str = "SELECT id FROM trc1_catalog.first.items ORDER BY id";
+const READER_CLOSE_HOLD: &str = "connector-read-reader-close-hold";
 const ADMIN_CANCEL_SQL: &str = "SELECT sleep(60) FROM TABLE(sequence(1, 1))";
 const EXECUTION_FAILURE_SQL: &str = "SELECT SUM(sequential_number) FROM TABLE(sequence(1, 100))";
 const EXECUTION_FAILURE: &str = "task-execution-failure-hold-convergence";
@@ -78,6 +80,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Case::StatementSize,
         Case::Info,
         Case::QueryObservation,
+        Case::QueryHistory,
     ]
     .into_iter()
     .map(|case| {
@@ -104,6 +107,7 @@ enum Case {
     StatementSize,
     Info,
     QueryObservation,
+    QueryHistory,
 }
 struct TrinoProtocol {
     case: Case,
@@ -124,6 +128,7 @@ impl Scenario for TrinoProtocol {
             | Case::UpdateType
             | Case::Completion
             | Case::StatementSize
+            | Case::QueryHistory
             | Case::Info => ("trino.protocol", &[]),
         };
         ScenarioFeatures { primary, secondary }
@@ -144,6 +149,7 @@ impl Scenario for TrinoProtocol {
             Case::StatementSize => "trino-protocol/statement-too-large",
             Case::Info => "trino-protocol/info-and-head",
             Case::QueryObservation => "trino-protocol/query-observation-and-kill",
+            Case::QueryHistory => "trino-protocol/query-history",
         }
     }
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
@@ -169,6 +175,7 @@ impl Scenario for TrinoProtocol {
                 }
             }
             Case::QueryObservation => query_observation::apply_coordinator_overrides(overlay),
+            Case::QueryHistory => query_observation::apply_history_overrides(overlay),
             Case::Delete => {
                 launch.fault_proxies.backend_retained_byte_limits =
                     (0..3).map(|index| (index, 64 * 1024)).collect();
@@ -185,13 +192,22 @@ impl Scenario for TrinoProtocol {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let selected = match self.case {
-            Case::Completion => vec![StatementSpec {
-                sql: ROW_DELETE.into(),
-                faults: (0..cluster_size)
-                    .map(|index| (index, APPEND_HOLD))
-                    .collect(),
-                observations: vec![],
-            }],
+            Case::Completion => vec![
+                StatementSpec {
+                    sql: ROW_DELETE.into(),
+                    faults: (0..cluster_size)
+                        .map(|index| (index, APPEND_HOLD))
+                        .collect(),
+                    observations: vec![],
+                },
+                StatementSpec {
+                    sql: READER_CLOSE_SQL.into(),
+                    faults: (0..cluster_size)
+                        .map(|index| (index, READER_CLOSE_HOLD))
+                        .collect(),
+                    observations: vec![],
+                },
+            ],
             Case::Delete => vec![
                 StatementSpec {
                     sql: ADMIN_CANCEL_SQL.into(),
@@ -217,6 +233,13 @@ impl Scenario for TrinoProtocol {
                         .collect(),
                 },
             ],
+            Case::QueryHistory => vec![StatementSpec {
+                sql: EXECUTION_FAILURE_SQL.into(),
+                faults: (0..cluster_size)
+                    .map(|index| (index, EXECUTION_FAILURE))
+                    .collect(),
+                observations: vec![],
+            }],
             _ => return Ok(None),
         };
         let replacements = if matches!(self.case, Case::Delete) {
@@ -270,6 +293,9 @@ impl Scenario for TrinoProtocol {
             Case::QueryObservation => {
                 self.prepare_catalog(context, &actor)?;
                 query_observation::run(context, &actor, epoch)
+            }
+            Case::QueryHistory => {
+                query_observation::history(context, &actor, &self.statement_controls.take(0)?)
             }
         };
         if matches!(
@@ -336,6 +362,68 @@ pub(super) fn terminal(pages: &[RawResponse]) -> Result<&RawResponse> {
         "query did not reach a terminal page"
     );
     Ok(terminal)
+}
+
+fn require_detail_state(query: &QueryDetails, state: &str) -> Result<Value> {
+    let response = query.read(None)?;
+    ensure!(
+        response.status == 200,
+        "details for {} returned HTTP {}",
+        query.id(),
+        response.status
+    );
+    let detail = response.json()?;
+    let stats = &detail["queryStats"];
+    ensure!(
+        detail["state"] == state
+            && stats["createTime"].is_string()
+            && stats["elapsedTime"].as_str().is_some_and(|elapsed| {
+                elapsed
+                    .strip_suffix("ms")
+                    .is_some_and(|millis| millis.parse::<u64>().is_ok())
+            }),
+        "expected {state} details with original timing: {detail}"
+    );
+    if matches!(state, "FINISHED" | "FAILED") {
+        ensure!(
+            stats["endTime"].is_string(),
+            "terminal details omitted end time: {detail}"
+        );
+    }
+    Ok(detail)
+}
+
+fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
+    let detail = require_detail_state(query, "FAILED")?;
+    let error = &page["error"];
+    ensure!(
+        detail["errorCode"]
+            == json!({
+                "code": error["errorCode"],
+                "name": error["errorName"],
+                "type": error["errorType"],
+            }),
+        "details changed the original terminal error: {detail}"
+    );
+    Ok(detail)
+}
+
+fn query_detail_tasks(detail: &Value) -> impl Iterator<Item = &Value> {
+    detail["nova"]["executions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|execution| execution["attempts"].as_array().into_iter().flatten())
+        .flat_map(|attempt| {
+            let graph = if attempt["stagesRef"] == "/stages" {
+                &detail["stages"]
+            } else {
+                &attempt["stages"]
+            };
+            graph["stages"].as_array().into_iter().flatten()
+        })
+        .flat_map(|stage| stage["tasks"].as_array().into_iter().flatten())
+        .map(|task| &task["nova"])
 }
 pub(super) fn success(actor: &TrinoClient, sql: &str) -> Result<Vec<RawResponse>> {
     let pages = actor.execute(sql)?;
@@ -1042,6 +1130,7 @@ fn cancel(
 ) -> Result<()> {
     let before = observation(context, "delete-before")?;
     let post = actor.submit("SELECT sleep(60)")?;
+    let details = actor.bind_query_details(&post)?;
     let initial = post.next_uri()?.context("POST omitted nextUri")?;
     let running = actor.get(&initial)?;
     running.assert_success()?;
@@ -1053,12 +1142,14 @@ fn cancel(
         "DELETE input never entered active execution"
     );
     require_original_statement_held(context, "delete-running")?;
+    require_detail_state(&details, "RUNNING")?;
     ensure!(
         actor.delete(&uri)?.status == 204,
         "DELETE did not return 204"
     );
     let terminal = actor.get(&uri)?;
-    require_error(&terminal, (3, "USER_CANCELED", "USER_ERROR"))?;
+    let error = require_error(&terminal, (3, "USER_CANCELED", "USER_ERROR"))?;
+    require_detail_error(&details, &error)?;
     ensure!(
         actor.delete(&uri)?.status == 204,
         "repeated DELETE is not idempotent"
@@ -1078,7 +1169,7 @@ fn cancel(
         "verified active DELETE, repeated cancellation, USER_CANCELED tombstone and one settlement",
     );
     administratively_cancel_running_statement(context, actor, &controls.take(0)?)?;
-    fail_running_statement(context, actor, &controls.take(1)?)?;
+    fail_running_statement(context, actor, &controls.take(1)?, None)?;
     lose_running_backend(context, actor, &controls.take(2)?)
 }
 
@@ -1214,9 +1305,12 @@ fn fail_running_statement(
     context: &mut ScenarioContext,
     actor: &TrinoClient,
     selected: &SelectedStatement,
+    history_min_age: Option<Duration>,
 ) -> Result<()> {
     use super::writer_statement_actor::combine;
+    let submitted = Instant::now();
     let post = actor.submit(EXECUTION_FAILURE_SQL)?;
+    let details = actor.bind_query_details(&post)?;
     let mut cleanup_uri = post.next_uri()?;
     let mut armed = selected.faults.clone();
     let result = (|| -> Result<()> {
@@ -1280,11 +1374,26 @@ fn fail_running_statement(
                 !observed_here(&context.handle().fe_log_contents()?),
                 "the original statement accepted its Task receipt before the runner released it"
             );
+            let task = MarkedTask::parse(held)?;
+            let version = marker_value(held, "version=")?.parse::<u64>()?;
+            let pending = require_detail_error(&details, &error)?;
+            task.require_pending(&pending)?;
             context.action(format!(
                 "received query {id} execution failure with held receipt {}",
                 stamp.join(" ")
             ));
-            end_execution_failure_faults(context, &selected.token, &mut armed)?;
+            if let Some(min_age) = history_min_age {
+                for value in [410, 411] {
+                    success(actor, &format!("SELECT {value}"))?;
+                }
+                let pending = require_detail_error(&details, &error)?;
+                task.require_pending(&pending)?;
+                ensure!(
+                    pending["pruned"] == false && submitted.elapsed() < min_age,
+                    "pending history compacted or reached its minimum age before release: {pending}"
+                );
+            }
+            release_selected_faults(context, &selected.token, armed.drain(..))?;
             while !observed_here(&context.handle().fe_log_contents()?) {
                 thread::sleep(
                     POLL.min(context.remaining("observe the same late Task receipt in FE")?),
@@ -1318,6 +1427,34 @@ fn fail_running_statement(
                 error["error"]["message"] == format!("[query.execution.unexpected] {detail}"),
                 "public error lost the original Task failure"
             );
+            loop {
+                context.remaining("observe late Task details at original infoUri")?;
+                let late = require_detail_error(&details, &error)?;
+                if let Some(min_age) = history_min_age {
+                    ensure!(
+                        submitted.elapsed() < min_age,
+                        "pending history reached its minimum age before observing count-only pruning"
+                    );
+                    if late["pruned"] == true {
+                        ensure!(
+                            late["stages"]["outputStageId"].is_string()
+                                && late["nova"].get("executions").is_none(),
+                            "pruned pending history lost its output summary or retained Task details: {late}"
+                        );
+                        break;
+                    }
+                } else if let Some((_, task)) = task.find(&late)
+                    && task["observation"]["state"] == "settled"
+                {
+                    ensure!(
+                        task["exitCounters"]["version"] == version
+                            && task["operatorSummaries"].is_array(),
+                        "late original Task omitted its final counters or operator summaries: {task}"
+                    );
+                    break;
+                }
+                thread::sleep(POLL);
+            }
             ensure!(
                 actor.get(uri)?.body == page.body,
                 "execution failure replay changed bytes"
@@ -1329,23 +1466,286 @@ fn fail_running_statement(
             return Ok(());
         }
     })();
-    let releases = end_execution_failure_faults(context, &selected.token, &mut armed);
+    let releases = release_selected_faults(context, &selected.token, armed.drain(..));
     combine(finish_raw_registered(actor, cleanup_uri, result), releases)
 }
 
-fn end_execution_failure_faults(
+fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
+    marker
+        .split_ascii_whitespace()
+        .find_map(|field| field.strip_prefix(key))
+        .with_context(|| format!("Task marker omitted {key}"))
+}
+
+struct MarkedTask<'a> {
+    execution: String,
+    attempt: u64,
+    stage: u64,
+    task: u64,
+    backend: &'a str,
+}
+
+impl<'a> MarkedTask<'a> {
+    fn parse(marker: &'a str) -> Result<Self> {
+        let execution = marker_value(marker, "execution_id=")?;
+        let pieces: Vec<_> = execution.split(':').collect();
+        let [high, low, attempt] = pieces.as_slice() else {
+            anyhow::bail!("invalid execution marker {execution}");
+        };
+        let execution =
+            novarocks_types::identity::QueryId::new(high.parse()?, low.parse()?).to_string();
+        Ok(Self {
+            execution,
+            attempt: attempt.parse()?,
+            stage: marker_value(marker, "stage=")?.parse()?,
+            task: marker_value(marker, "task=")?.parse()?,
+            backend: marker_value(marker, "backend=")?,
+        })
+    }
+
+    fn find<'b>(&self, detail: &'b Value) -> Option<(&'b str, &'b Value)> {
+        let execution = detail["nova"]["executions"]
+            .as_array()?
+            .iter()
+            .find(|execution| execution["executionId"] == self.execution)?;
+        let attempt = execution["attempts"]
+            .as_array()?
+            .iter()
+            .find(|attempt| attempt["attemptId"] == self.attempt)?;
+        let graph = if attempt["stagesRef"] == "/stages" {
+            &detail["stages"]
+        } else {
+            &attempt["stages"]
+        };
+        let stage = graph["stages"]
+            .as_array()?
+            .iter()
+            .find(|stage| stage["nova"]["stageId"] == self.stage)?;
+        let task = stage["tasks"]
+            .as_array()?
+            .iter()
+            .map(|task| &task["nova"])
+            .find(|task| task["taskId"] == self.task && task["backendProcessId"] == self.backend)?;
+        Some((stage["stageId"].as_str()?, task))
+    }
+
+    fn require_pending(&self, detail: &Value) -> Result<()> {
+        let (stage, task) = self
+            .find(detail)
+            .context("original Task is absent from details")?;
+        ensure!(
+            task["acceptance"] == "accepted"
+                && matches!(
+                    task["observation"]["state"].as_str(),
+                    Some("pending" | "running")
+                )
+                && task["observation"]["missing"]
+                    .as_array()
+                    .is_some_and(|missing| {
+                        missing.iter().any(|entry| {
+                            entry["reason"] == "pending"
+                                && entry["scope"]["executionId"] == self.execution
+                                && entry["scope"]["attemptId"] == self.attempt
+                                && entry["scope"]["stageId"] == stage
+                                && entry["scope"]["taskId"] == self.task
+                        })
+                    })
+                && task.get("exitCounters").is_none()
+                && task.get("operatorSummaries").is_none(),
+            "held Task did not expose an incomplete original receipt: {task}"
+        );
+        Ok(())
+    }
+}
+
+fn release_selected_faults(
     context: &mut ScenarioContext,
     token: &str,
-    armed: &mut Vec<(usize, &'static str)>,
+    armed: impl IntoIterator<Item = (usize, &'static str)>,
 ) -> Result<()> {
-    armed.drain(..).fold(Ok(()), |result, (index, action)| {
-        super::writer_statement_actor::combine(
+    let mut result = Ok(());
+    for (index, action) in armed {
+        result = super::writer_statement_actor::combine(
             result,
             context
                 .handle()
                 .end_selected_query_lifecycle_fault(index, action, token),
-        )
-    })
+        );
+    }
+    result
+}
+
+fn original_reader_close_details(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    selected: &SelectedStatement,
+) -> Result<()> {
+    use super::writer_statement_actor::combine;
+
+    // Independent committed files give the scan Tasks separate work on the live BEs.
+    for (start, end) in [(101, 200), (201, 300), (301, 400)] {
+        success(
+            actor,
+            &format!(
+                "INSERT INTO trc1_catalog.first.items SELECT CAST(sequential_number AS INT) FROM TABLE(sequence({start}, {end}))"
+            ),
+        )?;
+    }
+    let control = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &context.scenario_root().join("trino-reader-close-control"),
+    )?;
+    let post = actor.submit(READER_CLOSE_SQL)?;
+    let details = actor.bind_query_details(&post)?;
+    let mut cleanup_uri = post.next_uri()?;
+    let mut armed = selected.faults.clone();
+    let result = (|| -> Result<()> {
+        post.assert_success()?;
+        selected.arm_client_query(context, details.id(), READER_CLOSE_SQL)?;
+        let page = actor.get(
+            cleanup_uri
+                .as_deref()
+                .context("scan omitted its first GET")?,
+        )?;
+        page.assert_success()?;
+        cleanup_uri = page.next_uri()?;
+        ensure!(
+            cleanup_uri.is_some(),
+            "scan ended before its original reader close"
+        );
+
+        let backend = super::query_lifecycle::await_token_scoped_marker(
+            context,
+            CONNECTOR_READER_CLOSE_HELD,
+            std::slice::from_ref(&selected.token),
+        )?;
+        let log = context.handle().be_log_contents(backend)?;
+        let held = log
+            .lines()
+            .find(|line| {
+                line.contains(CONNECTOR_READER_CLOSE_HELD)
+                    && marker_value(line, "token=").is_ok_and(|token| token == selected.token)
+            })
+            .context("original connector reader close marker is absent")?;
+        let task = MarkedTask::parse(held)?;
+        let node: u64 = marker_value(held, "plan_node=")?.parse()?;
+        let split: u64 = marker_value(held, "split_sequence=")?.parse()?;
+        ensure!(
+            task.backend == context.handle().worker_process_id(backend)?.to_string(),
+            "reader close marker referred to a different process"
+        );
+        for &(index, action) in &selected.faults {
+            if index != backend {
+                context.handle().end_selected_query_lifecycle_fault(
+                    index,
+                    action,
+                    &selected.token,
+                )?;
+                armed.retain(|(candidate, _)| *candidate != index);
+            }
+        }
+        loop {
+            context
+                .remaining("observe an exited scan Task while a sibling reader close is held")?;
+            let live = require_detail_state(&details, "RUNNING")?;
+            task.require_pending(&live)?;
+            if query_detail_tasks(&live).any(|sibling| {
+                sibling["backendProcessId"] != task.backend
+                    && sibling["acceptance"] == "accepted"
+                    && sibling["exitCounters"]["version"].as_u64().is_some()
+                    && sibling["operatorSummaries"]
+                        .as_array()
+                        .is_some_and(|operators| {
+                            operators.iter().any(|operator| {
+                                operator["operatorKind"] == "scan"
+                                    && operator["metrics"]["readerCloses"]
+                                        .as_u64()
+                                        .is_some_and(|count| count > 0)
+                            })
+                        })
+            }) {
+                break;
+            }
+            thread::sleep(POLL);
+        }
+        context.action(format!(
+            "observed an exited scan Task at {} while the original BE[{backend}] reader close remained held",
+            details.id()
+        ));
+        success(
+            &control,
+            &format!(
+                "CALL system.runtime.kill_query(query_id => '{}', message => 'original reader close held')",
+                details.id()
+            ),
+        )?;
+        let (terminal_uri, terminal_page, error) = loop {
+            context.remaining("await the original scan failure before reader close")?;
+            let uri = cleanup_uri
+                .as_ref()
+                .context("scan omitted its terminal page")?;
+            let page = actor.get(uri)?;
+            if let Some(next) = page.next_uri()? {
+                page.assert_success()?;
+                cleanup_uri = Some(next);
+            } else {
+                let error = require_error(&page, (38, "ADMINISTRATIVELY_KILLED", "USER_ERROR"))?;
+                break (uri.clone(), page, error);
+            }
+        };
+        ensure!(
+            error["id"] == details.id(),
+            "held scan returned a different statement's terminal page"
+        );
+        let pending = require_detail_error(&details, &error)?;
+        task.require_pending(&pending)?;
+        context.action(format!(
+            "observed failed query {} before closing BE[{backend}] Task {} scan node {node} split {split}",
+            details.id(),
+            task.task
+        ));
+        release_selected_faults(context, &selected.token, armed.drain(..))?;
+        loop {
+            context.remaining("observe original reader counters after close release")?;
+            let late = require_detail_error(&details, &error)?;
+            if let Some((_, task)) = task.find(&late)
+                && task["observation"]["state"] == "settled"
+            {
+                let scan = task["operatorSummaries"]
+                    .as_array()
+                    .and_then(|operators| {
+                        operators.iter().find(|operator| {
+                            operator["operatorKind"] == "scan" && operator["planNodeId"] == node
+                        })
+                    })
+                    .context("actual Task exit omitted the original held scan node")?;
+                let opens = scan["metrics"]["readerOpens"].as_u64();
+                let closes = scan["metrics"]["readerCloses"].as_u64();
+                ensure!(
+                    task["exitCounters"]["version"].as_u64().is_some()
+                        && opens.is_some_and(|count| count > 0)
+                        && closes == opens,
+                    "reader close release did not settle original reader counters: {scan}"
+                );
+                break;
+            }
+            thread::sleep(POLL);
+        }
+        let replay = actor.get(&terminal_uri)?;
+        ensure!(
+            replay.status == terminal_page.status && replay.body == terminal_page.body,
+            "reader close changed the original terminal page"
+        );
+        context.action(format!(
+            "read final reader opens and closes for query {} after releasing the exact BE reader and replayed the original failure",
+            details.id()
+        ));
+        Ok(())
+    })();
+    let released = release_selected_faults(context, &selected.token, armed.drain(..));
+    combine(finish_raw_registered(actor, cleanup_uri, result), released)
 }
 
 fn lose_running_backend(
@@ -1357,9 +1757,10 @@ fn lose_running_backend(
     use super::writer_statement_actor::combine;
 
     let post = actor.submit(TARGET)?;
+    let details = actor.bind_query_details(&post)?;
     let mut cleanup_uri = post.next_uri()?;
     let mut lost = None;
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<(Value, String)> {
         let original = post.assert_success()?;
         let id = original["id"]
             .as_str()
@@ -1371,7 +1772,7 @@ fn lose_running_backend(
         let (_, next) = await_original_visible_page(actor, id, first)?;
         cleanup_uri = Some(next);
         let target = await_selected_task_marker(context, selected, TASK_PREPARED_CLIENT_ROOT)?;
-        let before = context.process_ids().backends[target];
+        let before = context.handle().worker_process_id(target)?;
         lost = Some((target, before));
         // The original visible-prefix action still holds the next root read.
         // The selected process exits before a later Task reply can arrive.
@@ -1406,7 +1807,7 @@ fn lose_running_backend(
             context.action(format!(
                 "retained query {id} failure with missing final counters after BE[{target}] exit"
             ));
-            return Ok(());
+            return Ok((body, before.to_string()));
         }
     })();
     let mut cleanup = Ok(());
@@ -1427,14 +1828,40 @@ fn lose_running_backend(
             .restart_be_until(target, deadline)
             .and_then(|()| {
                 ensure!(
-                    context.process_ids().backends[target] != before,
+                    context.handle().worker_process_id(target)? != before,
                     "replacement reused the lost BE identity"
                 );
                 Ok(())
             });
         cleanup = combine(cleanup, restored);
     }
-    combine(finish_raw_registered(actor, cleanup_uri, result), cleanup)
+    let (body, original_process) =
+        combine(finish_raw_registered(actor, cleanup_uri, result), cleanup)?;
+    loop {
+        context.remaining("observe the original lost Task in details")?;
+        let detail = require_detail_error(&details, &body)?;
+        if query_detail_tasks(&detail).any(|task| {
+            task["backendProcessId"] == original_process
+                && task["acceptance"] == "accepted"
+                && task["observation"]["state"] == "settled"
+                && task.get("operatorSummaries").is_none()
+                && task["observation"]["missing"]
+                    .as_array()
+                    .is_some_and(|missing| {
+                        missing.iter().any(|entry| {
+                            entry["reason"] == "lost" && entry["scope"]["taskId"] == task["taskId"]
+                        })
+                    })
+        }) {
+            break;
+        }
+        thread::sleep(POLL);
+    }
+    context.action(format!(
+        "observed a typed lost Task for query {} from original BE process {original_process}",
+        details.id()
+    ));
+    Ok(())
 }
 
 fn abandon(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
@@ -1476,6 +1903,7 @@ fn abandon(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
 }
 fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let post = actor.submit("SELECT sleep(5)")?;
+    let details = actor.bind_query_details(&post)?;
     let running = actor.get(&post.next_uri()?.context("POST omitted initial URI")?)?;
     let mut uri = running
         .next_uri()?
@@ -1483,6 +1911,13 @@ fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     ensure!(
         observation(context, "drain-running")?.active == 1,
         "drain input did not enter execution"
+    );
+    require_original_statement_held(context, "drain-running")?;
+    let detail = require_detail_state(&details, "RUNNING")?;
+    ensure!(
+        detail["queryStats"]["executionStartTime"].is_string()
+            && detail["queryStats"].get("endTime").is_none(),
+        "running details lost execution timing: {detail}"
     );
     context.handle().begin_fe_drain()?;
     loop {
@@ -1500,6 +1935,11 @@ fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         &refusal,
         (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
     )?)?;
+    let refused_details = actor.bind_query_details(&refusal)?;
+    ensure!(
+        refused_details.read(None)?.status == 410,
+        "drain refusal unexpectedly registered query details"
+    );
     loop {
         let page = actor.get(&uri)?;
         let value = page.assert_success()?;
@@ -1573,11 +2013,36 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         wrong_arity["error"]["errorLocation"].is_object(),
         "prepared arity diagnostic lost its source"
     );
-    let error = failed_query(
-        actor,
-        "SELECT CAST(1 AS LARGEINT) AS wide_value",
-        (58, "TYPE_MISMATCH", "USER_ERROR"),
-    )?;
+    let pages = actor.execute("SELECT CAST(1 AS LARGEINT) AS wide_value")?;
+    let error = require_error(terminal(&pages)?, (58, "TYPE_MISMATCH", "USER_ERROR"))?;
+    let details = actor.bind_query_details(pages.first().context("missing original POST")?)?;
+    let detail = require_detail_error(&details, &error)?;
+    ensure!(
+        detail["nova"]["nodes"] == 0 && detail.get("stages").is_none(),
+        "analysis failure unexpectedly recorded BE work: {detail}"
+    );
+    ensure!(
+        actor
+            .request(
+                Method::GET,
+                details.uri(),
+                None,
+                &[("x-trino-user", "wrong-user")]
+            )?
+            .status
+            == 401,
+        "details accepted a mismatched Trino user"
+    );
+    ensure!(
+        actor
+            .get(&format!(
+                "{}/v1/query/20000101_000000_00000_aaaaa",
+                actor.base()
+            ))?
+            .status
+            == 410,
+        "a never registered query ID did not return HTTP 410"
+    );
     ensure!(
         error["error"]["message"]
             .as_str()
@@ -2085,6 +2550,7 @@ fn command_completion(
         "ordinary DML changed independently expected surviving rows"
     );
     concurrent_delete_statistics(context, actor, statement_controls)?;
+    original_reader_close_details(context, actor, &statement_controls.take(1)?)?;
     let truncated = success(actor, "TRUNCATE TABLE trc1_catalog.first.completion_items")?;
     require_no_be_work(&terminal(&truncated)?.json()?)?;
     let after = success(
@@ -2172,6 +2638,7 @@ fn concurrent_delete_statistics(
     )?;
     let selected = controls.take(0)?;
     let post = actor.submit(ROW_DELETE)?;
+    let row_details = actor.bind_query_details(&post)?;
     let initial = post.assert_success()?;
     let id = initial["id"]
         .as_str()
@@ -2180,19 +2647,7 @@ fn concurrent_delete_statistics(
         .next_uri()?
         .context("row-level DELETE omitted its first GET")?;
     let release = |context: &mut ScenarioContext| {
-        selected
-            .faults
-            .iter()
-            .fold(Ok(()), |result, &(backend, action)| {
-                combine(
-                    result,
-                    context.handle().end_selected_query_lifecycle_fault(
-                        backend,
-                        action,
-                        &selected.token,
-                    ),
-                )
-            })
+        release_selected_faults(context, &selected.token, selected.faults.iter().copied())
     };
     if let Err(error) = selected.arm_client_query(context, id, ROW_DELETE) {
         return combine(
@@ -2200,7 +2655,7 @@ fn concurrent_delete_statistics(
             release(context),
         );
     }
-    let (metadata_id, row_id) = thread::scope(|scope| -> Result<_> {
+    let (metadata_details, row_id) = thread::scope(|scope| -> Result<_> {
         let row = scope.spawn(move || {
             raw_completion(actor, post, "DELETE", RawCompletionExpectation::Counted(1))
         });
@@ -2219,15 +2674,20 @@ fn concurrent_delete_statistics(
                     "row-level DELETE completed before the append hold"
                 );
                 if hit {
+                    context.action(format!(
+                        "row-level DELETE {id} reached its original writer hold"
+                    ));
                     break;
                 }
                 thread::sleep(
                     POLL.min(context.remaining("observe the original row-level writer hold")?),
                 );
             }
+            let post = metadata.submit(METADATA_DELETE)?;
+            let details = metadata.bind_query_details(&post)?;
             let (metadata_id, page) = raw_completion(
                 &metadata,
-                metadata.submit(METADATA_DELETE)?,
+                post,
                 "DELETE",
                 RawCompletionExpectation::Counted(2),
             )?;
@@ -2236,7 +2696,14 @@ fn concurrent_delete_statistics(
                 "row-level DELETE exited before metadata DELETE finished"
             );
             require_no_be_work(&page)?;
-            Ok(metadata_id)
+            ensure!(
+                details.id() == metadata_id,
+                "metadata DELETE changed its identity"
+            );
+            context.action(format!(
+                "metadata DELETE {metadata_id} completed with row-level DELETE {id} still held"
+            ));
+            Ok(details)
         })();
         let released = release(context);
         if released.is_err() && !row.is_finished() {
@@ -2246,7 +2713,7 @@ fn concurrent_delete_statistics(
             .join()
             .map_err(|_| anyhow::anyhow!("row-level DELETE client panicked"))
             .and_then(|result| result);
-        let metadata_id = combine(overlapped, released)?;
+        let metadata_details = combine(overlapped, released)?;
         let (row_id, page) = row_result?;
         require_physical_write(&page)?;
         ensure!(
@@ -2255,12 +2722,42 @@ fn concurrent_delete_statistics(
                 .is_some_and(|bytes| bytes > 0),
             "row-level DELETE did not report its actual scan: {page}"
         );
-        Ok((metadata_id, row_id))
+        Ok((metadata_details, row_id))
     })?;
     ensure!(
-        row_id != metadata_id,
-        "overlapping statements shared a client identity"
+        row_details.id() == row_id && row_id != metadata_details.id(),
+        "overlapping statements changed or shared a client identity"
     );
+    let metadata_detail = require_detail_state(&metadata_details, "FINISHED")?;
+    ensure!(
+        metadata_detail["nova"]["nodes"] == 0
+            && metadata_detail["nova"]["executions"].is_array()
+            && query_detail_tasks(&metadata_detail).next().is_none(),
+        "metadata DELETE recorded a BE Task: {metadata_detail}"
+    );
+    let row_detail = require_detail_state(&row_details, "FINISHED")?;
+    let worker_processes = (0..context.handle().be_count())
+        .map(|index| {
+            context
+                .handle()
+                .worker_process_id(index)
+                .map(|id| id.to_string())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        row_detail["nova"]["nodes"]
+            .as_u64()
+            .is_some_and(|nodes| nodes >= 1)
+            && query_detail_tasks(&row_detail).any(|task| {
+                task["acceptance"] == "accepted"
+                    && task["taskId"].as_u64().is_some_and(|id| id != 0)
+                    && task["backendProcessId"]
+                        .as_str()
+                        .is_some_and(|process| worker_processes.iter().any(|id| id == process))
+            }),
+        "row-level DELETE omitted its actual BE work: {row_detail}"
+    );
+    let metadata_id = metadata_details.id();
     for (table, expected) in [
         ("row_delete", json!([[2], [3]])),
         ("metadata_delete", json!([[3]])),
@@ -2471,14 +2968,15 @@ fn info(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
         "invalid client query ID shape: {id}"
     );
-    let detail_uri = format!("{}/v1/query/{id}", actor.base());
+    let details = actor.bind_query_details(&post)?;
+    let queued_detail = require_detail_state(&details, "QUEUED")?;
     ensure!(
-        queued["infoUri"] == detail_uri,
-        "query detail infoUri changed: {queued}"
-    );
-    ensure!(
-        actor.get(&detail_uri)?.status == 404,
-        "unsupported query detail URI did not return 404"
+        queued_detail["query"] == "SELECT 1"
+            && queued_detail["queryStats"]
+                .get("executionStartTime")
+                .is_none()
+            && queued_detail["queryStats"].get("endTime").is_none(),
+        "queued details changed the original statement or timing: {queued_detail}"
     );
     let uri = post.next_uri()?.context("POST omitted URI for heartbeat")?;
     let components = uri.rsplit('/').take(2).collect::<Vec<_>>();
@@ -2498,14 +2996,49 @@ fn info(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     );
     ensure!(
         observation(context, "head-before-first-get")?.active == 0,
-        "HEAD started query execution"
+        "HEAD or details GET started query execution"
     );
+    let mut next = Some(uri);
+    let result = (|| -> Result<()> {
+        let mut rows = Vec::new();
+        while let Some(uri) = next.as_ref() {
+            let page = actor.get(uri)?;
+            let body = page.assert_success()?;
+            if let Some(data) = body["data"].as_array() {
+                rows.extend(data.iter().cloned());
+            }
+            let continuation = page.next_uri()?;
+            if continuation.is_none() {
+                ensure!(
+                    body["id"] == id && body["stats"]["state"] == "FINISHED",
+                    "original query did not finish: {body}"
+                );
+            }
+            next = continuation;
+        }
+        ensure!(
+            rows == [json!([1])],
+            "unexpected original SELECT rows: {rows:?}"
+        );
+        Ok(())
+    })();
+    finish_raw_registered(actor, next, result)?;
+    let finished = require_detail_state(&details, "FINISHED")?;
     ensure!(
-        actor.delete(&uri)?.status == 204,
-        "registered query cleanup DELETE failed"
+        finished["queryStats"]["executionStartTime"].is_string()
+            && finished["queryStats"]["createTime"] == queued_detail["queryStats"]["createTime"],
+        "finished detail changed the original creation time or omitted start: {finished}"
     );
-    context
-        .action("verified ServerInfo and HEAD, including heartbeat without execution side effects");
+    let metadata = success(actor, "DROP CATALOG IF EXISTS trino_info_probe_absent")?;
+    let metadata = actor.bind_query_details(metadata.first().context("missing metadata POST")?)?;
+    let metadata = require_detail_state(&metadata, "FINISHED")?;
+    ensure!(
+        metadata["nova"]["nodes"] == 0 && query_detail_tasks(&metadata).next().is_none(),
+        "metadata-only command recorded a BE Task: {metadata}"
+    );
+    context.action(
+        "verified ServerInfo and HEAD and read queued, finished and metadata-only details at the original infoUri",
+    );
     Ok(())
 }
 #[derive(Clone, Debug)]

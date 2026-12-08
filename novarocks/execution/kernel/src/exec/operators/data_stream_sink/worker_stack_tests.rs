@@ -30,7 +30,6 @@ use crate::exec::pipeline::{
     step::{StepResult, WaitFact, WaitReason},
     task_context::TaskContext,
 };
-use crate::runtime::task::io::exchange_unit::ExchangeUnitItem;
 use crate::runtime::{
     execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig},
     mem_tracker::MemTracker,
@@ -255,7 +254,7 @@ fn runtime() -> Arc<ExecutionRuntime> {
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
-                exchange_io_max_inflight_bytes: 64 * 1024 * 1024,
+                exchange_send_buffer_bytes: 64 * 1024 * 1024,
                 // Flush the actual one-row batch during push, before the source waits.
                 exchange_max_transmit_batched_bytes: 1,
                 operator_buffer_chunks: 1,
@@ -665,10 +664,16 @@ fn run_worker_with_input(
         dests,
     )
     .unwrap();
-    let mut sink =
-        DataStreamSinkFactory::new(input, UniqueId::new(1, 2), Some(11), 1, transport.clone())
-            .with_frozen_output(&frozen)
-            .with_edge_gates(gates);
+    let mut sink = DataStreamSinkFactory::new(
+        input,
+        UniqueId::new(1, 2),
+        Some(11),
+        1,
+        transport.clone(),
+        runtime.new_exchange_send_buffer(),
+    )
+    .with_frozen_output(&frozen)
+    .with_edge_gates(gates);
     if let Some(keys) = compiled_keys {
         sink = sink
             .with_compiled_partition_keys(keys)
@@ -748,13 +753,14 @@ fn run_worker_with_input(
         running.joined = true;
     } else {
         assert!(state.error().is_none(), "{:?}", state.error());
-        let (frames, ends): (Vec<_>, Vec<_>) = transport
-            .take_frames()
-            .into_iter()
-            .partition(|frame| matches!(frame.receiver.item, ExchangeUnitItem::Unit { .. }));
+        let frames = transport.take_frames();
+        let ends = transport.take_ends();
+        let units = frames
+            .iter()
+            .map(|frame| frame.receiver.units.len())
+            .sum::<usize>();
         assert_eq!(
-            frames.len(),
-            expected_units,
+            units, expected_units,
             "one immutable Unit per nonempty real destination"
         );
         if normal_eos {
@@ -765,19 +771,12 @@ fn run_worker_with_input(
             );
             let ended = ends
                 .iter()
-                .map(|frame| frame.receiver.stream.destination_task_key().low())
+                .map(|(stream, _)| stream.destination_task_key().low())
                 .collect::<std::collections::BTreeSet<_>>();
             assert_eq!(ended, (0..destinations).map(|i| 90 + i as i64).collect());
-            for end in &ends {
-                assert!(matches!(end.receiver.item, ExchangeUnitItem::End(_)));
-                assert!(end.receiver.payload.is_empty());
-                let nonempty = frames
-                    .iter()
-                    .any(|frame| frame.receiver.stream == end.receiver.stream);
-                assert_eq!(
-                    end.receiver.item.sequence().get(),
-                    if nonempty { 2 } else { 1 }
-                );
+            for (stream, end) in &ends {
+                let nonempty = frames.iter().any(|frame| frame.receiver.stream == *stream);
+                assert_eq!(end.sequence.get(), if nonempty { 2 } else { 1 });
             }
             assert_eq!(
                 completion
@@ -819,8 +818,8 @@ fn run_worker_with_input(
                     "the frozen odd Int64 key takes FNV partition0; an empty-key seed would take1"
                 );
             }
-            assert!(matches!(frame.receiver.item, ExchangeUnitItem::Unit { .. }));
-            let bytes = &frame.receiver.payload;
+            assert_eq!(frame.receiver.units.len(), 1);
+            let bytes = &frame.receiver.units[0].payload;
             let pointer = bytes.as_ptr();
             assert_eq!(&bytes[..4], b"NRU1");
             let decoded = crate::runtime::exchange::online_unit::decode(

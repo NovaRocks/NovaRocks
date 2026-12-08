@@ -16,8 +16,8 @@
 // under the License.
 
 //! A single computation representation: an Arrow view bottom, an explicit row
-//! mapping, and separately checked input and bottom coverage. The context is
-//! owned by the actual serial caller; its budget only changes reuse decisions.
+//! mapping, and separately checked input and bottom coverage. The active
+//! preparation and consumption operation owns its conversion context.
 use crate::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
     access::{ByteRegion, ByteSource},
@@ -474,75 +474,34 @@ pub struct ConversionStats {
     pub cache_hits: u64,
     pub converted_values: u64,
     pub cache_extensions: u64,
-    pub cache_skips: u64,
-    pub cache_evictions: u64,
     pub descriptors_created: u64,
 }
-/// These are separate observations, not an extra physical-retention ledger.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ConversionStorageFacts {
-    pub owned_descriptor_bytes: u128,
-    pub declared_backing_bytes: u128,
-    pub known_owner_capacity: Option<usize>,
-}
+
 #[derive(Debug)]
-struct CacheEntry {
+struct PreparedBottom {
     identity: [usize; 12],
+    // Keep the exact source ranges alive while their addresses identify a
+    // conversion. A completed DecodePlan owns its actual dependencies.
     _source: ArrayRef,
     bottom: Arc<DecodedBottom>,
-    charge: usize,
-    declared_backing_bytes: usize,
-    last_use: u64,
 }
-/// A Send, serial context. The budget only controls efficiency; it never
-/// authorizes or rejects logical input and is not a memory-capacity authority.
-#[derive(Debug)]
+
+/// Reuses offset-to-view preparation within one operation.
+/// Design: ADR-0195 (docs/adr/ADR-0195-public-value-access-and-construction.md).
+/// Start a fresh
+/// context for each preparation/consumption pair. A continuation retains its
+/// own DecodePlan or DecodedBytes if their results are needed after yielding.
+#[derive(Debug, Default)]
 pub struct ValueConversionContext {
-    budget: usize,
-    entries: Vec<CacheEntry>,
+    prepared: Vec<PreparedBottom>,
     stats: ConversionStats,
-    clock: u64,
 }
-impl Default for ValueConversionContext {
-    fn default() -> Self {
-        Self::new(8 * 1024 * 1024)
-    }
-}
+
 impl ValueConversionContext {
-    pub fn new(efficiency_budget: usize) -> Self {
-        Self {
-            budget: efficiency_budget,
-            entries: Vec::new(),
-            stats: ConversionStats::default(),
-            clock: 0,
-        }
-    }
-    pub fn clear(&mut self) {
-        self.stats.cache_evictions = self
-            .stats
-            .cache_evictions
-            .saturating_add(self.entries.len() as u64);
-        self.entries.clear();
-    }
     pub fn stats(&self) -> ConversionStats {
         self.stats
     }
-    pub fn storage_facts(&self) -> ConversionStorageFacts {
-        ConversionStorageFacts {
-            owned_descriptor_bytes: self
-                .entries
-                .iter()
-                .map(|e| e.bottom.owned_descriptor_bytes as u128)
-                .sum(),
-            declared_backing_bytes: self
-                .entries
-                .iter()
-                .map(|e| e.declared_backing_bytes as u128)
-                .sum(),
-            known_owner_capacity: None,
-        }
-    }
-    /// Prepare using the context's actual reuse state and efficiency strategy.
+    /// Prepare using this operation's existing preparations.
     /// Only the supplied reachable logical rows are converted. Filling a
     /// sparse bottom may create legal placeholders at unreferenced coordinates,
     /// but never reads those values or imposes their representation limits.
@@ -563,9 +522,9 @@ impl ValueConversionContext {
         work: &mut Work<'_, E>,
         observe: &mut StructureObserver<'_, E>,
     ) -> Result<DecodePlan, ValueFailure<E>> {
-        let previous = if source.is_dictionary() && !source.value_layout().is_view() {
+        let previous = if !source.value_layout().is_view() {
             let identity = arrow_raw::byte_storage_identity(source.values().as_ref())?;
-            self.entries
+            self.prepared
                 .iter()
                 .find(|entry| entry.identity == identity)
                 .map(|entry| entry.bottom.clone())
@@ -604,7 +563,7 @@ impl ValueConversionContext {
         })
     }
     /// Publication performs no self-owned value allocation. A plan remains
-    /// valid after cache eviction, clear, replacement, or a context handoff.
+    /// valid after the preparation context ends.
     pub fn decode_planned(&mut self, plan: &DecodePlan) -> DecodedBytes {
         plan.decoded.clone()
     }
@@ -653,68 +612,23 @@ impl ValueConversionContext {
             RowMapping::Identity { len: source.len() }
         };
         let utf8 = source.value_layout().is_utf8();
-        if !source.is_dictionary() && !source.value_layout().is_view() {
-            self.clear();
-            let mut required =
-                SelectionSet::try_new_with_control_observed(source.values().len(), growth, work)?;
-            for row in readable.iter() {
-                work(1).map_err(ValueFailure::Caller)?;
-                if let Some(index) = source.mapped_row(row)? {
-                    required.insert(index)?;
-                }
-            }
-            let bottom = convert_original(
-                source.values(),
-                &required,
-                None,
-                growth,
-                work,
-                &mut self.stats,
-                &source.storage(),
-                observe,
-            )?;
-            return Ok(DecodedBytes {
-                bottom,
-                mapping,
-                readable,
-                dictionary: false,
-                flattened: false,
-                utf8,
-                _storage: source.storage(),
-            });
-        }
         let identity = if source.value_layout().is_view() {
-            [0; 12]
+            None
         } else {
-            arrow_raw::byte_storage_identity(source.values().as_ref())?
+            Some(arrow_raw::byte_storage_identity(source.values().as_ref())?)
         };
-        let descriptor_bytes = source.values().len().saturating_mul(16);
-        let bitmap_bytes = source.values().len().div_ceil(8);
-        // Reuse quotes include fixed cache holders even for zero-value
-        // dictionaries. A zero efficiency budget must never retain sources.
-        // Declared backing remains an estimate, not a full-owner capacity fact.
-        let declared_backing_bytes =
-            arrow_raw::byte_declared_backing_capacity(source.values().as_ref())?;
-        let charge = descriptor_bytes
-            .saturating_add(bitmap_bytes)
-            .saturating_add(declared_backing_bytes)
-            .saturating_add(std::mem::size_of::<CacheEntry>())
-            .saturating_add(std::mem::size_of::<DecodedBottom>())
-            .saturating_add(4 * std::mem::size_of::<usize>());
-        let found = self
-            .entries
-            .iter()
-            .position(|entry| entry.identity == identity);
-        // Make the efficiency decision before allocating an original-coordinate
-        // bitmap. A huge unreferenced dictionary must not impose that scratch
-        // cost on the flattening path. Logical occurrence count is an upper
-        // bound; the subsequently materialized set records exact distinct rows.
-        let retain = source.is_dictionary()
-            && charge <= self.budget
-            && (found.is_some() || source.values().len() <= readable.count().saturating_mul(8));
-        if !source.value_layout().is_view() && !retain {
-            self.clear();
-            self.stats.cache_skips = self.stats.cache_skips.saturating_add(1);
+        let found = identity.and_then(|identity| {
+            self.prepared
+                .iter()
+                .position(|entry| entry.identity == identity)
+        });
+        // A huge, sparsely referenced dictionary should not initialize an
+        // original-coordinate bitmap. A prepared bottom already paid that cost.
+        if identity.is_some()
+            && source.is_dictionary()
+            && found.is_none()
+            && source.values().len() > readable.count().saturating_mul(8)
+        {
             return self.flatten(source, readable, growth, work, observe);
         }
         let mut required =
@@ -725,8 +639,7 @@ impl ValueConversionContext {
                 required.insert(index)?;
             }
         }
-        if source.value_layout().is_view() {
-            self.clear();
+        let Some(identity) = identity else {
             shared_owner::<DecodedBottom, E>(observe)?;
             return Ok(DecodedBytes {
                 bottom: Arc::new(DecodedBottom {
@@ -742,11 +655,10 @@ impl ValueConversionContext {
                 utf8,
                 _storage: source.storage(),
             });
-        }
-        self.clock = self.clock.wrapping_add(1);
+        };
         let bottom = if let Some(index) = found {
             self.stats.cache_hits = self.stats.cache_hits.saturating_add(1);
-            let entry = &self.entries[index];
+            let entry = &self.prepared[index];
             if required.is_subset(&entry.bottom.covered) {
                 entry.bottom.clone()
             } else {
@@ -761,7 +673,7 @@ impl ValueConversionContext {
                     observe,
                 )?;
                 self.stats.cache_extensions = self.stats.cache_extensions.saturating_add(1);
-                self.entries[index].bottom = bottom.clone();
+                self.prepared[index].bottom = bottom.clone();
                 bottom
             }
         } else {
@@ -775,44 +687,22 @@ impl ValueConversionContext {
                 &source.storage(),
                 observe,
             )?;
-            while self
-                .entries
-                .iter()
-                .fold(0usize, |total, e| total.saturating_add(e.charge))
-                .saturating_add(charge)
-                > self.budget
-            {
-                let Some((oldest, _)) = self
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, e)| e.last_use)
-                else {
-                    break;
-                };
-                self.entries.remove(oldest);
-                self.stats.cache_evictions = self.stats.cache_evictions.saturating_add(1);
+            if required.count() != 0 {
+                let entry_count = self.prepared.len() + 1;
+                reserve(&mut self.prepared, entry_count, growth)?;
+                self.prepared.push(PreparedBottom {
+                    identity,
+                    _source: source.values().clone(),
+                    bottom: bottom.clone(),
+                });
             }
-            let entry_count = self.entries.len() + 1;
-            reserve(&mut self.entries, entry_count, growth)?;
-            self.entries.push(CacheEntry {
-                identity,
-                _source: source.values().clone(),
-                bottom: bottom.clone(),
-                charge,
-                declared_backing_bytes,
-                last_use: self.clock,
-            });
             bottom
         };
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.identity == identity) {
-            entry.last_use = self.clock;
-        }
         Ok(DecodedBytes {
             bottom,
             mapping,
             readable,
-            dictionary: true,
+            dictionary: source.is_dictionary(),
             flattened: false,
             utf8,
             _storage: source.storage(),
@@ -1073,14 +963,14 @@ mod tests {
         }
     }
     #[test]
-    fn original_coordinate_sparse_cache_extends_without_mutating_published_alias() {
+    fn operation_reuses_interleaved_sources_without_mutating_published_alias() {
         let values: ArrayRef = Arc::new(StringArray::from(vec![
             Some("first external value"),
             Some("second external value"),
             None,
         ]));
         let first_input = dictionary(values.clone(), vec![Some(0), Some(0), None]);
-        let mut context = ValueConversionContext::new(4096);
+        let mut context = ValueConversionContext::default();
         let first = context
             .decode(
                 &source(&first_input, ByteLayout::Utf8),
@@ -1127,6 +1017,16 @@ mod tests {
         assert!(second.bottom_coverage().contains(1));
         assert!(!first.bottom_coverage().contains(1));
         assert!(!Arc::ptr_eq(first.bottom(), second.bottom()));
+        let plain: ArrayRef = Arc::new(StringArray::from(vec!["unrelated plain argument"]));
+        let plain_source = source(&plain, ByteLayout::Utf8);
+        let first_plain = context
+            .decode(&plain_source, &ReachableRows::all(1))
+            .unwrap();
+        let second_plain = context
+            .decode(&plain_source, &ReachableRows::all(1))
+            .unwrap();
+        assert!(Arc::ptr_eq(first_plain.bottom(), second_plain.bottom()));
+        oracle(&second_plain, &[Some("unrelated plain argument")]);
         let hit = context
             .decode(
                 &source(&second_input, ByteLayout::Utf8),
@@ -1134,9 +1034,9 @@ mod tests {
             )
             .unwrap();
         assert!(Arc::ptr_eq(hit.bottom(), second.bottom()));
-        assert_eq!(context.stats().converted_values, 3);
-        assert_eq!(context.storage_facts().known_owner_capacity, None);
-        context.clear();
+        assert_eq!(context.stats().converted_values, 4);
+        assert_eq!(context.stats().cache_hits, 3);
+        drop(context);
         oracle(
             &first,
             &[
@@ -1145,27 +1045,20 @@ mod tests {
                 None,
             ],
         );
-        assert_eq!(context.storage_facts().owned_descriptor_bytes, 0);
     }
     #[test]
-    fn flatten_budget_and_density_are_efficiency_choices_and_unselected_rows_are_undefined() {
-        let values: ArrayRef = Arc::new(StringArray::from(vec![Some("a"), Some("b"), None]));
-        let input = dictionary(values, vec![Some(0), Some(1), None, Some(2)]);
-        let decoded = ValueConversionContext::new(0)
-            .decode(&source(&input, ByteLayout::Utf8), &ReachableRows::all(4))
-            .unwrap();
-        oracle(&decoded, &[Some("a"), Some("b"), None, None]);
-        assert!(decoded.is_flattened());
-        assert!(decoded.peel(&domain(4, &[0, 1, 2, 3])).unwrap().is_none());
+    fn sparse_dictionaries_flatten_and_unselected_rows_are_undefined() {
         let values: ArrayRef = Arc::new(StringArray::from_iter_values(
             (0..1000).map(|_| "unreferenced value"),
         ));
         let input = dictionary(values, vec![Some(999)]);
-        let mut context = ValueConversionContext::new(1024 * 1024);
+        let mut context = ValueConversionContext::default();
         let decoded = context
             .decode(&source(&input, ByteLayout::Utf8), &ReachableRows::all(1))
             .unwrap();
+        oracle(&decoded, &[Some("unreferenced value")]);
         assert!(decoded.is_flattened());
+        assert!(decoded.peel(&domain(1, &[0])).unwrap().is_none());
         assert_eq!(context.stats().descriptors_created, 1);
         assert_eq!(context.stats().converted_values, 1);
         let input: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "c"]));
@@ -1336,7 +1229,7 @@ mod tests {
         assert_eq!(output.value(0).unwrap(), Some(b"value".as_slice()));
     }
     #[test]
-    fn cache_release_and_final_payload_alias_drop_are_separate_events() {
+    fn operation_end_and_final_payload_alias_drop_are_separate_events() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let drops = Arc::new(AtomicUsize::new(0));
         let values = arrow_raw::tracked_string_source(
@@ -1355,7 +1248,7 @@ mod tests {
         drop(decoded);
         assert!(weak.upgrade().is_some());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        context.clear();
+        drop(context);
         assert!(weak.upgrade().is_none());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -1389,31 +1282,24 @@ mod tests {
         assert_eq!(context.stats().converted_values, 4);
     }
     #[test]
-    fn zero_efficiency_budget_does_not_retain_even_an_empty_dictionary_source() {
-        for budget in [0, 1] {
-            let values: ArrayRef = Arc::new(StringArray::from(Vec::<Option<&str>>::new()));
-            let weak = Arc::downgrade(&values);
-            let input = dictionary(values.clone(), vec![None, None]);
-            let mut context = ValueConversionContext::new(budget);
-            let decoded = context
-                .decode(&source(&input, ByteLayout::Utf8), &ReachableRows::all(2))
-                .unwrap();
-            assert!(decoded.is_flattened());
-            assert_eq!(context.stats().cache_skips, 1);
-            assert_eq!(context.stats().cache_hits, 0);
-            drop(input);
-            drop(values);
-            assert!(
-                weak.upgrade().is_none(),
-                "efficiency rejection cannot pin the original source"
-            );
-            assert_eq!(decoded.value(0).unwrap(), None);
-            assert_eq!(decoded.value(1).unwrap(), None);
-        }
+    fn empty_dictionary_does_not_prepare_or_keep_a_source() {
+        let values: ArrayRef = Arc::new(StringArray::from(Vec::<Option<&str>>::new()));
+        let weak = Arc::downgrade(&values);
+        let input = dictionary(values.clone(), vec![None, None]);
+        let mut context = ValueConversionContext::default();
+        let decoded = context
+            .decode(&source(&input, ByteLayout::Utf8), &ReachableRows::all(2))
+            .unwrap();
+        assert_eq!(context.stats().converted_values, 0);
+        assert_eq!(context.stats().cache_hits, 0);
+        drop(input);
+        drop(values);
+        assert!(weak.upgrade().is_none());
+        oracle(&decoded, &[None, None]);
     }
 
     #[test]
-    fn cache_bottom_and_published_aliases_keep_actual_source_and_creator_custody() {
+    fn prepared_bottom_and_published_aliases_keep_actual_source_and_creator_custody() {
         use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
         struct Hold;
         impl ValueTypeStorageHold for Hold {}
@@ -1453,7 +1339,7 @@ mod tests {
             .unwrap();
         drop(storage);
         drop(input);
-        context.clear();
+        drop(context);
         assert!(weak.upgrade().is_some());
         assert_eq!(hit.string(0).unwrap(), Some("retained external payload"));
         drop(hit);
@@ -1498,7 +1384,7 @@ mod tests {
         drop(input2);
         drop(first);
         assert!(first_weak.upgrade().is_none());
-        context.clear();
+        drop(context);
         assert!(second_weak.upgrade().is_some());
         assert_eq!(second.string(0).unwrap(), Some("second external payload"));
         drop(second);
@@ -1513,7 +1399,7 @@ mod tests {
         ]));
         let first_input = dictionary(values.clone(), vec![Some(0)]);
         let second_input = dictionary(values, vec![Some(1)]);
-        let mut context = ValueConversionContext::new(4096);
+        let mut context = ValueConversionContext::default();
         let mut requested = 0u128;
         let first = context
             .plan_decode_observed(
@@ -1560,21 +1446,21 @@ mod tests {
         assert_eq!(context.stats().cache_extensions, 1);
         assert_eq!(second.shared_cached_storage_bytes(), 0);
         assert!(!first.decoded().bottom_coverage().contains(1));
-        context.clear();
-        let after_clear = context.stats();
-        let published = context.decode_planned(&first);
+        drop(context);
+        let mut fresh = ValueConversionContext::default();
+        let published = fresh.decode_planned(&first);
         oracle(&published, &[Some("first long external value")]);
-        assert_eq!(context.stats(), after_clear);
+        assert_eq!(fresh.stats(), ConversionStats::default());
         oracle(
-            &context.decode_planned(&second),
+            &fresh.decode_planned(&second),
             &[Some("second long external value")],
         );
     }
     #[test]
     fn decode_plan_preserves_caller_refusals_and_flattening_choice() {
-        let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "b"]));
-        let input = dictionary(values, vec![Some(1)]);
-        let mut context = ValueConversionContext::new(0);
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["b"; 9]));
+        let input = dictionary(values, vec![Some(8)]);
+        let mut context = ValueConversionContext::default();
         assert!(matches!(
             context.plan_decode_observed(
                 &source(&input, ByteLayout::Utf8),
@@ -1602,7 +1488,8 @@ mod tests {
             )
             .unwrap();
         assert!(plan.decoded().is_flattened());
-        context.budget = 4096;
+        drop(context);
+        let mut context = ValueConversionContext::default();
         let published = context.decode_planned(&plan);
         assert!(published.is_flattened());
         assert_eq!(published.value(0).unwrap(), Some(b"b".as_slice()));
@@ -1611,14 +1498,14 @@ mod tests {
     fn shared_view_table_refusal_preserves_original_cause_source_and_retry() {
         use std::cell::Cell;
         let values: ArrayRef = Arc::new(StringArray::from(vec!["original external value"]));
-        for (input, budget) in [
-            (values.clone(), 8 * 1024 * 1024),
-            (dictionary(values.clone(), vec![Some(0)]), 8 * 1024 * 1024),
-            // Zero cache budget forces the original flatten constructor rather
-            // than retaining/reusing the dictionary conversion bottom.
-            (dictionary(values.clone(), vec![Some(0)]), 0),
+        let sparse_values: ArrayRef =
+            Arc::new(StringArray::from(vec!["original external value"; 9]));
+        for (input, expected_flattened) in [
+            (values.clone(), false),
+            (dictionary(values.clone(), vec![Some(0)]), false),
+            (dictionary(sparse_values, vec![Some(8)]), true),
         ] {
-            let mut context = ValueConversionContext::new(budget);
+            let mut context = ValueConversionContext::default();
             let cause = Arc::new(83);
             let published = Cell::new(false);
             let refused = Cell::new(false);
@@ -1660,20 +1547,7 @@ mod tests {
                 .decode(&source(&input, ByteLayout::Utf8), &ReachableRows::all(1))
                 .unwrap();
             oracle(&output, &[Some("original external value")]);
-            if budget == 0 {
-                assert!(
-                    output.is_flattened(),
-                    "zero cache budget uses flatten on retry"
-                );
-            }
-            assert_eq!(
-                values
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .unwrap()
-                    .value(0),
-                "original external value"
-            );
+            assert_eq!(output.is_flattened(), expected_flattened);
         }
     }
 }

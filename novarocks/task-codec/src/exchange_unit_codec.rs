@@ -27,8 +27,8 @@ use bytes::Bytes;
 use novarocks_execution_contract::exchange_flow::ExchangeStreamIdentity;
 use novarocks_execution_contract::failure::FailureFact;
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
-    ExchangeAdmissionVerdict, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
-    ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
+    ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeBatchRange, ExchangeEnd,
+    ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
@@ -61,9 +61,34 @@ pub struct DecodedExchangeUnitFrame {
     pub sender_count: u32,
     pub sender_id: i32,
     pub backend_number: i32,
-    pub item: ExchangeUnitItem,
+    pub units: Vec<DecodedExchangeUnit>,
+    pub terminal_end: Option<ExchangeEnd>,
+    pub backlog: Option<ExchangeBacklog>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedExchangeUnit {
+    pub range: ExchangeUnitRange,
     pub payload: Bytes,
-    pub next_demand: Option<ExchangeUnitDemand>,
+}
+
+impl DecodedExchangeUnitFrame {
+    pub fn request_range(&self) -> ExchangeBatchRange {
+        ExchangeBatchRange {
+            first: self
+                .units
+                .first()
+                .expect("decoded nonempty batch")
+                .range
+                .sequence,
+            last: self
+                .units
+                .last()
+                .expect("decoded nonempty batch")
+                .range
+                .sequence,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,13 +106,14 @@ pub enum DecodedExchangeDeliveryOutcome {
     Refused(FailureFact),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeDemandOperation {
-    Demand(ExchangeUnitDemand),
+    Backlog(ExchangeBacklog),
+    TerminalEnd(ExchangeEnd),
     StopSender,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DecodedExchangeDemandEntry {
     pub stream: ExchangeStreamIdentity,
     pub operation: ExchangeDemandOperation,
@@ -126,26 +152,56 @@ pub fn decode_unit_sequence(
     ExchangeUnitSequence::try_new(value).map_err(|error| invalid(path, error.to_string()))
 }
 
-pub fn decode_unit_demand(
-    value: &wire::ExchangeUnitDemand,
+fn decode_backlog(
+    value: wire::ExchangeBacklog,
     path: FieldPath,
-) -> Result<ExchangeUnitDemand, ProtocolError> {
-    if value.wire_bytes == 0 {
-        return Err(invalid(
-            path.field("wire_bytes"),
-            "exchange data unit must contain wire bytes",
+) -> Result<ExchangeBacklog, ProtocolError> {
+    let backlog = ExchangeBacklog {
+        next_sequence: decode_unit_sequence(value.next_sequence, path.field("next_sequence"))?,
+        start_offset: value.start_offset,
+        pending_wire_bytes: value.pending_wire_bytes,
+        head_wire_bytes: value.head_wire_bytes,
+        following_wire_lengths: value.following_wire_lengths,
+    };
+    drop(
+        backlog
+            .checked_ranges()
+            .map_err(|error| invalid(path, error.to_string()))?,
+    );
+    Ok(backlog)
+}
+
+fn encode_backlog(value: &ExchangeBacklog) -> wire::ExchangeBacklog {
+    wire::ExchangeBacklog {
+        next_sequence: value.next_sequence.get(),
+        start_offset: value.start_offset,
+        pending_wire_bytes: value.pending_wire_bytes,
+        head_wire_bytes: value.head_wire_bytes,
+        following_wire_lengths: value.following_wire_lengths.clone(),
+    }
+}
+
+fn decode_end(
+    value: &wire::ExchangeUnitEnd,
+    path: FieldPath,
+) -> Result<ExchangeEnd, ProtocolError> {
+    let sequence = decode_unit_sequence(value.sequence, path.field("sequence"))?;
+    if (sequence == ExchangeUnitSequence::FIRST) != (value.end_offset == 0) {
+        return Err(inconsistent(
+            path,
+            "exchange End sequence and byte offset disagree",
         ));
     }
-    Ok(ExchangeUnitDemand {
-        sequence: decode_unit_sequence(value.sequence, path.field("sequence"))?,
-        wire_bytes: value.wire_bytes,
+    Ok(ExchangeEnd {
+        sequence,
+        end_offset: value.end_offset,
     })
 }
 
-pub fn encode_unit_demand(value: ExchangeUnitDemand) -> wire::ExchangeUnitDemand {
-    wire::ExchangeUnitDemand {
-        sequence: value.sequence.get(),
-        wire_bytes: value.wire_bytes,
+fn encode_end(end: ExchangeEnd) -> wire::ExchangeUnitEnd {
+    wire::ExchangeUnitEnd {
+        sequence: end.sequence.get(),
+        end_offset: end.end_offset,
     }
 }
 
@@ -211,111 +267,177 @@ pub fn decode_delivery_request(
             "exchange sender ordinal must be below a nonzero sender count",
         ));
     }
-    let (item, payload) = match value
-        .item
-        .ok_or_else(|| missing(path.field("item"), "exchange unit item is required"))?
-    {
-        wire::deliver_exchange_unit_request::Item::Unit(unit) => {
-            let demand = decode_unit_demand(
-                &wire::ExchangeUnitDemand {
-                    sequence: unit.sequence,
-                    wire_bytes: unit.wire_bytes,
-                },
-                path.field("unit"),
-            )?;
-            if u64::try_from(unit.payload.len()).ok() != Some(demand.wire_bytes) {
-                return Err(inconsistent(
-                    path.field("unit").field("wire_bytes"),
-                    "exchange unit wire length differs from its payload",
-                ));
-            }
-            if unit.end_after_unit {
-                demand.sequence.checked_next().map_err(|error| {
-                    invalid(
-                        path.field("unit").field("end_after_unit"),
-                        error.to_string(),
-                    )
-                })?;
-            }
-            (
-                ExchangeUnitItem::Unit {
-                    demand,
-                    end_after_unit: unit.end_after_unit,
-                },
-                unit.payload,
-            )
-        }
-        wire::deliver_exchange_unit_request::Item::End(end) => (
-            ExchangeUnitItem::End(decode_unit_sequence(
-                end.sequence,
-                path.field("end").field("sequence"),
-            )?),
-            Bytes::new(),
-        ),
-    };
-    let next_demand = value
-        .next_demand
-        .as_ref()
-        .map(|demand| decode_unit_demand(demand, path.field("next_demand")))
-        .transpose()?;
-    if let Some(next) = next_demand {
-        match item {
-            ExchangeUnitItem::Unit {
-                demand,
-                end_after_unit: false,
-            } if next.sequence > demand.sequence => {}
-            _ => {
-                return Err(inconsistent(
-                    path.field("next_demand"),
-                    "piggybacked demand must name the next unit before End",
-                ));
-            }
-        }
+    let units_path = path.field("units");
+    if value.units.is_empty() {
+        return Err(missing(
+            units_path,
+            "exchange delivery must contain a data Unit",
+        ));
     }
+    let mut units = Vec::with_capacity(value.units.len());
+    let mut next = None;
+    for (index, unit) in value.units.into_iter().enumerate() {
+        let unit_path = units_path.index(index);
+        let range = ExchangeUnitRange {
+            sequence: decode_unit_sequence(unit.sequence, unit_path.field("sequence"))?,
+            start_offset: unit.start_offset,
+            wire_bytes: unit.wire_bytes,
+        };
+        if u64::try_from(unit.payload.len()).ok() != Some(range.wire_bytes) {
+            return Err(inconsistent(
+                unit_path,
+                "exchange Unit length differs from its payload",
+            ));
+        }
+        if next.is_some_and(|expected| expected != (range.sequence, range.start_offset))
+            || ((range.sequence == ExchangeUnitSequence::FIRST) != (range.start_offset == 0))
+        {
+            return Err(inconsistent(
+                unit_path,
+                "exchange delivery Units must be contiguous",
+            ));
+        }
+        let successor = range
+            .sequence
+            .checked_next()
+            .map_err(|error| invalid(unit_path.field("sequence"), error.to_string()))?;
+        let end_offset = range
+            .end_offset()
+            .map_err(|error| invalid(unit_path.field("wire_bytes"), error.to_string()))?;
+        next = Some((successor, end_offset));
+        units.push(DecodedExchangeUnit {
+            range,
+            payload: unit.payload,
+        });
+    }
+    let terminal_end = value
+        .terminal_end
+        .as_ref()
+        .map(|end| decode_end(end, path.field("terminal_end")))
+        .transpose()?;
+    let backlog = value
+        .backlog
+        .map(|backlog| decode_backlog(backlog, path.field("backlog")))
+        .transpose()?;
+    if let Some(end) = terminal_end
+        && (next != Some((end.sequence, end.end_offset)) || backlog.is_some())
+    {
+        return Err(inconsistent(
+            path.field("terminal_end"),
+            "exchange End must terminate the data suffix",
+        ));
+    }
+    if let Some(backlog) = &backlog
+        && next != Some((backlog.next_sequence, backlog.start_offset))
+    {
+        return Err(inconsistent(
+            path.field("backlog"),
+            "exchange backlog must follow the data suffix",
+        ));
+    }
+
     Ok(DecodedExchangeUnitFrame {
         stream,
         sender_count: value.sender_count,
         sender_id: value.sender_id,
         backend_number: value.be_number,
-        item,
-        payload,
-        next_demand,
+        units,
+        terminal_end,
+        backlog,
     })
+}
+
+fn delivery_envelope(
+    stream: ExchangeStreamIdentity,
+    sender_count: u32,
+    sender_id: i32,
+    backend_number: i32,
+    terminal_end: Option<ExchangeEnd>,
+    backlog: Option<&ExchangeBacklog>,
+) -> wire::DeliverExchangeUnitRequest {
+    wire::DeliverExchangeUnitRequest {
+        task_key_hi: stream.destination_task_key().high(),
+        task_key_lo: stream.destination_task_key().low(),
+        node_id: stream.destination_node().get(),
+        sender_id,
+        be_number: backend_number,
+        source_task_key_hi: stream.source().task_key().high(),
+        source_task_key_lo: stream.source().task_key().low(),
+        sender_ordinal: stream.source().sender_ordinal(),
+        sender_count,
+        stream: Some(encode_stream(stream)),
+        units: Vec::new(),
+        terminal_end: terminal_end.map(encode_end),
+        backlog: backlog.map(encode_backlog),
+    }
 }
 
 pub fn encode_delivery_request(
     value: DecodedExchangeUnitFrame,
 ) -> wire::DeliverExchangeUnitRequest {
-    let stream = value.stream;
-    wire::DeliverExchangeUnitRequest {
-        task_key_hi: stream.destination_task_key().high(),
-        task_key_lo: stream.destination_task_key().low(),
-        node_id: stream.destination_node().get(),
-        sender_id: value.sender_id,
-        be_number: value.backend_number,
-        source_task_key_hi: stream.source().task_key().high(),
-        source_task_key_lo: stream.source().task_key().low(),
-        sender_ordinal: stream.source().sender_ordinal(),
-        sender_count: value.sender_count,
-        stream: Some(encode_stream(stream)),
-        item: Some(match value.item {
-            ExchangeUnitItem::Unit {
-                demand,
-                end_after_unit,
-            } => wire::deliver_exchange_unit_request::Item::Unit(wire::ExchangeUnitData {
-                sequence: demand.sequence.get(),
-                wire_bytes: demand.wire_bytes,
-                payload: value.payload,
-                end_after_unit,
-            }),
-            ExchangeUnitItem::End(sequence) => {
-                wire::deliver_exchange_unit_request::Item::End(wire::ExchangeUnitEnd {
-                    sequence: sequence.get(),
-                })
-            }
-        }),
-        next_demand: value.next_demand.map(encode_unit_demand),
+    let mut envelope = delivery_envelope(
+        value.stream,
+        value.sender_count,
+        value.sender_id,
+        value.backend_number,
+        value.terminal_end,
+        value.backlog.as_ref(),
+    );
+    envelope.units = value
+        .units
+        .into_iter()
+        .map(|unit| encode_unit(unit.range, unit.payload))
+        .collect();
+    envelope
+}
+
+fn encode_unit(range: ExchangeUnitRange, payload: Bytes) -> wire::ExchangeUnitData {
+    wire::ExchangeUnitData {
+        sequence: range.sequence.get(),
+        start_offset: range.start_offset,
+        wire_bytes: range.wire_bytes,
+        payload,
     }
+}
+
+/// Measure a Deliver without materializing payload-sized buffers.
+pub fn delivery_encoded_len(
+    stream: ExchangeStreamIdentity,
+    sender_count: u32,
+    sender_id: i32,
+    backend_number: i32,
+    ranges: &[ExchangeUnitRange],
+    terminal_end: Option<ExchangeEnd>,
+    backlog: Option<&ExchangeBacklog>,
+) -> Option<usize> {
+    let base = delivery_envelope(
+        stream,
+        sender_count,
+        sender_id,
+        backend_number,
+        terminal_end,
+        backlog,
+    )
+    .encoded_len();
+    ranges.iter().try_fold(base, |len, range| {
+        len.checked_add(encoded_unit_len(*range)?)
+    })
+}
+
+fn encoded_unit_len(range: ExchangeUnitRange) -> Option<usize> {
+    use prost::encoding::{encoded_len_varint, key_len};
+    let payload = usize::try_from(range.wire_bytes).ok()?;
+    let fields = encode_unit(range, Bytes::new()).encoded_len();
+    let body = if payload == 0 {
+        fields
+    } else {
+        fields
+            .checked_add(key_len(4) + encoded_len_varint(range.wire_bytes))?
+            .checked_add(payload)?
+    };
+    key_len(23)
+        .checked_add(encoded_len_varint(u64::try_from(body).ok()?))?
+        .checked_add(body)
 }
 
 /// `WorkerProcessId.value` is exactly 16 bytes. The size bound uses that
@@ -353,10 +475,10 @@ fn worst_case_stream_identity() -> wire::ExchangeStreamIdentity {
     }
 }
 
-fn worst_case_delivery_request(
-    item: wire::deliver_exchange_unit_request::Item,
-) -> wire::DeliverExchangeUnitRequest {
-    wire::DeliverExchangeUnitRequest {
+/// Safe single-Unit payload bound for any installed route. Selection uses
+/// the exact size check and can omit optional attachments.
+pub fn max_delivery_non_payload_bytes() -> usize {
+    let envelope = wire::DeliverExchangeUnitRequest {
         task_key_hi: -1,
         task_key_lo: -1,
         node_id: -1,
@@ -367,50 +489,19 @@ fn worst_case_delivery_request(
         sender_ordinal: u32::MAX,
         sender_count: u32::MAX,
         stream: Some(worst_case_stream_identity()),
-        item: Some(item),
-        next_demand: Some(wire::ExchangeUnitDemand {
-            sequence: u64::MAX,
-            wire_bytes: u64::MAX,
-        }),
-    }
+        ..Default::default()
+    };
+    let range = ExchangeUnitRange {
+        sequence: ExchangeUnitSequence::try_new(u64::MAX).unwrap(),
+        start_offset: u64::MAX,
+        wire_bytes: u32::MAX.into(),
+    };
+    envelope.encoded_len() + encoded_unit_len(range).expect("transport limit fits usize")
+        - u32::MAX as usize
 }
 
-fn worst_case_unit(payload: Bytes) -> wire::deliver_exchange_unit_request::Item {
-    wire::deliver_exchange_unit_request::Item::Unit(wire::ExchangeUnitData {
-        sequence: u64::MAX,
-        wire_bytes: u64::MAX,
-        payload,
-        end_after_unit: true,
-    })
-}
-
-/// Wire upper bound H on the non-payload bytes of one `DeliverExchangeUnitRequest`.
-///
-/// H is a wire upper bound on non-payload bytes, not a memory budget. The
-/// `+1+5+4+4` slack covers an omitted empty payload field and ancestor
-/// length-prefix growth. This bound is not a tight minimum.
-pub fn max_delivery_non_payload_bytes() -> usize {
-    // Field 3 is absent while payload is empty. A later payload can add its
-    // tag and length varint, and can widen the length prefixes of
-    // ExchangeUnitData and the parent oneof.
-    const OMITTED_PAYLOAD_TAG_BYTES: usize = 1;
-    const MAX_PAYLOAD_LENGTH_VARINT_BYTES: usize = 5;
-    const UNIT_LENGTH_PREFIX_GROWTH_BYTES: usize = 4;
-    const PARENT_ONEOF_LENGTH_PREFIX_GROWTH_BYTES: usize = 4;
-
-    let base = worst_case_delivery_request(worst_case_unit(Bytes::new())).encoded_len();
-    base + OMITTED_PAYLOAD_TAG_BYTES
-        + MAX_PAYLOAD_LENGTH_VARINT_BYTES
-        + UNIT_LENGTH_PREFIX_GROWTH_BYTES
-        + PARENT_ONEOF_LENGTH_PREFIX_GROWTH_BYTES
-}
-
-/// Payload bytes that still fit in `request_max_bytes` after H.
-///
-/// Returns `Some(request_max_bytes - H)` when that difference is positive.
 pub fn grantable_delivery_payload_bytes(request_max_bytes: usize) -> Option<NonZeroUsize> {
-    let remainder = request_max_bytes.checked_sub(max_delivery_non_payload_bytes())?;
-    NonZeroUsize::new(remainder)
+    NonZeroUsize::new(request_max_bytes.checked_sub(max_delivery_non_payload_bytes())?)
 }
 
 pub fn decode_receiver_close(
@@ -468,26 +559,31 @@ pub fn decode_stream_state(
         .as_ref()
         .map(|closed| decode_receiver_close(closed, path.field("receiver_closed")))
         .transpose()?;
-    if value.custody_through > value.granted_through.saturating_add(1) {
+    let observed_end_sequence = value
+        .observed_end_sequence
+        .map(|sequence| decode_unit_sequence(sequence, path.field("observed_end_sequence")))
+        .transpose()?;
+    if observed_end_sequence.is_some_and(|end| value.custody_through > end.get()) {
         return Err(inconsistent(
             path.field("custody_through"),
-            "exchange custody exceeds its granted data prefix and optional End",
+            "exchange custody exceeds End",
         ));
     }
     if let Some(ExchangeUnitCloseDisposition::Consumed { final_sequence }) = receiver_closed
-        && (final_sequence.get() != value.custody_through
-            || value.granted_through.checked_add(1) != Some(final_sequence.get()))
+        && (observed_end_sequence != Some(final_sequence)
+            || final_sequence.get() != value.custody_through)
     {
         return Err(inconsistent(
             path.field("receiver_closed"),
-            "exchange consumed End differs from the custody or granted data prefix",
+            "exchange consumed End differs from observed End or custody",
         ));
     }
     Ok(DecodedExchangeStreamState {
         stream,
         facts: ExchangeStreamFacts {
             custody_through: value.custody_through,
-            granted_through: value.granted_through,
+            credit_end_offset: value.credit_end_offset,
+            observed_end_sequence,
             sender_stopped: value.sender_stopped,
             receiver_closed,
         },
@@ -498,7 +594,11 @@ pub fn encode_stream_state(value: DecodedExchangeStreamState) -> wire::ExchangeS
     wire::ExchangeStreamState {
         stream: Some(encode_stream(value.stream)),
         custody_through: value.facts.custody_through,
-        granted_through: value.facts.granted_through,
+        credit_end_offset: value.facts.credit_end_offset,
+        observed_end_sequence: value
+            .facts
+            .observed_end_sequence
+            .map(ExchangeUnitSequence::get),
         sender_stopped: value.facts.sender_stopped,
         receiver_closed: value.facts.receiver_closed.map(encode_receiver_close),
     }
@@ -507,14 +607,15 @@ pub fn encode_stream_state(value: DecodedExchangeStreamState) -> wire::ExchangeS
 pub fn decode_delivery_response(
     value: &wire::DeliverExchangeUnitResponse,
     expected_stream: ExchangeStreamIdentity,
-    expected_sequence: ExchangeUnitSequence,
+    expected_range: ExchangeBatchRange,
     path: FieldPath,
 ) -> Result<DecodedExchangeDeliveryOutcome, ProtocolError> {
-    if decode_unit_sequence(value.item_sequence, path.field("item_sequence"))? != expected_sequence
+    if value.first_sequence != expected_range.first.get()
+        || value.last_sequence != expected_range.last.get()
     {
         return Err(inconsistent(
-            path.field("item_sequence"),
-            "exchange response differs from the requested item sequence",
+            path.clone(),
+            "exchange response differs from the requested sequence range",
         ));
     }
     match value.outcome.as_ref().ok_or_else(|| {
@@ -564,11 +665,12 @@ pub fn decode_delivery_response(
 
 pub fn encode_delivery_response(
     stream: ExchangeStreamIdentity,
-    sequence: ExchangeUnitSequence,
+    range: ExchangeBatchRange,
     outcome: DecodedExchangeDeliveryOutcome,
 ) -> wire::DeliverExchangeUnitResponse {
     wire::DeliverExchangeUnitResponse {
-        item_sequence: sequence.get(),
+        first_sequence: range.first.get(),
+        last_sequence: range.last.get(),
         outcome: Some(match outcome {
             DecodedExchangeDeliveryOutcome::Observed { verdict, facts } => {
                 wire::deliver_exchange_unit_response::Outcome::Observed(
@@ -623,10 +725,16 @@ pub fn decode_demand_request(
                 "exchange demand operation is required",
             )
         })? {
-            wire::exchange_demand_entry::Operation::Demand(demand) => {
-                ExchangeDemandOperation::Demand(decode_unit_demand(
-                    demand,
-                    entry_path.field("demand"),
+            wire::exchange_demand_entry::Operation::Backlog(backlog) => {
+                ExchangeDemandOperation::Backlog(decode_backlog(
+                    backlog.clone(),
+                    entry_path.field("backlog"),
+                )?)
+            }
+            wire::exchange_demand_entry::Operation::TerminalEnd(end) => {
+                ExchangeDemandOperation::TerminalEnd(decode_end(
+                    end,
+                    entry_path.field("terminal_end"),
                 )?)
             }
             wire::exchange_demand_entry::Operation::StopSender(_) => {
@@ -650,9 +758,12 @@ pub fn encode_demand_request(
             .iter()
             .map(|entry| wire::ExchangeDemandEntry {
                 stream: Some(encode_stream(entry.stream)),
-                operation: Some(match entry.operation {
-                    ExchangeDemandOperation::Demand(demand) => {
-                        wire::exchange_demand_entry::Operation::Demand(encode_unit_demand(demand))
+                operation: Some(match &entry.operation {
+                    ExchangeDemandOperation::Backlog(backlog) => {
+                        wire::exchange_demand_entry::Operation::Backlog(encode_backlog(backlog))
+                    }
+                    ExchangeDemandOperation::TerminalEnd(end) => {
+                        wire::exchange_demand_entry::Operation::TerminalEnd(encode_end(*end))
                     }
                     ExchangeDemandOperation::StopSender => {
                         wire::exchange_demand_entry::Operation::StopSender(
@@ -665,6 +776,21 @@ pub fn encode_demand_request(
     };
     decode_demand_request(&value, path)?;
     Ok(value)
+}
+
+pub fn backlog_registration_encoded_len(
+    stream: ExchangeStreamIdentity,
+    backlog: &ExchangeBacklog,
+) -> usize {
+    wire::RegisterExchangeDemandRequest {
+        entries: vec![wire::ExchangeDemandEntry {
+            stream: Some(encode_stream(stream)),
+            operation: Some(wire::exchange_demand_entry::Operation::Backlog(
+                encode_backlog(backlog),
+            )),
+        }],
+    }
+    .encoded_len()
 }
 
 pub fn decode_demand_response(

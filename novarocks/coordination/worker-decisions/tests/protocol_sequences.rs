@@ -337,6 +337,21 @@ fn assert_domain_reply(
         matches!(reply.body.as_ref(), ParticipationReplyBody::Domain(actual) if actual.outcome == *outcome && actual.failure == *failure)
     );
 }
+fn actual_stop_version(
+    step: &ParticipationStep,
+) -> novarocks_execution_contract::TaskConvergenceVersion {
+    step.effects
+        .iter()
+        .find_map(|effect| match effect {
+            ParticipationEffect::PublishTaskConvergence {
+                version,
+                first_actual_stop: true,
+                ..
+            } => novarocks_execution_contract::TaskConvergenceVersion::new(*version).ok(),
+            _ => None,
+        })
+        .expect("the first actual-stop receipt")
+}
 fn final_info_reply(
     step: &ParticipationStep,
     token: InputId,
@@ -996,7 +1011,7 @@ fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
         OperationOutcome::Accepted,
         OperationOutcome::ParticipationTerminalReceipt,
         OperationOutcome::ParticipationTerminalReceipt,
-        OperationOutcome::Accepted,
+        OperationOutcome::Idempotent,
         OperationOutcome::Idempotent,
         OperationOutcome::Accepted,
         OperationOutcome::ParticipationTerminalReceipt,
@@ -1060,7 +1075,9 @@ fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
             waiting_read,
             ParticipationCommand::AwaitTaskReadSeal {
                 task: task(1),
-                command: novarocks_worker_decisions::participation::TaskReadCommand::FinalInfo,
+                command: novarocks_worker_decisions::participation::TaskReadCommand::FinalInfo {
+                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                },
             },
             &mut port,
         )
@@ -1312,7 +1329,10 @@ fn terminal_participation_commands() -> Vec<ParticipationCommand> {
                 fingerprint: novarocks_execution_contract::ContentFingerprint::from_bytes([2; 16]),
             },
         },
-        ParticipationCommand::GetFinalInfo { task: task(1) },
+        ParticipationCommand::GetFinalInfo {
+            task: task(1),
+            stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+        },
         ParticipationCommand::GetDynamicFilters {
             task: task(1),
             acknowledged: None,
@@ -2424,7 +2444,7 @@ fn pending_task_close_cuts_do_not_keep_an_unhandled_metric_timer_due() {
     assert!(core.next_deadline().is_none());
 }
 #[test]
-fn final_info_freezes_the_real_status_writer_and_operator_facts() {
+fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
     use novarocks_execution_contract::{
         OperatorStatistics, SafeDetail, TaskResourceFacts, TaskWriterFacts,
     };
@@ -2474,29 +2494,56 @@ fn final_info_freezes_the_real_status_writer_and_operator_facts() {
         &mut port,
     )
     .unwrap();
-    let final_step = core
-        .apply_fixture(
-            at(0),
-            rpc(
-                operation(3),
-                ParticipationCommand::GetFinalInfo { task: task(1) },
-            ),
-            &mut port,
-        )
-        .unwrap();
-    assert_eq!(final_step.requests.len(), 1);
-    assert_eq!(
-        final_step.requests[0].request.token,
-        port.request_token(operation(3))
+    assert_eq!(core.task(task(1)).unwrap().published.writer(), Some(writer));
+    assert!(!core.task(task(1)).unwrap().actual_stopped);
+    let premature = completion_step(
+        &mut core,
+        &mut port,
+        rpc(
+            operation(3),
+            ParticipationCommand::GetFinalInfo {
+                task: task(1),
+                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            },
+        ),
     );
-    let ParticipationReplyBody::FinalInfo(info) = final_step.requests[0].body.as_ref() else {
-        panic!("frozen final information");
-    };
-    assert_eq!(info.final_status(), &core.task(task(1)).unwrap().published);
-    assert_eq!(info.final_status().writer(), Some(writer));
+    assert_eq!(
+        premature.requests[0].result,
+        RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
+    );
+    let completion = completion_step(
+        &mut core,
+        &mut port,
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::no_work(),
+            operators: Some(
+                novarocks_worker_decisions::participation::TerminalStatistics {
+                    statistics: statistics.clone(),
+                    truncated: true,
+                },
+            ),
+        },
+    );
+    let stop_version = actual_stop_version(&completion);
+    let final_step = completion_step(
+        &mut core,
+        &mut port,
+        rpc(
+            operation(4),
+            ParticipationCommand::GetFinalInfo {
+                task: task(1),
+                stop_version,
+            },
+        ),
+    );
+    let info = final_info_reply(&final_step, port.request_token(operation(4)));
+    assert_eq!(
+        info.key(),
+        novarocks_execution_contract::FinalTaskInfoKey::new(task(1), stop_version)
+    );
     assert_eq!(info.operator_statistics(), statistics);
     assert!(info.operator_statistics_truncated());
-    assert!(!core.task(task(1)).unwrap().actual_stopped);
 }
 fn control() -> novarocks_worker_decisions::control::ControlCore {
     control_with_pending_limit(16)
@@ -5821,6 +5868,7 @@ fn completion_intent_waits_for_the_original_action_and_fact_exit_without_waiting
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -5844,6 +5892,7 @@ fn completion_intent_waits_for_the_original_action_and_fact_exit_without_waiting
             &mut port,
             ParticipationInput::CompletionExited {
                 task: task(1),
+                operators: None,
                 counters: novarocks_execution_contract::TaskExecutionCounters::default()
             }
         )
@@ -5867,6 +5916,7 @@ fn completion_exit_can_precede_success_intent_and_later_output_facts_close_it() 
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -5962,6 +6012,7 @@ fn the_last_original_publication_hold_retries_success_without_waiting_for_whole_
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6022,6 +6073,7 @@ fn successful_root_production_waits_for_output_and_drain_reply_follows_the_termi
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6110,6 +6162,7 @@ fn a_cancellation_between_success_intent_and_exit_keeps_its_conclusion_and_indep
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6135,6 +6188,7 @@ fn a_stopped_root_success_intent_is_completed_as_the_later_cancellation_without_
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6219,6 +6273,7 @@ fn a_cancel_seal_wait_replays_only_after_resume_and_keeps_the_original_terminal_
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6383,7 +6438,9 @@ fn a_read_seal_wait_keeps_its_original_deadline_and_late_resume_cannot_revive_it
             expiring,
             ParticipationCommand::AwaitTaskReadSeal {
                 task: task(1),
-                command: TaskReadCommand::FinalInfo,
+                command: TaskReadCommand::FinalInfo {
+                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                },
             },
             &mut port,
         )
@@ -6425,7 +6482,9 @@ fn a_read_seal_wait_keeps_its_original_deadline_and_late_resume_cannot_revive_it
         completed,
         ParticipationCommand::AwaitTaskReadSeal {
             task: task(1),
-            command: TaskReadCommand::FinalInfo,
+            command: TaskReadCommand::FinalInfo {
+                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            },
         },
         &mut port,
     )
@@ -6466,7 +6525,9 @@ fn a_read_seal_wait_keeps_its_original_deadline_and_late_resume_cannot_revive_it
             unknown,
             ParticipationCommand::AwaitTaskReadSeal {
                 task: task(2),
-                command: TaskReadCommand::FinalInfo,
+                command: TaskReadCommand::FinalInfo {
+                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                },
             },
             &mut port,
         )
@@ -6558,6 +6619,7 @@ fn a_peer_placeholder_refines_to_the_original_failure_before_completion_exit_and
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6613,6 +6675,7 @@ fn both_predecessor_summaries_are_adjudicated_before_a_pending_completion_can_se
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6687,6 +6750,7 @@ fn finishing_a_prior_termination_clears_the_waiting_intent_and_late_success_neve
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6707,6 +6771,7 @@ fn completion_intent_rejects_unowned_uninstalled_or_incomplete_positive_output_f
         },
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     ] {
@@ -6789,6 +6854,7 @@ fn completion_summary_with_lease_expiry_source_release_and_task_retirement_stays
                         &mut port,
                         ParticipationInput::CompletionExited {
                             task: task(1),
+                            operators: None,
                             counters: novarocks_execution_contract::TaskExecutionCounters::default(
                             ),
                         },
@@ -6881,6 +6947,7 @@ fn task_close_retries_a_stopped_pending_success_as_the_existing_abort() {
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -6936,6 +7003,7 @@ fn a_root_drain_applies_its_positive_output_before_finishing_a_buffered_peer_abo
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
@@ -7091,8 +7159,7 @@ fn summary_consumed_contains_the_actual_bounded_diagnostics_author_view() {
 }
 
 #[test]
-fn a_shorter_operator_snapshot_replaces_counts_but_preserves_prior_truncation_in_frozen_final_info()
-{
+fn the_exact_stop_snapshot_survives_later_convergence_and_compaction() {
     use novarocks_execution_contract::{OperatorStatistics, SafeDetail};
     let (mut core, mut port) = completion_fixture();
     let statistics = |rows| {
@@ -7124,32 +7191,35 @@ fn a_shorter_operator_snapshot_replaces_counts_but_preserves_prior_truncation_in
             completed_output: Some(TaskOutputFacts::new(true)),
         },
     );
-    completion_step(
+    let stopped = completion_step(
         &mut core,
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: Some(
+                novarocks_worker_decisions::participation::TerminalStatistics {
+                    statistics: statistics(7),
+                    truncated: false,
+                },
+            ),
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
+    let stop_version = actual_stop_version(&stopped);
     let read = completion_step(
         &mut core,
         &mut port,
         rpc(
             operation(11),
-            ParticipationCommand::GetFinalInfo { task: task(1) },
+            ParticipationCommand::GetFinalInfo {
+                task: task(1),
+                stop_version,
+            },
         ),
     );
     let info = final_info_reply(&read, port.request_token(operation(11)));
-    assert_eq!(
-        info.operator_statistics(),
-        statistics(2),
-        "complete operator snapshots replace previous counters; they are not deltas"
-    );
-    assert!(
-        info.operator_statistics_truncated(),
-        "a later short snapshot cannot erase already observed truncation"
-    );
+    assert_eq!(info.operator_statistics(), statistics(7));
+    assert!(!info.operator_statistics_truncated());
     // Late producer observations cannot rewrite the immutable final export.
     completion_step(
         &mut core,
@@ -7160,16 +7230,74 @@ fn a_shorter_operator_snapshot_replaces_counts_but_preserves_prior_truncation_in
             truncated: false,
         },
     );
+    for fact in [
+        PhysicalFact::LoaderExited,
+        PhysicalFact::PreparationBodyExited,
+        PhysicalFact::PreparationExited,
+        PhysicalFact::OutputReleased,
+        PhysicalFact::RootIdle,
+    ] {
+        completion_step(
+            &mut core,
+            &mut port,
+            ParticipationInput::Physical {
+                task: task(1),
+                fact,
+            },
+        );
+    }
+    let task_record = core.task(task(1)).unwrap();
+    let advanced = task_record.convergence.snapshot();
+    assert!(advanced.retired() && advanced.version() > stop_version.get());
+    let wrong_version =
+        novarocks_execution_contract::TaskConvergenceVersion::new(advanced.version()).unwrap();
+    let payload = task_record.payload;
+    let close_epoch = task_record.applied_close_generation;
+    completion_step(
+        &mut core,
+        &mut port,
+        ParticipationInput::TaskExecutionCustodyRetired {
+            task: task(1),
+            payload,
+            close_epoch,
+        },
+    );
+    for _ in 0..16 {
+        if core.decided_task(task(1)).is_some() {
+            break;
+        }
+        completion_step(&mut core, &mut port, ParticipationInput::NextInternal);
+    }
+    assert!(core.task(task(1)).is_none());
+    assert!(core.decided_task(task(1)).is_some());
+    let mismatched = completion_step(
+        &mut core,
+        &mut port,
+        rpc(
+            operation(13),
+            ParticipationCommand::GetFinalInfo {
+                task: task(1),
+                stop_version: wrong_version,
+            },
+        ),
+    );
+    assert_eq!(
+        mismatched.requests[0].result,
+        RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest),
+    );
     let reread = completion_step(
         &mut core,
         &mut port,
         rpc(
             operation(12),
-            ParticipationCommand::GetFinalInfo { task: task(1) },
+            ParticipationCommand::GetFinalInfo {
+                task: task(1),
+                stop_version,
+            },
         ),
     );
     let later = final_info_reply(&reread, port.request_token(operation(12)));
-    assert_eq!(later, info);
+    assert!(std::sync::Arc::ptr_eq(&later, &info));
 }
 
 fn selector_participation(query: u64, coordinator: u8) -> ParticipationRef {

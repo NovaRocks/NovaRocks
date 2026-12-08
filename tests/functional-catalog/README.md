@@ -2081,6 +2081,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:trino-protocol/info-and-head`
 - `system-scenario:trino-protocol/interrupted-response-retry`
 - `system-scenario:trino-protocol/paging-ack-and-replay`
+- `system-scenario:trino-protocol/query-history`
 - `system-scenario:trino-protocol/refusals`
 - `system-scenario:trino-protocol/row-exceeds-page-budget`
 - `system-scenario:trino-protocol/session-effects`

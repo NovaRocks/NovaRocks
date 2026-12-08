@@ -362,7 +362,6 @@ struct ContentOperator {
     state: State,
     normal: bool,
     exited: bool,
-    conversions: ValueConversionContext,
 }
 
 impl InputEncodingPolicy for ContentOperator {}
@@ -411,7 +410,6 @@ impl ContentOperator {
             state,
             normal: false,
             exited: false,
-            conversions: ValueConversionContext::default(),
         }
     }
 
@@ -589,7 +587,7 @@ impl TransformKernel for ContentOperator {
                         writer.as_mut().ok_or(ConstructionFailure::MissingOwner)?,
                         weights.as_mut().ok_or(ConstructionFailure::MissingOwner)?,
                         &input,
-                        &mut self.conversions,
+                        ctx.value_conversions(),
                     )?;
                     NextStep::NeedInput
                 }
@@ -607,7 +605,7 @@ impl TransformKernel for ContentOperator {
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let host = &self.host;
         let result = match &mut self.state {
-            State::Probe(cursor) => drive_probe(host, cursor, &mut self.conversions, ctx),
+            State::Probe(cursor) => drive_probe(host, cursor, ctx),
             _ => Err(contract("content stage has no input continuation")),
         };
         result.map_err(|cause| host.fail(ctx, cause))
@@ -672,7 +670,7 @@ impl SourceKernel for ContentOperator {
         let host = &self.host;
         let result = match &mut self.state {
             State::Finalize(state) => drive_finalize(host, state, ctx),
-            State::Tail { unit, tail } => drive_tail(host, unit, tail, &mut self.conversions, ctx),
+            State::Tail { unit, tail } => drive_tail(host, unit, tail, ctx),
             _ => Err(contract("content stage is not an independent source")),
         };
         result.map_err(|cause| host.fail(ctx, cause))

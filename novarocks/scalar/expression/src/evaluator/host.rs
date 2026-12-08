@@ -16,8 +16,74 @@
 // under the License.
 
 use super::ScalarCallFailure;
+use arrow::buffer::Buffer;
 use novarocks_functions::{AggregateStateAllocator, KernelFailure};
-use std::sync::Arc;
+use std::{alloc::Layout, panic::RefUnwindSafe, ptr::NonNull, sync::Arc};
+
+/// Allocates optional retained backing in the original host's funding domain.
+/// `Ok(None)` means only this request was declined before allocation.
+///
+/// # Safety
+/// Successful allocations must provide a distinct live block of the requested
+/// layout. The same allocator releases it exactly once, including when the
+/// last reader is on another thread.
+pub unsafe trait ScalarRetentionAllocator: Send + Sync + RefUnwindSafe {
+    fn try_allocate(&self, layout: Layout) -> Result<Option<NonNull<u8>>, KernelFailure>;
+
+    /// # Safety
+    /// The pointer and layout are an outstanding block from this allocator.
+    /// The caller has dropped every object in the block and ended all access.
+    unsafe fn release(&self, pointer: NonNull<u8>, layout: Layout);
+}
+
+/// An actual backing allocation and the original authority for its refund.
+/// The owner frees raw storage, and callers drop initialized values themselves.
+pub struct ScalarRetentionAllocation {
+    allocator: Arc<dyn ScalarRetentionAllocator>,
+    pointer: NonNull<u8>,
+    layout: Layout,
+}
+
+// The pointer has no safe dereference. The allocator can release from any thread.
+unsafe impl Send for ScalarRetentionAllocation {}
+unsafe impl Sync for ScalarRetentionAllocation {}
+
+impl ScalarRetentionAllocation {
+    pub fn try_new(
+        allocator: &Arc<dyn ScalarRetentionAllocator>,
+        layout: Layout,
+    ) -> Result<Option<Self>, KernelFailure> {
+        Ok(allocator.try_allocate(layout)?.map(|pointer| Self {
+            allocator: Arc::clone(allocator),
+            pointer,
+            layout,
+        }))
+    }
+
+    pub const fn as_ptr(&self) -> NonNull<u8> {
+        self.pointer
+    }
+
+    /// Attach the refund to the actual Arrow backing and all its slices.
+    ///
+    /// # Safety
+    /// Every byte in the allocation is initialized and immutable. No live
+    /// object in the block requires a destructor.
+    pub unsafe fn into_arrow_buffer(self) -> Buffer {
+        let pointer = self.pointer;
+        let length = self.layout.size();
+        // SAFETY: the caller initialized the entire block and gives Arrow its
+        // original backing owner. The final Arrow alias drops that owner.
+        unsafe { Buffer::from_custom_allocation(pointer, length, Arc::new(self)) }
+    }
+}
+
+impl Drop for ScalarRetentionAllocation {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns exactly this outstanding pointer and layout.
+        unsafe { self.allocator.release(self.pointer, self.layout) };
+    }
+}
 
 /// The evaluator owns the order of preparation and execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +137,14 @@ pub trait ScalarCallHost {
         facts: ScalarCallRequestFacts,
         body: &mut dyn FnMut() -> Result<(), ScalarCallFailure<Self::Refusal>>,
     ) -> Result<(), ScalarCallFailure<Self::Refusal>>;
+
+    /// Open a capability that may hold backing across input batches. Hosts
+    /// with only call-scoped admission leave it disabled.
+    fn open_retention(
+        &mut self,
+    ) -> Result<Option<Arc<dyn ScalarRetentionAllocator>>, ScalarCallFailure<Self::Refusal>> {
+        Ok(None)
+    }
 
     /// Runtime hosts verify the frame's original allocator before a guarded
     /// primitive creates opaque backing. Direct evaluation may use its heap.

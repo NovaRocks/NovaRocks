@@ -18,6 +18,6 @@
 syntax = "proto3";
 
 // Provider-private read and write messages are compiled under this namespace.
-// The public provider/catalog/category/revision header remains in
+// The public provider/catalog/category header remains in
 // novarocks.connector_common and is never duplicated here.
 package novarocks.connector.iceberg;

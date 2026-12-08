@@ -419,6 +419,32 @@ fn assert_provider(frozen: &FrozenConnectorRead, kind: ConnectorCodecErrorKind) 
 }
 
 #[test]
+fn previous_dictionary_read_recipe_is_rejected_at_its_retired_private_field() {
+    // Exact table bytes authored by the parent codec at e2e6a4a53b. Its
+    // execution message sets the retired field 4 to true.
+    let parent_table =
+        bytes::Bytes::from_static(include_bytes!("fixtures/retired_dictionary_read_table.pb"));
+    let fixture = Fixture::table();
+    let parent = fixture.build_modified(None, Some(parent_table));
+
+    let error = ConnectorReadProgramRecipe::try_compile_with_provider(
+        &parent,
+        &IcebergReadRecipeCompiler,
+        &Control::accept(),
+    )
+    .unwrap_err();
+    let ConnectorReadProgramCompileError::Provider(error) = error else {
+        panic!("expected an Iceberg private payload error, got {error:?}");
+    };
+    assert_eq!(error.kind(), &ConnectorCodecErrorKind::UnknownField);
+    assert_eq!(
+        error.path().to_string(),
+        "iceberg_read_table.field_1.field_4"
+    );
+    assert_unchanged(&fixture.build());
+}
+
+#[test]
 fn complete_table_preserves_reordered_repeated_columns_variables_predicates_and_rf() {
     let fixture = Fixture::table();
     let frozen = fixture.build();

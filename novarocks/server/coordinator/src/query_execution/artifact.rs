@@ -608,6 +608,12 @@ impl PreparedDistributedQuery {
         self.plan_facts.scheduling()
     }
 
+    pub(crate) fn statement_detail_nodes(
+        &self,
+    ) -> Option<Arc<crate::query_execution::attempt_plan_facts::StatementDetailNodes>> {
+        self.plan_facts.detail_nodes()
+    }
+
     /// Every typed connector scan this round must enumerate splits for.
     ///
     /// Preparation deliberately never calls a split manager: enumeration is
@@ -1678,8 +1684,7 @@ mod tests {
         };
         use novarocks_execution::runtime::runtime_state::RuntimeErrorState;
         use novarocks_execution::runtime::task::io::exchange_unit::{
-            ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
-            ExchangeUnitReceiverFrame, ExchangeUnitSequence,
+            ExchangeDemandEntry, ExchangeUnitReceiverFrame,
         };
         use novarocks_execution_contract::{
             ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
@@ -1739,34 +1744,24 @@ mod tests {
                 None,
             )
             .map_err(|error| error.to_string())?;
-        let demand = ExchangeUnitDemand {
-            sequence: ExchangeUnitSequence::FIRST,
-            wire_bytes: payload.len() as u64,
-        };
+
         registry
             .register_unit_demand(
                 key,
-                ExchangeDemandEntry {
-                    stream,
-                    operation: ExchangeDemandOperation::Register(demand),
-                },
+                ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
             )
             .map_err(|error| error.to_string())?;
         let receipt = registry
             .receive_unit(
                 key,
-                ExchangeUnitReceiverFrame {
+                ExchangeUnitReceiverFrame::test_single_unit(
                     stream,
-                    sender_count: 1,
-                    sender_id: 0,
-                    backend_number: 0,
-                    item: ExchangeUnitItem::Unit {
-                        demand,
-                        end_after_unit: true,
-                    },
-                    payload: bytes::Bytes::copy_from_slice(payload),
-                    next_demand: None,
-                },
+                    1,
+                    1,
+                    0,
+                    bytes::Bytes::copy_from_slice(payload),
+                    true,
+                ),
             )
             .map_err(|error| error.to_string())?;
         assert_eq!(receipt.facts.custody_through, 2);

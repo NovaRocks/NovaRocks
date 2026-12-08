@@ -62,8 +62,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_evolution WHERE p = 10;
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_evolution WHERE p = 10;
 
 -- query 9
@@ -105,8 +104,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_evolution WHERE p = 20;
 -- query 16
 -- @skip_result_check=true
 -- @expect_update_count=3
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_evolution WHERE p = 20;
 
 -- query 17

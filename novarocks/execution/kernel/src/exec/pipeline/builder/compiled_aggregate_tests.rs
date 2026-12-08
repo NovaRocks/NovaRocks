@@ -1138,12 +1138,31 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 );
                 scans.push(op);
             }
+            let observations = port
+                .unit_sender_states(
+                    fixture.task(PARTIAL_FINSTS[0]).worker_process_id(),
+                    None,
+                    PARTIAL_FINSTS.len() * keys.len(),
+                )
+                .unwrap();
             for key in &keys {
-                assert_eq!(
-                    port.snapshot(*key).unwrap().finished_senders,
-                    PARTIAL_FINSTS.len(),
-                    "the empty sibling's EOS participates too"
-                );
+                for (ordinal, source) in PARTIAL_FINSTS.into_iter().enumerate() {
+                    let stream = fixture.stream(
+                        source,
+                        key.task_key,
+                        key.node_id,
+                        u32::try_from(ordinal).unwrap(),
+                    );
+                    let facts = observations
+                        .iter()
+                        .find(|entry| entry.stream == stream)
+                        .expect("each partial has an exact receiver stream")
+                        .facts;
+                    let end = facts
+                        .observed_end_sequence
+                        .expect("the empty sibling also delivers End");
+                    assert_eq!(facts.custody_through, end.get());
+                }
             }
             let output = ResultSinkBuffer::new();
             try_run_in_fixture(
@@ -1166,6 +1185,11 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
             );
             assert_eq!(scans.len(), 2, "both independent partial instances ran");
             for key in keys {
+                assert_eq!(
+                    port.snapshot(key).unwrap().finished_senders,
+                    PARTIAL_FINSTS.len(),
+                    "the final instance drains both exact sender streams"
+                );
                 port.remove(key);
                 assert!(port.snapshot(key).is_none());
             }

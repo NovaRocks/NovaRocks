@@ -539,7 +539,7 @@
 | `exchange.http.authentication.krb5.credential-cache` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.http.authentication.krb5.keytab` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `exchange.max-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `exchange.max-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-application | Outstanding wire payload bytes per exchange receive instance |
 | `exchange.max-error-duration` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.max-response-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.min-error-duration` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1001,7 +1001,7 @@
 | `query.max-cpu-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-execution-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-hash-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `query.max-history` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `query.max-history` | `config.properties` | coordinator | supported |  | novarocks-server-application | Number of completed queries retained before age-based expiration |
 | `query.max-length` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum SQL text length in UTF-16 code units |
 | `query.max-memory` | `config.properties` | coordinator | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce query memory across execution processes |
 | `query.max-memory-per-node` | `config.properties` | coordinator, worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Provide a process-local query memory ledger for this role |
@@ -1019,7 +1019,7 @@
 | `query.max-total-memory-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-write-physical-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-writer-task-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `query.min-expire-age` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `query.min-expire-age` | `config.properties` | coordinator | supported |  | novarocks-server-application | Minimum age of a completed query eligible for expiration |
 | `query.min-hash-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.min-hash-partition-count-for-write` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.min-schedule-split-batch-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1114,7 +1114,7 @@
 | `scheduler.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `shutdown.grace-period` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `sink.max-broadcast-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `sink.max-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `sink.max-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-application | Exchange send buffer soft threshold in bytes per output |
 | `sink.new-implementation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `source-pages-validation-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `spatial-joins-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
@@ -1343,8 +1343,8 @@
 | `novarocks.runtime.coordinator-workload.old-attempts-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.old-attempts-per-work` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.coordinator-workload.query-history.max-age-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds of client query history |
-| `novarocks.runtime.coordinator-workload.query-history.max-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes of client query history |
+| `novarocks.runtime.coordinator-workload.query-history.max-age-ms` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
+| `novarocks.runtime.coordinator-workload.query-history.max-bytes` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
 | `novarocks.runtime.coordinator-workload.restarts-per-work` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.retired-backing-recheck-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.coordinator-workload.scope-records-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
@@ -1352,12 +1352,12 @@
 | `novarocks.runtime.coordinator-workload.waiting-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.data-runtime-max-blocking-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.data-runtime-worker-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-floating-slots` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-instance-floor-slots` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-instance-max-slots` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-io-max-inflight-bytes` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
+| `novarocks.runtime.exchange-floating-slots` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
+| `novarocks.runtime.exchange-instance-floor-slots` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
+| `novarocks.runtime.exchange-instance-max-slots` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
+| `novarocks.runtime.exchange-io-max-inflight-bytes` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | The process-wide exchange in-flight byte limit is retired. Use sink.max-buffer-size in config.properties for the per-output send buffer threshold. |
 | `novarocks.runtime.exchange-max-transmit-batched-bytes` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.exchange-stream-window` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.exchange-stream-window` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
 | `novarocks.runtime.exchange-transport-timeout-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.execution-services.sink-io-max-blocking-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.execution-services.sink-io-worker-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
@@ -1378,8 +1378,8 @@
 | `novarocks.runtime.frontend-workload.old-attempts-limit` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.old-attempts-limit |
 | `novarocks.runtime.frontend-workload.old-attempts-per-work` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.old-attempts-per-work |
 | `novarocks.runtime.frontend-workload.planning-idle-keepalive-ms` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms |
-| `novarocks.runtime.frontend-workload.query-history.max-age-ms` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.query-history.max-age-ms |
-| `novarocks.runtime.frontend-workload.query-history.max-bytes` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.query-history.max-bytes |
+| `novarocks.runtime.frontend-workload.query-history.max-age-ms` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
+| `novarocks.runtime.frontend-workload.query-history.max-bytes` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion |
 | `novarocks.runtime.frontend-workload.restarts-per-work` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.restarts-per-work |
 | `novarocks.runtime.frontend-workload.retired-backing-recheck-ms` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.retired-backing-recheck-ms |
 | `novarocks.runtime.frontend-workload.scope-records-limit` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.scope-records-limit |

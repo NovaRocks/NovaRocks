@@ -1348,6 +1348,7 @@ fn cte_import_is_proven_by_the_exact_multicast_cut() {
 
     let wrong = FragmentCuts {
         inbound: Box::from([InboundFragmentCut {
+            order: crate::ExchangeInputOrder::Unordered,
             edge,
             kind: EdgeKind::Stream,
             source_fragment: producer_id,

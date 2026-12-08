@@ -101,6 +101,7 @@ struct Model {
     port: Port,
     now: MonotonicInstant,
     next_request: u64,
+    stop_version: Option<novarocks_execution_contract::TaskConvergenceVersion>,
 }
 impl Model {
     fn new() -> Self {
@@ -141,6 +142,7 @@ impl Model {
             port: Port::default(),
             now: at(0),
             next_request: 1,
+            stop_version: None,
         };
         model.apply(ParticipationInput::MaterializationFinished {
             result: Ok(ParticipationMaterialized {
@@ -206,6 +208,23 @@ impl Model {
             step.charged_work(),
             step.effects
         );
+        for effect in &step.effects {
+            if let ParticipationEffect::PublishTaskConvergence {
+                version,
+                first_actual_stop: true,
+                ..
+            } = effect
+            {
+                assert!(
+                    self.stop_version
+                        .replace(
+                            novarocks_execution_contract::TaskConvergenceVersion::new(*version)
+                                .unwrap()
+                        )
+                        .is_none()
+                );
+            }
+        }
         step
     }
     fn observe(&mut self, observation: TerminalObservation) -> ParticipationStep {
@@ -217,10 +236,23 @@ impl Model {
     fn physical(&mut self, fact: PhysicalFact) -> ParticipationStep {
         self.apply(ParticipationInput::Physical { task: task(), fact })
     }
+    fn complete(&mut self, operators: Option<TerminalStatistics>) -> ParticipationStep {
+        self.apply(ParticipationInput::CompletionExited {
+            task: task(),
+            operators,
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        })
+    }
     fn final_info(&mut self, request: u8) -> Arc<FinalTaskInfo> {
+        let stop_version = self
+            .stop_version
+            .expect("the original completion issued an actual-stop receipt");
         self.request(
             operation(request),
-            ParticipationCommand::GetFinalInfo { task: task() },
+            ParticipationCommand::GetFinalInfo {
+                task: task(),
+                stop_version,
+            },
         )
         .requests
         .into_iter()
@@ -325,6 +357,7 @@ fn a_grouped_success_waits_for_independent_exit_output_and_original_physical_gat
     )));
     let exited = model.apply(ParticipationInput::CompletionExited {
         task: task(),
+        operators: None,
         counters: novarocks_execution_contract::TaskExecutionCounters::default(),
     });
     let record = model.core.task(task()).unwrap();
@@ -356,7 +389,7 @@ fn a_grouped_success_waits_for_independent_exit_output_and_original_physical_gat
 }
 
 #[test]
-fn final_statistics_are_sealed_while_success_is_pending_and_late_samples_cannot_replace_them() {
+fn pending_terminal_samples_cannot_replace_the_actual_stop_measurements() {
     let mut model = Model::new();
     model.apply(ParticipationInput::OperatorStatistics {
         task: task(),
@@ -375,13 +408,10 @@ fn final_statistics_are_sealed_while_success_is_pending_and_late_samples_cannot_
         model.core.task(task()).unwrap().operator_statistics,
         statistics(7)
     );
-    model.apply(ParticipationInput::CompletionExited {
-        task: task(),
-        counters: novarocks_execution_contract::TaskExecutionCounters::default(),
-    });
+    model.complete(success(true).final_statistics);
     let info = model.final_info(10);
     assert_eq!(info.operator_statistics(), statistics(7));
-    assert!(info.operator_statistics_truncated());
+    assert!(!info.operator_statistics_truncated());
     model.apply(ParticipationInput::OperatorStatistics {
         task: task(),
         statistics: statistics(123),
@@ -436,6 +466,7 @@ fn one_observation_finishes_the_existing_cancel_or_original_failure_and_keeps_fi
             .unwrap();
         let output = observed.effects.iter().position(|effect| matches!(effect, ParticipationEffect::PublishTaskConvergence {snapshot, ..} if snapshot.output_released())).unwrap();
         assert!(terminal < output);
+        model.complete(finish(true).final_statistics);
         let info = model.final_info(10);
         assert_eq!(info.operator_statistics(), statistics(7));
         assert!(info.operator_statistics_truncated());
@@ -513,8 +544,7 @@ fn lease_expiry_and_two_failure_candidates_remain_inside_the_actual_step_budget(
                 model.apply(ParticipationInput::Adjudicate { task: task() });
             }
             model.other_physical_gates();
-            model.physical(PhysicalFact::ActualStopped);
-            model.physical(PhysicalFact::ResourcesConverged);
+            model.complete(finish(true).final_statistics);
             model.apply(ParticipationInput::Proposal {
                 task: task(),
                 proposal: failure(11, FailureEvidence::StopObservation),
@@ -695,10 +725,7 @@ fn cancellation_between_the_grouped_success_intent_and_exit_keeps_its_winning_co
     });
     model.apply(ParticipationInput::Adjudicate { task: task() });
     assert_eq!(model.core.task(task()).unwrap().state, TaskState::Canceling);
-    model.apply(ParticipationInput::CompletionExited {
-        task: task(),
-        counters: novarocks_execution_contract::TaskExecutionCounters::default(),
-    });
+    model.complete(success(true).final_statistics);
     let record = model.core.task(task()).unwrap();
     assert_eq!(record.state, TaskState::Canceled);
     assert!(matches!(

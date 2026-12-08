@@ -16,7 +16,7 @@
 // under the License.
 
 use super::super::{
-    SetOpDeclaration,
+    SetOpDeclaration, SetOpInputFactory,
     finalize::FinalizeWorker,
     frame::{SetOpFrame, capture_work},
 };
@@ -31,13 +31,15 @@ use crate::{
         pipeline::{
             driver_step::TurnWork,
             operator::{
-                InputConstructionOwner, input_construction::try_runtime_input_construction_factory,
+                InputConstructionFactory, InputConstructionOwner, Operator,
+                input_construction::try_runtime_input_construction_factory,
             },
+            operator_factory::OperatorFactory,
         },
         shared_stage::stage_completion::StageParticipants,
     },
     runtime::{
-        mem_tracker::MemTracker, runtime_state::RuntimeErrorState,
+        mem_tracker::MemTracker, runtime_state::RuntimeState,
         tracked_state_allocator::expression_allocation_host,
     },
 };
@@ -71,15 +73,19 @@ pub(super) struct Fixture {
     pub(super) handoff: Arc<LocalExchanger>,
     pub(super) tracker: Arc<MemTracker>,
     owner: Box<dyn InputConstructionOwner>,
+    construction: Arc<dyn InputConstructionFactory>,
+    declaration: Arc<SetOpDeclaration>,
+    pub(super) runtime: RuntimeState,
 }
 
 impl Fixture {
     pub(super) fn new(kind: SetOpKind, ty: &FunctionValueType, lanes: usize) -> Self {
         let tracker = MemTracker::new_root("set operation original creator");
+        let runtime = RuntimeState::default();
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(),
-            Arc::new(RuntimeErrorState::default()),
+            runtime.error_state(),
         )
         .unwrap();
         let layout = typed_fixture::layout(
@@ -94,7 +100,7 @@ impl Fixture {
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
         let owner = factory.begin_typed_construction(&schema).unwrap();
         let handoff = LocalExchanger::new_handoff(3, 2, 4);
-        let declaration = SetOpDeclaration::new(
+        let declaration = Arc::new(SetOpDeclaration::new(
             ProgramNodeId::new(0),
             layout,
             kind,
@@ -106,7 +112,7 @@ impl Fixture {
                 tails: 3,
             },
             handoff.clone(),
-        );
+        ));
         let work = Self::ports(owner.as_ref(), &tracker);
         let frame = declaration.prepare(&schema, &work).unwrap();
         frame.completion.activate(owner.as_ref()).unwrap();
@@ -115,6 +121,9 @@ impl Fixture {
             handoff,
             tracker,
             owner,
+            construction: factory,
+            declaration,
+            runtime,
         }
     }
 
@@ -171,6 +180,35 @@ impl Fixture {
             }
         }
         panic!("all workers must reach original publication")
+    }
+
+    pub(super) fn probe_operator(&self, lane: usize, offset: usize) -> Box<dyn Operator> {
+        self.prepare_input_operator(
+            SetOpInputFactory::probe(
+                self.declaration.clone(),
+                self.runtime.error_state(),
+                lane,
+                offset,
+                1,
+            )
+            .create(1, 0),
+        )
+    }
+
+    pub(super) fn build_operator(&self) -> Box<dyn Operator> {
+        self.prepare_input_operator(
+            SetOpInputFactory::build(self.declaration.clone(), self.runtime.error_state())
+                .create(2, 0),
+        )
+    }
+
+    fn prepare_input_operator(&self, mut operator: Box<dyn Operator>) -> Box<dyn Operator> {
+        operator.set_mem_tracker(self.tracker.clone());
+        operator.set_construction_factory(self.construction.clone());
+        operator.prepare().unwrap();
+        operator.bind_runtime_state(&self.runtime).unwrap();
+        operator.activate(&self.runtime).unwrap();
+        operator
     }
 
     pub(super) fn probe(&self, lane: usize, slot: usize, array: ArrayRef) {

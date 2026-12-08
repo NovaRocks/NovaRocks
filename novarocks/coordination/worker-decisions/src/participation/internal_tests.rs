@@ -511,6 +511,7 @@ fn rollback_terminal_before_abort_cut_waits_without_selecting_success_in_both_ex
         if exit_before_close {
             m.fact(ParticipationInput::CompletionExited {
                 task: id,
+                operators: None,
                 counters: novarocks_execution_contract::TaskExecutionCounters::default(),
             });
             let record = &m.core.tasks[&id];
@@ -545,6 +546,7 @@ fn rollback_terminal_before_abort_cut_waits_without_selecting_success_in_both_ex
             assert!(!m.core.tasks[&id].actual_stopped);
             m.fact(ParticipationInput::CompletionExited {
                 task: id,
+                operators: None,
                 counters: novarocks_execution_contract::TaskExecutionCounters::default(),
             });
         }
@@ -600,6 +602,7 @@ fn rollback_terminal_pending_close_keeps_the_original_generation_and_release_ver
         }
         m.fact(ParticipationInput::CompletionExited {
             task: id,
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         });
         assert!(m.core.tasks[&id].conclusion.accepted.is_none());
@@ -708,6 +711,7 @@ fn rollback_terminal_without_a_real_unapplied_abort_remains_illegal() {
                 });
                 m.fact(ParticipationInput::CompletionExited {
                     task: id,
+                    operators: None,
                     counters: novarocks_execution_contract::TaskExecutionCounters::default(),
                 });
                 assert_eq!(

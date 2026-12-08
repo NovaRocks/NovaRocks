@@ -41,7 +41,7 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(3, 30);
 
 -- query 5
 -- ANALYZE publishes within this statement before the following FE restart.
--- @be_log_be_count_at_least=NOVAROCKS_TASK_CREATE_APPLIED,3
+-- @statement_stats=nodes>=3
 -- @skip_result_check=true
 ANALYZE ice_rest.ns_${uuid0}.orders;
 

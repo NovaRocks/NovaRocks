@@ -26,13 +26,12 @@ use novarocks_type_contract::{TemporalPrecision, TemporalType};
 #[test]
 fn table_changes_describes_wide_ordered_columns_and_reads_a_narrow_projection() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let warehouse = tempfile::tempdir().unwrap();
     let configuration = parse_catalog_configuration(
         "ice",
-        &[(
-            "iceberg.catalog.warehouse".into(),
-            warehouse.path().display().to_string(),
-        )],
+        &[
+            ("iceberg.catalog.type".into(), "rest".into()),
+            ("uri".into(), "http://127.0.0.1:1".into()),
+        ],
     )
     .unwrap();
     let io = runtime.handle().clone();

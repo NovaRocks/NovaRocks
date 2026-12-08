@@ -738,7 +738,7 @@ impl TaskProposalIngress {
                 ParticipationInput::Request(
                     ParticipationCommand::Cancel { task, .. }
                     | ParticipationCommand::UpdateTask { task, .. }
-                    | ParticipationCommand::GetFinalInfo { task }
+                    | ParticipationCommand::GetFinalInfo { task, .. }
                     | ParticipationCommand::GetDynamicFilters { task, .. },
                 ),
             ) => Some(*task),
@@ -2284,6 +2284,7 @@ mod tests {
                 cut,
                 ParticipationInput::CompletionExited {
                     task: f.task,
+                    operators: None,
                     counters: novarocks_execution_contract::TaskExecutionCounters::default(),
                 },
             )

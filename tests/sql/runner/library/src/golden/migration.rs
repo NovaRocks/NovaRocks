@@ -321,6 +321,7 @@ mod tests {
 
     fn result(name: &str, ty: &str, rows: Vec<V>) -> StatementResult {
         StatementResult {
+            terminal_stats: None,
             columns: vec![Column {
                 name: name.into(),
                 type_name: ty.into(),

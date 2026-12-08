@@ -107,7 +107,41 @@ DELETE FROM ${case_db}.events WHERE day_key = 20260101;
 
 `@expect_update_count` 接受非负十进制整数或 `NULL`。整数精确匹配实际完成响应的 `updateCount`，包括 0。`NULL` 要求响应带 `updateType` 且解码后无 `updateCount`。每步须有一条可执行 SQL。空步、shell、多语句和同一步的预期报错均拒绝。
 
+### 语句执行统计
+
+```sql
+-- @statement_stats=nodes>=1,processedRows>0
+SELECT id FROM example.orders;
+
+-- @statement_stage_exists=nodes>=2,processedRows>0
+SELECT a.id FROM example.orders a JOIN example.items b ON a.id = b.order_id;
+```
+
+`@statement_stats` 读取当前语句无 `nextUri` 的 Trino 页。`@statement_stage_exists` 在该页 `rootStage.subStages` 的后代中寻找一个满足整条指令的阶段。示例中的阶段谓词表示至少两个 BE 接管了这同一阶段的 Task，并且该阶段合计至少处理了一行。若要验证指定 exchange 或每台 BE 的工作，使用能识别相应事件的证据。
+
+数值字段使用 `=`、`>=` 或 `>` 和非负十进制整数。查询和阶段共有 `nodes`、`totalSplits`、`queuedSplits`、`runningSplits`、`completedSplits`、`processedRows`、`processedBytes`、`physicalInputBytes`。查询另有 `internalNetworkInputBytes`、`physicalWrittenBytes` 和布尔字段 `scheduled`。阶段另有 `failedTasks` 和布尔字段 `done`。布尔字段使用 `=true` 或 `=false`。一行用逗号连接谓词，同一步可以写多行，各行都须通过。
+
+原错误或结果检查通过后，runner 检查这一步的终页，包括匹配预期错误后的终页。查询级检查要求所有声明的字段都有值。阶段字段缺失时，runner 继续检查其余候选。字段类型错误、查询比较失败或没有合格阶段都会使断言失败。失败关联本次 query id 和实际 attempt，有终页统计时保留原始 JSON。定义列举与运行预检都会拒绝空指令、shell 和多语句步骤。
+
+两种指令的 `nodes` 下界参与最少 BE 条件推导。`--list-declarations` 显示生效条件及来源。语句统计可在普通池和外部 Trino 端点使用。仍有进程日志窗口、重启或故障控制要求的步骤继续使用对应的隔离。见 [ADR-0311](../../docs/adr/ADR-0311-assert-sql-stats-on-the-original-statement.md)。
+
 verify 和 record 都从原语句的完成响应取得实际计数，在 `update_count` oracle 中保留 query ID、命令类别、预期和实际计数。计数不符时直接判失败。
+
+### 原语句查询详情
+
+`@statement_detail` 沿本步骤初始 Trino 页的 `infoUri` 查询同一 ID。runner 使用原认证，每次 GET 保存原始响应和语句归属。成功、错误与预期错误步骤沿原 SQL 结果断言。出现晚到的 Task 实退事实时，仅在所需证据仍可能到达及原步骤期限未过时重查。
+
+选择范围 `output`、`analyzed`、`all` 分别定位原输出 attempt、EXPLAIN ANALYZE 的被分析执行和该语句的全部实际执行。按 `scan`、`multicastSink` 或 `partitionedJoin.probeInput` 定位节点。扫描可以加 `relation` 指定全限定名称。按 `metric` 查标准行数或算子 owner 的具名计数。`distinctBe>=2` 要求两个不同的 BE 各有正值，并参与原生最少 BE 条件推导。`sum=0` 和其他精确合计要求可能贡献者的完整证据。缺字段、丢失、截断与裁剪不记零。
+
+`aggregate/aggregate_filter_two_phase` 的 EXPLAIN ANALYZE 步骤随原 golden 验证下面的断言。范围只取被分析执行，`outputPositions` 只取 scan。同一个 BE 的多个 Task 只计一台。
+
+```sql
+-- @statement_detail=scope=analyzed,node=scan,metric=outputPositions,distinctBe>=2
+```
+
+`cte/cte_multicast_consumer_layouts` 用 `rowsPublished` 观察实际发布的行，仍用 `source_finished` 日志证明源的自然结束，因此保留日志独占。
+
+SQL runner 启动的测试 FE 使用 `query.max-history=171`。1FE+3BE 探索批在同一 FE 上以默认 10 个 worker 混跑 19 个成员。最长取证窗口的保守上界约为 1.754 秒，同长度窗口内最多可能完成 169 条语句，单个目标最多可能有 56 条后继完成。配置额外保留用于核对结束顺序的一条查询和目标本身。出现 `detail pruned before observation` 时，按结果记录的 query ID 核对同 FE 结束顺序、生效配置和 GET 时间窗口。产品部署的保留规则见 [ADR-0312](../../docs/adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
 
 ## golden 格式
 
@@ -231,16 +265,14 @@ cluster-harness 继续拥有 FE/BE 的应用生命周期、1FE+NBE 拓扑、read
 
 ### Iceberg 扫描载体观察
 
-普通 Iceberg 数据和 change-window 扫描以 view 发布字符串和变长二进制。
-SQL 测试步骤可使用 `-- @iceberg_dictionary_output=true` 或 `false` 控制顶层字符串字典，
-默认关闭。runner 为该步骤的每个计划提交 token 请求原生 FE 语句授权，将独立的
-字典选择冻结到同一份 Iceberg 执行声明与载荷。
+普通 Iceberg 数据和 change-window 扫描会检查授权 split 的 Parquet footer。顶层物理
+字符串列在全部非空行组都有完整字典编码证据时发布字典，证据不足时发布 view。普通变长
+二进制与聚合物化视图私有状态表的字符串沿各自的 view 声明发布。
 
-`-- @be_log_contains=NOVAROCKS_CONNECTOR_PARQUET_FIRST_BATCH` 可断言
-`max_read_rows`、`max_read_bytes`、`reader_batch_rows`、`decoded_rows`。
-`NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK` 统计首个实际发布 Chunk 的顶层 UTF8
-offsets、view 与字典列，以及 BINARY offsets 与 view 列。观察沿准确的语句、角色和
-split 绑定，适用于开发构建的 cross-process 1FE+3BE。
+Iceberg reader 的首批行数、字节上限和列载体由原 Provider、Coordinator 和 Worker 的 Rust 测试验证。
+`NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK` 仍记录每个已调度 split 实际发布首个非空 Chunk 的
+provider、plan node、split 序号与行数。需要检查不同 BE 各自产生 Chunk 的用例继续使用
+`@be_log_be_count_at_least`，由进程日志窗口保持独占。
 
 ## SSB/TPC 数据正确性
 

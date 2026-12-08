@@ -217,6 +217,10 @@ struct TableChangesArgumentsInput {
     need: novarocks_sql::compiler::TableChangesNeed,
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the preparation input and result already own their boxed payloads"
+)]
 pub(crate) enum TableChangesPreparationTarget {
     Explain(SqlLogicalExplainCatalog),
     Description {
@@ -232,10 +236,10 @@ pub(crate) struct TableChangesPreparationInput {
     pub(crate) policy: novarocks_functions::ConstantValidation,
 }
 
+type TableChangesPreparation = (TableChangesPreparationTarget, Box<[TableChangesNeed]>);
+
 impl TableChangesPreparationInput {
-    fn prepare(
-        self,
-    ) -> Result<(TableChangesPreparationTarget, Box<[TableChangesNeed]>), SqlCompileError> {
+    fn prepare(self) -> Result<TableChangesPreparation, SqlCompileError> {
         let needs = match &self.target {
             TableChangesPreparationTarget::Explain(catalog) => {
                 catalog.prepare_table_changes(self.functions, self.sealed_functions, self.policy)
@@ -342,9 +346,7 @@ enum PlanningCpuOutput {
     ),
     TableChangesArguments(Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError>),
     TableChangesDescription(Result<Vec<novarocks_types::schema::ColumnDef>, SqlCompileError>),
-    TableChangesPreparation(
-        Box<Result<(TableChangesPreparationTarget, Box<[TableChangesNeed]>), SqlCompileError>>,
-    ),
+    TableChangesPreparation(Box<Result<TableChangesPreparation, SqlCompileError>>),
     AnalyzeColumns(
         Result<
             crate::statistics::application::StatisticsColumnIntent,

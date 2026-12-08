@@ -30,11 +30,14 @@ mod value;
 pub use decode::{decode_map_key, decode_value};
 pub use error::{StatementFailure, TrinoError};
 pub use session::{CLIENT_CAPABILITIES, ClientSession, SessionEffects};
-pub use statement::{CancelHandle, ClientConfig, PendingStatement, TrinoClient};
-pub use trace::{StatementTrace, StatementTraceState};
+pub use statement::{
+    CancelHandle, ClientConfig, PendingStatement, StatementDetailFailure, StatementDetailHandle,
+    StatementDetailView, TrinoClient,
+};
+pub use trace::{StatementTrace, StatementTraceState, observation_monotonic_nanos};
 pub use value::{
-    Column, NamedTypeSignature, RowFieldName, StatementResult, TrinoValue, TypeArgument,
-    TypeSignature,
+    Column, NamedTypeSignature, RowFieldName, StatementResult, TerminalStatementStats, TrinoValue,
+    TypeArgument, TypeSignature,
 };
 
 #[cfg(test)]

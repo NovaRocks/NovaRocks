@@ -17,6 +17,11 @@
 
 //! Statement-local execution facts collected from the original attempt observers.
 
+use super::execution_detail::{
+    StatementDetailAttempt, StatementDetailMissingReason, StatementDetailOperators,
+    StatementDetailPlan, StatementDetailStage, StatementDetailTask,
+};
+use super::history::{HistoryBudget, HistoryCharge};
 use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
 use novarocks_execution_contract::{
     FinalTaskInfo, TaskConvergenceReceipt, TaskExecutionCounters, TaskIdentity, TaskState,
@@ -25,6 +30,7 @@ use novarocks_execution_contract::{
 use novarocks_types::{QueryExecutionId, StageId, WorkerProcessId};
 use novarocks_workload_control::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::Notify;
@@ -77,11 +83,12 @@ impl StatementExecutionSnapshot {
 pub struct StatementOutputStageGraph {
     pub root: usize,
     pub stages: Arc<[StatementStageSnapshot]>,
-    _retention: Option<Arc<Mutex<ResultPayloadBytes>>>,
+    _retention: Option<StatementObservationBacking>,
 }
 
 #[derive(Clone, Debug)]
 pub struct StatementStageSnapshot {
+    pub stage: StageId,
     pub stage_id: String,
     pub state: StatementStageState,
     pub done: bool,
@@ -234,7 +241,7 @@ impl StatementExecutionWriter {
                 .ok()?
                 .size();
             bytes = bytes.checked_add(
-                arc_layout(Layout::new::<Mutex<ResultPayloadBytes>>())
+                arc_layout(Layout::new::<Mutex<StatementDetailRetention>>())
                     .ok()?
                     .size(),
             )?;
@@ -301,6 +308,36 @@ impl StatementExecutionWriter {
         Ok(())
     }
 
+    /// Attach the original manifest's redacted graph to its registered attempt.
+    /// A refusal affects detail only, leaving the original statistics backing.
+    pub fn register_detail_plan(
+        &self,
+        attempt: QueryExecutionId,
+        analyzed: bool,
+        plan: Option<StatementDetailPlan>,
+    ) -> Result<(), StatementExecutionError> {
+        let mut state = self.0.state.lock().unwrap();
+        if !state.accepts_optional_details() {
+            return Ok(());
+        }
+        let graph = state.attempt_mut(attempt)?;
+        graph.analyzed = analyzed;
+        if let Some(plan) = plan {
+            let retained = detail_plan_retention_bytes(&plan).is_some_and(|bytes| {
+                graph
+                    .retention
+                    .as_ref()
+                    .is_some_and(|retention| retention.lock().unwrap().try_grow(bytes))
+            });
+            graph.detail_plan = if retained {
+                Ok(Arc::new(plan))
+            } else {
+                Err(StatementDetailMissingReason::StorageUnavailable)
+            };
+        }
+        Ok(())
+    }
+
     /// Original startup installed work whose statistics storage was refused.
     /// Preserve that uncertainty without adding any per-Task backing.
     pub fn note_unobserved_attempt(&self, output: bool) {
@@ -346,6 +383,10 @@ impl StatementExecutionWriter {
         mut observations: Vec<StatementTaskObservation>,
     ) -> Result<(), StatementExecutionError> {
         observations.sort_unstable_by_key(|observation| observation.identity);
+        let mut state = self.0.state.lock().unwrap();
+        if !state.observes_execution() {
+            return Ok(());
+        }
         if let Some(duplicate) = observations
             .windows(2)
             .find(|pair| pair[0].identity == pair[1].identity)
@@ -355,7 +396,6 @@ impl StatementExecutionWriter {
             ));
         }
 
-        let mut state = self.0.state.lock().unwrap();
         let mut pending = Vec::with_capacity(observations.len());
         for observation in observations {
             let task = observation.identity;
@@ -405,6 +445,9 @@ impl StatementExecutionWriter {
         update: impl FnOnce(&mut TaskObservation) -> Result<bool, StatementExecutionError>,
     ) -> Result<(), StatementExecutionError> {
         let mut state = self.0.state.lock().unwrap();
+        if !state.observes_execution() {
+            return Ok(());
+        }
         let graph = state.attempt_mut(task.query_execution_id())?;
         let changed = update(graph.task_mut(task)?)?;
         drop(state);
@@ -420,29 +463,38 @@ impl StatementExecutionWriter {
         &self,
         info: Arc<FinalTaskInfo>,
     ) -> Result<(), StatementExecutionError> {
-        let task = info.final_status().identity();
+        let task = info.key().identity();
         let mut state = self.0.state.lock().unwrap();
+        if !state.accepts_optional_details() {
+            return Ok(());
+        }
         let graph = state.attempt_mut(task.query_execution_id())?;
         let row = graph.task_mut(task)?;
+        if row
+            .convergence
+            .is_none_or(|receipt| receipt.final_info_key() != info.key())
+        {
+            return Err(StatementExecutionError::ConflictingFinalTaskInfo(task));
+        }
         if let TaskProfileObservation::Available(original) = &row.profile {
             if original != &info {
                 return Err(StatementExecutionError::ConflictingFinalTaskInfo(task));
             }
             return Ok(());
         }
-        if matches!(row.profile, TaskProfileObservation::StorageUnavailable) {
+        if matches!(row.profile, TaskProfileObservation::Missing(_)) {
             return Ok(());
         }
         let retained = info_retention_bytes(&info).is_some_and(|bytes| {
             graph
                 .retention
                 .as_ref()
-                .is_some_and(|retention| retention.lock().unwrap().try_grow(bytes).is_ok())
+                .is_some_and(|retention| retention.lock().unwrap().try_grow(bytes))
         });
         graph.task_mut(task)?.profile = if retained {
             TaskProfileObservation::Available(info)
         } else {
-            TaskProfileObservation::StorageUnavailable
+            TaskProfileObservation::Missing(StatementDetailMissingReason::StorageUnavailable)
         };
         Ok(())
     }
@@ -451,13 +503,19 @@ impl StatementExecutionWriter {
     pub fn observe_missing_task_info(
         &self,
         task: TaskIdentity,
+        reason: StatementDetailMissingReason,
     ) -> Result<(), StatementExecutionError> {
         let mut state = self.0.state.lock().unwrap();
+        if !state.accepts_optional_details() {
+            return Ok(());
+        }
         let row = state
             .attempt_mut(task.query_execution_id())?
             .task_mut(task)?;
-        if matches!(row.profile, TaskProfileObservation::Unobserved) {
-            row.profile = TaskProfileObservation::Missing;
+        if reason != StatementDetailMissingReason::Pending
+            && matches!(row.profile, TaskProfileObservation::Unobserved)
+        {
+            row.profile = TaskProfileObservation::Missing(reason);
         }
         Ok(())
     }
@@ -469,6 +527,9 @@ impl StatementExecutionWriter {
         attempt: QueryExecutionId,
     ) -> Result<(), StatementExecutionError> {
         let mut state = self.0.state.lock().unwrap();
+        if !state.observes_execution() {
+            return Ok(());
+        }
         let graph = state.attempt_mut(attempt)?;
         graph.local_observation_closed = true;
         drop(state);
@@ -482,6 +543,9 @@ impl StatementExecutionWriter {
         attempt: QueryExecutionId,
     ) -> Result<(), StatementExecutionError> {
         let mut state = self.0.state.lock().unwrap();
+        if !state.observes_execution() {
+            return Ok(());
+        }
         let graph = state.attempt_mut(attempt)?;
         if graph
             .tasks()
@@ -506,6 +570,9 @@ impl StatementExecutionWriter {
         closure: Arc<AttemptConvergenceClosure>,
     ) -> Result<(), StatementExecutionError> {
         let mut state = self.0.state.lock().unwrap();
+        if !state.observes_execution() {
+            return Ok(());
+        }
         let graph = state.attempt_mut(attempt)?;
         if let Some(original) = &graph.closure {
             return if original == &closure {
@@ -563,6 +630,10 @@ struct ExecutionState {
     attempts: BTreeMap<QueryExecutionId, AttemptObservation>,
     output: Option<QueryExecutionId>,
     unobserved_attempt: bool,
+    retained_history: bool,
+    history_declined: bool,
+    details_released: bool,
+    protocol_released: bool,
     finalization: Finalization,
 }
 
@@ -603,6 +674,147 @@ impl StatementExecutionInfo {
         }
     }
 
+    pub(super) fn retain_history(
+        &self,
+        budget: &Arc<HistoryBudget>,
+    ) -> Option<Vec<ResultPayloadBytes>> {
+        let mut state = self.state.lock().unwrap();
+        let mut transfers = Vec::with_capacity(state.attempts.len());
+        for (index, graph) in state.attempts.values().enumerate() {
+            let backing = graph.retention.as_ref()?;
+            let old = backing.lock().unwrap();
+            let StatementDetailRetention::Active(active) = &*old else {
+                return None;
+            };
+            let mut bytes = usize::try_from(active.bytes()).ok()?;
+            if index == 0 {
+                use novarocks_type_contract::owned_resources::layout::arc_layout;
+                let layout = arc_layout(std::alloc::Layout::new::<Self>()).ok()?;
+                bytes = bytes.checked_add(layout.size())?;
+            }
+            transfers.push((backing, budget.reserve(bytes)?));
+        }
+        let mut previous = Vec::with_capacity(transfers.len());
+        for (backing, charge) in transfers {
+            let mut backing = backing.lock().unwrap();
+            let old = std::mem::replace(&mut *backing, StatementDetailRetention::History(charge));
+            let StatementDetailRetention::Active(old) = old else {
+                unreachable!("original execution lock serializes the ownership transfer");
+            };
+            previous.push(old);
+        }
+        state.retained_history = !previous.is_empty();
+        Some(previous)
+    }
+
+    pub(super) fn pruned_execution_summary(
+        &self,
+    ) -> (
+        StatementExecutionSnapshot,
+        Option<StatementDetailStage>,
+        bool,
+    ) {
+        let state = self.state.lock().unwrap();
+        let final_values = state.finalization.is_closed();
+        let stage = state
+            .output
+            .and_then(|id| state.attempts.get(&id))
+            .filter(|graph| !graph.installation_refused)
+            .map(|graph| {
+                graph.stages[graph.root].detail(
+                    graph.observation_closed(),
+                    final_values,
+                    Box::default(),
+                    Box::default(),
+                )
+            });
+        (
+            state.snapshot_with_scan_scope(final_values, true, true),
+            stage,
+            state.unobserved_attempt,
+        )
+    }
+
+    pub(super) fn history_detail_finalized_with_stage(&self, now: Instant) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .output
+            .and_then(|id| state.attempts.get(&id))
+            .is_some_and(|graph| !graph.installation_refused)
+            && !state
+                .attempts
+                .values()
+                .any(|graph| graph.detail_pending(now))
+    }
+
+    pub(super) fn history_detail_pending(&self, now: Instant) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .attempts
+            .values()
+            .any(|graph| graph.detail_pending(now))
+    }
+
+    pub(super) fn history_evictable_bytes(&self) -> usize {
+        let state = self.state.lock().unwrap();
+        if state.protocol_waiting() {
+            return 0;
+        }
+        ReleasedStatementDetails::evictable(state.attempts.values())
+    }
+
+    pub(super) fn release_history_details(&self) -> ReleasedStatementDetails {
+        let mut state = self.state.lock().unwrap();
+        state.details_released = true;
+        state.release_unneeded_attempts()
+    }
+
+    pub(super) fn decline_history_details(&self) {
+        self.state.lock().unwrap().history_declined = true;
+    }
+
+    pub(super) fn release_protocol_delivery(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.protocol_released = true;
+        let protocol_graph = if state.retained_history {
+            match &mut state.finalization {
+                Finalization::Frozen(snapshot) => snapshot.output_stage.take(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        state.changed_history_classification();
+        let attempts = state.release_unneeded_attempts();
+        drop(state);
+        drop((protocol_graph, attempts));
+    }
+
+    /// Read counters, graph membership and operator availability in one revision.
+    /// Request pruning does not mutate the underlying observation.
+    pub(super) fn detail_observation(
+        &self,
+        pruned: bool,
+    ) -> (
+        StatementExecutionSnapshot,
+        Box<[StatementDetailAttempt]>,
+        bool,
+    ) {
+        let state = self.state.lock().unwrap();
+        let final_values = state.finalization.is_closed();
+        let summary = state.snapshot_with_scan_scope(final_values, true, pruned);
+        let attempts = state
+            .attempts
+            .iter()
+            .filter(|(id, graph)| {
+                !graph.installation_refused && (!pruned || state.output == Some(**id))
+            })
+            .map(|(&id, graph)| graph.detail(id, state.output == Some(id), pruned, final_values))
+            .collect();
+        (summary, attempts, state.unobserved_attempt)
+    }
+
     async fn wait_on_original_observation(&self) -> StatementExecutionSnapshot {
         loop {
             let changed = self.changed.notified();
@@ -633,6 +845,10 @@ impl StatementExecutionInfo {
                 if !pending {
                     let snapshot = state.snapshot(true);
                     state.finalization = Finalization::Frozen(snapshot.clone());
+                    state.changed_history_classification();
+                    let attempts = state.release_unneeded_attempts();
+                    drop(state);
+                    drop(attempts);
                     return snapshot;
                 }
                 earliest
@@ -663,6 +879,38 @@ impl StatementExecutionInfo {
 }
 
 impl ExecutionState {
+    fn accepts_optional_details(&self) -> bool {
+        !self.history_declined && !self.details_released
+    }
+
+    fn changed_history_classification(&self) {
+        if self.retained_history
+            && let Some(backing) = self
+                .attempts
+                .values()
+                .find_map(|attempt| attempt.retention.as_ref())
+        {
+            backing.changed();
+        }
+    }
+
+    fn protocol_waiting(&self) -> bool {
+        !self.protocol_released && matches!(self.finalization, Finalization::FinishedPending)
+    }
+
+    fn observes_execution(&self) -> bool {
+        !self.details_released || self.protocol_waiting()
+    }
+
+    fn release_unneeded_attempts(&mut self) -> ReleasedStatementDetails {
+        let attempts = if self.details_released && !self.protocol_waiting() {
+            std::mem::take(&mut self.attempts)
+        } else {
+            BTreeMap::new()
+        };
+        ReleasedStatementDetails(attempts)
+    }
+
     fn attempt_mut(
         &mut self,
         attempt: QueryExecutionId,
@@ -673,6 +921,15 @@ impl ExecutionState {
     }
 
     fn snapshot(&self, final_values: bool) -> StatementExecutionSnapshot {
+        self.snapshot_with_scan_scope(final_values, false, false)
+    }
+
+    fn snapshot_with_scan_scope(
+        &self,
+        final_values: bool,
+        scan_only: bool,
+        root_only: bool,
+    ) -> StatementExecutionSnapshot {
         if self.attempts.is_empty() && !self.unobserved_attempt {
             return StatementExecutionSnapshot::no_work();
         }
@@ -695,7 +952,11 @@ impl ExecutionState {
                     _ => None,
                 };
                 for record in &stage.tasks {
-                    overall.accumulate(record, final_values, !final_values || stage.table_scan);
+                    overall.accumulate(
+                        record,
+                        final_values,
+                        stage.table_scan || (!scan_only && !final_values),
+                    );
                 }
             }
         }
@@ -721,7 +982,102 @@ impl ExecutionState {
             output_stage: self
                 .output
                 .and_then(|id| self.attempts.get(&id))
-                .and_then(|graph| graph.snapshot(final_values)),
+                .and_then(|graph| {
+                    if root_only {
+                        graph.root_snapshot(final_values)
+                    } else {
+                        graph.snapshot(final_values)
+                    }
+                }),
+        }
+    }
+}
+
+pub(super) enum StatementDetailRetention {
+    Active(ResultPayloadBytes),
+    History(HistoryCharge),
+}
+
+#[derive(Debug)]
+pub(super) struct StatementObservationBacking(Arc<Mutex<StatementDetailRetention>>);
+
+impl StatementObservationBacking {
+    fn new(active: ResultPayloadBytes) -> Self {
+        Self(Arc::new(Mutex::new(StatementDetailRetention::Active(
+            active,
+        ))))
+    }
+
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, StatementDetailRetention>> {
+        self.0.lock()
+    }
+
+    fn matches_exclusive_owner(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
+
+    fn changed(&self) {
+        if let StatementDetailRetention::History(charge) = &*self.0.lock().unwrap() {
+            charge.backing_changed();
+        }
+    }
+}
+
+impl Clone for StatementObservationBacking {
+    fn clone(&self) -> Self {
+        let pin = Self(Arc::clone(&self.0));
+        self.changed();
+        pin
+    }
+}
+
+impl Drop for StatementObservationBacking {
+    fn drop(&mut self) {
+        self.changed();
+    }
+}
+
+impl StatementDetailRetention {
+    fn try_grow(&mut self, bytes: u64) -> bool {
+        match self {
+            Self::Active(backing) => backing.try_grow(bytes).is_ok(),
+            Self::History(backing) => {
+                usize::try_from(bytes).is_ok_and(|bytes| backing.try_grow(bytes))
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for StatementDetailRetention {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Active(_) => "Active",
+            Self::History(_) => "History",
+        })
+    }
+}
+
+pub(super) struct ReleasedStatementDetails(BTreeMap<QueryExecutionId, AttemptObservation>);
+
+impl ReleasedStatementDetails {
+    fn evictable<'a>(attempts: impl Iterator<Item = &'a AttemptObservation>) -> usize {
+        attempts
+            .filter_map(|graph| graph.retention.as_ref())
+            .filter(|backing| backing.matches_exclusive_owner())
+            .filter_map(|backing| match &*backing.lock().unwrap() {
+                StatementDetailRetention::History(charge) => Some(charge.bytes()),
+                StatementDetailRetention::Active(_) => None,
+            })
+            .sum()
+    }
+
+    pub(super) fn measure_refund(&self, tally: &Arc<AtomicU64>) {
+        for backing in self.0.values().filter_map(|graph| graph.retention.as_ref()) {
+            if backing.matches_exclusive_owner()
+                && let StatementDetailRetention::History(charge) = &*backing.lock().unwrap()
+            {
+                charge.measure_refund(tally);
+            }
         }
     }
 }
@@ -734,19 +1090,23 @@ struct AttemptObservation {
     installation_refused: bool,
     local_observation_closed: bool,
     replaced_processes: BTreeSet<WorkerProcessId>,
-    retention: Option<Arc<Mutex<ResultPayloadBytes>>>,
+    detail_plan: Result<Arc<StatementDetailPlan>, StatementDetailMissingReason>,
+    analyzed: bool,
+    retention: Option<StatementObservationBacking>,
 }
 
 impl AttemptObservation {
     fn new(
         root: TaskIdentity,
-        mut plan: Vec<StatementStagePlan>,
+        plan: Vec<StatementStagePlan>,
         ordinal: usize,
         deadline: Option<Instant>,
         retention: Option<ResultPayloadBytes>,
     ) -> Result<Self, StatementExecutionError> {
-        plan.sort_unstable_by_key(|stage| stage.stage);
-        let ids: Vec<_> = plan.iter().map(|stage| stage.stage).collect();
+        let remap = plan.iter().any(|stage| stage.stage.get() > i32::MAX as u32);
+        let mut plan: Vec<_> = plan.into_iter().enumerate().collect();
+        plan.sort_unstable_by_key(|(_, stage)| stage.stage);
+        let ids: Vec<_> = plan.iter().map(|(_, stage)| stage.stage).collect();
         if ids.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(StatementExecutionError::InvalidGraph);
         }
@@ -754,7 +1114,7 @@ impl AttemptObservation {
             .binary_search(&root.stage_id())
             .map_err(|_| StatementExecutionError::InvalidGraph)?;
         let mut stages = Vec::with_capacity(plan.len());
-        for mut stage in plan {
+        for (installation_index, mut stage) in plan {
             stage.tasks.sort_unstable();
             if stage.tasks.is_empty()
                 || stage.tasks.windows(2).any(|pair| pair[0] == pair[1])
@@ -770,8 +1130,15 @@ impl AttemptObservation {
                 .iter()
                 .map(|id| ids.binary_search(id))
                 .collect();
+            let output_number = if remap {
+                i32::try_from(installation_index)
+                    .map_err(|_| StatementExecutionError::InvalidGraph)? as u32
+            } else {
+                stage.stage.get()
+            };
             stages.push(StageObservation {
                 id: stage.stage,
+                output_number,
                 label: format!("{ordinal}.{}", stage.stage).into_boxed_str(),
                 upstream: upstream.map_err(|_| StatementExecutionError::InvalidGraph)?,
                 table_scan: stage.table_scan,
@@ -794,8 +1161,66 @@ impl AttemptObservation {
             installation_refused: false,
             local_observation_closed: false,
             replaced_processes: BTreeSet::new(),
-            retention: retention.map(|retention| Arc::new(Mutex::new(retention))),
+            retention: retention.map(StatementObservationBacking::new),
+            detail_plan: Err(StatementDetailMissingReason::Unavailable),
+            analyzed: false,
         })
+    }
+
+    fn detail(
+        &self,
+        execution: QueryExecutionId,
+        output: bool,
+        pruned: bool,
+        final_values: bool,
+    ) -> StatementDetailAttempt {
+        let root = self.stages[self.root].id;
+        let closed = self.observation_closed();
+        let stages = self
+            .stages
+            .iter()
+            .filter(|stage| !pruned || stage.id == root)
+            .map(|stage| {
+                let tasks = if pruned {
+                    Box::default()
+                } else {
+                    stage
+                        .tasks
+                        .iter()
+                        .map(|row| {
+                            row.detail(
+                                closed,
+                                self.replaced_processes
+                                    .contains(&row.task.worker_process_id()),
+                            )
+                        })
+                        .collect()
+                };
+                let upstream = if pruned {
+                    Box::default()
+                } else {
+                    stage
+                        .upstream
+                        .iter()
+                        .map(|&index| self.stages[index].id)
+                        .collect()
+                };
+                stage.detail(closed, final_values, tasks, upstream)
+            })
+            .collect();
+        StatementDetailAttempt {
+            execution,
+            root,
+            output,
+            analyzed: self.analyzed,
+            stages,
+            plan: if pruned {
+                Err(StatementDetailMissingReason::Unavailable)
+            } else {
+                self.detail_plan.clone()
+            },
+            _retention: if pruned { None } else { self.retention.clone() },
+        }
     }
 
     fn task_mut(
@@ -829,6 +1254,17 @@ impl AttemptObservation {
                     // The Worker can prove actual stop and fencing before its
                     // exact Task receipt is delivered to FE.
                     && !self.replaced_processes.contains(&record.task.worker_process_id())
+            })
+    }
+
+    fn detail_pending(&self, now: Instant) -> bool {
+        self.pending(now)
+            || self.tasks().any(|row| {
+                row.operator_pending(
+                    self.observation_closed(),
+                    self.replaced_processes
+                        .contains(&row.task.worker_process_id()),
+                )
             })
     }
 
@@ -879,10 +1315,27 @@ impl AttemptObservation {
             _retention: self.retention.clone(),
         })
     }
+
+    fn root_snapshot(&self, final_values: bool) -> Option<StatementOutputStageGraph> {
+        if self.installation_refused {
+            return None;
+        }
+        let root = self.stages[self.root].snapshot(
+            self.observation_closed(),
+            final_values,
+            Arc::from([]),
+        )?;
+        Some(StatementOutputStageGraph {
+            root: 0,
+            stages: Arc::from([root]),
+            _retention: None,
+        })
+    }
 }
 
 struct StageObservation {
     id: StageId,
+    output_number: u32,
     label: Box<str>,
     upstream: Arc<[usize]>,
     table_scan: bool,
@@ -890,6 +1343,27 @@ struct StageObservation {
 }
 
 impl StageObservation {
+    fn detail(
+        &self,
+        observation_closed: bool,
+        final_values: bool,
+        tasks: Box<[StatementDetailTask]>,
+        upstream: Box<[StageId]>,
+    ) -> StatementDetailStage {
+        let mut counters = Aggregation::default();
+        for row in &self.tasks {
+            counters.accumulate(row, final_values, true);
+        }
+        StatementDetailStage {
+            id: self.id,
+            output_number: self.output_number,
+            state: self.state(observation_closed),
+            counters: counters.counters,
+            tasks,
+            upstream,
+        }
+    }
+
     fn find_task(&self, task: TaskIdentity) -> Result<usize, StatementExecutionError> {
         self.tasks
             .binary_search_by_key(&task, |record| record.task)
@@ -980,6 +1454,7 @@ impl StageObservation {
             failed_tasks = add(failed_tasks, failed);
         }
         Some(StatementStageSnapshot {
+            stage: self.id,
             stage_id: self.label.to_string(),
             state,
             done: state.done(),
@@ -1003,8 +1478,7 @@ enum CreateEvidence {
 enum TaskProfileObservation {
     #[default]
     Unobserved,
-    Missing,
-    StorageUnavailable,
+    Missing(StatementDetailMissingReason),
     Available(Arc<FinalTaskInfo>),
 }
 
@@ -1026,6 +1500,43 @@ impl TaskObservation {
             convergence: None,
             profile: TaskProfileObservation::Unobserved,
         }
+    }
+
+    fn detail(&self, closed: bool, replaced: bool) -> StatementDetailTask {
+        use StatementDetailMissingReason as Missing;
+        let operators = match &self.profile {
+            TaskProfileObservation::Available(info) => {
+                StatementDetailOperators::Available(Arc::clone(info))
+            }
+            TaskProfileObservation::Missing(reason) => StatementDetailOperators::Missing(*reason),
+            TaskProfileObservation::Unobserved => {
+                let reason = if self.create == CreateEvidence::Rejected {
+                    Missing::Unavailable
+                } else if self.operator_pending(closed, replaced) {
+                    Missing::Pending
+                } else {
+                    Missing::Lost
+                };
+                StatementDetailOperators::Missing(reason)
+            }
+        };
+        StatementDetailTask {
+            identity: self.task,
+            acceptance: match self.create {
+                CreateEvidence::Uncertain => None,
+                CreateEvidence::Accepted => Some(StatementTaskAcceptance::Accepted),
+                CreateEvidence::Rejected => Some(StatementTaskAcceptance::Rejected),
+            },
+            status: self.status.clone(),
+            convergence: self.convergence,
+            operators,
+        }
+    }
+
+    fn operator_pending(&self, closed: bool, replaced: bool) -> bool {
+        self.create != CreateEvidence::Rejected
+            && matches!(self.profile, TaskProfileObservation::Unobserved)
+            && (self.convergence.is_some() || (!closed && !replaced))
     }
 
     fn observe_create(
@@ -1147,6 +1658,47 @@ impl Aggregation {
 }
 
 /// FinalTaskInfo comes from the codec's bounded, exact-count vectors.
+fn detail_plan_retention_bytes(plan: &StatementDetailPlan) -> Option<u64> {
+    use super::execution_detail::{
+        StatementDetailEdge, StatementDetailPlanInput, StatementDetailPlanNode,
+        StatementDetailStagePlan,
+    };
+    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use std::alloc::Layout;
+
+    let mut bytes = arc_layout(Layout::new::<StatementDetailPlan>())
+        .ok()?
+        .size();
+    bytes = bytes.checked_add(
+        Layout::array::<StatementDetailStagePlan>(plan.stages.len())
+            .ok()?
+            .size(),
+    )?;
+    bytes = bytes.checked_add(
+        Layout::array::<StatementDetailEdge>(plan.edges.len())
+            .ok()?
+            .size(),
+    )?;
+    for stage in &plan.stages {
+        bytes = bytes.checked_add(
+            Layout::array::<StatementDetailPlanNode>(stage.nodes.len())
+                .ok()?
+                .size(),
+        )?;
+        for node in &stage.nodes {
+            bytes = bytes.checked_add(
+                Layout::array::<StatementDetailPlanInput>(node.inputs.len())
+                    .ok()?
+                    .size(),
+            )?;
+            if let Some(relation) = &node.relation {
+                bytes = bytes.checked_add(relation.len())?;
+            }
+        }
+    }
+    u64::try_from(bytes).ok()
+}
+
 fn info_retention_bytes(info: &FinalTaskInfo) -> Option<u64> {
     use novarocks_execution_contract::{
         OperatorCounter, OperatorStatistics, SAFE_DETAIL_MAX_BYTES,

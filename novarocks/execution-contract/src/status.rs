@@ -29,7 +29,8 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::task_execution::domain::DomainVersion;
-use crate::task_execution::identity::{IdentityMismatch, TaskIdentity};
+use crate::task_execution::identity::TaskIdentity;
+use crate::task_execution::task_convergence::FinalTaskInfoKey;
 
 /// Largest human-readable detail carried by a failure or rejection.
 pub const SAFE_DETAIL_MAX_BYTES: usize = novarocks_failure_types::DIAGNOSTIC_MAX_BYTES;
@@ -1133,24 +1134,13 @@ pub const FINAL_TASK_INFO_MAX_OPERATORS: usize = 4096;
 /// Why a final task info is not a legal value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FinalTaskInfoError {
-    /// The carried status is not terminal.
-    StatusNotTerminal(TaskState),
-    /// The carried status does not address the same task.
-    IdentityMismatch(IdentityMismatch),
-    /// More operator entries than the bound allows and no truncation marker.
+    /// More operator entries than the bound allows.
     OperatorBudgetExceeded { limit: usize, actual: usize },
 }
 
 impl fmt::Display for FinalTaskInfoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::StatusNotTerminal(state) => {
-                write!(
-                    formatter,
-                    "final task info requires a terminal status, got {state}"
-                )
-            }
-            Self::IdentityMismatch(mismatch) => write!(formatter, "final task info {mismatch}"),
             Self::OperatorBudgetExceeded { limit, actual } => write!(
                 formatter,
                 "final task info carries {actual} operator entries, limit is {limit}"
@@ -1161,31 +1151,24 @@ impl fmt::Display for FinalTaskInfoError {
 
 impl std::error::Error for FinalTaskInfoError {}
 
-/// The bounded, redacted final observation of one terminal task.
+/// The bounded, redacted operator observation frozen at first actual stop.
 ///
 /// It is frozen once and never changes. It carries no result payload, no raw
 /// split, no credential, and no commit fragment: those have their own owners
 /// and data planes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinalTaskInfo {
-    final_status: TaskStatus,
+    key: FinalTaskInfoKey,
     operator_statistics: Vec<OperatorStatistics>,
     operator_statistics_truncated: bool,
 }
 
 impl FinalTaskInfo {
     pub fn try_new(
-        identity: TaskIdentity,
-        final_status: TaskStatus,
+        key: FinalTaskInfoKey,
         operator_statistics: Vec<OperatorStatistics>,
         operator_statistics_truncated: bool,
     ) -> Result<Self, FinalTaskInfoError> {
-        if let Err(mismatch) = identity.verify_matches(final_status.identity()) {
-            return Err(FinalTaskInfoError::IdentityMismatch(mismatch));
-        }
-        if !final_status.is_terminal() {
-            return Err(FinalTaskInfoError::StatusNotTerminal(final_status.state()));
-        }
         if operator_statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
             return Err(FinalTaskInfoError::OperatorBudgetExceeded {
                 limit: FINAL_TASK_INFO_MAX_OPERATORS,
@@ -1193,14 +1176,14 @@ impl FinalTaskInfo {
             });
         }
         Ok(Self {
-            final_status,
+            key,
             operator_statistics,
             operator_statistics_truncated,
         })
     }
 
-    pub const fn final_status(&self) -> &TaskStatus {
-        &self.final_status
+    pub const fn key(&self) -> FinalTaskInfoKey {
+        self.key
     }
 
     pub fn operator_statistics(&self) -> &[OperatorStatistics] {

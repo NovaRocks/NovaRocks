@@ -62,6 +62,31 @@ impl TaskConvergenceVersion {
     }
 }
 
+/// Address of the immutable operator summary selected by the first actual-stop
+/// observation. Task status progression does not change this address.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct FinalTaskInfoKey {
+    identity: TaskIdentity,
+    stop_version: TaskConvergenceVersion,
+}
+
+impl FinalTaskInfoKey {
+    pub const fn new(identity: TaskIdentity, stop_version: TaskConvergenceVersion) -> Self {
+        Self {
+            identity,
+            stop_version,
+        }
+    }
+
+    pub const fn identity(self) -> TaskIdentity {
+        self.identity
+    }
+
+    pub const fn stop_version(self) -> TaskConvergenceVersion {
+        self.stop_version
+    }
+}
+
 /// A worker-owned fact for one exact Task identity.
 ///
 /// Publication requires all task-owned preparation, drivers, sends, writers,
@@ -98,6 +123,10 @@ impl TaskConvergenceReceipt {
 
     pub const fn final_counters(self) -> TaskExecutionCounters {
         self.final_counters
+    }
+
+    pub const fn final_info_key(self) -> FinalTaskInfoKey {
+        FinalTaskInfoKey::new(self.identity, self.version)
     }
 }
 

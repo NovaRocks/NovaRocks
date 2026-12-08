@@ -106,24 +106,22 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
         .expect("the independent positive output fact follows");
     assert!(terminal < output);
     let final_effects = f.runtime.run(
-        ParticipationInput::Request(ParticipationCommand::GetFinalInfo { task }),
+        ParticipationInput::Request(ParticipationCommand::GetFinalInfo {
+            task,
+            stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+        }),
         Some(operation(20)),
     );
-    let info = final_effects
-        .iter()
-        .find_map(|effect| match effect {
-            WorkerAction::Reply(reply) => match reply.body.as_ref() {
-                novarocks_worker_decisions::participation::ParticipationReplyBody::FinalInfo(
-                    info,
-                ) => Some(info.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("the same actor froze the final statistics");
-    assert_eq!(info.final_status().state(), TaskState::Canceled);
-    assert_eq!(info.operator_statistics()[0].output_rows(), Some(7));
-    assert!(info.operator_statistics_truncated());
+    assert!(final_effects.iter().any(|effect| matches!(
+        effect,
+        WorkerAction::Reply(reply)
+            if matches!(
+                reply.result,
+                novarocks_worker_decisions::participation::RequestResult::Outcome(
+                    novarocks_execution_contract::OperationOutcome::InvalidStateOrRequest
+                )
+            )
+    )));
     assert!(f.custody.observe_consumers(&mut f.inbox).unwrap());
     f.ingress
         .observe_cut_exit(delivery.cut, true, true)

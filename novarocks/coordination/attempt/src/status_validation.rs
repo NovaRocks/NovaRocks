@@ -18,7 +18,7 @@
 use std::fmt;
 
 use novarocks_execution_contract::{
-    FinalTaskInfo, IdentityMismatch, TaskStatus, TaskStatusVersion,
+    FinalTaskInfoKey, IdentityMismatch, TaskConvergenceVersion, TaskStatus,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -38,24 +38,21 @@ pub fn classify_gone(held: Option<&TaskStatus>) -> GoneObservation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FinalInfoDisagreement {
     Identity(IdentityMismatch),
-    TerminalVersion {
-        observed: TaskStatusVersion,
-        carried: TaskStatusVersion,
+    StopVersion {
+        observed: TaskConvergenceVersion,
+        carried: TaskConvergenceVersion,
     },
-    SnapshotConflict(TaskStatusVersion),
 }
 
 impl fmt::Display for FinalInfoDisagreement {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity(mismatch) => write!(formatter, "final task info {mismatch}"),
-            Self::TerminalVersion { observed, carried } => write!(
+            Self::StopVersion { observed, carried } => write!(
                 formatter,
-                "final task info carries terminal version {carried}, but version {observed} was observed"
-            ),
-            Self::SnapshotConflict(version) => write!(
-                formatter,
-                "final task info carries a different snapshot under terminal version {version}"
+                "final task info carries stop version {}, but version {} was observed",
+                carried.get(),
+                observed.get()
             ),
         }
     }
@@ -63,33 +60,21 @@ impl fmt::Display for FinalInfoDisagreement {
 
 impl std::error::Error for FinalInfoDisagreement {}
 
-pub fn verify_final_info(
-    observed_terminal: &TaskStatus,
-    info: &FinalTaskInfo,
+/// Only the exact actual-stop address participates in this check.
+/// Task lifecycle status continues to be decided by its original stream.
+pub fn verify_final_info_key(
+    expected: FinalTaskInfoKey,
+    carried: FinalTaskInfoKey,
 ) -> Result<(), FinalInfoDisagreement> {
-    verify_final_status(observed_terminal, info.final_status())
-}
-
-/// The same original final-info validation over its bounded status projection.
-/// The actual statistics allocation remains with its Source.
-pub fn verify_final_status(
-    observed_terminal: &TaskStatus,
-    carried: &TaskStatus,
-) -> Result<(), FinalInfoDisagreement> {
-    if let Err(mismatch) = observed_terminal
+    expected
         .identity()
         .verify_matches(carried.identity())
-    {
-        return Err(FinalInfoDisagreement::Identity(mismatch));
-    }
-    if carried.version() != observed_terminal.version() {
-        return Err(FinalInfoDisagreement::TerminalVersion {
-            observed: observed_terminal.version(),
-            carried: carried.version(),
+        .map_err(FinalInfoDisagreement::Identity)?;
+    if carried.stop_version() != expected.stop_version() {
+        return Err(FinalInfoDisagreement::StopVersion {
+            observed: expected.stop_version(),
+            carried: carried.stop_version(),
         });
-    }
-    if carried != observed_terminal {
-        return Err(FinalInfoDisagreement::SnapshotConflict(carried.version()));
     }
     Ok(())
 }

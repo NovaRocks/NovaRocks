@@ -455,3 +455,135 @@ async fn logical_and_byte_oversize_share_registered_error_35_without_opening_a_s
         assert_eq!(opened.load(Ordering::SeqCst), 0);
     }
 }
+
+#[tokio::test]
+async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
+    use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+    use novarocks_query::query_control::{
+        ClientQueryHistoryConfig, ClientQueryTime, QueryApplicationControl,
+    };
+
+    let authority = MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
+    let account = authority
+        .create_account(AccountKind::Service, ExternalRef::NONE)
+        .unwrap();
+    let control = QueryControlService::new(Arc::new(
+        QueryApplicationControl::with_client_query_history(
+            novarocks_types::CoordinatorProcessId::new_v7(),
+            ClientQueryHistoryConfig::default(),
+            Some(account),
+        ),
+    ));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = TrinoQueryRegistry::new(
+        Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
+        control.clone(),
+        "root".into(),
+        Duration::from_secs(60),
+    );
+    let local_access = HttpAccess::local_client(ForwardedPolicy::Reject);
+    let local = local_access.finish(routes(registry, QueryTextLimit::default(), local_access));
+    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
+    let primary = primary_access.finish(primary_statement_refusals(primary_access));
+
+    let submitted = Request::post(STATEMENT)
+        .header(HOST, "localhost:18080")
+        .header("x-trino-user", "root")
+        .body(Body::from("SELECT 1492"))
+        .unwrap();
+    let page = json(local.clone().oneshot(submitted).await.unwrap()).await;
+    let uri = page["infoUri"].as_str().expect("the original link");
+    assert!(uri.starts_with("http://localhost:18080/v1/query/"));
+    let request = |uri: &str, principal: Option<&str>| {
+        let mut request = Request::get(uri).header(HOST, "localhost:18080");
+        if let Some(principal) = principal {
+            request = request.header("x-trino-user", principal);
+        }
+        request.body(Body::empty()).unwrap()
+    };
+
+    let response = primary.oneshot(request(uri, Some("root"))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    for principal in [None, Some("wrong")] {
+        let response = local
+            .clone()
+            .oneshot(request(uri, principal))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let forbidden = control.mint_client_query_id();
+    let hidden_uri = format!("/v1/query/{}", forbidden.as_str());
+    control
+        .register_client_query(
+            forbidden,
+            "another".into(),
+            None,
+            None,
+            ClientQueryTime::now(),
+        )
+        .unwrap();
+    let response = local
+        .clone()
+        .oneshot(request(&hidden_uri, Some("root")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let missing = format!("/v1/query/{}", control.mint_client_query_id().as_str());
+    let response = local
+        .clone()
+        .oneshot(request(&missing, Some("root")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::GONE);
+
+    let pruned_uri = format!("{uri}?pruned=true");
+    let pruned = json(
+        local
+            .clone()
+            .oneshot(request(&pruned_uri, Some("root")))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(pruned["queryId"], page["id"]);
+    assert_eq!(pruned["pruned"], true);
+    assert_eq!(pruned["state"], "QUEUED");
+    assert!(pruned["nova"].get("executions").is_none());
+
+    let detail = json(local.oneshot(request(uri, Some("root"))).await.unwrap()).await;
+    assert_eq!(detail["queryId"], page["id"]);
+    assert_eq!(detail["query"], "SELECT 1492");
+    assert_eq!(detail["pruned"], false);
+    assert!(
+        detail["queryStats"]["createTime"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+    assert_eq!(detail["nova"]["observation"]["state"], "running");
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn detail_encoding_refusal_does_not_withdraw_the_statement() {
+    use novarocks_query::query_control::ClientQueryTime;
+
+    let registry = registry(Arc::new(AtomicUsize::new(0)));
+    let control = registry.control().clone();
+    let access = HttpAccess::local_client(ForwardedPolicy::Reject);
+    let local = access.finish(routes(registry, QueryTextLimit::default(), access));
+    let id = control.mint_client_query_id();
+    let uri = format!("/v1/query/{}", id.as_str());
+    let registration = control
+        .register_client_query(id, "root".into(), None, None, ClientQueryTime::now())
+        .unwrap();
+    let request = Request::get(&uri)
+        .header(HOST, "localhost:18080")
+        .header("x-trino-user", "root")
+        .body(Body::empty())
+        .unwrap();
+    let response = local.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(control.withdraw_client_query(&registration));
+}

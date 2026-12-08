@@ -25,6 +25,7 @@ use crate::{
             key_index::{BulkMatch, CaptureBuilder, EvaluatedPage, KeyInput, PreparedKeyBatch},
             partition_keys::source_key_owner,
         },
+        operators::retained_views::{compact_growing_chunk_with_owners, contains_retained_bytes},
         pipeline::{
             driver_step::DriverStep,
             input::{PreparedInput, RawInput},
@@ -123,7 +124,6 @@ impl OperatorFactory for SetOpInputFactory {
             role: self.role,
             slot,
             capture: None,
-            conversions: ValueConversionContext::default(),
             finished: false,
             exited: false,
             hits: None,
@@ -137,7 +137,6 @@ struct InputSink {
     role: Role,
     slot: ExecutionResult<usize>,
     capture: Option<CaptureBuilder>,
-    conversions: ValueConversionContext,
     finished: bool,
     exited: bool,
     hits: Option<CounterRef>,
@@ -163,7 +162,6 @@ impl InputSink {
 
     fn release(&mut self) {
         self.capture = None;
-        self.conversions.clear();
     }
 
     fn exit(&mut self) -> ExecutionResult<()> {
@@ -336,6 +334,22 @@ impl SinkKernel for InputSink {
                 return Ok(SinkStep::new(NextStep::NeedInput, 0));
             }
             let owner = self.ports.control.construction_owner(&prep.schema)?;
+            let chunk = if matches!(self.role, Role::Build)
+                && chunk
+                    .columns()
+                    .iter()
+                    .any(|column| contains_retained_bytes(column.data_type()))
+            {
+                let scratch = self.ports.control.construction_owner(&prep.schema)?;
+                compact_growing_chunk_with_owners(
+                    chunk,
+                    owner.as_ref(),
+                    scratch.as_ref(),
+                    &self.ports.control,
+                )?
+            } else {
+                chunk
+            };
             let source = source_key_owner(&chunk, owner.as_ref())?;
             let work = self.ports.work(source.as_ref())?;
             let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
@@ -356,6 +370,7 @@ impl SinkKernel for InputSink {
                 occurrences.push(row);
             }
             let spec = prep.frame.domain.spec();
+            let mut conversions = ValueConversionContext::default();
             match self.role {
                 Role::Build => {
                     self.capture
@@ -368,7 +383,7 @@ impl SinkKernel for InputSink {
                                 readable: &readable,
                                 occurrences: &occurrences,
                             },
-                            &mut self.conversions,
+                            &mut conversions,
                             &capture_work(&work),
                         )?;
                 }
@@ -382,7 +397,7 @@ impl SinkKernel for InputSink {
                         spec.types(),
                         &readable,
                         &occurrences,
-                        &mut self.conversions,
+                        &mut conversions,
                         work.owner,
                         &checkpoint,
                     )?;

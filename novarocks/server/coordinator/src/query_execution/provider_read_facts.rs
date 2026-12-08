@@ -61,10 +61,11 @@ use novarocks_physical_plan::{
 use novarocks_query::preparation::{
     FrozenReadAccess, ProviderReadFactPort, ReadAccessDeposit, ReadAccessSink,
 };
+use novarocks_query::sql::session::registry::SessionPropertyInputs;
 use novarocks_spi::connector::{
     CatalogProperties, ConnectorControlPlanningPin, ConnectorControlReadBinding, ConnectorError,
-    ConnectorPlanningContext, ConnectorReadAttemptAccess, ConnectorReadSelector,
-    ConnectorReadWireEncoder, ConnectorRequestContext,
+    ConnectorPlanningContext, ConnectorProviderBindingKey, ConnectorReadAttemptAccess,
+    ConnectorReadSelector, ConnectorReadWireEncoder, ConnectorRequestContext,
     read_stack::{
         ConnectorExpression, ConnectorReadColumnBinding, ConnectorReadColumnHandle,
         ConnectorReadConstraint, ConnectorReadDistribution, ConnectorReadMetadata,
@@ -130,6 +131,8 @@ pub(crate) struct FrozenProviderRead {
 /// plan, so they are kept from the moment the read stops being negotiable.
 #[derive(Clone)]
 pub(crate) struct FrozenReadEncoding {
+    /// Qualified display identity of the original admitted relation or table function.
+    pub(crate) detail_relation: Option<Box<str>>,
     /// Each provider column this read projects, paired with how the request
     /// named it. The plan addresses these columns by provider reference; what
     /// a column is *called* is SQL-local and survives only here, so the pairing
@@ -178,7 +181,7 @@ pub(crate) struct CoordinatorProviderReadFacts {
     control: Arc<ConnectorControlHost>,
     bindings: Arc<QueryTableBindingStore>,
     session: ConnectorSession,
-    session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
+    session_properties: Arc<SessionPropertyInputs>,
     context: ConnectorRequestContext,
     blocking: ConnectorBlockingIoSupervisor,
     capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -218,7 +221,7 @@ impl CoordinatorProviderReadFacts {
         control: Arc<ConnectorControlHost>,
         bindings: Arc<QueryTableBindingStore>,
         session: ConnectorSession,
-        session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
+        session_properties: Arc<SessionPropertyInputs>,
         context: ConnectorRequestContext,
         blocking: ConnectorBlockingIoSupervisor,
         capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -475,14 +478,10 @@ impl CoordinatorProviderReadFacts {
                 self.ordinary_query_reads,
             )?);
             let prepared = source.prepared.as_mut().expect("stable opening");
-            let pin = &prepared.opening.planning_pin;
-            let key = novarocks_spi::connector::ConnectorProviderBindingKey {
-                instance_id: pin.binding().descriptor().instance_id.clone(),
-                incarnation: pin.binding().incarnation(),
-            };
-            let session = self.session.clone().try_with_properties(
-                self.session_properties
-                    .connector_catalog_overrides_for_binding(&key, pin.control_runtime_id()),
+            let session = bound_read_session(
+                &self.session,
+                &self.session_properties,
+                &prepared.opening.planning_pin,
             )?;
             prepare_observation(prepared, &session).await?;
             let responsibility = source.responsibility.as_ref().expect("same original child");
@@ -556,6 +555,20 @@ impl CoordinatorProviderReadFacts {
         }
         Ok(facts)
     }
+}
+
+fn bound_read_session(
+    session: &ConnectorSession,
+    properties: &SessionPropertyInputs,
+    pin: &ConnectorControlPlanningPin,
+) -> Result<ConnectorSession, ConnectorError> {
+    let key = ConnectorProviderBindingKey {
+        instance_id: pin.binding().descriptor().instance_id.clone(),
+        incarnation: pin.binding().incarnation(),
+    };
+    session.clone().try_with_properties(
+        properties.connector_catalog_overrides_for_binding(&key, pin.control_runtime_id()),
+    )
 }
 
 /// What this request admitted for the relation one read names.
@@ -1652,6 +1665,7 @@ fn finish_read_from_opened(
                     generation: planning_pin.clone(),
                     catalog: catalog_properties,
                     encoding: FrozenReadEncoding {
+                        detail_relation: Some(detail_relation_name(relation)?.into_boxed_str()),
                         columns: named_columns,
                         assignments: assignments.clone(),
                         offered_constraint: offered_constraint(&offer),
@@ -2007,6 +2021,21 @@ fn provider_relation_name(
             metadata_kind(*kind)?.as_str()
         )),
         _ => Ok(identity.table.clone()),
+    }
+}
+
+fn detail_relation_name(relation: &ProviderReadRelationNeed) -> Result<String, ProviderReadError> {
+    let identity = relation_identity(relation);
+    match relation {
+        ProviderReadRelationNeed::TableChanges { .. } => {
+            Ok(format!("{}.system.table_changes", identity.catalog))
+        }
+        _ => Ok(format!(
+            "{}.{}.{}",
+            identity.catalog,
+            identity.namespace,
+            provider_relation_name(relation)?
+        )),
     }
 }
 
@@ -2453,277 +2482,7 @@ impl ProviderReadFactPort for CoordinatorProviderReadFacts {
 }
 
 #[cfg(test)]
-mod tests {
-    use novarocks_physical_plan::{ProviderReadOccurrenceId, ValueType};
-    use novarocks_spi::connector::read_stack::TupleDomain;
-    use novarocks_sql::binding::SqlTableBindingAllocator;
-    use novarocks_sql::compiler::fixtures;
-    use novarocks_types::naming::TableIdentity;
-
-    use super::*;
-
-    fn identity() -> TableIdentity {
-        TableIdentity::new("iceberg", "db", "orders")
-    }
-
-    fn a_binding() -> novarocks_sql::binding::SqlTableBindingId {
-        SqlTableBindingAllocator::try_new_for_test(std::num::NonZeroU64::new(1).unwrap())
-            .expect("allocator")
-            .allocate()
-            .expect("binding")
-    }
-
-    #[test]
-    fn partitions_cannot_be_frozen_as_a_provider_metadata_relation() {
-        assert!(
-            metadata_kind(MetadataTableKind::Partitions)
-                .unwrap_err()
-                .to_string()
-                .contains("invariant: $partitions is a SQL view over $files")
-        );
-        assert_eq!(
-            metadata_kind(MetadataTableKind::Files).unwrap().as_str(),
-            "$files"
-        );
-    }
-
-    #[test]
-    fn single_metadata_unit_preserves_unconstrained_static_distribution() {
-        let relation = ProviderReadRelationNeed::Metadata {
-            relation: identity(),
-            kind: MetadataTableKind::Snapshots,
-            version: ProviderReadVersionNeed::Current,
-        };
-        let properties =
-            ConnectorReadProperties::try_new(ConnectorReadDistribution::Unconstrained, Vec::new())
-                .unwrap();
-        assert_eq!(
-            placement_of(&relation, Some(RuntimeSplitPlacement::SingleUnit)),
-            RuntimeSplitPlacement::SingleUnit
-        );
-        let frozen = read_properties(&properties, &BTreeMap::new(), "orders$snapshots").unwrap();
-        assert!(matches!(
-            frozen.distribution,
-            ProviderReadDistribution::Unconstrained
-        ));
-        assert!(frozen.ordering.is_empty());
-        assert_eq!(
-            placement_of(&relation, Some(RuntimeSplitPlacement::Spread)),
-            RuntimeSplitPlacement::Spread
-        );
-        let spread = read_properties(&properties, &BTreeMap::new(), "orders$snapshots").unwrap();
-        assert!(matches!(
-            spread.distribution,
-            ProviderReadDistribution::Unconstrained
-        ));
-    }
-
-    /// One read of one column, with one predicate and a limit, so both
-    /// responsibilities below have something to be decided about.
-    fn a_need(limit: Option<u64>) -> ProviderReadNeed {
-        let column = fixtures::provider_read_column_need(
-            0,
-            "order_key",
-            ValueType::new(arrow::datatypes::DataType::Int64, false),
-            ConnectorValueType::BigInt,
-        )
-        .expect("column need");
-        let predicate = fixtures::provider_read_predicate_need(
-            fixtures::provider_predicate_occurrence(0),
-            Constraint::of_summary(TupleDomain::all()),
-        );
-        fixtures::provider_read_need(
-            1,
-            ProviderReadOccurrenceId::new(1),
-            a_binding(),
-            ProviderReadRelationNeed::Data {
-                relation: identity(),
-                version: ProviderReadVersionNeed::Current,
-            },
-            vec![column],
-            vec![predicate],
-            limit,
-        )
-        .expect("provider read need")
-    }
-
-    /// The offer layout production builds for this need: projection, then
-    /// filter, then limit. Only the positions matter to what is read back, so
-    /// the operations themselves stand in for ones carrying provider columns.
-    fn offer_of(need: &ProviderReadNeed) -> OfferedOps {
-        let mut ops = vec![ReadPushdownOp::Projection {
-            assignments: Vec::new(),
-        }];
-        let filter = (!need.predicates().is_empty()).then(|| {
-            ops.push(ReadPushdownOp::Filter {
-                constraint: Constraint::of_summary(TupleDomain::all()),
-            });
-            ops.len() - 1
-        });
-        let limit = need.limit().map(|rows| {
-            ops.push(ReadPushdownOp::Limit { rows });
-            ops.len() - 1
-        });
-        OfferedOps { ops, filter, limit }
-    }
-
-    /// One answer per offered operation, in the offered order.
-    fn all_answered(
-        offer: &OfferedOps,
-        filter: ReadPushdownDisposition,
-        limit: ReadPushdownDisposition,
-    ) -> Vec<ReadPushdownOutcome> {
-        let mut outcomes = vec![answered(ReadPushdownDisposition::Exact); offer.ops.len()];
-        if let Some(index) = offer.filter {
-            outcomes[index] = answered(filter);
-        }
-        if let Some(index) = offer.limit {
-            outcomes[index] = answered(limit);
-        }
-        outcomes
-    }
-
-    fn answered(disposition: ReadPushdownDisposition) -> ReadPushdownOutcome {
-        ReadPushdownOutcome {
-            disposition,
-            residual: None,
-        }
-    }
-
-    /// The version a read names is the admitted input it reads, and it selects
-    /// that input by value alone.
-    #[test]
-    fn a_read_names_the_input_it_was_admitted_against() {
-        assert!(matches!(
-            frozen_input(&ProviderReadRelationNeed::Data {
-                relation: identity(),
-                version: ProviderReadVersionNeed::Current,
-            }),
-            Ok(QueryFrozenReadInput::Current)
-        ));
-        assert!(matches!(
-            frozen_input(&ProviderReadRelationNeed::FrozenInputSet {
-                relation: identity(),
-                version: ProviderReadVersionNeed::Snapshot(7),
-            }),
-            Ok(QueryFrozenReadInput::Snapshot(7))
-        ));
-    }
-
-    /// A change window uses the already admitted generation, while its exact
-    /// endpoints select the provider's window rather than the whole table.
-    #[test]
-    fn change_window_uses_the_admitted_generation() {
-        let relation = ProviderReadRelationNeed::Delta {
-            relation: identity(),
-            from_snapshot_id: 1,
-            to_snapshot_id: 2,
-        };
-        assert!(matches!(
-            frozen_input(&relation),
-            Ok(QueryFrozenReadInput::Current)
-        ));
-    }
-
-    /// A cohort names no version because the cohort is the read. Each names
-    /// its own admitted input, and the carrier admitted under it is what the
-    /// freeze opens.
-    #[test]
-    fn a_cohort_names_the_admitted_input_it_was_frozen_as() {
-        assert!(matches!(
-            frozen_input(&ProviderReadRelationNeed::PinnedFileSet {
-                relation: identity(),
-            }),
-            Ok(QueryFrozenReadInput::PinnedFileSet)
-        ));
-    }
-
-    /// Only `Exact` relieves the engine. A provider that prunes has answered
-    /// about its own work, not about which rows the query returns, so the
-    /// engine keeps evaluating every predicate.
-    #[test]
-    fn only_an_exact_filter_answer_guarantees_a_predicate() {
-        let need = a_need(None);
-        let offer = offer_of(&need);
-        for (disposition, expected) in [
-            (
-                ReadPushdownDisposition::Exact,
-                PredicateGuaranteeKind::Exact,
-            ),
-            (
-                ReadPushdownDisposition::PruningOnly,
-                PredicateGuaranteeKind::PruningOnly,
-            ),
-            (
-                ReadPushdownDisposition::Unsupported,
-                PredicateGuaranteeKind::PruningOnly,
-            ),
-        ] {
-            let mut outcomes = all_answered(&offer, disposition, ReadPushdownDisposition::Exact);
-            if disposition == ReadPushdownDisposition::Exact {
-                let filter = &mut outcomes[offer.filter.unwrap()];
-                filter.residual = Some(ConnectorReadConstraint::of_summary(TupleDomain::all()));
-            }
-            let facts = predicate_facts(&need, &offer, &outcomes);
-            assert_eq!(facts.len(), 1);
-            assert_eq!(facts[0].guarantee(), expected, "{disposition:?}");
-        }
-    }
-
-    /// A filter the provider declined leaves the reader nothing to apply. The
-    /// engine evaluates the whole predicate regardless of unit placement.
-    #[test]
-    fn a_declined_filter_leaves_the_reader_nothing() {
-        let need = a_need(None);
-        let offer = offer_of(&need);
-        for disposition in [
-            ReadPushdownDisposition::Unsupported,
-            // `Exact` without a residual is the same case: a provider that
-            // guarantees a filter says what remains, and without that we
-            // cannot tell what it kept.
-            ReadPushdownDisposition::Exact,
-        ] {
-            let outcomes = all_answered(&offer, disposition, ReadPushdownDisposition::Exact);
-            let (enforced, unenforced, remaining) = filter_responsibility(&offer, &outcomes, false);
-            assert!(!entire_filter_exact(&need, &offer, &outcomes));
-            assert_eq!(enforced, TupleDomain::all(), "{disposition:?}");
-            assert_eq!(unenforced, TupleDomain::all(), "{disposition:?}");
-            assert!(remaining.is_none(), "{disposition:?}");
-        }
-    }
-
-    /// A limit the provider only used stays the engine's to enforce; repeating
-    /// a limit is free, and not repeating one the provider never guaranteed
-    /// returns rows the query excluded.
-    #[test]
-    fn a_limit_is_residual_unless_the_provider_took_it_on() {
-        let unasked = a_need(None);
-        assert!(matches!(
-            limit_fact(&unasked, &offer_of(&unasked), &[]),
-            ProviderReadLimitFact::NotRequested
-        ));
-        let need = a_need(Some(10));
-        let offer = offer_of(&need);
-        let took_it_on = all_answered(
-            &offer,
-            ReadPushdownDisposition::Exact,
-            ReadPushdownDisposition::Exact,
-        );
-        assert!(matches!(
-            limit_fact(&need, &offer, &took_it_on),
-            ProviderReadLimitFact::Exact(10)
-        ));
-        let only_used_it = all_answered(
-            &offer,
-            ReadPushdownDisposition::Exact,
-            ReadPushdownDisposition::PruningOnly,
-        );
-        assert!(matches!(
-            limit_fact(&need, &offer, &only_used_it),
-            ProviderReadLimitFact::Residual(10)
-        ));
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod late_deposit_tests;

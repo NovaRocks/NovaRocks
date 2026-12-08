@@ -1238,6 +1238,7 @@ mod tests {
             shell_result: None,
             result_statements: Vec::new(),
             typed_results: vec![novarocks_test_trino_client::StatementResult {
+                terminal_stats: None,
                 columns: ["Name", "Definition", "Manageability"]
                     .into_iter()
                     .map(|name| novarocks_test_trino_client::Column {

@@ -29,9 +29,8 @@ WITH (partitioning = ARRAY['day(ts)'], format_version = 3, max_commit_retry = 3,
 
 -- query 2
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
 INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES ROW(1, TIMESTAMP '2024-01-01 04:00:00'), ROW(2, TIMESTAMP '2024-01-02 01:00:00');
 
 -- query 3
@@ -50,9 +49,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-pub
 -- @publication_catalog_concurrent_shell=python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-publication/verify_interleaving.py" maintenance-companion metadata_delete_evolution_conflict '${uuid0}' 'ns_${uuid0}.rows_under_test' evolve_and_append_mixed '${iceberg_rest_uri}'
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit during delete: Cannot delete file where some, but not all, rows match filter
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE ts >= TIMESTAMP '2024-01-01 00:00:00' AND ts < TIMESTAMP '2024-01-02 00:00:00';
 
 -- query 6

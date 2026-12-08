@@ -236,7 +236,7 @@ fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> S
     .unwrap()
 }
 
-fn program() -> Arc<LocalProgram> {
+fn program(verify_only: bool) -> Arc<LocalProgram> {
     let content = (DataType::Int64, false);
     let weight = (DataType::Int8, false);
     let position = [
@@ -282,9 +282,7 @@ fn program() -> Arc<LocalProgram> {
     let counts = summary_layout(15, SummaryKind::WriteCounts);
     let verification = summary_layout(18, SummaryKind::DeleteVerification);
     let apply = ProgramNodeId::new(2);
-    let root = ProgramNodeId::new(3);
-    let (unit, events) = events(&applied, &expanded);
-    let nodes = vec![
+    let mut nodes = vec![
         values(
             0,
             &weighted,
@@ -309,7 +307,7 @@ fn program() -> Arc<LocalProgram> {
         node(
             2,
             ProgramNodeKind::ContentApply(ProgramContentApply {
-                verify_only: false,
+                verify_only,
                 demand_filters: Box::default(),
                 weighted_input: ProgramNodeId::new(0),
                 target_input: ProgramNodeId::new(1),
@@ -327,7 +325,14 @@ fn program() -> Arc<LocalProgram> {
             }),
             &applied,
         ),
-        node(
+    ];
+    let mut authored_summaries = Vec::new();
+    let (root, units, sink, route) = if verify_only {
+        (apply, Vec::new(), StaticSinkProgram::Noop, None)
+    } else {
+        let root = ProgramNodeId::new(3);
+        let (unit, events) = events(&applied, &expanded);
+        nodes.push(node(
             3,
             ProgramNodeKind::ChangeEventExpand {
                 input: apply,
@@ -336,49 +341,49 @@ fn program() -> Arc<LocalProgram> {
                 effect_slot_id: expanded.slots()[1],
             },
             &expanded,
-        ),
-    ];
-    let units = vec![unit];
-    let role = ProgramOutputRole::ProviderRoute {
-        target: WriteTargetOrdinal::try_new(0).unwrap(),
-    };
-    let route = stream(role, 1, &provider_output);
-    let sink = StaticSinkProgram::try_change_stream_router(
-        vec![route],
-        &units,
-        expanded.slots()[1],
-        vec![StaticRouterRoute {
-            branch: 0,
-            layout: ProgramWriteLayoutPreference::None,
-            accepted_effects: Arc::from([Effect::Insert, Effect::Delete]),
-        }],
-    )
-    .unwrap();
-    let summaries = [
-        (
+        ));
+        let units = vec![unit];
+        let role = ProgramOutputRole::ProviderRoute {
+            target: WriteTargetOrdinal::try_new(0).unwrap(),
+        };
+        let sink = StaticSinkProgram::try_change_stream_router(
+            vec![stream(role, 1, &provider_output)],
+            &units,
+            expanded.slots()[1],
+            vec![StaticRouterRoute {
+                branch: 0,
+                layout: ProgramWriteLayoutPreference::None,
+                accepted_effects: Arc::from([Effect::Insert, Effect::Delete]),
+            }],
+        )
+        .unwrap();
+        authored_summaries.push((
             SummaryKind::WriteCounts,
             StaticSummaryAuthor::RouterSink,
             counts,
-        ),
-        (
-            SummaryKind::DeleteVerification,
-            StaticSummaryAuthor::Node(apply),
-            verification,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (kind, author, layout))| {
-        StaticSummaryBranch::try_new(
-            kind,
-            author,
-            stream(ProgramOutputRole::Summary(kind), index as i32 + 2, &layout),
-            layout,
-        )
-        .unwrap()
-    })
-    .collect::<Vec<_>>();
-    let requirements = std::iter::once((role, &provider_output))
+        ));
+        (root, units, sink, Some((role, &provider_output)))
+    };
+    authored_summaries.push((
+        SummaryKind::DeleteVerification,
+        StaticSummaryAuthor::Node(apply),
+        verification,
+    ));
+    let summaries = authored_summaries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (kind, author, layout))| {
+            StaticSummaryBranch::try_new(
+                kind,
+                author,
+                stream(ProgramOutputRole::Summary(kind), index as i32 + 2, &layout),
+                layout,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let requirements = route
+        .into_iter()
         .chain(
             summaries
                 .iter()
@@ -394,6 +399,7 @@ fn program() -> Arc<LocalProgram> {
             },
         )
         .collect();
+    let identity = nodes[root.index()].output_layout().identity().unwrap();
     let graph = LocalProgramGraph::try_new_with_outputs(
         nodes,
         root,
@@ -401,7 +407,7 @@ fn program() -> Arc<LocalProgram> {
         CompileProfile::new(
             NonZeroUsize::new(TAIL_DOP).unwrap(),
             None,
-            expanded.identity().unwrap(),
+            identity,
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(requirements).unwrap(),
@@ -481,7 +487,7 @@ fn state() -> RuntimeState {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 2,
-                    exchange_io_max_inflight_bytes: 1024,
+                    exchange_send_buffer_bytes: 1024,
                     exchange_max_transmit_batched_bytes: 1024,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1024,
@@ -512,7 +518,7 @@ fn state() -> RuntimeState {
 }
 
 fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
-    let program = program();
+    let program = program(false);
     let state = Arc::new(state);
     let outputs = Outputs {
         rows: ResultSinkBuffer::new(),
@@ -708,6 +714,15 @@ fn injected_drop_drops_one_real_insert_and_preserves_delete_verification() {
 
 #[test]
 fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
+    run_content_apply_target_phase(false);
+}
+
+#[test]
+fn verify_only_yields_then_publishes_delete_verification_without_rows() {
+    run_content_apply_target_phase(true);
+}
+
+fn run_content_apply_target_phase(verify_only: bool) {
     use crate::exec::{
         chunk::Chunk,
         operators::{
@@ -715,6 +730,7 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
             logical_change_summary::{SummaryFailure, TaskSummaryState, summary_failure},
         },
         pipeline::{
+            driver_step::DriverStep,
             input::RawInput,
             operator::Operator,
             operator_factory::OperatorFactory,
@@ -724,7 +740,7 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
     };
     use novarocks_failure_types::FailureProjection;
 
-    let program = program();
+    let program = program(verify_only);
     let state = state();
     let error = state.error_state();
     let tracker = state.mem_tracker().unwrap();
@@ -838,6 +854,63 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
         probe.try_push_for_test(&state, RawInput::for_test(input(1))),
         InputResult::Accepted(Ok(_))
     ));
+    if verify_only {
+        let drive_only = |operator: &mut dyn Operator| {
+            let control = state.error_state();
+            let mut turn = next_turn(1);
+            let mut conversions = ValueConversionContext::default();
+            let mut step = DriverStep::new(&control, &mut turn, &mut conversions);
+            let result = operator.drive(&mut step).unwrap();
+            assert!(result.output.is_none(), "verify-only operator emitted data");
+            result.next
+        };
+
+        // The first drive prepares the accepted input and installs the cursor.
+        // Each subsequent one-unit turn probes exactly one of the four rows.
+        assert!(matches!(drive_only(&mut *probe), NextStep::Runnable));
+        for _ in 0..3 {
+            assert!(matches!(drive_only(&mut *probe), NextStep::Yield));
+        }
+        assert!(matches!(drive_only(&mut *probe), NextStep::NeedInput));
+        probe.finish_for_test(&state).unwrap();
+        assert!(matches!(drive_only(&mut *probe), NextStep::Finished));
+        assert!(matches!(
+            summary.drive_for_test(&state).unwrap().next,
+            NextStep::Wait(_)
+        ));
+
+        // The four distinct content keys each use one verification turn.
+        // Completing the last key makes the tail runnable to publish proof.
+        for _ in 0..3 {
+            assert!(matches!(drive_only(&mut *tail), NextStep::Yield));
+            assert!(matches!(
+                summary.drive_for_test(&state).unwrap().next,
+                NextStep::Wait(_)
+            ));
+        }
+        assert!(matches!(drive_only(&mut *tail), NextStep::Runnable));
+        assert!(matches!(
+            summary.drive_for_test(&state).unwrap().next,
+            NextStep::Wait(_)
+        ));
+        assert!(matches!(drive_only(&mut *tail), NextStep::Finished));
+        let verification = summary.drive_for_test(&state).unwrap();
+        assert!(matches!(verification.next, NextStep::Finished));
+        let verification = verification.output.unwrap();
+        assert_eq!(verification.len(), 1);
+        assert_eq!(decode_counts(&verification), [3, 2, 1]);
+        let fingerprint = verification.columns()[3]
+            .as_any()
+            .downcast_ref::<FixedSizeBinaryArray>()
+            .unwrap();
+        // Only key 20 was missing. Its canonical frame holds a non-null flag,
+        // the nine-byte payload width, and the Int64 type tag before the value.
+        let mut missing = xxhash_rust::xxh3::Xxh3::with_seed(0x4e52_434f_4e54_454e);
+        missing.update(&[1, 9, 0, 0, 0, 5]);
+        missing.update(&20_i64.to_le_bytes());
+        assert_eq!(fingerprint.value(0), &missing.digest128().to_le_bytes());
+        return;
+    }
     let delete: Chunk = (0..16)
         .find_map(|_| probe.drive_for_test(&state).unwrap().output)
         .unwrap();

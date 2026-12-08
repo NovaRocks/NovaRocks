@@ -89,7 +89,6 @@ impl OperatorFactory for PersistentGroupingHashFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error)),
             construction: None,
             output: None,
-            conversions: ValueConversionContext::default(),
         }))
     }
 }
@@ -102,7 +101,6 @@ struct PersistentGroupingHash {
     control: RuntimeKernelControl,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     output: Option<ChunkSchemaRef>,
-    conversions: ValueConversionContext,
 }
 
 impl OperatorLifecycle for PersistentGroupingHash {
@@ -164,12 +162,13 @@ impl TransformKernel for PersistentGroupingHash {
                 ConstructionFailure::InvalidSource("persistent group hash key is absent".into())
             })?);
         }
+        let mut conversions = ValueConversionContext::default();
         let hashes = persistent_group_hashes_observed(
             self.algorithm,
             &arrays,
             &self.key_types,
             &ReachableRows::all(rows),
-            &mut self.conversions,
+            &mut conversions,
             source_owner.as_ref(),
             &|| self.control.checkpoint_execution(),
         )?;

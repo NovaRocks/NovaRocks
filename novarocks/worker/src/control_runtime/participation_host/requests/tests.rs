@@ -1387,7 +1387,13 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
             .unwrap()
             .lock()
             .unwrap()
-            .submit_request(work, ParticipationCommand::GetFinalInfo { task })
+            .submit_request(
+                work,
+                ParticipationCommand::GetFinalInfo {
+                    task,
+                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                },
+            )
             .unwrap();
         let delivery = f
             .service

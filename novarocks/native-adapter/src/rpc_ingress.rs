@@ -274,7 +274,14 @@ enum MethodClass {
     Ordinary,
     RootResult,
     Control,
+    ControlStream,
     Stream,
+}
+
+impl MethodClass {
+    fn is_control(self) -> bool {
+        matches!(self, Self::Control | Self::ControlStream)
+    }
 }
 
 /// Sits after RPC authentication and before the generated Tonic service.
@@ -301,7 +308,7 @@ pub struct RpcIngressService<S> {
 impl<S> RpcIngressService<S> {
     /// Install one explicit endpoint domain. The service name is diagnostic;
     /// only exact frozen manifest paths admit requests. Metrics never select
-    /// admission behavior or the coordinator bypass.
+    /// admission behavior.
     pub fn new(
         inner: S,
         config: RpcIngressConfig,
@@ -342,18 +349,13 @@ impl<S> RpcIngressService<S> {
                 novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
             ),
             control: Gate::new(
-                if domain == RpcEndpointDomain::WorkerControl {
-                    config.control_running
-                } else {
-                    0
+                config.control_running,
+                config.control_waiting,
+                match domain {
+                    RpcEndpointDomain::WorkerData => "exchange_control",
+                    RpcEndpointDomain::WorkerControl => "control",
                 },
-                if domain == RpcEndpointDomain::WorkerControl {
-                    config.control_waiting
-                } else {
-                    0
-                },
-                "control",
-                worker_metrics && domain == RpcEndpointDomain::WorkerControl,
+                worker_metrics,
                 config.control_request_max_bytes,
             ),
             config,
@@ -384,6 +386,11 @@ impl<S> RpcIngressService<S> {
     fn classify(&self, method: RpcMethod) -> MethodClass {
         if self.domain == RpcEndpointDomain::WorkerControl {
             MethodClass::Control
+        } else if method.is_exchange_control() {
+            match method.contract().body {
+                RpcBodyKind::ServerStream => MethodClass::ControlStream,
+                _ => MethodClass::Control,
+            }
         } else if method == RpcMethod::FetchRootResult {
             MethodClass::RootResult
         } else if method.contract().body == RpcBodyKind::ServerStream {
@@ -435,7 +442,9 @@ where
                 Some(stream) => stream,
                 None => {
                     match self.classify(method) {
-                        MethodClass::Control => self.control.reject("lane_streams"),
+                        MethodClass::Control | MethodClass::ControlStream => {
+                            self.control.reject("lane_streams")
+                        }
                         MethodClass::RootResult => self.root_result.reject("lane_streams"),
                         MethodClass::Ordinary | MethodClass::Stream => {
                             self.ordinary.reject("lane_streams")
@@ -454,7 +463,7 @@ where
         };
         let class = self.classify(method);
         let gate = match class {
-            MethodClass::Control => self.control.clone(),
+            MethodClass::Control | MethodClass::ControlStream => self.control.clone(),
             MethodClass::RootResult => self.root_result.clone(),
             MethodClass::Ordinary | MethodClass::Stream => self.ordinary.clone(),
         };
@@ -481,11 +490,14 @@ where
                 arrival,
                 deadline,
                 // The generated control listener uses this same ceiling.
-                control_response_max_bytes: (class == MethodClass::Control)
+                control_response_max_bytes: class
+                    .is_control()
                     .then_some(config.control_response_max_bytes),
             });
             let body_limit = match class {
-                MethodClass::Control => Some(config.control_request_max_bytes),
+                MethodClass::Control | MethodClass::ControlStream => {
+                    Some(config.control_request_max_bytes)
+                }
                 MethodClass::RootResult => {
                     Some(novarocks_result_types::RootProfileV1::ENVELOPE_BYTES)
                 }
@@ -541,7 +553,7 @@ where
                     );
                 }
             };
-            if class == MethodClass::Stream {
+            if matches!(class, MethodClass::Stream | MethodClass::ControlStream) {
                 // Stream establishment is bounded, while its long-lived data
                 // follows the Exchange/status owners' separate frame limits.
                 return Ok(response);
@@ -559,7 +571,13 @@ where
             // Until the response exists the stream position is held by this
             // future; afterwards by the body, to the body's public exit.
             let response = admitted.await?;
-            Ok(response.map(|body| RpcLaneStreamBody::boxed(body, stream)))
+            Ok(response.map(|body| {
+                if class == MethodClass::ControlStream {
+                    RpcLaneStreamBody::boxed_with_retained_backing(body, stream)
+                } else {
+                    RpcLaneStreamBody::boxed(body, stream)
+                }
+            }))
         })
     }
 }
@@ -854,10 +872,13 @@ mod tests {
         for method in [
             RpcMethod::ApplyTaskOperations,
             RpcMethod::DeliverExchangeUnit,
-            RpcMethod::RegisterExchangeDemand,
         ] {
             assert!(matches!(data.classify(method), MethodClass::Ordinary));
         }
+        assert!(matches!(
+            data.classify(RpcMethod::RegisterExchangeDemand),
+            MethodClass::Control
+        ));
         for endpoint in [
             RpcEndpointDomain::WorkerData,
             RpcEndpointDomain::WorkerControl,
@@ -874,9 +895,70 @@ mod tests {
         ));
         assert!(matches!(
             data.classify(RpcMethod::SubscribeExchangeGrants),
-            MethodClass::Stream
+            MethodClass::ControlStream
         ));
         assert_eq!(RpcMethod::from_path("/Other/Heartbeat"), None);
+    }
+
+    #[tokio::test]
+    async fn exchange_subscription_releases_execution_at_establishment_and_stream_on_final_frame_drop()
+     {
+        use crate::rpc_lane::{RpcLane, RpcTransportObserver, StreamDirection};
+        use std::sync::atomic::AtomicI64;
+
+        #[derive(Default)]
+        struct Positions(AtomicI64);
+        impl RpcTransportObserver for Positions {
+            fn lane_streams(&self, lane: RpcLane, direction: StreamDirection, delta: i64) {
+                if lane == RpcLane::Exchange && direction == StreamDirection::Incoming {
+                    self.0.fetch_add(delta, Ordering::AcqRel);
+                }
+            }
+        }
+        let positions = Arc::new(Positions::default());
+        let admission = RpcTransportAdmission::backend(Some(positions.clone())).unwrap();
+        let service = tower::service_fn(|request: Request<Body>| async move {
+            assert!(
+                request
+                    .extensions()
+                    .get::<Arc<RpcIngressOwnership>>()
+                    .is_some()
+            );
+            Ok::<_, Infallible>(Response::new(tonic::body::boxed(OneDataFrame(Some(
+                Bytes::from_static(b"grant snapshot"),
+            )))))
+        });
+        let ingress = RpcIngressService::new(
+            service,
+            RpcIngressConfig {
+                control_running: 1,
+                ..RpcIngressConfig::default()
+            },
+            "exchange",
+            false,
+            RpcEndpointDomain::WorkerData,
+        )
+        .with_lane_streams(Some(admission));
+        let request = Request::builder()
+            .uri(RpcMethod::SubscribeExchangeGrants.contract().path)
+            .body(Body::empty())
+            .unwrap();
+        let mut body = ingress.clone().oneshot(request).await.unwrap().into_body();
+        assert_eq!(ingress.control.running.available_permits(), 1);
+        assert_eq!(positions.0.load(Ordering::Acquire), 1);
+        let frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let held = frame.slice(6..);
+        drop(frame);
+        drop(body);
+        assert_eq!(positions.0.load(Ordering::Acquire), 1);
+        assert_eq!(held, Bytes::from_static(b"snapshot"));
+        drop(held);
+        assert_eq!(positions.0.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

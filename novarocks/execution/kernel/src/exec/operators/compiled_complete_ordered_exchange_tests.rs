@@ -126,42 +126,32 @@ pub(super) fn retain_received_buffer(
     let mut actual = Vec::new();
     let mut retained = None;
     let mut projection = None;
+    let mut start_offset = 0;
     for (ordinal, part) in parts.iter().enumerate() {
-        let payload = online_unit::encode(&recipe, part, sender, control).unwrap();
-        let demand = crate::runtime::task::io::exchange_unit::ExchangeUnitDemand {
-            sequence: crate::runtime::task::io::exchange_unit::ExchangeUnitSequence::try_new(
-                u64::try_from(ordinal + 1).unwrap(),
-            )
-            .unwrap(),
-            wire_bytes: payload.len() as u64,
+        use crate::runtime::task::io::exchange_unit::{
+            ExchangeDemandEntry, ExchangeUnitReceiverFrame,
         };
+        let payload = online_unit::encode(&recipe, part, sender, control).unwrap();
+        let sequence = u64::try_from(ordinal + 1).unwrap();
+        let bytes = payload.len() as u64;
         port.register_unit_demand(
             key,
-            crate::runtime::task::io::exchange_unit::ExchangeDemandEntry {
-                stream,
-                operation:
-                    crate::runtime::task::io::exchange_unit::ExchangeDemandOperation::Register(
-                        demand,
-                    ),
-            },
+            ExchangeDemandEntry::test_backlog(stream, sequence, start_offset, bytes),
         )
         .unwrap();
         port.receive_unit(
             key,
-            crate::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
+            ExchangeUnitReceiverFrame::test_single_unit(
                 stream,
-                sender_count: 1,
-                sender_id: 0,
-                backend_number: 0,
-                item: crate::runtime::task::io::exchange_unit::ExchangeUnitItem::Unit {
-                    demand,
-                    end_after_unit: ordinal + 1 == parts.len(),
-                },
-                payload: bytes::Bytes::from(payload),
-                next_demand: None,
-            },
+                1,
+                sequence,
+                start_offset,
+                bytes::Bytes::from(payload),
+                ordinal + 1 == parts.len(),
+            ),
         )
         .unwrap();
+        start_offset += bytes;
         match receiver_pin
             .consume_unit_for_fixture(1)
             .unwrap()

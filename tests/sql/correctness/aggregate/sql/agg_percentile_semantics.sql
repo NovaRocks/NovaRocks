@@ -31,12 +31,11 @@ FROM samples GROUP BY g ORDER BY g;
 
 -- query 2
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 SELECT approx_percentile(x, DOUBLE '1', DOUBLE '0.5', DOUBLE '0.01')
 FROM (VALUES BIGINT '2') t(x);
 
 -- query 3
--- @be_log_contains=NOVAROCKS_TASK_PREPARED_DOP
+-- @statement_stats=nodes>=1
 SELECT approx_percentile(x, DOUBLE '1', DOUBLE '0.5') AS median
 FROM (VALUES BIGINT '2') t(x);

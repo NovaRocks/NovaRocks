@@ -169,6 +169,7 @@ struct FixtureState {
     host: WorkloadControl,
     capacity: ResultCapacityHandle,
     control: QueryControlService,
+    _history_memory: novarocks_memory::MemoryAuthority,
     captured: Mutex<Vec<Captured>>,
     observation_window:
         Mutex<Option<tokio::sync::oneshot::Sender<novarocks_workload_control::ResultWindowAlias>>>,
@@ -214,7 +215,7 @@ impl Fixture {
             mode,
             timeout,
             deadline_ms,
-            Duration::from_secs(60),
+            ClientQueryHistoryConfig::default(),
         )
     }
 
@@ -224,7 +225,7 @@ impl Fixture {
         mode: OutputMode,
         timeout: Duration,
         deadline_ms: Option<u64>,
-        history_age: Duration,
+        history: ClientQueryHistoryConfig,
     ) -> Self {
         let host = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
@@ -233,13 +234,17 @@ impl Fixture {
             .configure_result_capacity(ResultCapacityConfig::V1)
             .unwrap();
         host.mark_ready().unwrap();
+        use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+        let history_memory =
+            MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
+        let account = history_memory
+            .create_account(AccountKind::Service, ExternalRef::NONE)
+            .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
                 novarocks_types::CoordinatorProcessId::new_v7(),
-                ClientQueryHistoryConfig {
-                    max_bytes: 256 * 1024,
-                    max_age: history_age,
-                },
+                history,
+                Some(account),
             ),
         ));
         let property_registry = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
@@ -255,6 +260,7 @@ impl Fixture {
             host,
             capacity,
             control: control.clone(),
+            _history_memory: history_memory,
             captured: Mutex::new(Vec::new()),
             observation_window: Mutex::new(None),
             opened: AtomicUsize::new(0),
@@ -2149,7 +2155,10 @@ async fn idle_history_expiry_does_not_consume_a_live_terminal_replay() {
         OutputMode::Rows,
         Duration::from_secs(60),
         None,
-        Duration::from_millis(40),
+        ClientQueryHistoryConfig {
+            max_history: 0,
+            min_expire_age: Duration::from_millis(40),
+        },
     );
     let (entry, _) = fixture.register();
     let page = get(&fixture.registry, &entry, 0).await;

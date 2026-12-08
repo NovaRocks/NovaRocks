@@ -22,7 +22,7 @@ use super::{
     temporal_result,
 };
 use crate::{
-    actors::trino_protocol::{RawResponse, TrinoClient},
+    actors::trino_protocol::{QueryDetails, RawResponse, TrinoClient},
     scenario::ScenarioContext,
 };
 use anyhow::{Context, Result, ensure};
@@ -34,8 +34,8 @@ use std::{
 };
 
 const CLIENT_TIMEOUT_MS: u64 = 6_000;
-const HISTORY_MAX_AGE_MS: u64 = 20_000;
-const HISTORY_MAX_BYTES: usize = 1_048_576;
+const HISTORY_MIN_AGE_MS: u64 = 20_000;
+const HISTORY_CASE_MIN_AGE: Duration = Duration::from_secs(8);
 const POLL: Duration = Duration::from_millis(100);
 const ADMINISTRATIVE: (i64, &str, &str) = (38, "ADMINISTRATIVELY_KILLED", "USER_ERROR");
 const NOT_FOUND: (i64, &str, &str) = (5, "NOT_FOUND", "USER_ERROR");
@@ -51,22 +51,31 @@ pub(super) fn apply_coordinator_overrides(
         "query.client.timeout",
         format!("{CLIENT_TIMEOUT_MS}ms"),
     );
+    overlay.set(RoleTarget::Fe, RoleFile::Config, "query.max-history", "0");
     overlay.set(
         RoleTarget::Fe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
-        HISTORY_MAX_BYTES.to_string(),
+        RoleFile::Config,
+        "query.min-expire-age",
+        format!("{HISTORY_MIN_AGE_MS}ms"),
     );
+}
+
+pub(super) fn apply_history_overrides(
+    overlay: &mut novarocks_cluster_harness::CrossProcessConfigOverlay,
+) {
+    use novarocks_cluster_harness::{RoleFile, RoleTarget};
+    overlay.set(RoleTarget::Fe, RoleFile::Config, "query.max-history", "2");
     overlay.set(
         RoleTarget::Fe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
-        HISTORY_MAX_AGE_MS.to_string(),
+        RoleFile::Config,
+        "query.min-expire-age",
+        format!("{}ms", HISTORY_CASE_MIN_AGE.as_millis()),
     );
 }
 
 struct OriginalQuery {
     id: String,
+    details: QueryDetails,
     uri: String,
     open: bool,
 }
@@ -84,6 +93,17 @@ impl OriginalQuery {
             self.open = false;
         }
         Ok(page)
+    }
+
+    fn heartbeat(&self, actor: &TrinoClient) -> Result<()> {
+        let response = actor.head(&self.uri)?;
+        ensure!(
+            response.status == 200 && response.body.is_empty(),
+            "HEAD heartbeat for {} returned HTTP {} or a body",
+            self.id,
+            response.status
+        );
+        Ok(())
     }
 
     fn cancel(&self, actor: &TrinoClient) -> Result<()> {
@@ -109,6 +129,7 @@ fn with_original_query<T>(
             .as_str()
             .context("POST omitted original query ID")?
             .to_owned(),
+        details: actor.bind_query_details(&post)?,
         uri: post.next_uri()?.context("POST omitted original nextUri")?,
         open: true,
     };
@@ -278,6 +299,7 @@ fn require_admin_result(
         "management failure terminal page changed during replay"
     );
     let row = present(actor, &query.id)?;
+    super::require_detail_error(&query.details, &value)?;
     expect_terminal(&row, "FAILED", Some("ADMINISTRATIVELY_KILLED"))
 }
 
@@ -286,6 +308,7 @@ fn queued_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<(
     let queued_actor = actor.with_session(&[("x-trino-source", "queued-observation")]);
     with_original_query(&queued_actor, SQL, |query| {
         let queued = present(actor, &query.id)?;
+        super::require_detail_state(&query.details, "QUEUED")?;
         ensure!(
             queued["state"] == "QUEUED"
                 && queued["user"] == context.sql_user()
@@ -327,7 +350,7 @@ fn queued_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<(
     })
 }
 
-fn expiry(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<String> {
+fn expiry(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<QueryDetails> {
     with_original_query(actor, "SELECT BIGINT '232' AS expired_probe", |query| {
         let abandoned = await_state(context, actor, &query.id, "FAILED", |_| true)?;
         expect_terminal(&abandoned, "FAILED", Some("ABANDONED_QUERY"))?;
@@ -340,8 +363,13 @@ fn expiry(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<String> 
             "expired original URI did not return HTTP 404"
         );
         failed_query(actor, &kill_sql(&query.id, None), NOT_SUPPORTED)?;
+        let detail = super::require_detail_state(&query.details, "FAILED")?;
+        ensure!(
+            detail["errorCode"]["name"] == "ABANDONED_QUERY",
+            "details lost the unclaimed query failure: {detail}"
+        );
         context.action("observed expired unclaimed URI return HTTP 404 while SQL history retained ABANDONED_QUERY");
-        Ok(query.id.clone())
+        Ok(query.details.clone())
     })
 }
 
@@ -353,6 +381,7 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
             query.open,
             "running target reached its terminal page before cancellation"
         );
+        query.heartbeat(actor)?;
         let running = await_state(context, actor, &query.id, "RUNNING", |row| {
             row["started"].is_string()
         })?;
@@ -367,20 +396,14 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
             actor,
             "SELECT BIGINT '233' AS independent_probe",
             |independent| {
-                let message = "running cancellation receipt";
-                let runtime = actor
-                    .with_session(&[("x-trino-catalog", "system"), ("x-trino-schema", "runtime")]);
-                success(
-                    &runtime,
-                    &format!(
-                        "EXECUTE IMMEDIATE 'CALL kill_query(query_id => ?, message => ?)' USING '{}', '{message}'",
-                        query.id,
-                    ),
-                )?;
-                query.cancel(actor)?;
-                require_admin_result(actor, query, context.sql_user(), message)?;
+                ensure!(
+                    query.id != independent.id,
+                    "overlapping queries shared an ID"
+                );
+                super::require_detail_state(&query.details, "RUNNING")?;
                 let mut rows = Vec::new();
                 while independent.open {
+                    query.heartbeat(actor)?;
                     let page = independent.get(actor)?;
                     let body = page.assert_success()?;
                     if let Some(data) = body["data"].as_array() {
@@ -397,12 +420,29 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
                     rows == [json!([233])],
                     "wrong independent query rows {rows:?}"
                 );
+                super::require_detail_state(&independent.details, "FINISHED")?;
+                super::require_detail_state(&query.details, "RUNNING")?;
+                query.heartbeat(actor)?;
+                let message = "running cancellation receipt";
+                let runtime = actor
+                    .with_session(&[("x-trino-catalog", "system"), ("x-trino-schema", "runtime")]);
+                success(
+                    &runtime,
+                    &format!(
+                        "EXECUTE IMMEDIATE 'CALL kill_query(query_id => ?, message => ?)' USING '{}', '{message}'",
+                        query.id,
+                    ),
+                )?;
+                query.cancel(actor)?;
+                require_admin_result(actor, query, context.sql_user(), message)?;
+                // A system-table SELECT can share the BE running the suspended
+                // query. Read its history once the original cancellation settles.
                 expect_terminal(&present(actor, &independent.id)?, "FINISHED", None)?;
                 failed_query(actor, &kill_sql(&independent.id, None), NOT_SUPPORTED)?;
                 Ok(())
             },
         )?;
-        context.action("management won a running query's original receipt before DELETE, and an independent query finished");
+        context.action("finished and inspected an independent read while the first read was running, then observed management win its original cancellation receipt before DELETE");
         Ok(())
     })
 }
@@ -499,14 +539,172 @@ pub(super) fn run(
         "CALL system.runtime.kill_query(query_id => 'invalid query id')",
         (30, "INVALID_PROCEDURE_ARGUMENT", "USER_ERROR"),
     )?;
+    await_detail_expiry(context, &expired)?;
+    ensure!(
+        observe(&actor, expired.id())?.is_none(),
+        "an evicted infoUri still has a system.runtime.queries row"
+    );
+    failed_query(&actor, &kill_sql(expired.id(), None), NOT_FOUND)?;
+    context.action("distinguished invalid, never registered, retained terminal and evicted IDs");
+    Ok(())
+}
+
+fn await_detail_expiry(context: &ScenarioContext, query: &QueryDetails) -> Result<()> {
     loop {
-        context.remaining("observe bounded history expiry")?;
-        if observe(&actor, &expired)?.is_none() {
+        let remaining = context.remaining("observe bounded history expiry")?;
+        let response = query.read(None)?;
+        match response.status {
+            410 => return Ok(()),
+            200 => thread::sleep(POLL.min(remaining)),
+            status => anyhow::bail!("history GET for {} returned HTTP {status}", query.id()),
+        }
+    }
+}
+
+pub(super) fn history(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    selected: &super::SelectedStatement,
+) -> Result<()> {
+    let (age_only, full) = complete_history_probe(context, actor)?;
+    let requested = age_only.read(Some(true))?;
+    ensure!(
+        requested.status == 200,
+        "pruned GET returned HTTP {}",
+        requested.status
+    );
+    require_pruned_summary(&requested.json()?, &full)?;
+    let full_again = super::require_detail_state(&age_only, "FINISHED")?;
+    ensure!(
+        full_again["pruned"] == false && full_again["stages"] == full["stages"],
+        "request pruning changed the retained full detail: {full_again}"
+    );
+    let retained_since = Instant::now();
+    ensure!(
+        context.remaining("observe the age-only history window")? > HISTORY_CASE_MIN_AGE,
+        "scenario deadline does not allow the configured minimum history age"
+    );
+    thread::sleep(HISTORY_CASE_MIN_AGE);
+    let aged = super::require_detail_state(&age_only, "FINISHED")?;
+    ensure!(
+        retained_since.elapsed() >= HISTORY_CASE_MIN_AGE && aged["pruned"] == false,
+        "age-only target was compacted without overflow: {aged}"
+    );
+    // The system-table probe itself becomes the second completed statement.
+    expect_terminal(&present(actor, age_only.id())?, "FINISHED", None)?;
+    context.action(format!(
+        "retained aged query {} below the history count and cross-checked its SQL row",
+        age_only.id()
+    ));
+
+    let submitted = Instant::now();
+    let (overflow, full) = complete_history_probe(context, actor)?;
+    for value in [408, 409] {
+        success(actor, &format!("SELECT {value}"))?;
+    }
+    loop {
+        context.remaining("observe history count-only pruning")?;
+        ensure!(
+            submitted.elapsed() < HISTORY_CASE_MIN_AGE,
+            "target {} reached minimum history age before count-only pruning",
+            overflow.id()
+        );
+        let response = overflow.read(Some(false))?;
+        ensure!(
+            response.status == 200,
+            "count-only history GET returned HTTP {}",
+            response.status
+        );
+        let detail = response.json()?;
+        if detail["pruned"] == true {
+            require_pruned_summary(&detail, &full)?;
             break;
         }
         thread::sleep(POLL);
     }
-    failed_query(&actor, &kill_sql(&expired, None), NOT_FOUND)?;
-    context.action("distinguished invalid, never registered, retained terminal and evicted IDs");
+    context.action(format!(
+        "observed permanently pruned query {} while still younger than the retention age",
+        overflow.id()
+    ));
+    // Count this same-owner SQL probe as one more completed later statement.
+    expect_terminal(&present(actor, overflow.id())?, "FINISHED", None)?;
+    await_detail_expiry(context, &overflow)?;
+    ensure!(
+        submitted.elapsed() >= HISTORY_CASE_MIN_AGE && observe(actor, overflow.id())?.is_none(),
+        "history returned 410 before the minimum age or kept its SQL row"
+    );
+    context.action(format!(
+        "evicted query {} in both detail and SQL views after count and age conditions held",
+        overflow.id()
+    ));
+    super::fail_running_statement(context, actor, selected, Some(HISTORY_CASE_MIN_AGE))
+}
+
+fn complete_history_probe(
+    context: &ScenarioContext,
+    actor: &TrinoClient,
+) -> Result<(QueryDetails, Value)> {
+    let pages = success(
+        actor,
+        "SELECT SUM(sequential_number) FROM TABLE(sequence(1, 101))",
+    )?;
+    let query = actor.bind_query_details(pages.first().context("missing history probe POST")?)?;
+    ensure!(
+        pages.iter().any(|page| {
+            page.json()
+                .is_ok_and(|body| body["data"] == json!([[5151]]))
+        }),
+        "history probe changed its distributed SELECT result"
+    );
+    loop {
+        context.remaining("observe finalized history probe detail")?;
+        let detail = super::require_detail_state(&query, "FINISHED")?;
+        ensure!(
+            detail["pruned"] == false,
+            "new history probe already pruned: {detail}"
+        );
+        if detail["nova"]["observation"]["state"] == "settled" {
+            ensure!(
+                detail["nova"]["nodes"]
+                    .as_u64()
+                    .is_some_and(|nodes| nodes >= 1)
+                    && super::query_detail_tasks(&detail)
+                        .any(|task| task["acceptance"] == "accepted"
+                            && task["operatorSummaries"].is_array()),
+                "history probe lacks its actual distributed detail: {detail}"
+            );
+            return Ok((query, detail));
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn output_stage(detail: &Value) -> Result<&Value> {
+    let output = detail["stages"]["outputStageId"]
+        .as_str()
+        .context("missing output stage summary")?;
+    detail["stages"]["stages"]
+        .as_array()
+        .context("missing stages")?
+        .iter()
+        .find(|stage| stage["stageId"] == output)
+        .context("output stage absent from its graph")
+}
+
+fn require_pruned_summary(pruned: &Value, full: &Value) -> Result<()> {
+    let stage = output_stage(pruned)?;
+    ensure!(
+        pruned["pruned"] == true
+            && pruned["state"] == full["state"]
+            && pruned["queryStats"] == full["queryStats"]
+            && pruned["nova"]["nodes"] == full["nova"]["nodes"]
+            && pruned["nova"].get("executions").is_none()
+            && stage["stageId"] == output_stage(full)?["stageId"]
+            && stage["stageStats"] == output_stage(full)?["stageStats"]
+            && stage["subStages"] == json!([])
+            && stage.get("tasks").is_none()
+            && stage["nova"].get("planNodes").is_none(),
+        "pruning did not preserve the output summary and omit heavy detail: {pruned}"
+    );
     Ok(())
 }

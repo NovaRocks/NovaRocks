@@ -577,7 +577,7 @@ where
     ) -> Result<ProviderPreparationStart<P>, ConnectorError> {
         let execution =
             execution.ok_or_else(|| invalid("Iceberg read has no frozen execution settings"))?;
-        let settings = self.reader_settings(execution)?;
+        let settings = self.reader_settings(table, execution)?;
         let (IcebergRuntimeRelation::Table(table), IcebergReadSplit::Data(split)) = (table, split)
         else {
             return Ok(ProviderPreparationStart::Unsupported);
@@ -634,7 +634,7 @@ where
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let execution =
             execution.ok_or_else(|| invalid("Iceberg read has no frozen execution settings"))?;
-        let settings = self.reader_settings(execution)?;
+        let settings = self.reader_settings(table, execution)?;
         let columns = columns
             .iter()
             .map(|assignment| assignment.column().clone())
@@ -722,6 +722,7 @@ struct ReaderSettings {
 impl IcebergPageSourceProvider {
     fn reader_settings(
         &self,
+        relation: &IcebergRuntimeRelation,
         execution: &IcebergReadExecution,
     ) -> Result<ReaderSettings, ConnectorError> {
         let sizing = reader_sizing(execution)?;
@@ -733,7 +734,7 @@ impl IcebergPageSourceProvider {
             sizing,
             reader_options,
             parquet_policy: ParquetInterpretationPolicy::DerivedByteRepresentation {
-                preserve_top_level_dictionary: execution.preserve_top_level_dictionary,
+                preserve_top_level_dictionary: relation.permits_dictionary_output(),
             },
         })
     }

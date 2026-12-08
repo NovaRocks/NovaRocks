@@ -64,6 +64,7 @@ pub struct TaskRecord {
     pub filter_advertisement: Option<DynamicFilterAdvertisement>,
     pub operator_statistics: Vec<OperatorStatistics>,
     pub operator_statistics_truncated: bool,
+    pub(crate) final_operator_statistics: Option<crate::participation::TerminalStatistics>,
     /// One original terminal observation seals final statistics against late samples.
     pub statistics_sealed: bool,
     pub terminal_observation_received: bool,
@@ -139,6 +140,7 @@ impl TaskRecord {
             filter_advertisement: None,
             operator_statistics: Vec::new(),
             operator_statistics_truncated: false,
+            final_operator_statistics: None,
             statistics_sealed: false,
             terminal_observation_received: false,
             normal_close_validated: false,
@@ -206,7 +208,7 @@ impl TaskRecord {
     pub(crate) fn into_decided(
         self,
         status: TaskStatus,
-        final_info: Option<std::sync::Arc<novarocks_execution_contract::FinalTaskInfo>>,
+        final_info: Option<crate::retention::FrozenFinalTaskInfo>,
     ) -> Result<crate::retention::DecidedTask, crate::participation::CoreError> {
         if !self.accepted()
             || self.phase != CreationPhase::Retained

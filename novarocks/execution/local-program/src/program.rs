@@ -1677,6 +1677,7 @@ impl LocalProgramGraph {
                     layout,
                     role,
                     delivery,
+                    order,
                     ..
                 } => {
                     check_node_layout(
@@ -1690,6 +1691,10 @@ impl LocalProgramGraph {
                         && *delivery
                             != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
                     {
+                        return Err(LocalProgramError::InvalidRequirement.into());
+                    }
+                    let ordered = *order == crate::ExchangeInputOrder::OrderedPerStream;
+                    if ordered != matches!(role, crate::ProgramOutputRole::PositionShards { .. }) {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }
                     if let crate::ProgramOutputRole::Summary(kind) = role {
@@ -3575,6 +3580,7 @@ mod tests {
             profile(&layout),
             BindingRequirements::try_new(vec![
                 BindingRequirement::ExchangeInput {
+                    order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
                     delivery:
                         novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
@@ -3826,6 +3832,7 @@ mod tests {
         .unwrap();
         let requirements = BindingRequirements::try_new(vec![
             BindingRequirement::ExchangeInput {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
                 node: ProgramNodeId::new(0),
@@ -3870,6 +3877,7 @@ mod tests {
                 &source.units,
                 source.profile(),
                 BindingRequirements::try_new(vec![BindingRequirement::ExchangeInput {
+                    order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
                     delivery:
                         novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,

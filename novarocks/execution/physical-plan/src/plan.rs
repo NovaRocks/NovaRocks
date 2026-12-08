@@ -1647,6 +1647,26 @@ pub struct InboundFragmentCut {
     pub source_port: crate::FragmentOutputPort,
     pub payload: crate::ExchangePayloadContract,
     pub delivery: crate::DeliveryRequirement,
+    pub order: ExchangeInputOrder,
+}
+
+/// Handoff order required by the exchange consumer, independent of row sort properties.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExchangeInputOrder {
+    Unordered,
+    OrderedPerStream,
+}
+
+impl ExchangeInputOrder {
+    pub(crate) const fn for_output_role(role: crate::OutputRole) -> Self {
+        match role {
+            crate::OutputRole::PositionShards { .. } => Self::OrderedPerStream,
+            crate::OutputRole::Relational
+            | crate::OutputRole::ProviderRoute { .. }
+            | crate::OutputRole::WriterResults
+            | crate::OutputRole::Summary(_) => Self::Unordered,
+        }
+    }
 }
 
 /// Complete outbound cut supplied with one independently validated fragment.

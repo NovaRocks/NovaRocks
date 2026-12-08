@@ -52,7 +52,6 @@ pub(super) struct ProbeCursor {
 pub(super) fn drive_probe(
     host: &Host,
     pending: &mut Option<ProbeCursor>,
-    conversions: &mut ValueConversionContext,
     ctx: &mut DriverStep<'_>,
 ) -> ExecutionResult<StepResult> {
     let frame = &host.prepared()?.frame;
@@ -85,7 +84,7 @@ pub(super) fn drive_probe(
             &published.artifact,
             &cursor.input,
             cursor.next..end,
-            conversions,
+            ctx.value_conversions(),
         )?;
         cursor.next = end;
         output
@@ -381,7 +380,6 @@ pub(super) fn drive_tail(
     host: &Host,
     unit: &mut Option<SummaryUnitObligation>,
     tail: &mut Option<ContentApplyTail>,
-    conversions: &mut ValueConversionContext,
     ctx: &mut DriverStep<'_>,
 ) -> ExecutionResult<StepResult> {
     let frame = &host.prepared()?.frame;
@@ -416,8 +414,9 @@ pub(super) fn drive_tail(
     }
     let owner = host.owner()?;
     let work = host.work(owner.as_ref())?;
+    let (turn, conversions) = ctx.work_and_conversions();
     if host.stages.spec()?.verify_only {
-        tail.verify_next(&index, ctx.work(), conversions, &work)?;
+        tail.verify_next(&index, turn, conversions, &work)?;
         let next = if tail.counts().is_some() {
             NextStep::Runnable
         } else {
@@ -428,7 +427,7 @@ pub(super) fn drive_tail(
     let page = tail.next_page(
         &index,
         host.stages.output_rows,
-        ctx.work(),
+        turn,
         conversions,
         &work,
         || host.should_drop_insert(),
@@ -436,7 +435,7 @@ pub(super) fn drive_tail(
     let output = page.map(|page| insertion_chunk(host, page)).transpose()?;
     // A subsequent admitted poll completes the summary after this output
     // (including the last page) has actually transferred to the handoff.
-    let next = if output.is_none() && tail.counts().is_none() && ctx.work().remaining() == 0 {
+    let next = if output.is_none() && tail.counts().is_none() && turn.remaining() == 0 {
         NextStep::Yield
     } else {
         NextStep::Runnable

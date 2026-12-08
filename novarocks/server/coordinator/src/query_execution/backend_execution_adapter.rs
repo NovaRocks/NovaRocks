@@ -1874,6 +1874,7 @@ impl ProjectedManifestAttempt {
             },
             ids: attempt_id_seed(),
             retain_diagnostics: host.retain_diagnostics,
+            observe_task_summaries: observed,
             observe_dev_root,
             observe_lifecycle: host.runtime.lifecycle_diagnostics.is_enabled(),
             #[cfg(novarocks_dev_controls)]
@@ -2403,6 +2404,10 @@ impl ProductionManifestAttemptProjection {
         let scope_scans = prepared
             .required_aggregate_scope_scans()
             .collect::<Vec<_>>();
+        let statement_detail_nodes = self
+            .statement
+            .as_ref()
+            .and_then(|_| prepared.statement_detail_nodes());
         let query_deadline = cancellation.deadline().map(tokio::time::Instant::into_std);
         AttemptInitializing::new_governed_in(
             execution,
@@ -2626,13 +2631,18 @@ impl ProductionManifestAttemptProjection {
         }
         // Even an empty table carries the original collector's transfer fact.
         let credential_storage = Some(storage);
-        let inputs = {
+        let mut inputs = {
             let mut plans = SubmissionTaskPlans::index_manifest(submissions, manifest)
                 .map_err(|error| projection_message(error.to_string()))?;
             ManifestAttemptInputs::freeze(manifest, &mut plans, self.runtime.transport_budget())
                 .map_err(|error| projection_message(error.to_string()))?
                 .bind_process_observations(self.runtime.process_observation.as_ref())
         };
+        if self.statement.is_some() {
+            inputs.statement_analyzed = matches!(self.diagnostics, ComputationDiagnostics::Profile);
+            inputs.statement_detail = statement_detail_nodes
+                .and_then(|plan_nodes| inputs.graph.statement_detail_plan(&plan_nodes));
+        }
         if let Some(admissions) = replacement_admissions.as_deref() {
             crate::task_execution::manifest_projection::validate_replacement_admissions(
                 inputs.graph.participations().copied(),

@@ -16498,6 +16498,17 @@ mod tests {
             matches!(cuts.inbound[0].payload, ExchangePayloadContract::PositionShards {group, target}
             if group == group_id && target == ordinal)
         );
+        assert_eq!(
+            cuts.inbound[0].order,
+            novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream
+        );
+        let aggregate_cuts = novarocks_physical_plan::fragment_cuts(plan, aggregate.id()).unwrap();
+        assert!(
+            aggregate_cuts
+                .inbound
+                .iter()
+                .all(|cut| { cut.order == novarocks_physical_plan::ExchangeInputOrder::Unordered })
+        );
         let completed = crate::planning::dml::completed_change_stream_writer_routes(plan).unwrap();
         assert_eq!(completed.len(), 3);
         assert!(completed.iter().skip(1).all(|route| {

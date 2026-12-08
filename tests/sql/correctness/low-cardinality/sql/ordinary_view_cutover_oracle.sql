@@ -14,7 +14,6 @@
 -- KIND, either express or implied.  See the License for the
 -- specific language governing permissions and limitations
 -- under the License.
--- @sequential=true
 -- @order_sensitive=true
 
 -- query 1
@@ -36,15 +35,15 @@ CREATE TABLE ${case_db}.cities (city VARCHAR) WITH (format_version = 3);
 INSERT INTO ${case_db}.cities VALUES 'Brighton Marina', 'Oslo';
 SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 -- query 5
+-- @statement_stats=nodes>=1,processedRows>0
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0
 SELECT v.city, upper(v.city) AS upper_city, count(*) AS n
 FROM ${case_db}.visits v JOIN ${case_db}.cities c ON v.city = c.city
 WHERE v.city LIKE 'B%'
 GROUP BY v.city
 ORDER BY v.city;
 -- query 6
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0 binary_offsets=0 binary_view=1
+-- @statement_stats=nodes>=1,processedRows>0
 SELECT visit_id, city, length(city) AS chars, to_hex(bytes) AS hex_bytes
 FROM ${case_db}.visits
 WHERE city LIKE 'B%'

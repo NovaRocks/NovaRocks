@@ -257,16 +257,13 @@ impl Scenario for SameProducerNormalClose {
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
         if self.multicast {
-            for (key, value) in [
-                ("novarocks.runtime.exchange-instance-floor-slots", "1"),
-                ("novarocks.runtime.exchange-instance-max-slots", "1"),
-                ("novarocks.runtime.exchange-floating-slots", "0"),
-                ("novarocks.runtime.exchange-stream-window", "1"),
-            ] {
-                launch
-                    .config_overlay
-                    .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
-            }
+            // An empty window can fund exactly one whole Unit in this fixture.
+            launch.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "exchange.max-buffer-size",
+                "1B",
+            );
             launch.fault_proxies = CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: [(0, 1024 * 1024)].into(),
             };
@@ -425,7 +422,11 @@ impl SameProducerNormalClose {
                     .context("original held unit sequence")?
                     .get();
                 ensure!(
-                    close.custody_through < sequence && sequence <= close.granted_through,
+                    close.custody_through < sequence
+                        && live
+                            .candidate
+                            .unit_end_offset
+                            .is_some_and(|offset| offset <= close.credit_end_offset),
                     "A did not withdraw an exact granted but unaccepted data Unit: {close:?}"
                 );
                 let fault = fault.context("in-flight close lost the original fault owner")?;
@@ -643,12 +644,8 @@ fn await_granted_data(
         {
             let receiver = &pressure[receiver_session.index];
             let sender = &pressure[producer_session.index];
-            if receiver.stream_window == 1
-                && receiver.instance_floor == 1
-                && receiver.instance_max == 1
-                && receiver.floating == 0
-                && receiver.in_use > 0
-                && receiver.max_instance_in_use == receiver.instance_max
+            if receiver.receive_window_bytes == 1
+                && receiver.granted_not_received_bytes > 0
                 && sender.calls > 0
             {
                 let receiver_park = parked(context, &candidate)?;
@@ -1081,7 +1078,7 @@ fn fetch_rows(
 #[derive(Debug, Serialize)]
 struct ValidatedClose {
     custody_through: u64,
-    granted_through: u64,
+    credit_end_offset: u64,
     line: String,
 }
 
@@ -1148,7 +1145,7 @@ fn await_normal_close_marker(
         }) {
             return Ok(ValidatedClose {
                 custody_through: scalar(line, "custody_through")?,
-                granted_through: scalar(line, "granted_through")?,
+                credit_end_offset: scalar(line, "credit_end_offset")?,
                 line: line.to_owned(),
             });
         }

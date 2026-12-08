@@ -67,7 +67,7 @@ pub enum DiagnosticClosure {
 pub enum DiagnosticMissing {
     Unavailable(OperationOutcome),
     ReadFailed,
-    TerminalMismatch,
+    StopVersionMismatch,
     ReadPending,
     TaskNotTerminal,
     NotRead,

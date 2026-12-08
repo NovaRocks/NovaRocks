@@ -326,6 +326,19 @@ impl RpcListener {
             .spawn(move || {
                 novarocks_memory::attribution::roles::enter_registered_thread_role("rpc");
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // The ordinary gate is bounded by max_blocking_threads.
+                    // Add the independently bounded Exchange control work so
+                    // ordinary handlers cannot occupy its blocking positions.
+                    let max_blocking_threads = if domain == RpcEndpointDomain::WorkerData {
+                        ingress_config
+                            .max_blocking_threads
+                            .checked_add(ingress_config.control_running)
+                            .ok_or_else(|| {
+                                format!("{role_label} RPC blocking capacity overflows")
+                            })?
+                    } else {
+                        ingress_config.max_blocking_threads
+                    };
                     let runtime = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
                         .worker_threads(match domain {
@@ -334,7 +347,7 @@ impl RpcListener {
                             }
                             _ => ingress_config.worker_threads,
                         })
-                        .max_blocking_threads(ingress_config.max_blocking_threads)
+                        .max_blocking_threads(max_blocking_threads)
                         .thread_stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
                         .on_thread_start(|| {
                             novarocks_memory::attribution::roles::enter_registered_thread_role(

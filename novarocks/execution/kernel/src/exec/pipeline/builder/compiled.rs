@@ -637,6 +637,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
 struct ProfiledCompiledFactory {
     inner: Box<dyn OperatorFactory>,
     identity: Arc<crate::runtime::profile::CompiledOperatorProfile>,
+    measurement_name: Option<&'static str>,
 }
 impl OperatorFactory for ProfiledCompiledFactory {
     fn name(&self) -> &str {
@@ -646,6 +647,12 @@ impl OperatorFactory for ProfiledCompiledFactory {
         &self,
     ) -> Option<&Arc<crate::runtime::profile::CompiledOperatorProfile>> {
         Some(&self.identity)
+    }
+    fn measurement_operator_name(&self) -> Option<&str> {
+        match self.measurement_name {
+            Some(name) => Some(name),
+            None => Some(&self.identity.label),
+        }
     }
     fn bind_pipeline_dop(&self, dop: i32) -> ExecutionResult<()> {
         self.inner.bind_pipeline_dop(dop)
@@ -1655,12 +1662,20 @@ fn with_compiled_profile(
         ProgramNodeKind::SystemRelation { .. } => "SystemRelationSource".to_string(),
         _ => factory.name().to_string(),
     };
+    let measurement_name = match node.kind() {
+        ProgramNodeKind::Scan { .. } if factory.counts_task_input() => Some("scan"),
+        ProgramNodeKind::ExchangeSource { .. } if factory.counts_task_input() => {
+            Some("remoteSource")
+        }
+        _ => None,
+    };
     Box::new(ProfiledCompiledFactory {
         inner: factory,
         identity: Arc::new(crate::runtime::profile::CompiledOperatorProfile {
             sources: node.physical_sources().into(),
             label,
         }),
+        measurement_name,
     })
 }
 

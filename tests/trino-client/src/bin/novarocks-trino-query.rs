@@ -633,6 +633,7 @@ mod tests {
     }
     fn result(ty: &str, rows: Vec<Vec<TrinoValue>>) -> StatementResult {
         StatementResult {
+            terminal_stats: None,
             columns: vec![Column {
                 name: "value".into(),
                 type_name: ty.into(),

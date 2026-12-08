@@ -34,9 +34,6 @@ use std::alloc::Layout;
 const INT64_UTF8_VALUE_REPAIRS: &[usize] = &[1, 3];
 const UTF8_DICTIONARY_OFFSET_REPAIR: &[usize] = &[1];
 
-pub const INT64_UTF8_RECORD_BODY_ALIGNMENT: usize = std::mem::align_of::<i64>();
-pub const INT64_UTF8_DICTIONARY_BODY_ALIGNMENT: usize = std::mem::align_of::<i32>();
-
 /// A single original IPC body can back all remapped long views when each
 /// absolute offset fits Arrow's u32 offset and the IPC bytes are native.
 pub fn flat_view_remap_fits(bytes: usize) -> bool {
@@ -48,6 +45,13 @@ enum BufferRepair {
     HeadersOnly,
     All,
     Selected(&'static [usize]),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RecordBacking {
+    Observed,
+    Aligned,
+    NeedsAlignmentRepair,
 }
 
 #[derive(Clone, Copy)]
@@ -83,46 +87,6 @@ fn is_int64_utf8_dictionary(schema: &Schema) -> bool {
     })
 }
 
-/// The leading padding that aligns the original Int64 values or dictionary
-/// offsets when the owner copies the body to an aligned buffer. Online
-/// preflight has already checked all descriptor offsets against the body.
-pub fn flat_int64_utf8_body_prefix(
-    schema: &Schema,
-    batch: arrow_ipc::RecordBatch<'_>,
-    kind: crate::DecodeKind,
-) -> Result<usize, LayoutResourceError> {
-    let alignment = match kind {
-        crate::DecodeKind::RecordBatch
-            if int64_pair_tail(schema)
-                .is_some_and(|field| field.data_type() == &DataType::Utf8View)
-                || is_int64_utf8_dictionary(schema) =>
-        {
-            INT64_UTF8_RECORD_BODY_ALIGNMENT
-        }
-        crate::DecodeKind::Dictionary { .. } if is_int64_utf8_dictionary(schema) => {
-            INT64_UTF8_DICTIONARY_BODY_ALIGNMENT
-        }
-        _ => return Ok(0),
-    };
-    let descriptors = batch
-        .buffers()
-        .filter(|descriptors| descriptors.len() > 1)
-        .ok_or(LayoutResourceError::Arithmetic)?;
-    // In these layouts the first data buffer follows the validity bitmap.
-    let offset = usize::try_from(descriptors.get(1).offset())
-        .map_err(|_| LayoutResourceError::Arithmetic)?;
-    Ok((alignment - offset % alignment) % alignment)
-}
-
-/// Wire-only upper bounds used alongside the canonical view header quote.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FlatUtf8ViewRecordBounds {
-    /// Each extra variadic descriptor requires a complete inline IPC Buffer.
-    pub variadic_buffers: usize,
-    /// Only the Int64 values and 128-bit view records can require a copy.
-    pub repair_buffer_descriptors: usize,
-}
-
 /// ONE pinned private Bytes/Arc structural upper from the original custody
 /// author. Payload storage is excluded; this does not authorize bytes itself.
 pub fn original_reader_buffer_header_upper_bound() -> Result<usize, LayoutResourceError> {
@@ -135,21 +99,6 @@ pub fn original_reader_buffer_header_upper_bound() -> Result<usize, LayoutResour
 pub enum ReaderArrayHeaderClass {
     Retained,
     Temporary,
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct FlatFixedRecordBounds {
-    pub buffer_descriptors: usize,
-    /// The widest single value vector bounds the whole row count even when
-    /// the original IPC descriptors overlap.
-    pub widest_value_bits: usize,
-    /// The logical uncompressed fixed values, with Boolean accounting for
-    /// one byte per value and standard Binary for four offset bytes per row.
-    /// Binary value payloads are counted separately.
-    pub logical_bytes_per_row: usize,
-    /// Each exact Binary field adds at most one original body extent of
-    /// logical value payload under the decoder's validated monotone offsets.
-    pub binary_fields: usize,
 }
 
 /// Pure request geometry returned by the same original decoder traversal.
@@ -1279,131 +1228,14 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         root_class: ReaderArrayHeaderClass,
         dictionary_present: impl FnMut(i64) -> Result<bool, H>,
     ) -> Result<(), ReaderStructureFailure<H>> {
-        self.record_batch_inner(schema, batch, body, root_class, dictionary_present, false)
-    }
-
-    /// Header and scratch requests for a flat fixed-width batch can be
-    /// described before any message arrives. The caller prices buffer
-    /// payloads separately from the admitted wire length.
-    pub fn flat_fixed_record_batch_headers(
-        &mut self,
-        schema: &Schema,
-    ) -> Result<FlatFixedRecordBounds, ReaderStructureFailure<H>> {
-        self.flat_record_batch_headers(schema, false)
-    }
-
-    /// Apply the same header and scratch model to flat fixed-width fields
-    /// and standard 32-bit-offset Binary fields. Binary offsets and value
-    /// buffers participate in the same descriptor envelope as fixed fields.
-    pub fn flat_record_batch_headers_with_binary(
-        &mut self,
-        schema: &Schema,
-    ) -> Result<FlatFixedRecordBounds, ReaderStructureFailure<H>> {
-        self.flat_record_batch_headers(schema, true)
-    }
-
-    fn flat_record_batch_headers(
-        &mut self,
-        schema: &Schema,
-        include_binary: bool,
-    ) -> Result<FlatFixedRecordBounds, ReaderStructureFailure<H>> {
-        use crate::record_geometry::{Layout as ValueLayout, layout};
-
-        let class = ReaderArrayHeaderClass::Temporary;
-        let fields = schema.fields();
-        self.flat_preflight_tables(fields.len())?;
-        let mut bounds = FlatFixedRecordBounds::default();
-        let mut rows = None::<std::iter::Empty<i64>>;
-        let mut variadic = std::iter::empty();
-        for field in fields {
-            let (descriptors, bits, logical) = match layout(field.data_type()) {
-                Ok(ValueLayout::Null) => (0, 0, 0),
-                Ok(ValueLayout::Bits) => (2, 1, 1),
-                Ok(ValueLayout::Fixed(width)) => (
-                    2,
-                    width
-                        .checked_mul(8)
-                        .ok_or(LayoutResourceError::Arithmetic)?,
-                    width,
-                ),
-                Ok(ValueLayout::Offsets(width @ 4))
-                    if include_binary && field.data_type() == &DataType::Binary =>
-                {
-                    bounds.binary_fields = bounds
-                        .binary_fields
-                        .checked_add(1)
-                        .ok_or(LayoutResourceError::Arithmetic)?;
-                    (3, 0, width)
-                }
-                _ => {
-                    let required = if include_binary {
-                        "flat fixed-width or standard Binary IPC layout required"
-                    } else {
-                        "flat fixed-width IPC layout required"
-                    };
-                    return Err(ReaderStructureFailure::SourceModel(required));
-                }
-            };
-            bounds.buffer_descriptors = bounds
-                .buffer_descriptors
-                .checked_add(descriptors)
-                .ok_or(LayoutResourceError::Arithmetic)?;
-            bounds.widest_value_bits = bounds.widest_value_bits.max(bits);
-            bounds.logical_bytes_per_row = bounds
-                .logical_bytes_per_row
-                .checked_add(logical)
-                .ok_or(LayoutResourceError::Arithmetic)?;
-            self.read_node(
-                field,
-                ReaderArrayHeaderClass::Retained,
-                &mut rows,
-                &mut variadic,
-                &mut |_| Ok(false),
-            )?;
-        }
-        self.private_headers(bounds.buffer_descriptors, ReaderArrayHeaderClass::Retained)?;
-        self.pushes::<ArrayRef>(fields.len(), class)?;
-        Ok(bounds)
-    }
-
-    fn flat_preflight_tables(&mut self, fields: usize) -> Result<(), ReaderStructureFailure<H>> {
-        // The online preflight creates these same two scratch tables.
-        let temporary = ReaderArrayHeaderClass::Temporary;
-        self.array::<&arrow_schema::Field>(fields, temporary)?;
-        self.array::<crate::record_geometry::RecursiveNodeGeometry<'_>>(fields, temporary)
-    }
-
-    /// Quote Work for the canonical flat Int64/Utf8View reader from its
-    /// frozen schema and wire length. The reader's initial Buffer Vec grows
-    /// by reallocating the same backing. Work observes the net resize; only
-    /// its largest backing can coexist with the separately allocated tables.
-    /// The general record reader still reports every allocation request.
-    pub fn flat_int64_utf8_view_record_batch_work_headers(
-        &mut self,
-        schema: &Schema,
-        wire_bytes: usize,
-    ) -> Result<FlatUtf8ViewRecordBounds, ReaderStructureFailure<H>> {
-        // A verified, inline 16-byte Buffer vector contains the four fixed
-        // descriptors and then the variadic buffers. Body extents can alias
-        // each other but this metadata vector must still fit in the frame.
-        let variadic_buffers =
-            (wire_bytes / std::mem::size_of::<arrow_ipc::Buffer>()).saturating_sub(4);
-        self.flat_preflight_tables(2)?;
-        self.flat_int64_utf8_view_headers(schema, variadic_buffers)?;
-        Ok(FlatUtf8ViewRecordBounds {
-            variadic_buffers,
-            repair_buffer_descriptors: INT64_UTF8_VALUE_REPAIRS.len(),
-        })
-    }
-
-    /// Bound either remapping or the original reader when it already has at
-    /// most one variadic buffer, including the complete metadata preflight.
-    pub fn bounded_flat_int64_utf8_view_work_headers(
-        &mut self,
-        schema: &Schema,
-    ) -> Result<(), ReaderStructureFailure<H>> {
-        self.flat_preflight_tables(2)?;
-        self.remapped_flat_int64_utf8_view_headers(schema)
+        self.record_batch_inner(
+            schema,
+            batch,
+            body,
+            root_class,
+            dictionary_present,
+            RecordBacking::Observed,
+        )
     }
 
     /// Price the array construction after the original metadata preflight.
@@ -1449,55 +1281,6 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
             ))
     }
 
-    /// Price both messages of the Int32/Utf8 dictionary representation of the
-    /// exact flat Int64/Utf8View recipe. The caller separately prices two body
-    /// copies, two record value repairs, and one dictionary offset repair.
-    /// Includes the additional allocations of the per-Unit dictionary recipe
-    /// and the first insertion in the original decode dictionary table.
-    pub fn flat_int64_utf8_dictionary_unit_headers(
-        &mut self,
-        schema: &Schema,
-    ) -> Result<(), ReaderStructureFailure<H>> {
-        let tail = Self::int64_utf8_view_tail(schema)?;
-        let temporary = ReaderArrayHeaderClass::Temporary;
-        let retained = ReaderArrayHeaderClass::Retained;
-
-        // The tag-1 UnitRecipe constructs one replacement field with two
-        // boxed DataTypes, then one values-only schema and dictionary slot.
-        self.clone_dictionary_type(&DataType::Int32, &DataType::Utf8, retained)?;
-        self.array::<u8>(tail.name().len(), retained)?;
-        self.shared::<arrow_schema::Field>(retained)?;
-        self.array::<crate::DictionarySlot>(1, retained)?;
-        self.shared::<arrow_schema::Field>(retained)?;
-        self.array::<arrow_schema::FieldRef>(1, retained)?;
-        self.layout(
-            arc_layout(Layout::new::<arrow_schema::FieldRef>())?,
-            retained,
-        )?;
-        self.shared::<Schema>(retained)?;
-
-        self.flat_preflight_tables(1)?;
-        self.flat_preflight_tables(2)?;
-        let work = &mut *self.work;
-        let bytes = novarocks_type_contract::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64, ArrayRef, ReaderStructureFailure<H>>(
-            0, 0, || work().map_err(ReaderStructureFailure::Creator),
-        )?;
-        (self.opaque)(bytes, temporary).map_err(ReaderStructureFailure::Creator)?;
-        self.private_headers(UTF8_DICTIONARY_OFFSET_REPAIR.len(), retained)?;
-        self.dictionary_values_headers(&DataType::Utf8)?;
-
-        self.private_headers(INT64_UTF8_VALUE_REPAIRS.len(), retained)?;
-        self.read_node(
-            &schema.fields()[0],
-            retained,
-            &mut None::<std::iter::Empty<i64>>,
-            &mut std::iter::empty(),
-            &mut |_| Ok(false),
-        )?;
-        self.read_dictionary_node(&DataType::Int32, &DataType::Utf8, true, retained)?;
-        self.pushes::<ArrayRef>(2, temporary)
-    }
-
     pub fn record_batch_with_repair_payload(
         &mut self,
         schema: &Schema,
@@ -1506,7 +1289,32 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         root_class: ReaderArrayHeaderClass,
         dictionary_present: impl FnMut(i64) -> Result<bool, H>,
     ) -> Result<(), ReaderStructureFailure<H>> {
-        self.record_batch_inner(schema, batch, body, root_class, dictionary_present, true)
+        self.record_batch_inner(
+            schema,
+            batch,
+            body,
+            root_class,
+            dictionary_present,
+            RecordBacking::NeedsAlignmentRepair,
+        )
+    }
+
+    pub fn record_batch_from_aligned_backing(
+        &mut self,
+        schema: &Schema,
+        batch: arrow_ipc::RecordBatch<'_>,
+        body: &[u8],
+        root_class: ReaderArrayHeaderClass,
+        dictionary_present: impl FnMut(i64) -> Result<bool, H>,
+    ) -> Result<(), ReaderStructureFailure<H>> {
+        self.record_batch_inner(
+            schema,
+            batch,
+            body,
+            root_class,
+            dictionary_present,
+            RecordBacking::Aligned,
+        )
     }
     fn record_batch_inner(
         &mut self,
@@ -1515,9 +1323,9 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         body: &[u8],
         root_class: ReaderArrayHeaderClass,
         mut dictionary_present: impl FnMut(i64) -> Result<bool, H>,
-        repair_payload: bool,
+        backing: RecordBacking,
     ) -> Result<(), ReaderStructureFailure<H>> {
-        let repair = if !repair_payload {
+        let repair = if backing != RecordBacking::NeedsAlignmentRepair {
             BufferRepair::HeadersOnly
         } else if batch.compression().is_none()
             && (Self::int64_utf8_view_tail(schema).is_ok() || is_int64_utf8_dictionary(schema))
@@ -1530,7 +1338,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
             BufferRepair::All
         };
         self.buffer_branches(batch, body, root_class, repair)?;
-        let mut node_rows = repair_payload.then(|| {
+        let mut node_rows = (backing != RecordBacking::Observed).then(|| {
             batch
                 .nodes()
                 .into_iter()
@@ -1692,340 +1500,6 @@ mod tests {
             message.header_as_record_batch().unwrap(),
             &bytes[body_start..body_start + message.bodyLength() as usize],
         )
-    }
-
-    #[test]
-    fn flat_fixed_bound_covers_actual_nullable_reader_headers() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("fixed", DataType::Int64, true),
-            Field::new("bit", DataType::Boolean, true),
-            Field::new("null", DataType::Null, true),
-        ]));
-        let batch = RecordBatch::try_new(
-            schema.clone(),
-            vec![
-                Arc::new(Int64Array::from(vec![Some(3), None])),
-                Arc::new(BooleanArray::from(vec![Some(false), None])),
-                Arc::new(NullArray::new(2)),
-            ],
-        )
-        .unwrap();
-        let bytes = write(&batch);
-        let reader =
-            arrow_ipc::reader::StreamReader::try_new(Cursor::new(bytes.as_slice()), None).unwrap();
-        let (metadata, body) = record(&bytes, reader.get_ref().position() as usize);
-        let cost = std::cell::Cell::new(0);
-        let mut request = |layout: Layout, _| {
-            cost.set(cost.get() + layout.size());
-            Ok::<_, ()>(())
-        };
-        let mut opaque = |bytes, _| {
-            cost.set(cost.get() + bytes);
-            Ok(())
-        };
-        let mut observer = ReaderArrayStructureObserver {
-            request: &mut request,
-            opaque: &mut opaque,
-            work: &mut || Ok(()),
-        };
-        let bound = observer.flat_fixed_record_batch_headers(&schema).unwrap();
-        assert_eq!(bound.buffer_descriptors, metadata.buffers().unwrap().len());
-        assert_eq!(bound.widest_value_bits, 64);
-        assert_eq!(bound.logical_bytes_per_row, 9);
-        assert_eq!(bound.binary_fields, 0);
-        let upper = cost.replace(0);
-        observer
-            .record_batch(
-                &schema,
-                metadata,
-                body,
-                ReaderArrayHeaderClass::Retained,
-                |_| Ok(false),
-            )
-            .unwrap();
-        assert!(upper >= cost.get());
-    }
-
-    #[test]
-    fn flat_binary_bound_covers_writer_results_reader_requests() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("kind", DataType::Int8, false),
-            Field::new("target_ordinal", DataType::Int32, false),
-            Field::new("row_count", DataType::Int64, true),
-            Field::new("commit_fragment", DataType::Binary, true),
-            Field::new("auxiliary_channel_0", DataType::Binary, true),
-        ]));
-        let batch = RecordBatch::try_new(
-            schema.clone(),
-            vec![
-                Arc::new(Int8Array::from(vec![1, 2, 3])),
-                Arc::new(Int32Array::from(vec![0; 3])),
-                Arc::new(Int64Array::from(vec![Some(3), None, None])),
-                Arc::new(BinaryArray::from(vec![
-                    None,
-                    Some(b"fragment".as_slice()),
-                    None,
-                ])),
-                Arc::new(BinaryArray::from(vec![
-                    None,
-                    None,
-                    Some(b"state".as_slice()),
-                ])),
-            ],
-        )
-        .unwrap();
-        let bytes = write(&batch);
-        let reader =
-            arrow_ipc::reader::StreamReader::try_new(Cursor::new(bytes.as_slice()), None).unwrap();
-        let (metadata, body) = record(&bytes, reader.get_ref().position() as usize);
-        let cost = std::cell::Cell::new(0);
-        let mut observer = ReaderArrayStructureObserver {
-            request: &mut |layout: Layout, _| {
-                cost.set(cost.get() + layout.size());
-                Ok::<_, ()>(())
-            },
-            opaque: &mut |bytes, _| {
-                cost.set(cost.get() + bytes);
-                Ok(())
-            },
-            work: &mut || Ok(()),
-        };
-        assert!(observer.flat_fixed_record_batch_headers(&schema).is_err());
-        cost.set(0);
-        let bound = observer
-            .flat_record_batch_headers_with_binary(&schema)
-            .unwrap();
-        assert_eq!(bound.buffer_descriptors, 12);
-        assert_eq!(bound.buffer_descriptors, metadata.buffers().unwrap().len());
-        assert_eq!(bound.widest_value_bits, 64);
-        assert_eq!(bound.logical_bytes_per_row, 21);
-        assert_eq!(bound.binary_fields, 2);
-        let repair_bytes_upper = bound.buffer_descriptors * body.len().max(8).next_multiple_of(64);
-        let upper = cost.replace(0) + repair_bytes_upper;
-        observer
-            .record_batch_with_repair_payload(
-                &schema,
-                metadata,
-                body,
-                ReaderArrayHeaderClass::Retained,
-                |_| Ok(false),
-            )
-            .unwrap();
-        assert!(upper >= cost.get());
-    }
-
-    #[test]
-    fn flat_binary_bound_rejects_other_variable_and_dictionary_layouts() {
-        let mut observer = ReaderArrayStructureObserver {
-            request: &mut |_, _| Ok::<_, ()>(()),
-            opaque: &mut |_, _| Ok(()),
-            work: &mut || Ok(()),
-        };
-        for unsupported in [
-            DataType::Utf8,
-            DataType::LargeBinary,
-            DataType::BinaryView,
-            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Binary)),
-        ] {
-            let schema = Schema::new(vec![Field::new("value", unsupported, true)]);
-            assert!(matches!(
-                observer.flat_record_batch_headers_with_binary(&schema),
-                Err(ReaderStructureFailure::SourceModel(_))
-            ));
-        }
-    }
-
-    #[test]
-    fn flat_view_quote_keeps_overlapping_variadic_extents_out_of_repair_payload() {
-        const VARIADIC: usize = 8;
-        const VALUE_LEN: usize = 1024;
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("key", DataType::Int64, false),
-            Field::new("value", DataType::Utf8View, false),
-        ]));
-        let mut body = vec![b'a'; 128 + VALUE_LEN];
-        body[1..9].copy_from_slice(&7_i64.to_le_bytes());
-        let view = arrow_data::ByteView::new(VALUE_LEN as u32, b"aaaa")
-            .with_buffer_index(VARIADIC as u32 - 1);
-        body[64..80].copy_from_slice(&view.as_u128().to_le_bytes());
-        let mut builder = flatbuffers::FlatBufferBuilder::new();
-        let nodes = builder.create_vector(&[arrow_ipc::FieldNode::new(1, 0); 2]);
-        let mut descriptors = vec![
-            arrow_ipc::Buffer::new(0, 0),
-            arrow_ipc::Buffer::new(1, 8),
-            arrow_ipc::Buffer::new(0, 0),
-            arrow_ipc::Buffer::new(64, 16),
-        ];
-        descriptors.extend([arrow_ipc::Buffer::new(128, VALUE_LEN as i64); VARIADIC]);
-        let buffers = builder.create_vector(&descriptors);
-        let counts = builder.create_vector(&[VARIADIC as i64]);
-        let batch = arrow_ipc::RecordBatch::create(
-            &mut builder,
-            &arrow_ipc::RecordBatchArgs {
-                length: 1,
-                nodes: Some(nodes),
-                buffers: Some(buffers),
-                variadicBufferCounts: Some(counts),
-                ..Default::default()
-            },
-        );
-        builder.finish(batch, None);
-        let metadata =
-            flatbuffers::root::<arrow_ipc::RecordBatch>(builder.finished_data()).unwrap();
-        let opaque = std::cell::Cell::new(0);
-        let structures = std::cell::Cell::new(0);
-        let mut observer = ReaderArrayStructureObserver {
-            request: &mut |layout: Layout, _| {
-                structures.set(structures.get() + layout.size());
-                Ok::<_, ()>(())
-            },
-            opaque: &mut |bytes, _| {
-                opaque.set(opaque.get() + bytes);
-                Ok(())
-            },
-            work: &mut || Ok(()),
-        };
-        // Use the real descriptor vector's byte extent as the lower bound on
-        // possible wire length to test maximum-count geometry directly.
-        let quote = observer
-            .flat_int64_utf8_view_record_batch_work_headers(
-                &schema,
-                descriptors.len() * std::mem::size_of::<arrow_ipc::Buffer>(),
-            )
-            .unwrap();
-        assert_eq!(quote.variadic_buffers, VARIADIC);
-        assert_eq!(quote.repair_buffer_descriptors, 2);
-        let header_upper = structures.replace(0);
-        let repair_headers = opaque.replace(0);
-        observer
-            .flat_preflight_tables(schema.fields().len())
-            .unwrap();
-        let preflight_headers = structures.replace(0);
-        observer
-            .record_batch_with_repair_payload(
-                &schema,
-                metadata,
-                &body,
-                ReaderArrayHeaderClass::Retained,
-                |_| Ok(false),
-            )
-            .unwrap();
-        // The temporary ten-buffer Vec grows through capacities 4, 8 and
-        // 16. Its superseded capacities are only counted as requests by
-        // the full reader observer, never live alongside the last backing.
-        let superseded = Layout::array::<Buffer>(4 + 8).unwrap().size();
-        assert_eq!(
-            header_upper + superseded,
-            preflight_headers + structures.get()
-        );
-        assert_eq!(opaque.get() - repair_headers, 2 * 64);
-        let prefix =
-            flat_int64_utf8_body_prefix(&schema, metadata, crate::DecodeKind::RecordBatch).unwrap();
-        assert_eq!(prefix, INT64_UTF8_RECORD_BODY_ALIGNMENT - 1);
-        let mut padded = arrow_buffer::MutableBuffer::with_capacity(body.len() + prefix);
-        padded.resize(prefix, 0);
-        padded.extend_from_slice(&body);
-        let aligned_body = Buffer::from(padded).slice(prefix);
-        assert_eq!(aligned_body.as_slice(), body.as_slice());
-        let original_key = aligned_body.slice(1).as_ptr();
-        let original_view = aligned_body.slice(64).as_ptr();
-        let decoded = arrow_ipc::reader::read_record_batch(
-            &aligned_body,
-            metadata,
-            schema,
-            &std::collections::HashMap::new(),
-            None,
-            &arrow_ipc::MetadataVersion::V5,
-        )
-        .unwrap();
-        assert_eq!(
-            decoded.column(0).to_data().buffers()[0].as_ptr(),
-            original_key
-        );
-        assert_ne!(
-            decoded.column(1).to_data().buffers()[0].as_ptr(),
-            original_view
-        );
-        let value = decoded
-            .column(1)
-            .as_any()
-            .downcast_ref::<StringViewArray>()
-            .unwrap();
-        assert_eq!(value.value(0).len(), VALUE_LEN);
-    }
-
-    #[test]
-    fn flat_dictionary_quote_covers_the_values_and_record_reader_requests() {
-        let integer = Field::new("key", DataType::Int64, false);
-        let canonical = Schema::new(vec![
-            integer.clone(),
-            Field::new("value", DataType::Utf8View, true),
-        ]);
-        let dictionary = DictionaryArray::<Int32Type>::new(
-            Int32Array::from(vec![Some(0), Some(0), None]),
-            Arc::new(StringArray::from(vec!["one shared dictionary value"])),
-        );
-        let physical = Arc::new(Schema::new(vec![
-            integer,
-            Field::new("value", dictionary.data_type().clone(), true),
-        ]));
-        let batch = RecordBatch::try_new(
-            physical,
-            vec![
-                Arc::new(Int64Array::from(vec![1, 2, 3])),
-                Arc::new(dictionary),
-            ],
-        )
-        .unwrap();
-        let bytes = write(&batch);
-        let mut reader =
-            arrow_ipc::reader::StreamReader::try_new(Cursor::new(bytes.as_slice()), None).unwrap();
-        let offset = reader.get_ref().position() as usize;
-        let len = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
-        let body_start = offset + 8 + len;
-        let message = arrow_ipc::root_as_message(&bytes[offset + 8..body_start]).unwrap();
-        let dictionary = message.header_as_dictionary_batch().unwrap();
-        let body_end = body_start + message.bodyLength() as usize;
-        let dictionary_body = &bytes[body_start..body_end];
-        let (record, record_body) = record(&bytes, body_end);
-        let cost = std::cell::Cell::new(0);
-        let mut observer = ReaderArrayStructureObserver {
-            request: &mut |layout: Layout, _| {
-                cost.set(cost.get() + layout.size());
-                Ok::<_, ()>(())
-            },
-            opaque: &mut |bytes, _| {
-                cost.set(cost.get() + bytes);
-                Ok(())
-            },
-            work: &mut || Ok(()),
-        };
-        observer
-            .flat_int64_utf8_dictionary_unit_headers(&canonical)
-            .unwrap();
-        let repair_upper = dictionary_body.len().max(8).next_multiple_of(64)
-            + 2 * record_body.len().max(8).next_multiple_of(64);
-        let upper = cost.replace(0) + repair_upper;
-        let physical = reader.schema();
-        observer
-            .dictionary_batch_with_repair_payload(
-                &physical,
-                dictionary.id(),
-                dictionary.data().unwrap(),
-                dictionary_body,
-            )
-            .unwrap();
-        observer
-            .record_batch_with_repair_payload(
-                &physical,
-                record,
-                record_body,
-                ReaderArrayHeaderClass::Retained,
-                |id| Ok(id == dictionary.id()),
-            )
-            .unwrap();
-        assert!(upper >= cost.get());
-        assert_eq!(reader.next().unwrap().unwrap(), batch);
     }
 
     #[test]

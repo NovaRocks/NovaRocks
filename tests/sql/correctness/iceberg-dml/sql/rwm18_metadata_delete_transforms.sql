@@ -42,8 +42,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_day6 WHERE ts >= TIMESTAMP '2024-01-01 00:0
 -- query 4
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_day6 WHERE ts >= TIMESTAMP '2024-01-01 00:00:00.000000' AND ts < TIMESTAMP '2024-01-02 00:00:00.000000';
 
 -- query 5
@@ -65,8 +64,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_day6 WHERE ts >= TIMESTAMP '2024-01-02 12:0
 -- query 7
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_day6 WHERE ts >= TIMESTAMP '2024-01-02 12:00:00.000000' AND ts < TIMESTAMP '2024-01-03 00:00:00.000000';
 
 -- query 8
@@ -106,8 +104,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_hour6 WHERE ts >= TIMESTAMP '1969-12-31 23:
 -- query 14
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_hour6 WHERE ts >= TIMESTAMP '1969-12-31 23:00:00.000000' AND ts < TIMESTAMP '1970-01-01 00:00:00.000000';
 
 -- query 15
@@ -129,8 +126,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_hour6 WHERE ts >= TIMESTAMP '1970-01-01 00:
 -- query 17
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_hour6 WHERE ts >= TIMESTAMP '1970-01-01 00:00:00.000001' AND ts < TIMESTAMP '1970-01-01 01:00:00.000000';
 
 -- query 18
@@ -170,8 +166,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= DATE '2020-06-01' AN
 -- query 24
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= DATE '2020-06-01' AND ts < DATE '2020-07-01';
 
 -- query 25
@@ -193,8 +188,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= DATE '2020-07-02' AN
 -- query 27
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= DATE '2020-07-02' AND ts < DATE '2020-08-01';
 
 -- query 28
@@ -325,8 +319,7 @@ EXPLAIN DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIME
 -- query 34
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2024-01-01 08:00:00.000000000 Asia/Shanghai' AND ts < TIMESTAMP '2025-01-01 00:00:00.000000000 UTC';
 
 -- query 35
@@ -348,8 +341,7 @@ EXPLAIN DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIME
 -- query 37
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2025-01-01 00:00:00.000000001 UTC' AND ts < TIMESTAMP '2026-01-01 00:00:00.000000000 UTC';
 
 -- query 38
@@ -390,8 +382,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_integer_truncate WHERE p >= 10 AND p < 20;
 -- query 44
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_integer_truncate WHERE p >= 10 AND p < 20;
 
 -- query 45
@@ -413,8 +404,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_integer_truncate WHERE p >= 21 AND p < 30;
 -- query 47
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_integer_truncate WHERE p >= 21 AND p < 30;
 
 -- query 48
@@ -452,8 +442,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_bucket WHERE p IS NULL;
 -- query 54
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_bucket WHERE p IS NULL;
 
 -- query 55
@@ -482,8 +471,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_bucket WHERE p = 10;
 -- query 58
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_bucket WHERE p = 10;
 
 -- query 59

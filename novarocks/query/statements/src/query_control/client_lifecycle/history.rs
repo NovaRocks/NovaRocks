@@ -15,35 +15,104 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Completed query observations with an FE-process byte and age budget.
+//! Completed query observations and their FE service-account ownership.
 
+use super::execution_info::{ReleasedStatementDetails, StatementExecutionInfo};
 use super::{
-    ClientQueryColumns, ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus,
-    ClientQueryObservation, ClientQueryState, ClientQueryText, ClientQueryTime, LiveQuery,
-    ObservationTimes,
+    ClientQueryColumns, ClientQueryDetail, ClientQueryFailure, ClientQueryHistoryConfig,
+    ClientQueryHistoryStatus, ClientQueryObservation, ClientQueryState, ClientQueryText,
+    ClientQueryTime, LiveQuery, ObservationTimes, StatementDetailStage, StatementExecutionSnapshot,
+    StatementStageSnapshot,
 };
+use novarocks_memory::{Account, ExternalBound, FundingDomain};
+use novarocks_type_contract::owned_resources::{btree, layout::arc_layout};
+use novarocks_workload_control::ResultPayloadBytes;
 use std::alloc::Layout;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
 
-struct HistoryBudget {
-    limit: usize,
+// The native Query Application ID has a fixed validated wire shape.
+type HistoryId = [u8; 27];
+type Finished = (Instant, HistoryId);
+const PENDING_PRUNE_INTERVAL: Duration = Duration::from_secs(1);
+
+struct HistoryFunding {
+    domain: FundingDomain,
+    bound: ExternalBound,
+}
+
+pub(super) struct HistoryBudget {
+    account: Option<Account>,
+    funding: Mutex<Option<HistoryFunding>>,
     retained: AtomicUsize,
+    version: AtomicU64,
 }
 
 impl HistoryBudget {
-    fn reserve(self: &Arc<Self>, bytes: usize) -> Option<HistoryCharge> {
-        self.retained
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                held.checked_add(bytes)
-                    .filter(|requested| *requested <= self.limit)
-            })
-            .ok()?;
+    fn new(account: Option<Account>) -> Arc<Self> {
+        Arc::new(Self {
+            account,
+            funding: Mutex::new(None),
+            retained: AtomicUsize::new(0),
+            version: AtomicU64::new(0),
+        })
+    }
+
+    pub(super) fn reserve(self: &Arc<Self>, bytes: usize) -> Option<HistoryCharge> {
+        self.grow(bytes)?;
         Some(HistoryCharge {
             budget: Arc::clone(self),
             bytes,
+            refund_tally: Mutex::new(None),
         })
+    }
+
+    fn grow(&self, bytes: usize) -> Option<()> {
+        if bytes == 0 {
+            return Some(());
+        }
+        let mut funding = self.funding.lock().unwrap();
+        if funding.is_none() {
+            let domain = self.account.as_ref()?.create_domain(0).ok()?;
+            let bound = domain.external_bound(0).ok()?;
+            *funding = Some(HistoryFunding { domain, bound });
+        }
+        funding
+            .as_mut()?
+            .bound
+            .grow_by(u64::try_from(bytes).ok()?)
+            .ok()?;
+        self.retained.fetch_add(bytes, Ordering::AcqRel);
+        self.changed();
+        Some(())
+    }
+
+    fn refund(&self, bytes: usize) -> u64 {
+        if bytes == 0 {
+            return 0;
+        }
+        let mut funding = self.funding.lock().unwrap();
+        let funding = funding.as_mut().expect("funded history charge");
+        let bytes_u64 = u64::try_from(bytes).expect("admitted history memory");
+        funding.bound.shrink_to(
+            funding
+                .bound
+                .remaining_bytes()
+                .checked_sub(bytes_u64)
+                .expect("exact bound refund"),
+        );
+        let actual = funding.domain.trim_idle_to(0);
+        let previous = self.retained.fetch_sub(bytes, Ordering::AcqRel);
+        assert!(previous >= bytes, "history byte charge underflow");
+        self.changed();
+        actual
+    }
+
+    fn changed(&self) {
+        self.version.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -51,9 +120,25 @@ impl HistoryBudget {
 pub(super) struct HistoryCharge {
     budget: Arc<HistoryBudget>,
     bytes: usize,
+    refund_tally: Mutex<Option<Weak<AtomicU64>>>,
 }
 
 impl HistoryCharge {
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(super) fn try_grow(&mut self, additional: usize) -> bool {
+        let Some(bytes) = self.bytes.checked_add(additional) else {
+            return false;
+        };
+        if self.budget.grow(additional).is_none() {
+            return false;
+        }
+        self.bytes = bytes;
+        true
+    }
+
     fn split(&mut self, bytes: usize) -> Self {
         self.bytes = self
             .bytes
@@ -62,14 +147,31 @@ impl HistoryCharge {
         Self {
             budget: Arc::clone(&self.budget),
             bytes,
+            refund_tally: Mutex::new(None),
         }
+    }
+
+    pub(super) fn backing_changed(&self) {
+        self.budget.changed();
+    }
+
+    pub(super) fn measure_refund(&self, tally: &Arc<AtomicU64>) {
+        *self.refund_tally.lock().unwrap() = Some(Arc::downgrade(tally));
     }
 }
 
 impl Drop for HistoryCharge {
     fn drop(&mut self) {
-        let previous = self.budget.retained.fetch_sub(self.bytes, Ordering::AcqRel);
-        assert!(previous >= self.bytes, "history byte charge underflow");
+        let actual = self.budget.refund(self.bytes);
+        if let Some(tally) = self
+            .refund_tally
+            .get_mut()
+            .unwrap()
+            .take()
+            .and_then(|weak| weak.upgrade())
+        {
+            tally.fetch_add(actual, Ordering::AcqRel);
+        }
     }
 }
 
@@ -81,8 +183,90 @@ pub(super) struct HistoricalQuery {
     error: Option<ClientQueryFailure>,
     times: ObservationTimes,
     ended: SystemTime,
-    created_at: Instant,
-    ended_at: Instant,
+    pub(super) created_at: Instant,
+    pub(super) ended_at: Instant,
+    execution_started: Option<SystemTime>,
+    storage_unavailable: bool,
+    pruned: bool,
+    core: StatementExecutionSnapshot,
+    compact: Option<HistorySummaryPin>,
+    compact_stage: Option<StatementDetailStage>,
+    execution: Option<Arc<StatementExecutionInfo>>,
+    index_charge: HistoryCharge,
+}
+
+struct HistorySummary {
+    snapshot: StatementExecutionSnapshot,
+    charge: HistoryCharge,
+}
+
+pub(super) struct HistorySummaryPin(Arc<HistorySummary>);
+
+impl Clone for HistorySummaryPin {
+    fn clone(&self) -> Self {
+        let pin = Self(Arc::clone(&self.0));
+        self.0.charge.backing_changed();
+        pin
+    }
+}
+
+impl Drop for HistorySummaryPin {
+    fn drop(&mut self) {
+        self.0.charge.backing_changed();
+    }
+}
+
+impl std::fmt::Debug for HistorySummaryPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HistorySummaryPin").finish_non_exhaustive()
+    }
+}
+
+impl HistorySummaryPin {
+    fn bytes(snapshot: &StatementExecutionSnapshot) -> Option<usize> {
+        let stage = snapshot.output_stage.as_ref()?.stages.first()?;
+        arc_layout(Layout::new::<HistorySummary>())
+            .ok()?
+            .size()
+            .checked_add(
+                arc_layout(Layout::new::<StatementStageSnapshot>())
+                    .ok()?
+                    .size(),
+            )?
+            .checked_add(stage.stage_id.capacity())?
+            .checked_add(
+                arc_layout(Layout::array::<usize>(stage.upstream.len()).ok()?)
+                    .ok()?
+                    .size(),
+            )
+    }
+
+    fn new(budget: &Arc<HistoryBudget>, snapshot: StatementExecutionSnapshot) -> Option<Self> {
+        let charge = budget.reserve(Self::bytes(&snapshot)?)?;
+        Some(Self(Arc::new(HistorySummary { snapshot, charge })))
+    }
+
+    fn exclusive_charge(&self) -> Option<&HistoryCharge> {
+        (Arc::strong_count(&self.0) == 1).then_some(&self.0.charge)
+    }
+
+    fn refresh(&mut self, snapshot: StatementExecutionSnapshot) {
+        let summary =
+            Arc::get_mut(&mut self.0).expect("compact summary has no readers before publication");
+        if snapshot.output_stage.is_none()
+            || Self::bytes(&snapshot).is_some_and(|bytes| bytes <= summary.charge.bytes())
+        {
+            summary.snapshot = snapshot;
+        }
+    }
+}
+
+fn exclusively_held_charge(text: &ClientQueryText) -> Option<&HistoryCharge> {
+    if Arc::strong_count(&text.0) == 1 {
+        text.0.history_charge.get()
+    } else {
+        None
+    }
 }
 
 impl HistoricalQuery {
@@ -102,47 +286,167 @@ impl HistoricalQuery {
             self.error,
         )
     }
+
+    pub(super) fn detail(&self, columns: ClientQueryColumns, pruned: bool) -> ClientQueryDetail {
+        let mut pin = None;
+        let (execution, attempts, storage_unavailable) = match &self.execution {
+            Some(execution) => execution.detail_observation(pruned),
+            None => {
+                let mut snapshot = self.core.clone();
+                if let Some(compact) = &self.compact {
+                    snapshot.output_stage = compact.0.snapshot.output_stage.clone();
+                    pin = Some(compact.clone());
+                }
+                (snapshot, Box::default(), false)
+            }
+        };
+        ClientQueryDetail {
+            observation: self.observe(columns),
+            execution_started: self.execution_started,
+            elapsed: self.ended_at.saturating_duration_since(self.created_at),
+            execution,
+            attempts,
+            pruned_output_stage: self
+                .execution
+                .is_none()
+                .then(|| self.compact_stage.clone())
+                .flatten(),
+            pruned: self.pruned || pruned,
+            storage_unavailable: self.storage_unavailable || storage_unavailable,
+            _history_summary: pin,
+        }
+    }
+
+    fn optional_backing(&self) -> impl Iterator<Item = &ClientQueryText> {
+        self.source.iter().chain(self.text.iter())
+    }
+
+    fn backing(&self) -> impl Iterator<Item = &ClientQueryText> {
+        [&self.id, &self.user]
+            .into_iter()
+            .chain(self.optional_backing())
+    }
+
+    fn measure_refund(&self, tally: &Arc<AtomicU64>) {
+        self.index_charge.measure_refund(tally);
+        for charge in self.backing().filter_map(exclusively_held_charge) {
+            charge.measure_refund(tally);
+        }
+        if let Some(charge) = self
+            .compact
+            .as_ref()
+            .and_then(HistorySummaryPin::exclusive_charge)
+        {
+            charge.measure_refund(tally);
+        }
+    }
+
+    fn evictable_bytes(&self) -> usize {
+        let diagnostic = self
+            .execution
+            .as_ref()
+            .map_or(0, |execution| execution.history_evictable_bytes());
+        let compact = self
+            .compact
+            .as_ref()
+            .and_then(HistorySummaryPin::exclusive_charge)
+            .map_or(0, HistoryCharge::bytes);
+        self.backing().filter_map(exclusively_held_charge).fold(
+            self.index_charge
+                .bytes()
+                .saturating_add(compact)
+                .saturating_add(diagnostic),
+            |sum, charge| sum.saturating_add(charge.bytes()),
+        )
+    }
+
+    fn release_execution(&mut self) -> Option<ReleasedStatementDetails> {
+        self.execution
+            .take()
+            .map(|execution| execution.release_history_details())
+    }
+
+    fn compact_execution(&mut self) -> Option<ReleasedStatementDetails> {
+        if let Some(execution) = &self.execution {
+            let (mut summary, stage, unobserved_attempt) = execution.pruned_execution_summary();
+            self.storage_unavailable |= unobserved_attempt;
+            self.compact_stage = stage;
+            if let Some(compact) = &mut self.compact {
+                compact.refresh(summary.clone());
+            } else if summary.output_stage.is_some() {
+                self.storage_unavailable = true;
+            }
+            summary.output_stage = None;
+            self.core = summary;
+        }
+        self.release_execution()
+    }
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "move a detached row out of the lock without allocating a box during reclaim"
+)]
+pub(super) enum HistoryRelease {
+    Row {
+        _row: HistoricalQuery,
+        _execution: Option<ReleasedStatementDetails>,
+    },
+    Optional {
+        _source: Option<ClientQueryText>,
+        _text: Option<ClientQueryText>,
+        _execution: Option<ReleasedStatementDetails>,
+    },
+    Activity {
+        _charges: Vec<ResultPayloadBytes>,
+    },
 }
 
 pub(super) struct RecentClientQueries {
     config: Option<ClientQueryHistoryConfig>,
     budget: Arc<HistoryBudget>,
-    // Sorted by ID for exact lookup and for issuing the next observation
-    // outside the registry lock. Eviction chooses the original finish clock.
-    rows: Vec<HistoricalQuery>,
-    index_charge: Option<HistoryCharge>,
-    next_expiry: tokio::sync::watch::Sender<Option<Instant>>,
+    response_budget: Arc<HistoryBudget>,
+    rows: BTreeMap<HistoryId, HistoricalQuery>,
+    finished: BTreeSet<Finished>,
+    optional: BTreeSet<Finished>,
+    prune_check: Option<Instant>,
+    maintenance_wake: tokio::sync::watch::Sender<Option<Instant>>,
+    not_retained: u64,
+    pressure_evictions: u64,
 }
 
 impl RecentClientQueries {
-    pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
+    pub(super) fn new(config: Option<(ClientQueryHistoryConfig, Option<Account>)>) -> Self {
+        let (config, account) =
+            config.map_or((None, None), |(config, account)| (Some(config), account));
         Self {
             config,
-            budget: Arc::new(HistoryBudget {
-                limit: config.map_or(0, |config| config.max_bytes),
-                retained: AtomicUsize::new(0),
-            }),
-            rows: Vec::new(),
-            index_charge: None,
-            next_expiry: tokio::sync::watch::channel(None).0,
+            budget: HistoryBudget::new(account.clone()),
+            response_budget: HistoryBudget::new(account),
+            rows: BTreeMap::new(),
+            finished: BTreeSet::new(),
+            optional: BTreeSet::new(),
+            prune_check: None,
+            maintenance_wake: tokio::sync::watch::channel(None).0,
+            not_retained: 0,
+            pressure_evictions: 0,
         }
     }
 
     pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {
-        self.next_expiry.subscribe()
+        self.maintenance_wake.subscribe()
     }
 
-    fn index(&self, id: &str) -> Result<usize, usize> {
-        self.rows.binary_search_by(|row| row.id.as_str().cmp(id))
+    pub(super) fn response_budget(&self) -> Arc<HistoryBudget> {
+        Arc::clone(&self.response_budget)
     }
 
     pub(super) fn get(&self, id: &str) -> Option<&HistoricalQuery> {
-        self.rows.get(self.index(id).ok()?)
+        self.rows.get(id.as_bytes())
     }
 
     pub(super) fn get_live(&self, id: &str, now: Instant) -> Option<&HistoricalQuery> {
-        self.get(id)
-            .filter(|row| row.created_at <= now && !self.expired(row, now))
+        self.get(id).filter(|row| row.created_at <= now)
     }
 
     pub(super) fn next(
@@ -151,24 +455,28 @@ impl RecentClientQueries {
         after: Option<&str>,
         now: Instant,
     ) -> Option<&HistoricalQuery> {
-        let start = after.map_or(0, |id| self.index(id).map_or_else(|i| i, |i| i + 1));
-        self.rows[start..].iter().find(|row| {
-            row.created_at <= now && row.user.as_str() == principal && !self.expired(row, now)
-        })
+        let start = after.map_or(Bound::Unbounded, |id| Bound::Excluded(id.as_bytes()));
+        self.rows
+            .range::<[u8], _>((start, Bound::Unbounded))
+            .map(|(_, row)| row)
+            .find(|row| row.created_at <= now && row.user.as_str() == principal)
     }
 
-    fn expired(&self, row: &HistoricalQuery, now: Instant) -> bool {
-        self.config
-            .is_some_and(|config| now.saturating_duration_since(row.ended_at) >= config.max_age)
-    }
-
-    fn next_expiry(&self, oldest_finished: Option<Instant>) -> Option<Instant> {
-        oldest_finished?.checked_add(self.config?.max_age)
+    fn next_expiry(&self) -> Option<Instant> {
+        let config = self.config?;
+        if self.rows.len() <= config.max_history {
+            return None;
+        }
+        self.finished.first()?.0.checked_add(config.min_expire_age)
     }
 
     fn publish_next_expiry(&self) {
-        let next = self.next_expiry(self.oldest_end());
-        self.next_expiry.send_if_modified(|current| {
+        let prune = self
+            .config
+            .filter(|config| self.rows.len() > config.max_history)
+            .and(self.prune_check);
+        let next = self.next_expiry().into_iter().chain(prune).min();
+        self.maintenance_wake.send_if_modified(|current| {
             if *current == next {
                 return false;
             }
@@ -177,52 +485,132 @@ impl RecentClientQueries {
         });
     }
 
-    fn oldest_end(&self) -> Option<Instant> {
-        self.rows.iter().map(|row| row.ended_at).min()
-    }
-
     pub(super) fn status(&self) -> ClientQueryHistoryStatus {
-        let oldest_finished = self.oldest_end();
+        let before = self.budget.version.load(Ordering::Acquire);
+        let evictable_bytes = self.rows.values().fold(0usize, |bytes, row| {
+            bytes.saturating_add(row.evictable_bytes())
+        });
+        let retained_bytes = self.budget.retained.load(Ordering::Acquire);
+        let after = self.budget.version.load(Ordering::Acquire);
         ClientQueryHistoryStatus {
-            retained_bytes: self.budget.retained.load(Ordering::Acquire),
+            retained_bytes,
+            evictable_bytes: if before == after {
+                evictable_bytes.min(retained_bytes)
+            } else {
+                0
+            },
+            classification_version: after,
+            not_retained: self.not_retained,
+            pressure_evictions: self.pressure_evictions,
             rows: self.rows.len(),
-            oldest_finished,
-            next_expiry: self.next_expiry(oldest_finished),
+            oldest_finished: self.finished.first().map(|(ended_at, _)| *ended_at),
+            next_expiry: self.next_expiry(),
         }
     }
 
-    fn release_empty_index(&mut self) -> bool {
-        if !self.rows.is_empty() || self.index_charge.is_none() {
-            return false;
+    fn remove(&mut self, key: Finished) -> HistoricalQuery {
+        assert!(
+            self.finished.remove(&key),
+            "exact original history finish key"
+        );
+        self.optional.remove(&key);
+        let original = self.rows.remove(&key.1).expect("exact original history ID");
+        if self.rows.is_empty() {
+            self.rows = BTreeMap::new();
+            self.finished = BTreeSet::new();
+            self.optional = BTreeSet::new();
         }
-        self.rows = Vec::new();
-        self.index_charge = None;
-        true
+        self.budget.changed();
+        original
     }
 
-    pub(super) fn evict_expired(&mut self, now: Instant) {
+    pub(super) fn evict_expired(&mut self, now: Instant) -> Vec<HistoryRelease> {
+        let mut release = Vec::new();
         if let Some(config) = self.config {
-            self.rows
-                .retain(|row| now.saturating_duration_since(row.ended_at) < config.max_age);
+            while self.rows.len() > config.max_history {
+                let end = *self.finished.first().expect("indexed completed history");
+                if now.saturating_duration_since(end.0) < config.min_expire_age || now < end.0 {
+                    break;
+                }
+                let mut row = self.remove(end);
+                let execution = row.release_execution();
+                release.push(HistoryRelease::Row {
+                    _row: row,
+                    _execution: execution,
+                });
+            }
+            self.prune_check = None;
+            let excess = self.rows.len().saturating_sub(config.max_history);
+            for key in self.finished.iter().take(excess) {
+                let row = self
+                    .rows
+                    .get_mut(&key.1)
+                    .expect("indexed original history row");
+                let Some(execution) = &row.execution else {
+                    continue;
+                };
+                if execution.history_detail_finalized_with_stage(now) {
+                    let execution = row.compact_execution();
+                    row.pruned = true;
+                    if row.optional_backing().next().is_none() {
+                        self.optional.remove(key);
+                    }
+                    self.budget.changed();
+                    release.push(HistoryRelease::Optional {
+                        _source: None,
+                        _text: None,
+                        _execution: execution,
+                    });
+                } else if execution.history_detail_pending(now) {
+                    self.prune_check = now.checked_add(PENDING_PRUNE_INTERVAL);
+                }
+            }
         }
-        self.release_empty_index();
         self.publish_next_expiry();
+        release
     }
 
-    fn evict_oldest(&mut self, incoming_end: Instant) -> bool {
-        let Some((index, _)) = self
+    pub(super) fn reclaim_oldest_optional(
+        &mut self,
+        tally: &Arc<AtomicU64>,
+    ) -> Option<HistoryRelease> {
+        let key = self.optional.pop_first()?;
+        let row = self
             .rows
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, row)| row.ended_at)
-        else {
-            return false;
-        };
-        if self.rows[index].ended_at > incoming_end {
-            return false;
+            .get_mut(&key.1)
+            .expect("indexed original history row");
+        assert!(row.execution.is_some() || row.optional_backing().next().is_some());
+        for charge in row.optional_backing().filter_map(exclusively_held_charge) {
+            charge.measure_refund(tally);
         }
-        self.rows.remove(index);
-        true
+        let execution = row.compact_execution();
+        if let Some(execution) = &execution {
+            execution.measure_refund(tally);
+        }
+        let release = HistoryRelease::Optional {
+            _source: row.source.take(),
+            _text: row.text.take(),
+            _execution: execution,
+        };
+        row.storage_unavailable = true;
+        self.budget.changed();
+        Some(release)
+    }
+
+    pub(super) fn reclaim_oldest(&mut self, tally: &Arc<AtomicU64>) -> Option<HistoryRelease> {
+        let key = *self.finished.first()?;
+        let mut row = self.remove(key);
+        let execution = row.release_execution();
+        if let Some(execution) = &execution {
+            execution.measure_refund(tally);
+        }
+        row.measure_refund(tally);
+        self.pressure_evictions = self.pressure_evictions.saturating_add(1);
+        self.publish_next_expiry();
+        Some(HistoryRelease::Row {
+            _row: row,
+            _execution: execution,
+        })
     }
 
     fn backing_bytes(&self, text: &ClientQueryText) -> Option<usize> {
@@ -243,61 +631,25 @@ impl RecentClientQueries {
         );
     }
 
-    fn admit_row(&mut self, bytes: usize, incoming_end: Instant) -> Option<HistoryCharge> {
-        if bytes.checked_add(size_of::<HistoricalQuery>())? > self.budget.limit {
-            return None;
-        }
-        loop {
-            if self.rows.len() < self.rows.capacity() {
-                if let Some(charge) = self.budget.reserve(bytes) {
-                    return Some(charge);
-                }
-            } else {
-                let current = self.rows.capacity();
-                let increment = current.checked_add(1)?;
-                let target = current.saturating_mul(2).max(increment);
-                if let Some(charge) = self.grow_and_admit(target, bytes) {
-                    return Some(charge);
-                }
-                if increment < target
-                    && let Some(charge) = self.grow_and_admit(increment, bytes)
-                {
-                    return Some(charge);
-                }
-            }
-            if !self.evict_oldest(incoming_end) && !self.release_empty_index() {
-                return None;
-            }
-        }
-    }
-
-    fn grow_and_admit(&mut self, capacity: usize, bytes: usize) -> Option<HistoryCharge> {
-        let index_bytes = Layout::array::<HistoricalQuery>(capacity).ok()?.size();
-        let mut charge = self.budget.reserve(index_bytes.checked_add(bytes)?)?;
-        // The prior backing remains charged until it is actually destroyed.
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(capacity).ok()?;
-        if rows.capacity() != capacity {
-            return None;
-        }
-        rows.append(&mut self.rows);
-        self.rows = rows;
-        self.index_charge = Some(charge.split(index_bytes));
-        Some(charge)
-    }
-
     pub(super) fn retain(
         &mut self,
         live: LiveQuery,
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
-    ) {
-        self.evict_expired(time.monotonic);
-        if self.config.is_some_and(|config| !config.max_age.is_zero()) {
-            self.retain_observation(live, error, time);
+        execution: Arc<StatementExecutionInfo>,
+    ) -> Vec<HistoryRelease> {
+        let mut release = Vec::new();
+        if self.config.is_some() {
+            match self.retain_observation(live, error, time, &execution, &mut release) {
+                Some(()) => {}
+                None => {
+                    execution.decline_history_details();
+                    self.not_retained = self.not_retained.saturating_add(1);
+                }
+            }
         }
-        self.release_empty_index();
-        self.publish_next_expiry();
+        release.extend(self.evict_expired(time.monotonic));
+        release
     }
 
     fn retain_observation(
@@ -305,14 +657,32 @@ impl RecentClientQueries {
         live: LiveQuery,
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
+        execution: &Arc<StatementExecutionInfo>,
+        release: &mut Vec<HistoryRelease>,
     ) -> Option<()> {
+        // One fully allocated node per entry in each index is a conservative
+        // bound on both BTree geometries, including any transient split.
+        let index_bytes = btree::node_layout::<HistoryId, HistoricalQuery>()
+            .ok()?
+            .size()
+            .checked_add(
+                btree::node_layout::<Finished, ()>()
+                    .ok()?
+                    .size()
+                    .checked_mul(2)?,
+            )?;
         let core_id = self.backing_bytes(&live.id)?;
         let core_user = self.backing_bytes(&live.user)?;
-        let core_bytes = core_id.checked_add(core_user)?;
+        let core_bytes = index_bytes.checked_add(core_id)?.checked_add(core_user)?;
+        let mut charge = self.budget.reserve(core_bytes)?;
+        let (mut core, compact_stage, unobserved_attempt) = execution.pruned_execution_summary();
+        let needs_compact = core.output_stage.is_some();
+        let compact = HistorySummaryPin::new(&self.budget, core.clone());
+        core.output_stage = None;
         let text = live
             .text
             .as_ref()
-            .and_then(|text| text.upgrade())
+            .and_then(Weak::upgrade)
             .map(ClientQueryText);
         let text_bytes = text
             .as_ref()
@@ -321,49 +691,82 @@ impl RecentClientQueries {
             .source
             .as_ref()
             .map_or(Some(0), |backing| self.backing_bytes(backing));
-        let with_diagnostics = text_bytes
+        let mut diagnostics_charge = text_bytes
             .and_then(|text| text.checked_add(source_bytes?))
-            .and_then(|diagnostics| core_bytes.checked_add(diagnostics))
-            .and_then(|bytes| self.admit_row(bytes, time.monotonic));
-        let (mut charge, keep_diagnostics) = match with_diagnostics {
-            Some(charge) => (charge, true),
-            None => (self.admit_row(core_bytes, time.monotonic)?, false),
+            .and_then(|bytes| self.budget.reserve(bytes));
+        let adopted = if diagnostics_charge.is_some() && (!needs_compact || compact.is_some()) {
+            execution.retain_history(&self.budget)
+        } else {
+            None
         };
+        let keep_diagnostics = adopted.is_some();
+        if !keep_diagnostics {
+            execution.decline_history_details();
+        }
+        let history_execution = adopted
+            .filter(|charges| !charges.is_empty())
+            .map(|charges| {
+                release.push(HistoryRelease::Activity { _charges: charges });
+                Arc::clone(execution)
+            });
 
         Self::attach_backing(&live.id, &mut charge, core_id);
         Self::attach_backing(&live.user, &mut charge, core_user);
-        if keep_diagnostics {
+        if let Some(mut diagnostics) = diagnostics_charge.take().filter(|_| keep_diagnostics) {
             if let Some(text) = &text {
-                Self::attach_backing(text, &mut charge, text_bytes.expect("admitted text bytes"));
+                Self::attach_backing(
+                    text,
+                    &mut diagnostics,
+                    text_bytes.expect("admitted text bytes"),
+                );
             }
             if let Some(source) = &live.source {
                 Self::attach_backing(
                     source,
-                    &mut charge,
+                    &mut diagnostics,
                     source_bytes.expect("admitted source bytes"),
                 );
             }
+            debug_assert_eq!(diagnostics.bytes(), 0);
         }
-        debug_assert_eq!(charge.bytes, 0);
-
-        let index = self
-            .index(live.id.as_str())
-            .expect_err("one row per original registration");
+        debug_assert_eq!(charge.bytes, index_bytes);
+        let id =
+            HistoryId::try_from(live.id.as_str().as_bytes()).expect("validated original query ID");
         let times = ObservationTimes::snapshot(&live, time);
-        self.rows.insert(
-            index,
-            HistoricalQuery {
-                id: live.id,
-                user: live.user,
-                source: live.source.filter(|_| keep_diagnostics),
-                text: text.filter(|_| keep_diagnostics),
-                error,
-                times,
-                ended: time.wall_clock,
-                created_at: live.created.monotonic,
-                ended_at: time.monotonic,
-            },
+        let row = HistoricalQuery {
+            id: live.id,
+            user: live.user,
+            source: live.source.filter(|_| keep_diagnostics),
+            text: text.filter(|_| keep_diagnostics),
+            error,
+            times,
+            ended: time.wall_clock,
+            created_at: live.created.monotonic,
+            ended_at: time.monotonic,
+            execution_started: live
+                .events
+                .planning_started
+                .map(|started| started.wall_clock),
+            storage_unavailable: !keep_diagnostics || unobserved_attempt,
+            pruned: false,
+            core,
+            compact,
+            compact_stage,
+            execution: history_execution,
+            index_charge: charge,
+        };
+        if row.execution.is_some() || row.optional_backing().next().is_some() {
+            assert!(self.optional.insert((time.monotonic, id)));
+        }
+        assert!(
+            self.rows.insert(id, row).is_none(),
+            "one original history row"
         );
+        assert!(
+            self.finished.insert((time.monotonic, id)),
+            "one original history finish key"
+        );
+        self.budget.changed();
         Some(())
     }
 }

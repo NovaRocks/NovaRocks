@@ -308,6 +308,7 @@ pub enum PublicationApplied {
     SealResult,
     ProtocolBatch { published: bool },
     FinalTaskInfo,
+    TaskSummary,
     Diagnostics,
     DevRootObservation,
 }
@@ -520,22 +521,18 @@ impl FinalTaskInfoRef {
         self.task
     }
 }
-/// Only the bounded validation snapshot crosses into the pure Core. Operator
+/// Only the exact returned address crosses into the pure Core. Operator
 /// statistics and their actual destructor remain in the original Source.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct FinalTaskInfoProjection {
     pub reference: FinalTaskInfoRef,
-    pub final_status: TaskStatus,
+    pub key: novarocks_execution_contract::FinalTaskInfoKey,
 }
 
 /// Diagnostics remain observations. Read failure never becomes query failure.
 /// The core closes its diagnostic snapshot before applying a reply at or after
 /// the original deadline, while the host continues to retain the actual job.
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the executor moves the bounded final status inline while the Source retains the original final-info allocation"
-)]
 pub enum DiagnosticRead {
     Available(FinalTaskInfoProjection),
     Unavailable(novarocks_execution_contract::OperationOutcome),

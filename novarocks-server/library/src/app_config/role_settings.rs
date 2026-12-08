@@ -23,7 +23,9 @@ use novarocks_config_declaration::{
     Component, Policy, PropertyDeclaration, ProtectionOffer, ProtectionRequest, ProtectionVerdict,
     Recovery, UnavailableProtection, judge,
 };
-use novarocks_config_value::{HeapSize, parse_boolean, parse_duration, parse_heap_size};
+use novarocks_config_value::{
+    HeapSize, parse_airlift_data_size, parse_boolean, parse_duration, parse_heap_size,
+};
 use novarocks_memory::{
     NodeQueryMemoryLimit,
     protection::{self, ExecutionHost, ProtectionEnforcement},
@@ -162,6 +164,30 @@ pub(crate) fn public_bool(
     }
 }
 
+fn exchange_buffer_bytes(
+    input: &mut RoleDirectory,
+    key: &str,
+    default: usize,
+) -> Result<usize, Diagnostic> {
+    let declaration = public_declaration(key);
+    if let Some(value) = input.take_public(declaration)? {
+        let error = || invalid(input, &value, "Expected a positive data size in bytes");
+        let parsed = parse_airlift_data_size(value.as_str(), || Ok(()), |_, _| error())?;
+        let bytes = usize::try_from(parsed)
+            .ok()
+            .and_then(std::num::NonZeroUsize::new)
+            .ok_or_else(error)?
+            .get();
+        public_record(input, key, &value, bytes, declaration.description);
+        Ok(bytes)
+    } else {
+        if crate::deployment_config::roles_include(declaration.roles, input.role()) {
+            public_default(input, key, default, declaration.description);
+        }
+        Ok(default)
+    }
+}
+
 fn duration_ms(input: &RoleDirectory, value: &RoleValue) -> Result<u64, Diagnostic> {
     let error = || {
         invalid(
@@ -193,6 +219,16 @@ pub(crate) fn apply_runtime_and_state(
     config: &mut NovaRocksConfig,
 ) -> Result<()> {
     let runtime = &mut config.runtime;
+    runtime.exchange_receive_window_bytes = exchange_buffer_bytes(
+        input,
+        "exchange.max-buffer-size",
+        runtime.exchange_receive_window_bytes,
+    )?;
+    runtime.exchange_send_buffer_bytes = exchange_buffer_bytes(
+        input,
+        "sink.max-buffer-size",
+        runtime.exchange_send_buffer_bytes,
+    )?;
     macro_rules! settings {
         ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
             $(
@@ -253,13 +289,8 @@ pub(crate) fn apply_runtime_and_state(
         "query-blocking-queue-capacity" => query_blocking_queue_capacity: "Count",
     });
     settings!("novarocks.runtime.", runtime, Worker, {
-        "exchange-instance-floor-slots" => exchange_instance_floor_slots: "Count",
-        "exchange-instance-max-slots" => exchange_instance_max_slots: "Count",
-        "exchange-floating-slots" => exchange_floating_slots: "Count",
-        "exchange-stream-window" => exchange_stream_window: "Count",
         "exchange-transport-timeout-ms" => exchange_transport_timeout_ms: "Milliseconds",
         "exchange-max-transmit-batched-bytes" => exchange_max_transmit_batched_bytes: "Bytes",
-        "exchange-io-max-inflight-bytes" => exchange_io_max_inflight_bytes: "Bytes",
         "catalog-bind-max-failed" => catalog_bind_max_failed: "Count",
         "catalog-bind-failed-retention-ms" => catalog_bind_failed_retention_ms: "Milliseconds",
         "catalog-bind-transient-retry-cooldown-ms" => catalog_bind_transient_retry_cooldown_ms: "Milliseconds",
@@ -404,28 +435,9 @@ pub(crate) fn apply_runtime_and_state(
         capacity_sensitive || mem_limit.as_ref().is_some_and(RoleValue::is_sensitive);
     project_memory(input, runtime, process_bound, private_memory)?;
 
-    let max_bytes = number(
-        input,
-        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
-        None,
-        "Bytes of client query history",
-    )?;
-    let max_age_ms = number(
-        input,
-        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
-        None,
-        "Milliseconds of client query history",
-    )?;
-    runtime.coordinator_workload.query_history = match (max_bytes, max_age_ms) {
-        (None, None) => None,
-        (Some(max_bytes), Some(max_age_ms)) => Some(super::CoordinatorQueryHistoryRuntimeConfig {
-            max_bytes,
-            max_age_ms,
-        }),
-        _ => anyhow::bail!(
-            "Query history requires both novarocks.runtime.coordinator-workload.query-history.max-bytes and max-age-ms"
-        ),
-    };
+    if input.role() == ClusterRole::Coordinator {
+        apply_query_history(input, &mut runtime.coordinator_workload.query_history)?;
+    }
 
     let mut state_limits = StateStoreLimitOverrides::default();
     optional_settings!("novarocks.state-store.limits.", state_limits, Coordinator, {
@@ -860,6 +872,40 @@ fn trino_memory_default(key: ProtectionKey) -> &'static str {
         ProtectionKey::QueryUserMemory => "20GB",
         ProtectionKey::QueryTotalMemory => "Twice query.max-memory",
     }
+}
+
+fn apply_query_history(
+    input: &mut RoleDirectory,
+    history: &mut novarocks_query::query_control::ClientQueryHistoryConfig,
+) -> Result<()> {
+    let key = "query.max-history";
+    let description = public_declaration(key).description;
+    if let Some(value) = input.take_public(public_declaration(key))? {
+        let reason = "Expected a query history count between 0 and 2147483647";
+        let signed: i32 = scalar(input, &value, reason)?;
+        history.max_history =
+            usize::try_from(signed).map_err(|_| invalid(input, &value, reason))?;
+        public_record(input, key, &value, history.max_history, description);
+    } else {
+        public_default(input, key, history.max_history, description);
+    }
+
+    let key = "query.min-expire-age";
+    let description = public_declaration(key).description;
+    if let Some(value) = input.take_public(public_declaration(key))? {
+        let reason = "Expected a nonnegative Trino duration representable in milliseconds";
+        let parsed = parse_duration(value.as_str()).map_err(|_| invalid(input, &value, reason))?;
+        // Trino 484 QueryTracker compares the end time to a horizon using
+        // Duration.toMillis(), including Airlift's handling of sub-ms values.
+        let millis = parsed
+            .round_millis()
+            .map_err(|_| invalid(input, &value, reason))?;
+        history.min_expire_age = std::time::Duration::from_millis(millis);
+        public_record(input, key, &value, parsed.canonical_text(), description);
+    } else {
+        public_default(input, key, "15m", description);
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_query_settings(

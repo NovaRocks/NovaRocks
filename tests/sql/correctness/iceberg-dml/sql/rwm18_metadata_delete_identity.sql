@@ -27,9 +27,9 @@ WITH (partitioning = ARRAY['p', 'q'], format_version = 3);
 
 -- query 2
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=5
 INSERT INTO ${case_db}.rwm18_identity VALUES
   ROW(1, 10, 1),
   ROW(2, 10, 2),
@@ -50,9 +50,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_identity WHERE p = 20;
 -- query 5
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_identity WHERE p = 20;
 
 -- query 6
@@ -74,9 +72,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_identity WHERE p = 10 AND q = 1;
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_identity WHERE p = 10 AND q = 1;
 
 -- query 9
@@ -97,17 +93,13 @@ SELECT count(*) AS snapshots FROM ${case_db}."rwm18_identity$snapshots";
 -- query 12
 -- @skip_result_check=true
 -- @expect_update_count=NULL
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_identity WHERE p = 10 AND q = 1;
 
 -- query 13
 -- @skip_result_check=true
 -- @expect_update_count=NULL
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_identity WHERE p = 99;
 
 -- query 14
@@ -121,17 +113,13 @@ SELECT count(*) AS snapshots FROM ${case_db}."rwm18_identity$snapshots";
 -- query 16
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_identity WHERE FALSE;
 
 -- query 17
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_identity WHERE p < 10 AND p >= 10;
 
 -- query 18
@@ -157,9 +145,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_c9_empty WHERE p = 10;
 -- query 23
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_c9_empty WHERE p = 10;
 
 -- query 24

@@ -59,6 +59,22 @@ pub fn open_view_scan(
     budget: &ConnectorPollBudget,
     preserve_dictionary: bool,
 ) -> OwnedConnectorPageStream {
+    open_view_scan_with_batch_size(
+        path,
+        runtime,
+        budget,
+        preserve_dictionary,
+        NonZeroUsize::new(4).unwrap(),
+    )
+}
+
+pub fn open_view_scan_with_batch_size(
+    path: &Path,
+    runtime: &tokio::runtime::Handle,
+    budget: &ConnectorPollBudget,
+    preserve_dictionary: bool,
+    max_read_rows: NonZeroUsize,
+) -> OwnedConnectorPageStream {
     let field = Field::new("s", DataType::Utf8, true)
         .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_owned(), "1".to_owned())]);
     let physical_schema = Arc::new(ArrowSchema::new(vec![field]));
@@ -89,8 +105,6 @@ pub fn open_view_scan(
         writer.flush().unwrap();
     }
     writer.close().unwrap();
-    let file_size = i64::try_from(std::fs::metadata(path).unwrap().len()).unwrap();
-
     let schema = Schema::builder()
         .with_fields(vec![Arc::new(NestedField::optional(
             1,
@@ -99,49 +113,7 @@ pub fn open_view_scan(
         ))])
         .build()
         .unwrap();
-    let spec = PartitionSpec::builder(schema.clone())
-        .with_spec_id(0)
-        .build()
-        .unwrap();
-    let domain =
-        crate::delete_semantics::test_read_domain(&schema, std::slice::from_ref(&spec), 11);
-    let table = IcebergTableHandle::try_new(IcebergTableHandleParams {
-        schema_table_name: SchemaTableName::try_new("fixture", "dictionary_scan").unwrap(),
-        snapshot_id: Some(11),
-        read_domain: Some(domain.clone()),
-        table_schema_json: serde_json::to_string(&schema).unwrap(),
-        spec_id: Some(0),
-        partition_spec_jsons: [(0, serde_json::to_string(&spec).unwrap())].into(),
-        format_version: 2,
-        unenforced_predicate: TupleDomain::all(),
-        enforced_predicate: TupleDomain::all(),
-        limit: None,
-        projected_columns: Default::default(),
-        name_mapping_json: None,
-        table_location: path.parent().unwrap().to_str().unwrap().to_owned(),
-        storage_properties: Default::default(),
-        pinned_data_files: None,
-    })
-    .unwrap();
-    let split = IcebergSplit::try_new(IcebergSplitParams {
-        read_domain: domain,
-        path: path.to_str().unwrap().to_owned(),
-        start: 0,
-        length: file_size,
-        file_size,
-        file_record_count: 16,
-        file_format: IcebergFileFormat::Parquet,
-        partition_spec_id: 0,
-        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
-        deletes: Vec::new().into(),
-        file_statistics_domain: TupleDomain::all(),
-        data_sequence_number: Some(3),
-        file_first_row_id: None,
-        decryption_data: None,
-        split_weight: SplitWeight::STANDARD,
-        affinity_key: None,
-    })
-    .unwrap();
+    let (table, split) = fixture_table_split(path, &schema, 16);
     let relation = IcebergReadRelation::of_table(&table, 0).unwrap();
     let context = FileReadContext {
         cancellation: FileCancellation::new(),
@@ -171,7 +143,7 @@ pub fn open_view_scan(
             context,
             cache: None,
             budget: ReaderSizing {
-                max_read_rows: NonZeroUsize::new(4).unwrap(),
+                max_read_rows,
                 max_read_bytes: 1 << 20,
             },
             parquet_policy: ParquetInterpretationPolicy::DerivedByteRepresentation {
@@ -187,4 +159,55 @@ pub fn open_view_scan(
         budget,
     )
     .unwrap()
+}
+
+pub(super) fn fixture_table_split(
+    path: &Path,
+    schema: &Schema,
+    file_record_count: i64,
+) -> (IcebergTableHandle, IcebergSplit) {
+    let file_size = i64::try_from(std::fs::metadata(path).unwrap().len()).unwrap();
+    let spec = PartitionSpec::builder(schema.clone())
+        .with_spec_id(0)
+        .build()
+        .unwrap();
+    let domain = crate::delete_semantics::test_read_domain(schema, std::slice::from_ref(&spec), 11);
+    let table = IcebergTableHandle::try_new(IcebergTableHandleParams {
+        schema_table_name: SchemaTableName::try_new("fixture", "dictionary_scan").unwrap(),
+        snapshot_id: Some(11),
+        read_domain: Some(domain.clone()),
+        table_schema_json: serde_json::to_string(schema).unwrap(),
+        spec_id: Some(0),
+        partition_spec_jsons: [(0, serde_json::to_string(&spec).unwrap())].into(),
+        format_version: 2,
+        unenforced_predicate: TupleDomain::all(),
+        enforced_predicate: TupleDomain::all(),
+        limit: None,
+        projected_columns: Default::default(),
+        name_mapping_json: None,
+        table_location: path.parent().unwrap().to_str().unwrap().to_owned(),
+        storage_properties: Default::default(),
+        pinned_data_files: None,
+    })
+    .unwrap();
+    let split = IcebergSplit::try_new(IcebergSplitParams {
+        read_domain: domain,
+        path: path.to_str().unwrap().to_owned(),
+        start: 0,
+        length: file_size,
+        file_size,
+        file_record_count,
+        file_format: IcebergFileFormat::Parquet,
+        partition_spec_id: 0,
+        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
+        deletes: Vec::new().into(),
+        file_statistics_domain: TupleDomain::all(),
+        data_sequence_number: Some(3),
+        file_first_row_id: None,
+        decryption_data: None,
+        split_weight: SplitWeight::STANDARD,
+        affinity_key: None,
+    })
+    .unwrap();
+    (table, split)
 }

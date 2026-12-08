@@ -376,21 +376,27 @@ fn captured_occurrences_cached_hashes_and_selected_index_keep_values_order_and_n
         owner.as_ref(),
     )
     .unwrap();
-    let input = capture(
-        &spec,
-        &[
-            Arc::new(Int32Array::from(vec![7, 8, 7, 9])),
-            Arc::new(StringViewArray::from(vec![
-                Some("a"),
-                None,
-                Some("a"),
-                Some("b"),
-            ])),
-        ],
-        &types,
-        &[2, 0, 3, 2, 1],
-        owner.as_ref(),
+    let values: ArrayRef = Arc::new(StringArray::from(vec![Some("a"), None, Some("b")]));
+    let identity = Arc::downgrade(&values);
+    let dictionary = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0, 1, 0, 2]), values).unwrap(),
     );
+    let mut conversions = ValueConversionContext::default();
+    let input = KeyInput::new_for_spec(
+        &spec,
+        &[Arc::new(Int32Array::from(vec![7, 8, 7, 9])), dictionary],
+        &types,
+        &readable(4),
+        &[2, 0, 3, 2, 1],
+        &mut conversions,
+        owner.as_ref(),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(conversions.stats().converted_values, 3);
+    assert_eq!(conversions.stats().cache_hits, 0);
+    drop(conversions);
+    assert!(identity.upgrade().is_some());
     assert_eq!(
         (0..input.len())
             .map(|i| input.row(i).unwrap())
@@ -483,6 +489,14 @@ fn captured_occurrences_cached_hashes_and_selected_index_keep_values_order_and_n
             .iter()
             .collect::<Vec<_>>(),
         vec![Some("b"), Some("a"), Some("b")]
+    );
+    drop(loan);
+    drop(input);
+    assert!(identity.upgrade().is_some(), "saved hashes own the input");
+    drop(hashes);
+    assert!(
+        identity.upgrade().is_none(),
+        "key index and exported rows do not retain the source dictionary object"
     );
 }
 
@@ -795,7 +809,7 @@ fn captured_input_and_saved_hash_alias_keep_actual_source_and_preparation_creato
         &|| Ok(()),
     )
     .unwrap();
-    context.clear();
+    drop(context);
     let captured_hashes = captured_hash(
         &spec,
         &captured,
@@ -803,7 +817,6 @@ fn captured_input_and_saved_hash_alias_keep_actual_source_and_preparation_creato
         &tracker,
         owner.as_ref(),
     );
-    drop(context);
     drop(exported);
     drop(source_owner);
     drop(preparation_owner);

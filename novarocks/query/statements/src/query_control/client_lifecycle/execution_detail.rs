@@ -1,0 +1,142 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Redacted original graph and Task observations used by query detail readers.
+
+use super::execution_info::StatementObservationBacking;
+use super::{StatementStageState, StatementTaskAcceptance};
+use novarocks_execution_contract::{
+    ExchangeEdgeId, FinalTaskInfo, PlanNodeId, TaskConvergenceReceipt, TaskExecutionCounters,
+    TaskIdentity, TaskStatus,
+};
+use novarocks_types::{QueryExecutionId, StageId};
+use std::sync::Arc;
+
+/// Immutable graph projection created from the original installed plan.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatementDetailPlan {
+    pub stages: Box<[StatementDetailStagePlan]>,
+    pub edges: Box<[StatementDetailEdge]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatementDetailStagePlan {
+    pub stage: StageId,
+    pub nodes: Box<[StatementDetailPlanNode]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatementDetailEdge {
+    pub id: ExchangeEdgeId,
+    pub source: StageId,
+    pub target: StageId,
+    pub target_node: PlanNodeId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatementDetailPlanNode {
+    pub id: PlanNodeId,
+    pub kind: StatementDetailPlanNodeKind,
+    pub relation: Option<Box<str>>,
+    pub inputs: Box<[StatementDetailPlanInput]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StatementDetailPlanNodeKind {
+    Scan,
+    MulticastSink,
+    PartitionedJoin,
+    RemoteSource,
+    Other(&'static str),
+}
+
+impl StatementDetailPlanNodeKind {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Scan => "scan",
+            Self::MulticastSink => "multicastSink",
+            Self::PartitionedJoin => "partitionedJoin",
+            Self::RemoteSource => "remoteSource",
+            Self::Other(name) => name,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatementDetailPlanInput {
+    pub role: &'static str,
+    pub node: PlanNodeId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatementDetailMissingReason {
+    Pending,
+    Lost,
+    Truncated,
+    StorageUnavailable,
+    Unavailable,
+}
+
+impl StatementDetailMissingReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Lost => "lost",
+            Self::Truncated => "truncated",
+            Self::StorageUnavailable => "storageUnavailable",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// An omitted operator value never represents a measured zero.
+#[derive(Clone, Debug)]
+pub enum StatementDetailOperators {
+    Available(Arc<FinalTaskInfo>),
+    Missing(StatementDetailMissingReason),
+}
+
+#[derive(Clone, Debug)]
+pub struct StatementDetailTask {
+    pub identity: TaskIdentity,
+    pub acceptance: Option<StatementTaskAcceptance>,
+    pub status: Option<Arc<TaskStatus>>,
+    pub convergence: Option<TaskConvergenceReceipt>,
+    pub operators: StatementDetailOperators,
+}
+
+#[derive(Clone, Debug)]
+pub struct StatementDetailStage {
+    pub id: StageId,
+    /// Stable Trino stage number authored from the complete installed attempt.
+    pub output_number: u32,
+    pub state: Option<StatementStageState>,
+    pub counters: TaskExecutionCounters,
+    pub tasks: Box<[StatementDetailTask]>,
+    pub upstream: Box<[StageId]>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StatementDetailAttempt {
+    pub execution: QueryExecutionId,
+    pub root: StageId,
+    pub output: bool,
+    pub analyzed: bool,
+    pub stages: Box<[StatementDetailStage]>,
+    pub plan: Result<Arc<StatementDetailPlan>, StatementDetailMissingReason>,
+    pub(super) _retention: Option<StatementObservationBacking>,
+}

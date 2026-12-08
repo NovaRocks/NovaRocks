@@ -348,6 +348,14 @@ fn lower_core_with_creation<H>(
             routing_layout,
             role: crate::stream_sink::cut_role(&cut.payload),
             delivery: crate::stream_sink::cut_delivery(cut.delivery),
+            order: match cut.order {
+                novarocks_physical_plan::ExchangeInputOrder::Unordered => {
+                    novarocks_local_program::ExchangeInputOrder::Unordered
+                }
+                novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream => {
+                    novarocks_local_program::ExchangeInputOrder::OrderedPerStream
+                }
+            },
             routing: match &cut.partitioning.destination {
                 Distribution::Hash { scheme, .. } => {
                     novarocks_local_program::CompiledExchangeRouting::Hash {

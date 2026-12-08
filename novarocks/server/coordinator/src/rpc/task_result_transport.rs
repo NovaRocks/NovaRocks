@@ -32,7 +32,7 @@ use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::domain::DomainVersion;
 use novarocks_execution::task_execution::operation::FetchTaskDynamicFilters;
 use novarocks_execution::task_execution::{
-    FinalTaskInfo, OperationOutcome, TaskIdentity, TaskOperationId,
+    FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_contract::{
     SafeDetail, WorkerProcessDescriptor, failure::FailureProjection,
@@ -67,7 +67,7 @@ use wire::{
 /// alone.
 #[derive(Clone, Debug)]
 pub enum FinalTaskInfoRead {
-    Available(Box<FinalTaskInfo>),
+    Available(Arc<FinalTaskInfo>),
     Unavailable(OperationOutcome),
 }
 
@@ -154,17 +154,17 @@ impl fmt::Display for DynamicFilterReadError {
     }
 }
 
-/// Task-addressed terminal diagnostics.
+/// Reads the diagnostic summary at the exact Task actual-stop address.
 ///
 /// Each read names the exact [`TaskIdentity`]; it creates no task, advances
 /// no status and renews no lease.
 pub trait TaskResultTransport: Send + Sync + 'static {
-    /// Reads one terminal task's bounded final info without blocking a turn.
+    /// Reads one stopped task's bounded final info without blocking a turn.
     /// The caller keeps this future in its original local owner while pending;
     /// a read result is not a Task lifecycle or resource-exit receipt.
     fn final_task_info(
         &self,
-        identity: TaskIdentity,
+        key: FinalTaskInfoKey,
     ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>>;
 }
 
@@ -362,19 +362,21 @@ fn classify_fetch_root_result_rpc_status(
 impl TaskResultTransport for RpcTaskResultTransport {
     fn final_task_info(
         &self,
-        identity: TaskIdentity,
+        key: FinalTaskInfoKey,
     ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
         Box::pin(async move {
+            let identity = key.identity();
             let (client, address) = self.client_of(identity)?;
-            let request = encode_get_final_task_info(identity);
+            let request = encode_get_final_task_info(key);
             // Final info is a projection of a retained record, answered
             // immediately, so this bound only covers a backend that stopped
             // answering. It has to be bounded for the same reason as the poll
             // above, and more sharply: this read runs inside the attempt's drain,
             // whose whole point is not to hold a client-visible completion.
             let deadline = self.grace.deadline_for(std::time::Duration::ZERO);
-            let response = async {
-                let expires_at = tokio::time::Instant::now() + deadline;
+            let expires_at = tokio::time::Instant::now() + deadline;
+            let mut retry = true;
+            let response = loop {
                 let mut grpc = tokio::time::timeout_at(
                     expires_at,
                     client.grpc_with_channel_error(RpcMethod::GetFinalTaskInfo),
@@ -387,25 +389,32 @@ impl TaskResultTransport for RpcTaskResultTransport {
                     )
                 })?
                 .map_err(|error| error.to_string())?;
-                tokio::time::timeout_at(expires_at, grpc.get_final_task_info(request))
-                    .await
-                    .map_err(|_| {
-                        format!(
-                            "{address}: final info read for task {identity} did not answer within \
+                let reply = tokio::time::timeout_at(
+                    expires_at,
+                    grpc.get_final_task_info(request.clone()),
+                )
+                .await
+                .map_err(|_| {
+                    format!(
+                        "{address}: final info read for task {identity} did not answer within \
                          {deadline:?}"
-                        )
-                    })?
-                    .map(tonic::Response::into_inner)
-                    .map_err(|error| format!("get_final_task_info rpc failed: {error}"))
-            }
-            .await?;
+                    )
+                })?;
+                match reply {
+                    Ok(response) => break response.into_inner(),
+                    Err(error) if error.code() == tonic::Code::Unavailable && retry => {
+                        retry = false;
+                    }
+                    Err(error) => return Err(format!("get_final_task_info rpc failed: {error}")),
+                }
+            };
             let result = response
                 .result
                 .ok_or_else(|| format!("{address}: final info response carries no result"))?;
             match result {
                 novarocks_proto::novarocks::get_final_task_info_response::Result::Info(info) => {
-                    decode_final_task_info(identity, &info, FieldPath::root("final_task_info"))
-                        .map(|info| FinalTaskInfoRead::Available(Box::new(info)))
+                    decode_final_task_info(key, &info, FieldPath::root("final_task_info"))
+                        .map(|info| FinalTaskInfoRead::Available(Arc::new(info)))
                         .map_err(|error| format!("{address}: {error}"))
                 }
                 novarocks_proto::novarocks::get_final_task_info_response::Result::Unavailable(

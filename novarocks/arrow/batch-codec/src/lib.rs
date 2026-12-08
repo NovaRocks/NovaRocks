@@ -31,8 +31,8 @@ pub use nominal_binary_cells::{
 };
 pub use recipe::{BatchRecipe, DictionarySlot, RecipeField, RepresentationPolicy};
 pub use unit::{
-    CodecError, DecodeKind, DecodeMessage, FLAT_VIEW_FUNDING_PREFIX_BYTES, UnitObserver,
-    aligned_flat_view_body_bytes, decode_unit, encode_unit,
+    CodecError, DecodeKind, DecodeMessage, UNIT_IPC_ALIGNMENT, UnitObserver, decode_unit,
+    decode_unit_from_aligned_backing, encode_unit, unit_alignment_prefix,
 };
 
 #[cfg(test)]

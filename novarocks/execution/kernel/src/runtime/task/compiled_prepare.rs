@@ -693,8 +693,7 @@ fn prepare_compiled_task_in(
                     result_sink,
                     context.edge_gates.clone(),
                     actual_root_dop,
-                    runtime_state.mem_tracker(),
-                    runtime_state.query_delivery_account(),
+                    &runtime_state,
                     authors,
                 )
             },

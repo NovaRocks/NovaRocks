@@ -401,7 +401,6 @@ pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
         || !meta.query_lifecycle_faults.is_empty()
         || meta.query_lifecycle_structured_assertion.is_some()
         || meta.execution_observation_attempts.is_some()
-        || meta.iceberg_dictionary_output.is_some()
         || meta.task_update_replay_barrier == Some(true)
         || meta.imv_stateless_rebuild.is_some()
         || meta.imv_accelerator_wipe_restart.is_some()
@@ -679,9 +678,7 @@ pub(crate) fn build(
                 meta.execution_observation_attempts.is_none() || !observations.is_empty(),
                 "native_observation_attempts requires a selected execution observation marker"
             );
-            let iceberg_dictionary = meta.iceberg_dictionary_output;
-            let needs_nomination = iceberg_dictionary.is_some()
-                || !faults.is_empty()
+            let needs_nomination = !faults.is_empty()
                 || !observations.is_empty()
                 || meta.query_lifecycle_structured_assertion.is_some();
             if needs_nomination {
@@ -735,17 +732,6 @@ pub(crate) fn build(
                     add(refs.get_mut(&be_key).unwrap(), "native", apply);
                 }
                 for submission in &submissions {
-                    if let Some(dictionary_output) = iceberg_dictionary {
-                        add(
-                            refs.get_mut(&fe_key).unwrap(),
-                            "iceberg-observation",
-                            json!({
-                                "action": "read-dictionary",
-                                "statement_run_token": submission.run_token,
-                                "dictionary_output": dictionary_output,
-                            }),
-                        );
-                    }
                     for action in &observations {
                         for index in 0..cluster_size {
                             let be_key = (
@@ -1029,47 +1015,6 @@ mod tests {
                 .to_string()
                 .contains("requires exactly one")
         );
-    }
-
-    #[test]
-    fn iceberg_dictionary_grants_follow_every_planned_submission() {
-        let input = inputs(vec![step(
-            1,
-            "SELECT 1; SELECT 2",
-            QueryMeta {
-                iceberg_dictionary_output: Some(true),
-                ..Default::default()
-            },
-        )]);
-        assert!(required(&input));
-        let (_, control) = plan(&input).unwrap();
-        let selected = control.steps.values().next().unwrap();
-        assert!(selected.needs_nomination);
-        let submission_slots = selected
-            .submissions
-            .iter()
-            .map(|submission| (submission.transient_attempt, submission.statement_index))
-            .collect::<Vec<_>>();
-        assert_eq!(submission_slots, [(0, 0), (0, 1), (1, 0), (1, 1)]);
-        let coordinator = control
-            .planned_launches
-            .iter()
-            .find(|launch| launch.role == RoleSlot::Coordinator)
-            .unwrap();
-        let grants = coordinator
-            .grants
-            .iter()
-            .filter(|grant| grant.domain == "iceberg-observation")
-            .collect::<Vec<_>>();
-        assert_eq!(grants.len(), selected.submissions.len());
-        for (grant, submission) in grants.iter().zip(&selected.submissions) {
-            assert_eq!(grant.parameters["action"], "read-dictionary");
-            assert_eq!(
-                grant.parameters["statement_run_token"].as_str(),
-                Some(submission.run_token.as_str())
-            );
-            assert_eq!(grant.parameters["dictionary_output"], true);
-        }
     }
 
     #[test]

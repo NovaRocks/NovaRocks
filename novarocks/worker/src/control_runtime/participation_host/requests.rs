@@ -956,7 +956,7 @@ impl ParticipationRequestCustody {
             (None, _) => {}
         }
         let sealed_command = matches!(&command,
-            ParticipationCommand::Cancel { task, .. } | ParticipationCommand::GetFinalInfo { task } | ParticipationCommand::GetDynamicFilters { task, .. }
+            ParticipationCommand::Cancel { task, .. } | ParticipationCommand::GetFinalInfo { task, .. } | ParticipationCommand::GetDynamicFilters { task, .. }
                 if self.retired_task_read.as_ref().is_some_and(|original| original.status.identity() == *task));
         if !sealed_command
             && matches!(
@@ -3716,7 +3716,7 @@ impl ParticipationHostRecord {
     ) -> Result<(), ParticipationRequestSubmitRefusal> {
         let task = match &command {
             ParticipationCommand::Cancel { task, .. }
-            | ParticipationCommand::GetFinalInfo { task }
+            | ParticipationCommand::GetFinalInfo { task, .. }
             | ParticipationCommand::GetDynamicFilters { task, .. } => *task,
             _ => {
                 return Err(ParticipationRequestSubmitRefusal {

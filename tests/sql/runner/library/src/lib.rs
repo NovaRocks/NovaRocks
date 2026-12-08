@@ -54,6 +54,10 @@ mod shell;
 mod source_map;
 mod sql_error_codes;
 mod statement_controls;
+mod statement_detail;
+mod statement_detail_directive;
+mod statement_stats;
+pub mod statement_stats_directive;
 mod suite_manifest;
 mod types;
 mod verified_step;
@@ -2909,6 +2913,36 @@ fn retain_domain_oracle_failure(
     }));
 }
 
+fn verify_statement_observations(
+    step: &SqlStep,
+    outcome: Option<&SqlExecutionOutcome>,
+    outer_attempt: usize,
+    deadline: Instant,
+    session: &TrinoCaseSession,
+    abort: &AtomicBool,
+    evidence: &mut results_record::CaseEvidence,
+) -> Result<(), String> {
+    // Preserve the independently declared assertion results even if one
+    // family has already reported a mismatch for this exact attempt.
+    let stats = statement_stats::verify(step, outcome, outer_attempt, evidence);
+    let details = statement_detail::verify(
+        step,
+        outcome,
+        outer_attempt,
+        deadline,
+        || {
+            if !step.meta.cleanup && abort.load(Ordering::Relaxed) {
+                return Err("statement detail observation canceled by the suite".into());
+            }
+            session
+                .before_operation()
+                .map_err(|error| error.to_string())
+        },
+        evidence,
+    );
+    stats.and(details)
+}
+
 fn verify_update_count(
     step: &SqlStep,
     outcome: Option<&SqlExecutionOutcome>,
@@ -4389,8 +4423,25 @@ fn run_case_observed(
                             last_failure =
                                 annotate_failure_with_engine_error_code(&reason, &err_msg);
                         } else {
-                            matched_expected_error = true;
-                            last_failure = err_msg.clone();
+                            match verify_statement_observations(
+                                step,
+                                sql_outcome.as_ref(),
+                                attempt,
+                                step_deadline,
+                                &target_session,
+                                abort,
+                                evidence,
+                            ) {
+                                Ok(()) => {
+                                    matched_expected_error = true;
+                                    last_failure = err_msg.clone();
+                                }
+                                Err(reason) => {
+                                    last_failure = format!(
+                                        "VERIFY FAILED: {reason} (matched SQL error: {err_msg})"
+                                    );
+                                }
+                            }
                             break;
                         }
                     } else if !ok || execution.is_none() {
@@ -4429,6 +4480,18 @@ fn run_case_observed(
                             || step.meta.skip_result_check
                             || step_has_implicit_skip_result(step)
                         {
+                            if let Err(reason) = verify_statement_observations(
+                                step,
+                                sql_outcome.as_ref(),
+                                attempt,
+                                step_deadline,
+                                &target_session,
+                                abort,
+                                evidence,
+                            ) {
+                                last_failure = format!("VERIFY FAILED: {reason}");
+                                break;
+                            }
                             passed_execution = Some(execution);
                             break;
                         } else if let Some(expected) = expected_results
@@ -4491,6 +4554,18 @@ fn run_case_observed(
                                 );
                             }
                             if same {
+                                if let Err(reason) = verify_statement_observations(
+                                    step,
+                                    sql_outcome.as_ref(),
+                                    attempt,
+                                    step_deadline,
+                                    &target_session,
+                                    abort,
+                                    evidence,
+                                ) {
+                                    last_failure = format!("VERIFY FAILED: {reason}");
+                                    break;
+                                }
                                 if let Some(output) = &ctx.verified_step_output
                                     && matches!(
                                         expected_blocks.as_slice(),
@@ -4514,6 +4589,18 @@ fn run_case_observed(
                             }
                             last_failure = format!("VERIFY FAILED: {}", reason);
                         } else if step_allows_missing_expected_result(step) {
+                            if let Err(reason) = verify_statement_observations(
+                                step,
+                                sql_outcome.as_ref(),
+                                attempt,
+                                step_deadline,
+                                &target_session,
+                                abort,
+                                evidence,
+                            ) {
+                                last_failure = format!("VERIFY FAILED: {reason}");
+                                break;
+                            }
                             passed_execution = Some(execution);
                             break;
                         } else if let Some(path) = &case_path {
@@ -4977,8 +5064,25 @@ fn run_case_observed(
                             }
                             last_failure = reason;
                         } else {
-                            matched_expected_error = true;
-                            last_failure = err_msg.clone();
+                            match verify_statement_observations(
+                                step,
+                                sql_outcome.as_ref(),
+                                attempt,
+                                step_deadline,
+                                &target_session,
+                                abort,
+                                evidence,
+                            ) {
+                                Ok(()) => {
+                                    matched_expected_error = true;
+                                    last_failure = err_msg.clone();
+                                }
+                                Err(reason) => {
+                                    last_failure = format!(
+                                        "VERIFY FAILED: {reason} (matched SQL error: {err_msg})"
+                                    );
+                                }
+                            }
                             break;
                         }
                     } else if !ok || execution.is_none() {
@@ -5021,7 +5125,9 @@ fn run_case_observed(
                         }
                         let conversion_matches = if ctx.convert_legacy
                             && should_record_step
-                            && attempt + 1 < retry_count
+                            && (attempt + 1 < retry_count
+                                || !step.meta.statement_stats.is_empty()
+                                || !step.meta.statement_detail.is_empty())
                         {
                             match expected_results
                                 .as_ref()
@@ -5053,6 +5159,21 @@ fn run_case_observed(
                                 case_failed = true;
                                 evidence.record_failure(serde_json::json!({"class":"error","error":last_failure,"statement_index":step.query_number}));
                                 let _ = writeln!(log, "    ❌ {last_failure}");
+                            }
+                            if assertions_ok
+                                && conversion_matches
+                                && let Err(reason) = verify_statement_observations(
+                                    step,
+                                    sql_outcome.as_ref(),
+                                    attempt,
+                                    step_deadline,
+                                    &target_session,
+                                    abort,
+                                    evidence,
+                                )
+                            {
+                                last_failure = format!("VERIFY FAILED: {reason}");
+                                break;
                             }
                             recorded_execution = Some(execution);
                             break;
@@ -8975,6 +9096,8 @@ mod tests {
                     sql: sql.into(),
                     submission_started: true,
                     query_id: Some(result.query_id.clone()),
+                    detail: None,
+                    terminal_at: None,
                     completed: true,
                     result: Some(result),
                     failures: Vec::new(),
@@ -8993,6 +9116,7 @@ mod tests {
 
         let sql = "REFRESH MATERIALIZED VIEW mv";
         let result = StatementResult {
+            terminal_stats: None,
             columns: vec![Column {
                 name: "rows".into(),
                 type_name: "bigint".into(),

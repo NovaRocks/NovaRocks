@@ -29,7 +29,7 @@ use novarocks_execution_contract::{
     ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, EdgeOpenVersion,
     ExchangeEdgeId, LeaseSequence, LeaseValidFor, OperationEnvelope, ParticipationRef, PlanNodeId,
     QuiesceParticipation, ReleaseParticipation, RenewParticipationLease, SplitOffer, TaskIdentity,
-    TaskOperationId, TaskStatus,
+    TaskOperationId, TaskStatusVersion,
 };
 use novarocks_types::WorkerProcessId;
 use std::num::NonZeroU64;
@@ -153,8 +153,25 @@ pub enum PumpKind {
 pub enum Publication {
     ProtocolBatch(crate::publication::ProtocolPublication),
     FinalTaskInfo(crate::input::FinalTaskInfoRef),
+    TaskSummary(TaskSummaryPublication),
     Diagnostics(crate::publication::DiagnosticPublication),
-    DevRootObservation { status: TaskStatus, installed: bool },
+    DevRootObservation {
+        task: TaskIdentity,
+        status_version: TaskStatusVersion,
+        installed: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TaskSummaryPublication {
+    Available {
+        reference: crate::input::FinalTaskInfoRef,
+        retain_for_profile: bool,
+    },
+    Missing {
+        task: TaskIdentity,
+        reason: crate::publication::DiagnosticMissing,
+    },
 }
 
 /// Payload component of one queued-input quote. The Source prices its
@@ -226,7 +243,8 @@ pub enum EffectBody {
     CollectDiagnostics {
         request: AttemptRequestToken,
         task: TaskIdentity,
-        deadline: MonotonicInstant,
+        stop_version: novarocks_execution_contract::TaskConvergenceVersion,
+        deadline: Option<MonotonicInstant>,
     },
     /// Resolve the original late/rejected diagnostic object for credentialed
     /// disposal on its same Source. The object never enters the poller.

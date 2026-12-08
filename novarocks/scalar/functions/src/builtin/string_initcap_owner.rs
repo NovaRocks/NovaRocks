@@ -262,6 +262,10 @@ impl PreparedScalarKernel for PreparedStringInitcap {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn instance_retained_upper_bound(&self) -> usize {
         // Only the immutable inline discriminator belongs to each instance.
         // This bound is not an Account reservation or a formal memory grant.

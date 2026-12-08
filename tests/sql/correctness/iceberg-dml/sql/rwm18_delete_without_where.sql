@@ -63,8 +63,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_delete_all;
 -- query 11
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_delete_all;
 
 -- query 12
@@ -89,8 +88,7 @@ SELECT count(*) AS snapshots FROM ${case_db}."rwm18_delete_all_empty$snapshots";
 -- query 16
 -- @skip_result_check=true
 -- @expect_update_count=NULL
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_delete_all_empty;
 
 -- query 17

@@ -34,9 +34,15 @@ const PAYLOAD_PREFIX: i64 = 512;
 const PIPELINE_DOP: i32 = 2;
 const TRANSMIT_BATCH_BYTES: u64 = 256;
 const TRANSPORT_TIMEOUT_MS: u64 = 10_000;
-const LIMIT_PROBE_PREFIX: i64 = 4096;
-const LIMIT_INSTANCE_SLOTS: u64 = 192;
-const LIMIT_FLOATING_SLOTS: u64 = 384;
+const LIMIT_PROBE_PREFIX: i64 = 4608;
+const NARROW_PROBE_WINDOW_BYTES: u64 = 1024;
+const NARROW_PROBE_SEND_BUFFER_BYTES: u64 = 8 * 1024;
+// Each unblocked probe receiver accepts about 14 MiB of original wire data.
+// Cover that build-gated prefix so an unheld control does not accumulate it
+// in RetainedLane before the join can start consuming probe input.
+const QUERY_LIMIT_WINDOW_BYTES: u64 = 15 * 1024 * 1024;
+const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 5 * 512 * 1024;
+const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
 const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
 const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
 const LOW_NODE_QUERY_LIMIT: u64 = 24 * 1024 * 1024;
@@ -57,6 +63,20 @@ impl Case {
 
     fn rows(self) -> i64 {
         self.partition_count() * PARTITION_ROWS
+    }
+
+    fn receive_window_bytes(self) -> u64 {
+        match self {
+            Self::Progress | Self::Cancel => NARROW_PROBE_WINDOW_BYTES,
+            Self::QueryLimit => QUERY_LIMIT_WINDOW_BYTES,
+        }
+    }
+
+    fn send_buffer_bytes(self) -> u64 {
+        match self {
+            Self::Progress | Self::Cancel => NARROW_PROBE_SEND_BUFFER_BYTES,
+            Self::QueryLimit => QUERY_LIMIT_SEND_BUFFER_BYTES,
+        }
     }
 
     fn pause_at_batches(self) -> usize {
@@ -127,7 +147,20 @@ impl Scenario for RetainedCase {
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut config = exchange_launch_config()?;
+        let mut config = exchange_launch_config(self.case.receive_window_bytes())?;
+        // The exact narrow probe started with a 421-byte Unit. Its complete
+        // held streams carried 6,800 bytes for Progress and 20,528 for Cancel.
+        // An 8 KiB output threshold leaves room for the short held stream and
+        // bounds the retained reader's intake during the longer hold.
+        // QueryLimit's wider probe needs enough pending bytes to keep its
+        // receivers fed while build completes. A held stream still fills
+        // the probe threshold while build has its own output buffer.
+        config.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            "sink.max-buffer-size",
+            format!("{}B", self.case.send_buffer_bytes()),
+        );
         // Dispatch narrow units before the producer reaches End. The signed
         // in-flight Unit must survive the actor's shorter five-second hold.
         config.config_overlay.set(
@@ -142,21 +175,6 @@ impl Scenario for RetainedCase {
             "novarocks.runtime.exchange-max-transmit-batched-bytes",
             TRANSMIT_BATCH_BYTES.to_string(),
         );
-        if matches!(self.case, Case::QueryLimit) {
-            // The small original per-stream window bounds offers while the held Unit blocks contiguous custody.
-            config.config_overlay.set(
-                RoleTarget::AllBe,
-                RoleFile::Sidecar,
-                "novarocks.runtime.exchange-instance-max-slots",
-                LIMIT_INSTANCE_SLOTS.to_string(),
-            );
-            config.config_overlay.set(
-                RoleTarget::AllBe,
-                RoleFile::Sidecar,
-                "novarocks.runtime.exchange-floating-slots",
-                LIMIT_FLOATING_SLOTS.to_string(),
-            );
-        }
         for index in 0..3 {
             let log_dir = work_log_dir(root, index);
             std::fs::create_dir_all(&log_dir)?;
@@ -199,8 +217,8 @@ impl Scenario for RetainedCase {
             .collect();
         let sqls = match self.case {
             Case::QueryLimit => vec![
-                governed_sql(HIGH_NODE_QUERY_LIMIT),
                 governed_sql(LOW_NODE_QUERY_LIMIT),
+                governed_sql(HIGH_NODE_QUERY_LIMIT),
                 governed_sql(LOW_NODE_QUERY_LIMIT),
             ],
             _ => vec![target_sql(self.case)],
@@ -226,6 +244,20 @@ impl Scenario for RetainedCase {
         context.recheck_live_process_launch_identities()?;
         let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
+        let configured_flow = await_flow_idle(context)?;
+        retain(
+            context,
+            "cte-retained-effective-byte-geometry.json",
+            &configured_flow,
+        )?;
+        ensure!(
+            configured_flow.len() == context.handle().be_count()
+                && configured_flow.iter().all(|snapshot| {
+                    snapshot.receive_window_bytes == self.case.receive_window_bytes()
+                        && snapshot.send_buffer_threshold_bytes == self.case.send_buffer_bytes()
+                }),
+            "actual Exchange byte geometry differs from the retained CTE fixture: {configured_flow:?}"
+        );
         let _warehouse = seed_retained_table(context, self.case)?;
         await_resource_convergence(context, &baseline, "retained CTE private seed")?;
 
@@ -309,13 +341,13 @@ impl Scenario for RetainedCase {
                     verify_stopped_cleanup(
                         context,
                         &candidate,
-                        &backlog,
+                        &backlog.retained_lane,
                         "cte-retained-canceled-lane-cleanup.json",
                     )?;
                     verify_work_retired(
                         context,
                         &candidate,
-                        backlog.backend,
+                        backlog.retained_lane.backend,
                         "cte-retained-canceled-work.json",
                     )?;
                     short_query(context)?;
@@ -580,12 +612,18 @@ fn assert_held(fault: &RootReplyFaultControl) -> Result<()> {
 }
 
 #[derive(Debug, Serialize)]
-struct Backlog {
+struct RetainedLaneBacklog {
     backend: usize,
     source_stage: u32,
     source_task: u32,
     lane: i32,
     line: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Backlog {
+    #[serde(flatten)]
+    retained_lane: RetainedLaneBacklog,
     held: ExchangeFaultObservation,
     flow: Vec<FlowSnapshot>,
 }
@@ -604,54 +642,65 @@ fn execution_marker(candidate: &ExchangeFaultCandidate) -> String {
     )
 }
 
+fn retained_lane_backlog(
+    context: &mut ScenarioContext,
+    candidate: &ExchangeFaultCandidate,
+    case: Case,
+) -> Result<Option<RetainedLaneBacklog>> {
+    let source = candidate.target.stream().source().task();
+    let execution = execution_marker(candidate);
+    let stage = source.stage_id().get();
+    let task = source.task_id().get();
+    for backend in 0..context.handle().be_count() {
+        if context.handle().worker_process_id(backend)? != source.worker_process_id() {
+            continue;
+        }
+        let log = context.handle().be_log_contents(backend)?;
+        for line in log.lines().filter(|line| {
+            line.contains(EXCHANGE_CTE_RETAINED)
+                && line.split_whitespace().any(|field| field == execution)
+                && line.contains("event=append ")
+        }) {
+            if scalar::<u32>(line, "source_stage")? == stage
+                && scalar::<u32>(line, "source_task")? == task
+                && scalar::<usize>(line, "queued_batches")? >= case.pause_at_batches()
+            {
+                return Ok(Some(RetainedLaneBacklog {
+                    backend,
+                    source_stage: stage,
+                    source_task: task,
+                    lane: scalar(line, "lane")?,
+                    line: line.into(),
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn await_backlog(
     context: &mut ScenarioContext,
     fault: &RootReplyFaultControl,
     candidate: &ExchangeFaultCandidate,
     case: Case,
 ) -> Result<Backlog> {
-    let source = candidate.target.stream().source().task();
-    let execution = execution_marker(candidate);
-    let stage = source.stage_id().get();
-    let task = source.task_id().get();
     loop {
         context.remaining("wait for retained backlog while the exact probe remains paused")?;
         capture_healthy(fault)?;
         let held = fault.exchange_observation();
-        if !held.released && held.active_target_streams > 0 && original_still_held(&held) {
-            for backend in 0..context.handle().be_count() {
-                if context.handle().worker_process_id(backend)? != source.worker_process_id() {
-                    continue;
-                }
-                let log = context.handle().be_log_contents(backend)?;
-                for line in log.lines().filter(|line| {
-                    line.contains(EXCHANGE_CTE_RETAINED)
-                        && line.split_whitespace().any(|field| field == execution)
-                        && line.contains("event=append ")
-                }) {
-                    if scalar::<u32>(line, "source_stage")? == stage
-                        && scalar::<u32>(line, "source_task")? == task
-                        && scalar::<usize>(line, "queued_batches")? >= case.pause_at_batches()
-                    {
-                        let Some(flow) = flow_snapshots(context)? else {
-                            continue;
-                        };
-                        if flow[backend].calls == 0 {
-                            continue;
-                        }
-                        assert_held(fault)?;
-                        return Ok(Backlog {
-                            backend,
-                            source_stage: stage,
-                            source_task: task,
-                            lane: scalar(line, "lane")?,
-                            line: line.into(),
-                            held,
-                            flow,
-                        });
-                    }
-                }
-            }
+        if !held.released
+            && held.active_target_streams > 0
+            && original_still_held(&held)
+            && let Some(retained_lane) = retained_lane_backlog(context, candidate, case)?
+            && let Some(flow) = flow_snapshots(context)?
+            && flow[retained_lane.backend].calls != 0
+        {
+            assert_held(fault)?;
+            return Ok(Backlog {
+                retained_lane,
+                held,
+                flow,
+            });
         }
         thread::park_timeout(POLL);
     }
@@ -764,7 +813,7 @@ fn await_build_ends(
 fn verify_stopped_cleanup(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
-    backlog: &Backlog,
+    backlog: &RetainedLaneBacklog,
     artifact: &str,
 ) -> Result<()> {
     let execution = execution_marker(candidate);
@@ -885,52 +934,32 @@ impl RetainedCase {
             );
         }
 
-        capture(
-            context,
-            fault,
-            ExchangeFaultAction::HoldDataBeforeForward,
-            Some(probe.node),
-        )?;
+        // Run the low-limit control before arming any fault. Observe
+        // every retained lane of the exact SQL after its original exit.
         jobs.push(QueryJob::start(
             context,
             self.intent.take(0)?,
             cte_settings(),
         )?);
-        let high = bind_retained_candidate(context, fault, &jobs[0], probe)?;
-        let high_backlog = await_backlog(context, fault, &high, self.case)?;
-        retain(context, "cte-retained-high-limit-held.json", &high_backlog)?;
-        assert_held(fault)?;
-        fault.release_exchange();
         let rows = jobs[0].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
-        retain(
-            context,
-            "cte-retained-high-limit-complete-result.json",
-            &rows,
-        )?;
-        await_fault_exit(context, fault)?;
-
-        // Success without an external gate does not, by itself, establish a
-        // no-backlog control. Observe all retained lanes of this exact SQL.
-        jobs.push(QueryJob::start(
-            context,
-            self.intent.take(1)?,
-            cte_settings(),
-        )?);
-        let rows = jobs[1].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
         retain(context, "cte-retained-low-limit-unheld-result.json", &rows)?;
-        let unheld = unheld_commitment(context, &jobs[1])?;
+        let unheld = unheld_commitment(context, &jobs[0])?;
         let flow = await_flow_idle(context)?;
-        let stream_window = flow
-            .iter()
-            .map(|snapshot| snapshot.stream_window)
-            .max()
-            .context("no exchange receive window in the unheld control")?;
+        ensure!(
+            !flow.is_empty()
+                && flow.iter().all(|snapshot| {
+                    snapshot.receive_window_bytes == QUERY_LIMIT_WINDOW_BYTES
+                        && snapshot.send_buffer_threshold_bytes == QUERY_LIMIT_SEND_BUFFER_BYTES
+                }),
+            "the actual Exchange byte geometry differs from the query limit fixture: {flow:?}"
+        );
         retain(
             context,
             "cte-retained-low-limit-unheld-lanes.json",
             &json!({
                 "max_retained_batches": unheld.max_queued,
-                "receiver_stream_window": stream_window,
+                "receiver_window_bytes_per_instance": QUERY_LIMIT_WINDOW_BYTES,
+                "sender_buffer_bytes_per_output": QUERY_LIMIT_SEND_BUFFER_BYTES,
                 "transient_local_batch_ceiling": UNHELD_LOCAL_BATCH_CEILING,
                 "required_headroom_bytes": LOW_NODE_QUERY_LIMIT / 16,
                 "retired_work": unheld.work,
@@ -950,11 +979,58 @@ impl RetainedCase {
             "unheld control did not leave headroom under the node query limit"
         );
 
-        capture(
+        // This fixture backend had the longest retained lane and highest
+        // Work peak in the sampled held run. Its partitioned join received
+        // nonempty probe input from its own producer.
+        let backend = context
+            .handle()
+            .worker_process_id(QUERY_LIMIT_BACKEND_INDEX)?;
+        let selected_probe = ExchangeFaultSelector {
+            destination_node: Some(probe.node),
+            source_worker_process_id: Some(backend),
+            backend_index: Some(QUERY_LIMIT_BACKEND_INDEX),
+            ..Default::default()
+        };
+        retain(
+            context,
+            "cte-retained-query-limit-selected-peer.json",
+            &json!({
+                "backend_index": QUERY_LIMIT_BACKEND_INDEX,
+                "worker_process_id": backend.to_string(),
+                "probe_receiver_node": probe.node,
+                "receive_window_bytes": QUERY_LIMIT_WINDOW_BYTES,
+                "send_buffer_threshold_bytes": QUERY_LIMIT_SEND_BUFFER_BYTES,
+            }),
+        )?;
+        capture_selected(
             context,
             fault,
             ExchangeFaultAction::HoldDataBeforeForward,
-            Some(probe.node),
+            selected_probe,
+        )?;
+        jobs.push(QueryJob::start(
+            context,
+            self.intent.take(1)?,
+            cte_settings(),
+        )?);
+        let high = bind_retained_candidate(context, fault, &jobs[1], probe)?;
+        let high_backlog = await_backlog(context, fault, &high, self.case)?;
+        retain(context, "cte-retained-high-limit-held.json", &high_backlog)?;
+        assert_held(fault)?;
+        fault.release_exchange();
+        let rows = jobs[1].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
+        retain(
+            context,
+            "cte-retained-high-limit-complete-result.json",
+            &rows,
+        )?;
+        await_fault_exit(context, fault)?;
+
+        capture_selected(
+            context,
+            fault,
+            ExchangeFaultAction::HoldDataBeforeForward,
+            selected_probe,
         )?;
         jobs.push(QueryJob::start(
             context,
@@ -962,13 +1038,10 @@ impl RetainedCase {
             cte_settings(),
         )?);
         let low = bind_retained_candidate(context, fault, &jobs[2], probe)?;
-        let low_backlog = await_backlog(context, fault, &low, self.case)?;
-        retain(
-            context,
-            "cte-retained-low-limit-held-backlog.json",
-            &low_backlog,
-        )?;
         let held_producer = low.target.stream().source().task();
+        // The exact producer can reach its memory limit between observer
+        // polls. Use its terminal fact and the original unforwarded RPC exit
+        // before reading the retained lane history.
         let failed = jobs[2].finish_with_rows(
             context,
             Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, held_producer),
@@ -994,6 +1067,13 @@ impl RetainedCase {
             context,
             "cte-retained-low-limit-original-rpc-exit.json",
             &original,
+        )?;
+        let low_backlog = retained_lane_backlog(context, &low, self.case)?
+            .context("the held producer did not accumulate its required retained backlog")?;
+        retain(
+            context,
+            "cte-retained-low-limit-held-backlog.json",
+            &low_backlog,
         )?;
         verify_stopped_cleanup(
             context,

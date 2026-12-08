@@ -39,6 +39,7 @@ use crate::exec::pipeline::dependency::DependencyHandle;
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult, PipelineOperation};
 
+use novarocks_value_arrays::decode::ValueConversionContext;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -225,8 +226,6 @@ pub struct PipelineDriver {
     driver_id: i32,
     operators: Vec<OperatorInstance>,
     turn_work: TurnWork,
-    // Design: ADR-0195 (docs/adr/ADR-0195-public-value-access-and-construction.md)
-    value_conversions: novarocks_value_arrays::decode::ValueConversionContext,
     profiler: Option<Profiler>,
     driver_total_time: Option<CounterRef>,
     driver_blocked_time: Option<CounterRef>,
@@ -557,7 +556,6 @@ impl PipelineDriver {
             driver_id,
             operators,
             turn_work,
-            value_conversions: novarocks_value_arrays::decode::ValueConversionContext::default(),
             profiler,
             driver_total_time,
             driver_blocked_time,
@@ -1206,10 +1204,10 @@ impl PipelineDriver {
 
     fn poll_operator_controls(&mut self) -> ExecutionResult<()> {
         let control = self.runtime_state.error_state();
-        let mut context =
-            DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
-                .with_delivery_account(self.runtime_state.query_delivery_account());
         for operator in &mut self.operators {
+            let mut conversions = ValueConversionContext::default();
+            let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+                .with_delivery_account(self.runtime_state.query_delivery_account());
             operator.poll_control(&mut context)?;
         }
         Ok(())
@@ -1371,10 +1369,10 @@ impl PipelineDriver {
             // The original outgoing page has transferred. This step can
             // acknowledge the old obligation without reserving new output.
             let control = self.runtime_state.error_state();
-            let mut context =
-                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
-                    .with_delivery_account(self.runtime_state.query_delivery_account())
-                    .with_source_drain(true);
+            let mut conversions = ValueConversionContext::default();
+            let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+                .with_delivery_account(self.runtime_state.query_delivery_account())
+                .with_source_drain(true);
             let step = self.operators[index].drive(&mut context)?;
             if step.output.is_some() || step.exchange_handoff.is_some() {
                 return Err(novarocks_functions::KernelFailure::Internal(
@@ -1823,7 +1821,6 @@ impl PipelineDriver {
             self.observe_memory_activity_state(MemoryActivityState::Exiting);
             self.turn_work.funding.withdraw_through(usize::MAX);
             self.exit_started = true;
-            self.value_conversions.clear();
             // No data work remains after accepting this terminal transition.
             // Retire its edge custody and data-only wake registrations before
             // starting physical exits; control/exit observation stays active.
@@ -2128,10 +2125,10 @@ impl PipelineDriver {
             return Ok(false);
         }
         let control = self.runtime_state.error_state();
-        let mut context =
-            DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
-                .with_delivery_account(self.runtime_state.query_delivery_account())
-                .with_source_drain(draining_source);
+        let mut conversions = ValueConversionContext::default();
+        let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+            .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_source_drain(draining_source);
         let step = terminal
             .drive(&mut context)
             .map_err(|error| error.at_operator(idx, PipelineOperation::Pull))?;
@@ -2182,11 +2179,14 @@ impl PipelineDriver {
             };
             let start = Instant::now();
             let control = self.runtime_state.error_state();
-            let mut context =
-                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
-                    .with_delivery_account(self.runtime_state.query_delivery_account());
+            let mut conversions = ValueConversionContext::default();
+            let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+                .with_delivery_account(self.runtime_state.query_delivery_account());
             let result = self.operators[downstream_idx].try_push(&mut context, input);
             let accepted = matches!(result, InputResult::Accepted(_));
+            if accepted && let Some(measurement) = &self.operators[downstream_idx].measurement {
+                measurement.input_rows(push_rows as u64);
+            }
             let elapsed = start.elapsed();
             if self.profiler.is_some() {
                 let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
@@ -2218,6 +2218,9 @@ impl PipelineDriver {
                     if let Some(output) = step.output {
                         if downstream_idx >= edge_count {
                             return Err(DriverFailure::TerminalOutput.into());
+                        }
+                        if let Some(measurement) = &self.operators[downstream_idx].measurement {
+                            measurement.output_rows(output.len() as u64);
                         }
                         self.edge_chunks[downstream_idx] = Some(RawInput::new(output, None));
                     }
@@ -2277,9 +2280,9 @@ impl PipelineDriver {
             // complete Chunk before that continuation can run.
             let has_output = draining_source || retained_root_input || upstream.has_continuation();
             let control = self.runtime_state.error_state();
-            let mut context =
-                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
-                    .with_delivery_account(self.runtime_state.query_delivery_account());
+            let mut conversions = ValueConversionContext::default();
+            let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+                .with_delivery_account(self.runtime_state.query_delivery_account());
             let admission = if !has_output {
                 UpstreamPull::Busy
             } else if retained_root_input {
@@ -2337,10 +2340,11 @@ impl PipelineDriver {
             };
             let start = Instant::now();
             let control = self.runtime_state.error_state();
+            let mut conversions = ValueConversionContext::default();
             let mut context = super::driver_step::DriverStep::new(
                 &control,
                 &mut self.turn_work,
-                &mut self.value_conversions,
+                &mut conversions,
             )
             .with_delivery_account(self.runtime_state.query_delivery_account())
             .with_source_drain(draining_source);
@@ -2469,6 +2473,9 @@ impl PipelineDriver {
                 // edge. Local continuations and subsequent operator pulls
                 // cannot add those positions again.
                 let rows = chunk.len() as u64;
+                if let Some(measurement) = &upstream.measurement {
+                    measurement.output_rows(rows);
+                }
                 if e == 0
                     && self.task_input_pipeline
                     && let Some(measurements) = control.execution_measurements()
@@ -2581,9 +2588,9 @@ impl PipelineDriver {
             let op_name = op.name().to_string();
             let start = Instant::now();
             let control = self.runtime_state.error_state();
-            let mut context =
-                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
-                    .with_delivery_account(self.runtime_state.query_delivery_account());
+            let mut conversions = ValueConversionContext::default();
+            let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+                .with_delivery_account(self.runtime_state.query_delivery_account());
             let result = op.finish(&mut context);
             let elapsed = start.elapsed();
             if self.profiler.is_some() {
@@ -2614,7 +2621,6 @@ impl PipelineDriver {
         self.turn_work.funding.withdraw_through(usize::MAX);
         self.memory_drain = None;
         self.frontier_watch = None;
-        self.value_conversions.clear();
         self.finish_blocked_interval();
         if !self.exit_started {
             self.exit_started = true;
@@ -2673,10 +2679,12 @@ impl Drop for PipelineDriver {
 
 #[cfg(test)]
 mod tests {
+    use crate::exec::chunk::Chunk;
     use crate::exec::pipeline::operator::OperatorLifecycle;
+    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::ExecutionResult;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, Weak};
     use std::time::Duration;
 
     use super::{BlockedReason, DriverState, Observable, PipelineDriver};
@@ -3054,13 +3062,18 @@ mod tests {
         }
     }
 
-    struct HeldExitSource(Arc<std::sync::atomic::AtomicBool>);
-    impl OperatorLifecycle for HeldExitSource {
+    struct ConversionSource {
+        chunks: std::collections::VecDeque<Chunk>,
+        exited: Arc<AtomicBool>,
+    }
+
+    impl OperatorLifecycle for ConversionSource {
         fn name(&self) -> &str {
-            "HeldExitSource"
+            "ConversionSource"
         }
+
         fn observe_exit(&mut self) -> super::super::operator::ExitObservation {
-            if self.0.load(Ordering::SeqCst) {
+            if self.exited.load(Ordering::SeqCst) {
                 super::super::operator::ExitObservation::exited()
             } else {
                 super::super::operator::ExitObservation::pending(FinishWatch::RecheckAfter(
@@ -3069,50 +3082,93 @@ mod tests {
             }
         }
     }
-    impl SourceKernel for HeldExitSource {
-        fn start(&self) -> SourceStart {
-            SourceStart::Finished
-        }
+
+    impl SourceKernel for ConversionSource {
         fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-            panic!("already finished source")
+            let chunk = self.chunks.pop_front().expect("admitted source batch");
+            let next = if self.chunks.is_empty() {
+                NextStep::Finished
+            } else {
+                NextStep::Runnable
+            };
+            let rows = chunk.len() as u64;
+            Ok(StepResult::new(Some(chunk), next, rows))
         }
     }
+
+    type ConversionObservation = (Chunk, novarocks_value_arrays::decode::ConversionStats);
+
+    struct ConversionSink {
+        finalization: ScriptedSink,
+        observations: Arc<Mutex<Vec<ConversionObservation>>>,
+    }
+
+    impl OperatorLifecycle for ConversionSink {
+        fn name(&self) -> &str {
+            "ConversionSink"
+        }
+    }
+
+    impl InputEncodingPolicy for ConversionSink {}
+
+    impl SinkKernel for ConversionSink {
+        fn consume(
+            &mut self,
+            ctx: &mut DriverStep<'_>,
+            input: PreparedInput,
+        ) -> ExecutionResult<SinkStep> {
+            let output = input.into_uncovered_chunk()?;
+            let rows = output.len() as u64;
+            self.observations
+                .lock()
+                .unwrap()
+                .push((output, ctx.value_conversions().stats()));
+            Ok(SinkStep::new(NextStep::NeedInput, rows))
+        }
+
+        fn poll(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+            self.finalization.poll(ctx)
+        }
+
+        fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+            self.finalization.finish(ctx)
+        }
+    }
+
     #[test]
-    fn actual_driver_conversion_cache_survives_backpressure_and_clears_before_every_pending_exit() {
-        use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
-        use crate::exec::pipeline::operator::{
-            hydrate_for_downstream_with_factory,
-            input_construction::try_runtime_input_construction_factory,
-        };
-        use arrow::array::{
-            Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray,
-        };
+    fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custody() {
+        use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+        use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+        use arrow::array::{ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray};
         use arrow::datatypes::{DataType, Field, Int32Type};
         use novarocks_type_contract::{
             FunctionValueType, ValueTypeStorageHold, ValueTypeStorageLifetime,
         };
         use novarocks_types::SlotId;
+
         struct SourceHold;
         impl ValueTypeStorageHold for SourceHold {}
-        struct PlainReceiver;
-        impl InputEncodingPolicy for PlainReceiver {}
+
         for terminal in 0..3 {
-            let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let exited = Arc::new(AtomicBool::new(false));
             let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
             let runtime = Arc::new(RuntimeState::default());
-            let sink = ScriptedSink::new(wait.clone());
-            let sink_ready = sink.observable.clone();
-            let mut driver = PipelineDriver::new(
-                1,
-                vec![
-                    Box::new(Source::new(HeldExitSource(exited.clone()))),
-                    Box::new(Transform::hydrating(sink)),
-                ],
-                None,
-                Vec::new(),
-                runtime.clone(),
-                None,
+            let finalization = ScriptedSink::new(wait.clone());
+            let sink_ready = finalization.observable.clone();
+            let observations = Arc::new(Mutex::new(Vec::new()));
+            let mut sink = Transform::hydrating(ConversionSink {
+                finalization,
+                observations: observations.clone(),
+            });
+            sink.set_construction_factory(
+                try_runtime_input_construction_factory(
+                    crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+                    MemTracker::new_root("driver conversion operation"),
+                    runtime.error_state(),
+                )
+                .unwrap(),
             );
+
             let hold = Arc::new(SourceHold);
             let weak_hold = Arc::downgrade(&hold);
             let storage = ValueTypeStorageLifetime::held(hold);
@@ -3121,7 +3177,7 @@ mod tests {
             ]));
             let weak_values = Arc::downgrade(&values);
             let dictionary: ArrayRef = Arc::new(
-                DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0, 0]), values.clone())
+                DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0, 0]), values)
                     .unwrap(),
             );
             let declaration = FunctionValueType::new(DataType::Utf8View, false);
@@ -3140,115 +3196,42 @@ mod tests {
                 Arc::new(ChunkSchema::try_new_typed(vec![slot], storage.clone()).unwrap()),
                 vec![dictionary],
                 2,
-                storage.clone(),
+                storage,
                 |_| Ok(()),
             )
             .unwrap();
-            let factory = try_runtime_input_construction_factory(
-                crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                crate::runtime::mem_tracker::MemTracker::new_root("driver conversion cache"),
-                runtime.error_state(),
-            )
-            .unwrap();
-            driver.value_conversions =
-                novarocks_value_arrays::decode::ValueConversionContext::new(0);
-            let bypassed = hydrate_for_downstream_with_factory(
-                &source,
-                &PlainReceiver,
-                Some(factory.as_ref()),
-                &mut driver.value_conversions,
-            )
-            .unwrap();
-            assert_eq!(driver.value_conversions.stats().cache_skips, 1);
-            assert_eq!(
-                driver
-                    .value_conversions
-                    .storage_facts()
-                    .owned_descriptor_bytes,
-                0
-            );
-            assert_eq!(
-                bypassed.columns()[0]
-                    .as_any()
-                    .downcast_ref::<StringViewArray>()
-                    .unwrap()
-                    .value(1),
-                "the actual shared external payload"
-            );
-            drop(bypassed);
-            driver.value_conversions =
-                novarocks_value_arrays::decode::ValueConversionContext::default();
-            let output = hydrate_for_downstream_with_factory(
-                &source,
-                &PlainReceiver,
-                Some(factory.as_ref()),
-                &mut driver.value_conversions,
-            )
-            .unwrap();
-            let repeated = hydrate_for_downstream_with_factory(
-                &source,
-                &PlainReceiver,
-                Some(factory.as_ref()),
-                &mut driver.value_conversions,
-            )
-            .unwrap();
-            assert_eq!(driver.value_conversions.stats().converted_values, 1);
-            assert_eq!(driver.value_conversions.stats().cache_hits, 1);
-            let other_values: ArrayRef = Arc::new(StringArray::from(vec![
-                "the actual shared external payload",
-            ]));
-            let other_dictionary: ArrayRef = Arc::new(
-                DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0, 0]), other_values)
-                    .unwrap(),
-            );
-            let other = Chunk::try_new_typed_with_columns_owned_observed::<
-                crate::runtime::task::ExecutionFailure,
-                _,
-            >(
-                source.chunk_schema_ref(),
-                vec![other_dictionary],
-                2,
-                storage.clone(),
-                |_| Ok(()),
-            )
-            .unwrap();
-            let independent = hydrate_for_downstream_with_factory(
-                &other,
-                &PlainReceiver,
-                Some(factory.as_ref()),
-                &mut driver.value_conversions,
-            )
-            .unwrap();
-            assert_eq!(
-                driver.value_conversions.stats().cache_hits,
+            let mut driver = PipelineDriver::new(
                 1,
-                "equal bytes from another storage must not hit"
+                vec![
+                    Box::new(Source::new(ConversionSource {
+                        chunks: [source].into(),
+                        exited: exited.clone(),
+                    })),
+                    Box::new(sink),
+                ],
+                None,
+                Vec::new(),
+                runtime,
+                None,
             );
-            assert_eq!(driver.value_conversions.stats().converted_values, 2);
-            drop(independent);
-            drop(other);
-            drop(repeated);
-            drop(source);
-            drop(values);
-            drop(storage);
-            assert!(weak_values.upgrade().is_some());
+
             assert_eq!(
-                driver.process(Duration::from_millis(10)),
+                driver.process(Duration::from_secs(1)),
                 DriverState::Blocked(BlockedReason::OutputFull)
             );
+            let (output, stats) = observations.lock().unwrap().pop().expect("hydrated output");
+            assert_eq!(stats.converted_values, 1);
+            assert_eq!(stats.cache_hits, 0);
             assert!(
-                driver
-                    .value_conversions
-                    .storage_facts()
-                    .owned_descriptor_bytes
-                    > 0
+                weak_values.upgrade().is_none(),
+                "conversion does not keep the original value array through backpressure"
             );
             let state = match terminal {
                 0 => {
                     *wait.lock().unwrap() = FinalizationState::Complete;
                     sink_ready.notify_observers();
                     driver.set_ready();
-                    driver.process(Duration::from_millis(10))
+                    driver.process(Duration::from_secs(1))
                 }
                 1 => driver.finish_with_state(DriverState::Canceled),
                 _ => driver.finish_with_state(DriverState::Failed(
@@ -3256,17 +3239,6 @@ mod tests {
                 )),
             };
             assert_eq!(state, DriverState::PendingFinish);
-            assert!(
-                weak_values.upgrade().is_none(),
-                "cache source Arc retires before actual exit"
-            );
-            assert_eq!(
-                driver
-                    .value_conversions
-                    .storage_facts()
-                    .owned_descriptor_bytes,
-                0
-            );
             assert!(
                 weak_hold.upgrade().is_some(),
                 "published alias keeps actual source custody"
@@ -3282,14 +3254,14 @@ mod tests {
                 "last published alias releases source custody"
             );
             exited.store(true, Ordering::SeqCst);
-            let final_state = driver.process(Duration::from_millis(10));
+            let final_state = driver.process(Duration::from_secs(1));
             assert!(!matches!(final_state, DriverState::PendingFinish));
         }
     }
 
     #[test]
-    fn actual_iceberg_dictionary_values_reuse_the_driver_conversion() {
-        use arrow::array::{Array, ArrayRef, DictionaryArray, StringViewArray};
+    fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
+        use arrow::array::{Array, DictionaryArray, StringViewArray};
         use arrow::datatypes::{DataType, Field, Int32Type};
         use futures::StreamExt;
         use novarocks_iceberg::typed_read::reader_test_fixture::{
@@ -3301,14 +3273,8 @@ mod tests {
 
         use crate::connector::SourcePageConverter;
         use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-        use crate::exec::pipeline::operator::{
-            hydrate_for_downstream_with_factory,
-            input_construction::try_runtime_input_construction_factory,
-        };
+        use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
         use crate::runtime::task::ExecutionFailure;
-
-        struct PlainReceiver;
-        impl InputEncodingPolicy for PlainReceiver {}
 
         let file = std::env::temp_dir().join(format!(
             "novarocks-dictionary-{}.parquet",
@@ -3331,7 +3297,6 @@ mod tests {
             runtime.error_state(),
         )
         .unwrap();
-        let mut driver = PipelineDriver::new(1, Vec::new(), None, Vec::new(), runtime, None);
         let storage = ValueTypeStorageLifetime::pure();
         let slot = ChunkSlotSchema::try_new_typed(
             SlotId::new(1),
@@ -3346,11 +3311,9 @@ mod tests {
         let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], storage.clone()).unwrap());
         let mut converter = SourcePageConverter::with_output_schema(schema);
 
-        let mut dictionaries: Vec<ArrayRef> = Vec::new();
-        for (index, expected) in [FIRST_VALUE, FIRST_VALUE, SECOND_VALUE, SECOND_VALUE]
-            .into_iter()
-            .enumerate()
-        {
+        let mut dictionaries = Vec::<Weak<dyn Array>>::new();
+        let mut chunks = std::collections::VecDeque::new();
+        for index in 0..4 {
             budget.refill(64);
             let page = io.block_on(stream.next()).unwrap().unwrap();
             let chunk = converter
@@ -3363,10 +3326,11 @@ mod tests {
                 .expect("real Iceberg dictionary")
                 .values()
                 .clone();
+            let identity = Arc::downgrade(&values);
             if let Some(previous) = dictionaries.last() {
-                assert_eq!(Arc::ptr_eq(previous, &values), index % 2 != 0);
+                assert_eq!(Weak::ptr_eq(previous, &identity), index % 2 != 0);
             }
-            dictionaries.push(values.clone());
+            dictionaries.push(identity);
             let slice = chunk
                 .slice_typed_observed::<ExecutionFailure, _>(1, 2, storage.clone(), |_| Ok(()))
                 .unwrap();
@@ -3376,25 +3340,58 @@ mod tests {
                 .unwrap()
                 .values();
             assert!(Arc::ptr_eq(sliced_values, &values));
-            let output = hydrate_for_downstream_with_factory(
-                &chunk,
-                &PlainReceiver,
-                Some(factory.as_ref()),
-                &mut driver.value_conversions,
-            )
-            .unwrap();
-            let output = output.columns()[0]
+            chunks.push_back(chunk);
+        }
+        budget.refill(64);
+        assert!(io.block_on(stream.next()).is_none());
+        io.block_on(stream.close()).unwrap();
+        drop(converter);
+
+        let observations = Arc::new(Mutex::new(Vec::new()));
+        let finalization = ScriptedSink::new(Arc::new(Mutex::new(FinalizationState::Complete)));
+        let mut sink = Transform::hydrating(ConversionSink {
+            finalization,
+            observations: observations.clone(),
+        });
+        sink.set_construction_factory(factory);
+        let mut driver = PipelineDriver::new(
+            1,
+            vec![
+                Box::new(Source::new(ConversionSource {
+                    chunks,
+                    exited: Arc::new(AtomicBool::new(true)),
+                })),
+                Box::new(sink),
+            ],
+            None,
+            Vec::new(),
+            runtime,
+            None,
+        );
+        assert_eq!(
+            driver.process(Duration::from_secs(1)),
+            DriverState::Finished
+        );
+        let observations = observations.lock().unwrap();
+        assert_eq!(observations.len(), 4);
+        for ((chunk, stats), expected) in
+            observations
+                .iter()
+                .zip([FIRST_VALUE, FIRST_VALUE, SECOND_VALUE, SECOND_VALUE])
+        {
+            let output = chunk.columns()[0]
                 .as_any()
                 .downcast_ref::<StringViewArray>()
                 .unwrap();
             assert_eq!(output.value(0), expected);
             assert!(output.is_null(1));
+            assert_eq!(stats.converted_values, 1);
+            assert_eq!(stats.cache_hits, 0);
         }
-        assert_eq!(driver.value_conversions.stats().converted_values, 2);
-        assert_eq!(driver.value_conversions.stats().cache_hits, 2);
-        budget.refill(64);
-        assert!(io.block_on(stream.next()).is_none());
-        io.block_on(stream.close()).unwrap();
+        assert!(
+            dictionaries.iter().all(|values| values.upgrade().is_none()),
+            "no completed conversion keeps the original Parquet value array"
+        );
     }
 
     /// An asynchronous source can stop being pending between the driver's
@@ -6016,10 +6013,7 @@ mod root_quantum_retirement_tests {
         use crate::runtime::task::io::{
             ExchangeReceiverKey, ExchangeReceiverRegistration,
             exchange::test_support::Fixture,
-            exchange_unit::{
-                ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
-                ExchangeUnitReceiverFrame, ExchangeUnitSequence,
-            },
+            exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
         };
         let fixture = Fixture::new();
         let source = UniqueId::new(42_101, 1);
@@ -6067,6 +6061,7 @@ mod root_quantum_retirement_tests {
                         .exchange_flow_limits()
                         .max_unit_payload_bytes() as u64,
                     memory.clone(),
+                    novarocks_execution_contract::ExchangeInputOrder::Unordered,
                 )
                 .unwrap();
             Arc::new(
@@ -6103,36 +6098,19 @@ mod root_quantum_retirement_tests {
             )
             .unwrap(),
         );
-        let demand = ExchangeUnitDemand {
-            sequence: ExchangeUnitSequence::FIRST,
-            wire_bytes: payload.len() as u64,
-        };
+
         fixture
             .port
             .register_unit_demand(
                 key,
-                ExchangeDemandEntry {
-                    stream,
-                    operation: ExchangeDemandOperation::Register(demand),
-                },
+                ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
             )
             .unwrap();
         let receipt = fixture
             .port
             .receive_unit(
                 key,
-                ExchangeUnitReceiverFrame {
-                    stream,
-                    sender_count: 1,
-                    sender_id: 0,
-                    backend_number: 0,
-                    item: ExchangeUnitItem::Unit {
-                        demand,
-                        end_after_unit: true,
-                    },
-                    payload,
-                    next_demand: None,
-                },
+                ExchangeUnitReceiverFrame::test_single_unit(stream, 1, 1, 0, payload, true),
             )
             .unwrap();
         assert_eq!(receipt.facts.custody_through, 2);

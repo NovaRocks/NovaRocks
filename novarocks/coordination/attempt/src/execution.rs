@@ -840,16 +840,6 @@ impl QueryTaskExecution {
             self.accepted_protocol_writer_evidence
                 .insert(task_id, witness);
         }
-        if let Some(status) = self
-            .stages
-            .get(&identity.stage_id())
-            .and_then(|stage| stage.task(task_id))
-            .and_then(RemoteTask::status)
-            .filter(|status| status.is_terminal())
-            && let Some(diagnostics) = &mut self.diagnostics
-        {
-            diagnostics.observe_terminal(status)?;
-        }
         self.note_accepted_protocol_observation(identity)
     }
 
@@ -2194,6 +2184,9 @@ impl QueryTaskExecution {
                 } else {
                     state.actual_stopped.insert(receipt.identity(), receipt);
                     self.note_accepted_protocol_observation(receipt.identity())?;
+                    if let Some(diagnostics) = &mut self.diagnostics {
+                        diagnostics.observe_actual_stop(receipt)?;
+                    }
                 }
                 report.ignored += 1;
             }

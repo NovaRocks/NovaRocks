@@ -19,6 +19,8 @@ use crate::config::{case_placeholder_variables, parse_bool, substitute_placehold
 use crate::engine_error_codes::EngineErrorCode;
 use crate::production_sql_error_descriptors;
 use crate::sql_error_codes::{SqlErrorDescriptor, SqlErrorPhase, lookup_sql_error_descriptor};
+use crate::statement_detail_directive::StatementDetailDirective;
+use crate::statement_stats_directive::{StatementStatsDirective, StatementStatsScope};
 use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_failpoint::{
@@ -89,6 +91,15 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                 .strip_prefix("--")?
                 .trim_start()
                 .strip_prefix('@')?;
+            let leading_key = body
+                .split(|ch: char| ch == '=' || ch.is_whitespace())
+                .next()?
+                .to_ascii_lowercase();
+            if leading_key == StatementDetailDirective::NAME
+                || StatementStatsScope::from_directive_name(&leading_key).is_some()
+            {
+                return Some((leading_key, String::new()));
+            }
             let bare_key = body.trim().to_ascii_lowercase();
             if matches!(
                 bare_key.as_str(),
@@ -104,7 +115,6 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                 key.trim().to_ascii_lowercase().as_str(),
                 "expect_trino_error"
                     | "expect_update_count"
-                    | "iceberg_dictionary_output"
                     | "iceberg_view_fixture"
                     | "iceberg_view_fixture_unchanged"
                     | "native_observation_attempts"
@@ -588,10 +598,12 @@ fn detect_case_sequential(lines: &[String], file_meta_lines: &[String], meta_re:
             .any(|line| legacy_name_line_has_sequential_tag(line))
 }
 
+#[cfg(test)]
 pub fn parse_meta(lines: &[String], meta_re: &Regex) -> Result<QueryMeta> {
     parse_meta_with_sql_error_descriptors(lines, meta_re, production_sql_error_descriptors())
 }
 
+#[cfg(test)]
 fn parse_meta_with_sql_error_descriptors(
     lines: &[String],
     meta_re: &Regex,
@@ -602,6 +614,7 @@ fn parse_meta_with_sql_error_descriptors(
         meta_re,
         sql_error_descriptors,
         MetadataNameBinding::Bound,
+        None,
     )
 }
 
@@ -610,9 +623,10 @@ fn parse_meta_with_name_binding(
     meta_re: &Regex,
     sql_error_descriptors: &[SqlErrorDescriptor],
     name_binding: MetadataNameBinding,
+    first_line: Option<usize>,
 ) -> Result<QueryMeta> {
     let mut meta = QueryMeta::default();
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
         let Some((key, raw_value)) = parse_meta_line(line, meta_re) else {
             continue;
         };
@@ -726,6 +740,30 @@ fn parse_meta_with_name_binding(
                 meta.query_stats_contract = Some(
                     crate::query_stats_contract::QueryStatsContract::parse(&raw_value)?,
                 );
+            }
+            "statement_stats" | "statement_stage_exists" => {
+                let scope = StatementStatsScope::from_directive_name(&key)
+                    .expect("matched statement statistics directive name");
+                let source_line = first_line.map(|line| line + index);
+                let parsed = StatementStatsDirective::parse(scope, raw_value, source_line);
+                let parsed = match source_line {
+                    Some(line) => parsed.with_context(|| format!("source line {line}"))?,
+                    None => parsed?,
+                };
+                meta.statement_stats.push(parsed);
+            }
+            StatementDetailDirective::NAME => {
+                let source_line = first_line.map(|line| line + index);
+                let parsed =
+                    StatementDetailDirective::parse(raw_value, source_line).with_context(|| {
+                        match source_line {
+                            Some(line) => {
+                                format!("invalid @statement_detail at source line {line}")
+                            }
+                            None => "invalid @statement_detail".into(),
+                        }
+                    })?;
+                meta.statement_detail.push(parsed);
             }
             "result_contains" => {
                 meta.result_contains.push(raw_value);
@@ -1043,13 +1081,6 @@ fn parse_meta_with_name_binding(
                 }
                 meta.execution_observation_attempts = Some(attempts);
             }
-            "iceberg_dictionary_output" => {
-                meta.iceberg_dictionary_output = Some(match raw_value.as_str() {
-                    "true" => true,
-                    "false" => false,
-                    _ => bail!("@iceberg_dictionary_output requires true or false"),
-                });
-            }
             "be_log_contains" => {
                 parse_observation_marker(&raw_value).with_context(|| format!("@{key}: {line}"))?;
                 meta.be_log_contains.push(raw_value);
@@ -1210,6 +1241,45 @@ fn validate_update_count_expectation(meta: &QueryMeta, sql: Option<&str>) -> Res
     Ok(())
 }
 
+fn validate_statement_observations(
+    meta: &QueryMeta,
+    sql: &str,
+    name_binding: MetadataNameBinding,
+) -> Result<()> {
+    let name = if let Some(directive) = meta.statement_stats.first() {
+        directive.scope.directive_name()
+    } else if !meta.statement_detail.is_empty() {
+        StatementDetailDirective::NAME
+    } else {
+        return Ok(());
+    };
+    ensure!(
+        !crate::shell::is_shell_step(sql),
+        "@{name} requires a SQL statement, not shell"
+    );
+    ensure!(
+        meta.expect_trino_error
+            .as_ref()
+            .is_none_or(|error| error.statement_count() == 1),
+        "@{name} requires @expect_trino_error to select exactly one statement"
+    );
+    let count = match name_binding {
+        MetadataNameBinding::LiteralDefinition => {
+            // A definition can still contain unbound placeholders. Count the
+            // native frames here and validate the bound statement at loading.
+            novarocks_sql_parser::parser::frame_statements(sql)?.len()
+        }
+        MetadataNameBinding::Bound => {
+            crate::session::split_trino_step_sql(sql, meta.expect_trino_error.as_ref())?.len()
+        }
+    };
+    ensure!(
+        count == 1,
+        "@{name} requires exactly one executable SQL statement (found {count})"
+    );
+    Ok(())
+}
+
 fn validate_sql_error_expectations(
     meta: &QueryMeta,
     sql_error_descriptors: &[SqlErrorDescriptor],
@@ -1307,6 +1377,33 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .query_stats_contract
             .clone()
             .or_else(|| base.query_stats_contract.clone()),
+        statement_stats: base
+            .statement_stats
+            .iter()
+            .chain(override_meta.statement_stats.iter().filter(|directive| {
+                // An unmarked first step includes the file's own preface.
+                // Keep that source occurrence once, while retaining repeats
+                // declared on distinct physical lines.
+                !directive.source_line.is_some_and(|line| {
+                    base.statement_stats
+                        .iter()
+                        .any(|inherited| inherited.source_line == Some(line))
+                })
+            }))
+            .cloned()
+            .collect(),
+        statement_detail: base
+            .statement_detail
+            .iter()
+            .chain(override_meta.statement_detail.iter().filter(|directive| {
+                !directive.source_line.is_some_and(|line| {
+                    base.statement_detail
+                        .iter()
+                        .any(|inherited| inherited.source_line == Some(line))
+                })
+            }))
+            .cloned()
+            .collect(),
         result_contains: if override_meta.result_contains.is_empty() {
             base.result_contains.clone()
         } else {
@@ -1469,9 +1566,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .execution_observation_attempts
             .clone()
             .or_else(|| base.execution_observation_attempts.clone()),
-        iceberg_dictionary_output: override_meta
-            .iceberg_dictionary_output
-            .or(base.iceberg_dictionary_output),
         be_log_contains: if override_meta.be_log_contains.is_empty() {
             base.be_log_contains.clone()
         } else {
@@ -1496,44 +1590,41 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
 }
 
 pub fn extract_meta_and_sql(lines: &[String], meta_re: &Regex) -> Result<(QueryMeta, String)> {
-    extract_meta_and_sql_with_name_binding(lines, meta_re, MetadataNameBinding::Bound)
+    extract_meta_and_sql_with_name_binding(lines, meta_re, MetadataNameBinding::Bound, None)
 }
 
 fn extract_meta_and_sql_with_name_binding(
     lines: &[String],
     meta_re: &Regex,
     name_binding: MetadataNameBinding,
+    first_line: Option<usize>,
 ) -> Result<(QueryMeta, String)> {
-    let mut preface_meta_lines: Vec<String> = Vec::new();
-    let mut sql_lines: Vec<String> = Vec::new();
-    let mut started = false;
-
-    for line in lines {
-        let stripped = line.trim();
-        if !started {
-            if stripped.is_empty() {
-                continue;
-            }
-            if stripped.starts_with("--") {
-                preface_meta_lines.push(line.clone());
-                continue;
-            }
-            started = true;
-        }
-        sql_lines.push(line.trim_end().to_string());
-    }
-
-    let meta = match name_binding {
-        MetadataNameBinding::Bound => parse_meta(&preface_meta_lines, meta_re)?,
-        MetadataNameBinding::LiteralDefinition => parse_meta_with_name_binding(
-            &preface_meta_lines,
-            meta_re,
-            production_sql_error_descriptors(),
-            name_binding,
-        )?,
-    };
-    let sql = sql_lines.join("\n").trim().to_string();
+    let sql_start = lines
+        .iter()
+        .position(|line| {
+            let line = line.trim();
+            !line.is_empty() && !line.starts_with("--")
+        })
+        .unwrap_or(lines.len());
+    let (preface, sql) = lines.split_at(sql_start);
+    let meta = parse_meta_with_name_binding(
+        preface,
+        meta_re,
+        production_sql_error_descriptors(),
+        name_binding,
+        first_line,
+    )?;
+    let sql = sql.iter().map(|line| line.trim_end()).collect::<Vec<_>>();
+    let sql = sql.join("\n").trim().to_string();
     Ok((meta, sql))
+}
+
+fn line_at(source: &str, offset: usize) -> usize {
+    source.as_bytes()[..offset]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
 }
 
 pub fn extract_query_number(line: &str, marker_re: &Regex) -> Option<usize> {
@@ -1662,7 +1753,9 @@ pub fn extract_case_source_definition(
         &file_meta_lines,
         meta_re,
         MetadataNameBinding::LiteralDefinition,
-    )?;
+        Some(1),
+    )
+    .context("invalid file-level metadata for query 1")?;
     let mut steps = Vec::with_capacity(frames.sections.len());
     for (query_number, source_range) in frames.sections {
         let section = source[source_range.clone()]
@@ -1673,12 +1766,17 @@ pub fn extract_case_source_definition(
             &section,
             meta_re,
             MetadataNameBinding::LiteralDefinition,
-        )?;
+            Some(line_at(source, source_range.start)),
+        )
+        .with_context(|| format!("invalid metadata for query {query_number}"))?;
+        let meta = merge_meta(&file_meta, &section_meta);
+        validate_statement_observations(&meta, &sql, MetadataNameBinding::LiteralDefinition)
+            .with_context(|| format!("invalid statement observation in query {query_number}"))?;
         steps.push(CaseSourceStep {
             query_number,
             source_range,
             sql,
-            meta: merge_meta(&file_meta, &section_meta),
+            meta,
         });
     }
     let sequential_line = source
@@ -1812,8 +1910,13 @@ fn prepare_sql_case(
         .map(ToString::to_string)
         .collect();
     let (file_meta, _) =
-        extract_meta_and_sql_with_name_binding(&file_meta_lines, meta_re, name_binding)
-            .with_context(|| format!("{}: invalid file-level metadata", sql_path.display()))?;
+        extract_meta_and_sql_with_name_binding(&file_meta_lines, meta_re, name_binding, Some(1))
+            .with_context(|| {
+                format!(
+                    "{}: invalid file-level metadata for query 1",
+                    sql_path.display()
+                )
+            })?;
     ensure!(
         frames.sections.len() <= 1
             || (file_meta.iceberg_view_fixture.is_none()
@@ -1836,20 +1939,34 @@ fn prepare_sql_case(
             format!("{}-{}", base_name, query_number)
         };
 
-        let (section_meta, sql) =
-            extract_meta_and_sql_with_name_binding(&section, meta_re, name_binding).with_context(
-                || format!("{} ({}): invalid metadata", sql_path.display(), section_id),
-            )?;
-
+        let (section_meta, sql) = extract_meta_and_sql_with_name_binding(
+            &section,
+            meta_re,
+            name_binding,
+            Some(line_at(&content, range.start)),
+        )
+        .with_context(|| {
+            format!(
+                "{} ({}): invalid metadata for query {query_number}",
+                sql_path.display(),
+                section_id
+            )
+        })?;
+        let mut merged_meta = merge_meta(&file_meta, &section_meta);
+        let sql = crate::fixture_context::rewrite_metadata_filters(&sql, &namespace_rewrites);
+        validate_statement_observations(&merged_meta, &sql, name_binding).with_context(|| {
+            format!(
+                "{} ({}): invalid statement observation in query {query_number}",
+                sql_path.display(),
+                section_id
+            )
+        })?;
         if sql.is_empty() {
-            let meta = merge_meta(&file_meta, &section_meta);
-            validate_trino_error_expectation(&meta, Some(&sql))?;
-            validate_update_count_expectation(&meta, Some(&sql))?;
+            validate_trino_error_expectation(&merged_meta, Some(&sql))?;
+            validate_update_count_expectation(&merged_meta, Some(&sql))?;
             continue;
         }
-        let sql = crate::fixture_context::rewrite_metadata_filters(&sql, &namespace_rewrites);
 
-        let mut merged_meta = merge_meta(&file_meta, &section_meta);
         ensure!(
             !merged_meta.cleanup
                 || (merged_meta.iceberg_view_fixture.is_none()
@@ -2169,24 +2286,17 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn iceberg_dictionary_directive_preserves_default_true_and_explicit_false() {
-        let re = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+)$").unwrap();
-        let parse = |value: &str| parse_meta(&[value.to_string()], &re);
-        let enabled = parse("-- @iceberg_dictionary_output=true").unwrap();
-        let disabled = parse("-- @iceberg_dictionary_output=false").unwrap();
-        assert_eq!(QueryMeta::default().iceberg_dictionary_output, None);
-        assert_eq!(enabled.iceberg_dictionary_output, Some(true));
-        assert_eq!(disabled.iceberg_dictionary_output, Some(false));
-        assert_eq!(
-            merge_meta(&enabled, &disabled).iceberg_dictionary_output,
-            Some(false)
+    fn retired_iceberg_dictionary_directive_is_rejected() {
+        let error = parse_meta(
+            &["-- @iceberg_dictionary_output=true".to_owned()],
+            &meta_re(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unknown directive @iceberg_dictionary_output")
         );
-        for invalid in [
-            "-- @iceberg_dictionary_output=",
-            "-- @iceberg_dictionary_output=1",
-        ] {
-            assert!(parse(invalid).is_err(), "{invalid}");
-        }
     }
 
     #[test]
@@ -2353,6 +2463,7 @@ mod opt5_directive_tests {
             &meta_re(),
             production_sql_error_descriptors(),
             MetadataNameBinding::LiteralDefinition,
+            None,
         )
         .unwrap();
         assert_eq!(

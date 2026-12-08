@@ -977,9 +977,61 @@ fn local_decode_refusal_cancels_the_latest_valid_uri_without_masking_its_error()
 }
 
 #[test]
+fn successful_statements_keep_only_the_terminal_page_stats() {
+    for (prefix, suffix, expected) in [
+        (None, r#","stats":{"nodes": 0}"#, Some(r#"{"nodes": 0}"#)),
+        (None, r#","stats":null"#, Some("null")),
+        (None, r#","stats":"wrong shape""#, Some(r#""wrong shape""#)),
+        (
+            Some(r#"{"id":"q","nextUri":"$BASE/next/0","stats":{"nodes":42}}"#),
+            "",
+            None,
+        ),
+        (
+            Some(r#"{"id":"q","nextUri":"$BASE/next/0","stats":{"nodes":42}}"#),
+            r#","stats":{"nodes": 0}"#,
+            Some(r#"{"nodes": 0}"#),
+        ),
+    ] {
+        let terminal = Reply::json(&format!(r#"{{"id":"q"{suffix}}}"#));
+        let replies = prefix.into_iter().map(Reply::json).chain([terminal]);
+        let server = FakeServer::new(replies.collect());
+        let result = server
+            .client()
+            .execute(&mut session(), "SELECT 1", deadline())
+            .unwrap();
+        let terminal = result.terminal_stats.unwrap();
+        assert_eq!(result.query_id, "q");
+        assert_eq!(terminal.query_id, result.query_id);
+        assert_eq!(terminal.raw_stats.as_deref().map(RawValue::get), expected);
+        let requests = server.finish();
+        assert_eq!(requests.len(), 1 + usize::from(prefix.is_some()));
+        assert_eq!(requests[0].method, "POST");
+        if prefix.is_some() {
+            assert_eq!(requests[1].method, "GET");
+        }
+    }
+}
+
+#[test]
+fn a_nonterminal_trino_error_never_supplies_terminal_stats() {
+    let server = FakeServer::new(vec![Reply::json(
+        r#"{"id":"q","nextUri":"$BASE/next/0","stats":{"nodes":0},"error":{"message":"refused","errorCode":2,"errorName":"NOT_SUPPORTED","errorType":"USER_ERROR"}}"#,
+    )]);
+    let Err(StatementFailure::Trino(error)) =
+        server.client().submit(&session(), "SELECT 1", deadline())
+    else {
+        panic!("expected the original Trino error");
+    };
+    assert_eq!(error.error_code, 2);
+    assert!(error.terminal_stats.is_none());
+    assert_eq!(server.finish().len(), 1);
+}
+
+#[test]
 fn observed_initial_error_retains_all_structured_error_fields() {
     const ERROR: &str = r#"{"vendorFact":{"z": 1.2300e+9, "kept": true, "a": -0.0},"message":"full original message","errorCode":7,"errorName":"NO_TABLE","errorType":"USER_ERROR","errorLocation":{"lineNumber":2,"columnNumber":3},"sqlState":"42S02","failureInfo":{"type":"Original","message":"full nested detail"}}"#;
-    let response = format!(r#"{{"id":"rejected","error":{ERROR}}}"#);
+    let response = format!(r#"{{"id":"rejected","stats":null,"error":{ERROR}}}"#);
     let server = FakeServer::new(vec![Reply::json(&response)]);
     let mut traces = vec![];
     let outcome =
@@ -998,7 +1050,17 @@ fn observed_initial_error_retains_all_structured_error_fields() {
     let StatementFailure::Trino(ref original) = error else {
         panic!("expected the original structured Trino error");
     };
+    let terminal = original.terminal_stats.as_deref().unwrap();
+    assert_eq!(terminal.query_id, "rejected");
+    assert_eq!(
+        terminal.raw_stats.as_deref().map(RawValue::get),
+        Some("null")
+    );
     assert_eq!(serde_json::to_string(original).unwrap(), ERROR);
+    assert_eq!(
+        original,
+        &serde_json::from_str::<TrinoError>(ERROR).unwrap()
+    );
     assert_eq!(traces.len(), 1);
     assert_eq!(traces[0]["query_id"], "rejected");
     assert_eq!(traces[0]["pages"], 1);
@@ -1021,9 +1083,11 @@ fn observed_initial_error_retains_all_structured_error_fields() {
 fn observed_later_error_keeps_first_uri_page_count_and_update_type() {
     let server = FakeServer::new(vec![
         queued(),
-        Reply::json(r#"{"id":"q","updateType":"INSERT","data":[],"nextUri":"$BASE/next/1"}"#),
         Reply::json(
-            r#"{"id":"q","error":{"message":"original terminal refusal","errorCode":7,"errorName":"NO_TABLE","errorType":"USER_ERROR"}}"#,
+            r#"{"id":"q","updateType":"INSERT","data":[],"nextUri":"$BASE/next/1","stats":{"nodes":42}}"#,
+        ),
+        Reply::json(
+            r#"{"id":"q","stats":{"nodes":0},"error":{"message":"original terminal refusal","errorCode":7,"errorName":"NO_TABLE","errorType":"USER_ERROR"}}"#,
         ),
     ]);
     let mut traces = vec![];
@@ -1041,7 +1105,16 @@ fn observed_later_error_keeps_first_uri_page_count_and_update_type() {
     let outcome = pending.run_observed(deadline(), |trace| {
         traces.push(serde_json::to_value(trace).unwrap());
     });
-    assert!(matches!(outcome, Err(StatementFailure::Trino(_))));
+    let Err(StatementFailure::Trino(error)) = outcome else {
+        panic!("expected the original terminal Trino error");
+    };
+    let terminal = error.terminal_stats.as_deref().unwrap();
+    assert_eq!(terminal.query_id, "q");
+    assert_eq!(
+        terminal.raw_stats.as_deref().map(RawValue::get),
+        Some(r#"{"nodes":0}"#)
+    );
+    assert_eq!(error.error_code, 7);
     assert_eq!(traces.len(), 2);
     assert_eq!(traces[0]["state"], "submitted");
     assert_eq!(traces[1]["state"], "failed");
@@ -1147,7 +1220,7 @@ fn observed_local_refusal_keeps_progress_and_original_cancellation() {
 #[test]
 fn observed_interrupted_response_retains_identity_without_a_retry() {
     let server = FakeServer::new(vec![
-        queued(),
+        Reply::json(r#"{"id":"q","nextUri":"$BASE/next/0","stats":{"nodes":42}}"#),
         Reply {
             disconnect: true,
             ..terminal()
@@ -1449,5 +1522,119 @@ fn exact_interval_metadata_and_legacy_nested_cells_share_the_wire_type() {
             arguments: arguments.into_iter().map(TypeArgument::Long).collect(),
         };
         assert!(malformed.validate().is_err(), "{arguments:?}");
+    }
+}
+
+#[test]
+fn query_detail_uses_original_submission_uri_identity_and_authentication() {
+    let server = FakeServer::new(vec![
+        Reply::json(r#"{"id":"a","nextUri":"$BASE/a/page","infoUri":"$BASE/v1/query/a"}"#),
+        Reply::json(r#"{"id":"b","nextUri":"$BASE/b/page","infoUri":"$BASE/v1/query/b"}"#),
+        Reply::json(r#"{"id":"b","infoUri":"$BASE/v1/query/a"}"#),
+        Reply::json(r#"{"queryId":"b","pruned":true}"#),
+        Reply::json(r#"{"id":"a","infoUri":"$BASE/v1/query/b"}"#),
+        Reply::json(r#"{"queryId":"a","pruned":false}"#),
+        Reply::json(r#"{"queryId":"b","pruned":false}"#),
+    ]);
+    let client = |user: &str| {
+        TrinoClient::new(ClientConfig {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: user.into(),
+            source: "query-detail-tests".into(),
+        })
+        .unwrap()
+    };
+    let mut a_detail = None;
+    let mut b_detail = None;
+    let mut session_a = ClientSession::new("Asia/Shanghai");
+    let session_b = ClientSession::new("UTC");
+    let a = client("user-a")
+        .submit_observed(&session_a, "SELECT 1", deadline(), |trace| {
+            a_detail = trace.detail.cloned();
+        })
+        .unwrap();
+    session_a.time_zone = "Europe/Paris".into();
+    let b = client("user-b")
+        .submit_observed(&session_b, "SELECT 2", deadline(), |trace| {
+            b_detail = trace.detail.cloned();
+        })
+        .unwrap();
+    let a_detail = a_detail.unwrap();
+    let b_detail = b_detail.unwrap();
+    b.run(deadline()).unwrap();
+    assert_eq!(
+        b_detail
+            .get(StatementDetailView::Pruned, deadline())
+            .unwrap(),
+        br#"{"queryId":"b","pruned":true}"#
+    );
+    a.run(deadline()).unwrap();
+    assert_eq!(
+        a_detail.get(StatementDetailView::Full, deadline()).unwrap(),
+        br#"{"queryId":"a","pruned":false}"#
+    );
+    assert!(matches!(
+        a_detail.get(StatementDetailView::Full, deadline()),
+        Err(StatementDetailFailure::InvalidResponse { reason, .. }) if reason.contains("identity changed")
+    ));
+    let requests = server.finish();
+    let actual = requests
+        .iter()
+        .map(|request| {
+            (
+                request.method.as_str(),
+                request.path.as_str(),
+                request.headers["x-trino-user"].as_str(),
+                request.headers["x-trino-time-zone"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            ("POST", "/v1/statement", "user-a", "Asia/Shanghai"),
+            ("POST", "/v1/statement", "user-b", "UTC"),
+            ("GET", "/b/page", "user-b", "UTC"),
+            ("GET", "/v1/query/b?pruned=true", "user-b", "UTC"),
+            ("GET", "/a/page", "user-a", "Asia/Shanghai"),
+            ("GET", "/v1/query/a", "user-a", "Asia/Shanghai"),
+            ("GET", "/v1/query/a", "user-a", "Asia/Shanghai"),
+        ]
+    );
+}
+
+#[test]
+fn query_detail_refuses_foreign_and_misdirected_info_uri_before_http() {
+    for uri in [
+        "$PORT_BASE/v1/query/q",
+        "$USER_BASE/v1/query/q",
+        "$BASE/v1/query/another",
+        "$BASE/v1/statement",
+        "$BASE/v1/query/q?pruned=true",
+    ] {
+        let server = FakeServer::new(vec![Reply::json(&format!(
+            r#"{{"id":"q","infoUri":"{uri}"}}"#
+        ))]);
+        let mut detail = None;
+        let pending = server
+            .client()
+            .submit_observed(
+                &ClientSession::new("UTC"),
+                "SELECT 1",
+                deadline(),
+                |trace| {
+                    detail = trace.detail.cloned();
+                },
+            )
+            .unwrap();
+        pending.run(deadline()).unwrap();
+        assert!(matches!(
+            detail.unwrap().get(StatementDetailView::Full, deadline()),
+            Err(StatementDetailFailure::Request(StatementFailure::Protocol(
+                _
+            )))
+        ));
+        assert_eq!(server.finish().len(), 1);
     }
 }

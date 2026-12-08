@@ -103,7 +103,7 @@ fn config(domain: RpcEndpointDomain) -> RpcIngressConfig {
     RpcIngressConfig {
         ordinary_running: usize::from(domain == RpcEndpointDomain::WorkerData),
         ordinary_waiting: 0,
-        control_running: usize::from(domain == RpcEndpointDomain::WorkerControl),
+        control_running: 1,
         control_waiting: 0,
         ordinary_response_max_bytes: 2048,
         control_response_max_bytes: CONTROL_RESPONSE_CAP,
@@ -219,6 +219,8 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                         RpcEndpointDomain::WorkerData => {
                             Some(if contract.method == RpcMethod::FetchRootResult {
                                 "root_result"
+                            } else if contract.method.is_exchange_control() {
+                                "exchange_control"
                             } else {
                                 "ordinary"
                             })
@@ -226,8 +228,9 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                         RpcEndpointDomain::WorkerControl => Some("control"),
                     },
                     expected_control_response_max_bytes: (domain
-                        == RpcEndpointDomain::WorkerControl)
-                        .then_some(CONTROL_RESPONSE_CAP),
+                        == RpcEndpointDomain::WorkerControl
+                        || contract.method.is_exchange_control())
+                    .then_some(CONTROL_RESPONSE_CAP),
                 },
                 config(domain),
                 "Ignored",

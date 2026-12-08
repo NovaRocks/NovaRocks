@@ -405,8 +405,11 @@ fn bind_filtered(
         consumers,
         layout,
         &CompiledScanTaskFacts {
+            measurements: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
+            #[cfg(novarocks_dev_controls)]
+            reader_close_hold: None,
             runtime,
             scan_sources: novarocks_worker::TaskScanSourceIssuer::for_test(
                 runtime.execution_id(),

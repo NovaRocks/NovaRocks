@@ -375,6 +375,38 @@ impl CaseRequirements {
                 self.minimum_backends = self.minimum_backends.max(Some(count));
                 self.source("minimum_backends", &at("distinct BE log count"));
             }
+            let statement_bound = meta
+                .statement_stats
+                .iter()
+                .map(|directive| {
+                    (
+                        directive.minimum_backends(),
+                        directive.source_line,
+                        directive.scope.directive_name(),
+                    )
+                })
+                .chain(meta.statement_detail.iter().map(|directive| {
+                    (
+                        directive.minimum_backends(),
+                        directive.source_line,
+                        crate::statement_detail_directive::StatementDetailDirective::NAME,
+                    )
+                }));
+            for (minimum, line, fact) in statement_bound {
+                if let Some(count) = minimum {
+                    self.minimum_backends = self.minimum_backends.max(Some(count));
+                    let source = match line {
+                        Some(line) => ConditionSource::Step {
+                            path: path.clone(),
+                            query: step.query_number,
+                            line,
+                            fact,
+                        },
+                        None => at(fact),
+                    };
+                    self.source("minimum_backends", &source);
+                }
+            }
 
             let process_action = crate::fault_injection::has_fault(meta)
                 || meta.restart_fe_after_step
@@ -400,7 +432,6 @@ impl CaseRequirements {
             }
             if crate::fault_injection::has_fault(meta)
                 || crate::selected_meta_requires_lifecycle(meta)
-                || meta.iceberg_dictionary_output.is_some()
             {
                 self.fault_profile = true;
                 self.source("fault_profile", &at("development control"));
@@ -564,6 +595,86 @@ mod tests {
         );
         assert!(fault.exclusive);
         assert_eq!(fault.minimum_backends, Some(2));
+    }
+
+    #[test]
+    fn statement_stats_contributes_only_the_nodes_lower_bound() {
+        for (directive, expected) in [
+            ("statement_stats=nodes=0", None),
+            ("statement_stats=processedRows>100", None),
+            ("statement_stats=nodes=2", Some(2)),
+            ("statement_stage_exists=nodes>=2", Some(2)),
+            ("statement_stats=nodes>2", Some(3)),
+            ("statement_stage_exists=nodes>0", Some(1)),
+        ] {
+            let requirements = derive(&format!("-- query 1\n-- @{directive}\nSELECT 1;"), None);
+            assert_eq!(requirements.minimum_backends, expected, "{directive}");
+            assert!(!requirements.exclusive);
+            assert_eq!(requirements.conditions.runner_cross_process, None);
+        }
+    }
+
+    #[test]
+    fn statement_detail_distinct_backend_bound_has_no_process_log_exclusivity() {
+        for (comparison, expected) in [
+            ("sum>=7", None),
+            ("distinctBe=0", None),
+            ("distinctBe>=2", Some(2)),
+            ("distinctBe>2", Some(3)),
+        ] {
+            let requirements = derive(
+                &format!(
+                    "-- query 1\n-- @statement_detail=scope=output,node=scan,metric=outputPositions,{comparison}\nSELECT 1;"
+                ),
+                None,
+            );
+            assert_eq!(requirements.minimum_backends, expected);
+            assert!(!requirements.exclusive);
+            assert_eq!(requirements.conditions.runner_cross_process, None);
+            if expected.is_some() {
+                assert_eq!(
+                    requirements.sources["minimum_backends"],
+                    [ConditionSource::Step {
+                        path: "case.sql".into(),
+                        query: 1,
+                        line: 2,
+                        fact: "statement_detail",
+                    }]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn statement_stats_retains_original_sources_and_log_exclusion() {
+        let marker = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+        let requirements = derive(
+            &format!(
+                "-- @statement_stats=nodes>=2\n\n-- query 1\n\
+                 -- @be_log_be_count_at_least={marker},4\n\
+                 -- @statement_stage_exists=nodes>=3,processedRows>0\nSELECT 1;\n\
+                 -- query 2\nSELECT 2;"
+            ),
+            None,
+        );
+        assert_eq!(requirements.minimum_backends, Some(4));
+        assert!(requirements.exclusive);
+        assert_eq!(requirements.conditions.runner_cross_process, Some(true));
+        let at = |query, line, fact| ConditionSource::Step {
+            path: "case.sql".into(),
+            query,
+            line,
+            fact,
+        };
+        assert_eq!(
+            requirements.sources["minimum_backends"],
+            [
+                at(1, 3, "distinct BE log count"),
+                at(1, 1, "statement_stats"),
+                at(1, 5, "statement_stage_exists"),
+                at(2, 1, "statement_stats"),
+            ]
+        );
     }
 
     #[test]

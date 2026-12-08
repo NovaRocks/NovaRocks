@@ -936,6 +936,20 @@ impl LoopbackTransmitter {
 }
 
 impl ExchangeFrameTransmitter for LoopbackTransmitter {
+    fn exchange_delivery_fits(
+        &self,
+        request: crate::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool {
+        self.unit.exchange_delivery_fits(request)
+    }
+    fn exchange_backlog_fits(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
+    ) -> bool {
+        self.unit.exchange_backlog_fits(stream, backlog)
+    }
+
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
@@ -943,26 +957,24 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
-        let carried = if frame.receiver.payload.is_empty() {
-            0
-        } else {
-            let key = (
-                frame.receiver.stream.source().task_key(),
-                frame.receiver.stream.destination_node().get(),
-            );
-            let recording = self
-                .recordings
-                .lock()
-                .unwrap()
-                .get(&key)
-                .cloned()
-                .expect("sender installed its exact branch before Unit delivery");
-            recording
-                .chunks(&frame.receiver.payload)
-                .iter()
-                .map(Chunk::len)
-                .sum()
-        };
+        let key = (
+            frame.receiver.stream.source().task_key(),
+            frame.receiver.stream.destination_node().get(),
+        );
+        let recording = self
+            .recordings
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .expect("sender installed its exact branch before Unit delivery");
+        let carried = frame
+            .receiver
+            .units
+            .iter()
+            .flat_map(|unit| recording.chunks(&unit.payload))
+            .map(|chunk| chunk.len())
+            .sum::<usize>();
         *self
             .rows
             .lock()
@@ -1242,6 +1254,7 @@ pub(crate) fn result_sink(
         crate::runtime::task::io::exchange::discard_exchange_transmitter(),
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
+        &crate::runtime::execution_runtime::test_execution_runtime(),
     )
     .expect("compiled result sink")
 }

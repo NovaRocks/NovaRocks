@@ -318,6 +318,8 @@ pub struct QueryMeta {
     /// extension-manifest listing path and never changes execution behavior.
     pub nova_extension: Option<String>,
     pub query_stats_contract: Option<crate::query_stats_contract::QueryStatsContract>,
+    pub statement_stats: Vec<crate::statement_stats_directive::StatementStatsDirective>,
+    pub statement_detail: Vec<crate::statement_detail_directive::StatementDetailDirective>,
     pub result_contains: Vec<String>,
     pub result_contains_any: Vec<String>,
     pub result_not_contains: Vec<String>,
@@ -450,7 +452,6 @@ pub struct QueryMeta {
     /// neither authorize faults nor change the query's recovery policy/budget.
     pub execution_observation_attempts: Option<Vec<u64>>,
     /// Require a substring to occur in at least one runner-owned BE log.
-    pub iceberg_dictionary_output: Option<bool>,
     pub be_log_contains: Vec<String>,
     /// Reject a substring if it occurs in any runner-owned BE log after this step began.
     pub be_log_not_contains: Vec<String>,
@@ -701,9 +702,27 @@ pub struct SqlStatementOutcome {
     /// A POST was attempted; a missing query id does not prove no remote work.
     pub submission_started: bool,
     pub query_id: Option<String>,
+    pub(crate) detail: Option<novarocks_test_trino_client::StatementDetailHandle>,
+    pub(crate) terminal_at: Option<u64>,
     pub completed: bool,
     pub result: Option<novarocks_test_trino_client::StatementResult>,
     pub failures: Vec<SqlExecutionFailure>,
+}
+
+impl SqlStatementOutcome {
+    pub(crate) fn terminal_stats(
+        &self,
+    ) -> Option<&novarocks_test_trino_client::TerminalStatementStats> {
+        self.result
+            .as_ref()
+            .and_then(|result| result.terminal_stats.as_ref())
+            .or_else(|| match self.failures.first()? {
+                SqlExecutionFailure::Client(
+                    novarocks_test_trino_client::StatementFailure::Trino(error),
+                ) => error.terminal_stats.as_deref(),
+                _ => None,
+            })
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

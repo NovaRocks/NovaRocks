@@ -121,18 +121,23 @@ novarocks.runtime.internal-communication-ingress.control-response-max-bytes=6710
 未指定映射时，通告端口取各自的绑定端口。使用 `novarocks.internal-communication.bind-ip` 可为 RPC
 监听单独指定绑定地址。端口冲突取决于地址族、地址覆盖和端口。
 
-RPC ingress 的 worker 容量按 listener 生效。提高 ordinary request 上限时，核对
-`novarocks.runtime.exchange-io-max-inflight-bytes` 能覆盖 exchange 单元载荷。超过在途
-字节预算的单元会独占对应 worker 的 exchange 发送，直到该单元完成。Control 有自己的 Tokio
-runtime、线程及运行与等待资格。
+RPC ingress 的 worker 容量按 listener 生效。worker 的 `config.properties` 中，
+`exchange.max-buffer-size` 设置每个接收实例的线路字节窗口，`sink.max-buffer-size` 设置每个输出缓冲
+的发送留存软阈值，两项默认均为 `32MB`。空窗口可为首个完整 Unit 授信，即使该 Unit 大于配置窗口。
+发送留存达到阈值时，生产者等留存释放后再开始下一次编码。数据消息仍受 ordinary request 上限约束。
+Control 有自己的 Tokio runtime、线程及运行与等待资格。
 
 RPC endpoint 由唯一的 RPC method manifest 决定，认证后在读取 request body 和调用
 handler 前拒绝错误域，不转发到另一条 listener：
 
 | worker endpoint | 接受的方法 |
 | --- | --- |
-| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`PruneCatalogs`、`ExchangeUnary`、`TransmitRuntimeFilterEnvelope` |
+| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
 | Control | `ApplyTaskControlOperations`、`Heartbeat` |
+
+同一 Data 连接上，`DeliverExchangeUnit` 使用普通入口资源，`RegisterExchangeDemand` 与
+`SubscribeExchangeGrants` 的建立使用 Exchange 控制入口资源。空流的 End 通过
+`RegisterExchangeDemand` 发送。订阅建立完成后归还短执行位，响应流随实际连接寿命计量。
 
 worker 在 coordinator 主 HTTP 公告 Control 地址。coordinator 每个已准入 attempt 冻结完整 worker descriptor，再按具体 RPC method
 选择其中的 Data 或 Control endpoint，不重新查询 membership，也不在 Control 缺失时拨 Data。
@@ -202,6 +207,14 @@ query.max-length=1000000
 internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}
 catalog.management=static
 ```
+
+### 查询详情与历史
+
+客户端沿初始 SQL 响应的 `infoUri` 读取原语句详情。在 SQL listener 上携带同一身份头请求。记录存在且当前身份有权查看时返回 200，已认证但无权时返回 403，记录缺失时返回 410。`?pruned=true` 只缩减本次响应的字段。查询详情和 `system.runtime.queries` 使用同一索引。
+
+在 coordinator 的 `config.properties` 使用 `query.max-history` 和 `query.min-expire-age`，缺省分别为 `100` 和 `15m`。后台检查超过条数的已结束语句，可先裁剪已定稿阶段的重明细，等最早的超数记录达到最小年龄后再移除。未超出条数时，记录可以超过该年龄。删除旧 sidecar 的 `novarocks.runtime.coordinator-workload.query-history.max-age-ms` 和 `max-bytes`（以及早期 `frontend-workload` 前缀的对应键）。旧年龄阈值和字节设置没有直接换算。
+
+结算时从 FE 服务内存账户尽力保存历史。最小记录仍可查时，详情标记 `storageUnavailable`。完整记录未能保留和显式收缩移除记录分别记入 FE 计数。MEM-1 M08b 在统一的 FE 内存压力轮次中接入原申请续办和回收联动。见 [ADR-0312](../../adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
 
 `coordinator/node.properties` 使用与各 worker 相同的 `node.environment`、独立的 `node.id`，
 并按 coordinator 部署选择 `node.data-dir`、`node.internal-address` 与 `node.bind-ip`。

@@ -39,7 +39,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 use parquet::basic::Encoding;
 use parquet::file::metadata::ParquetMetaDataWriter;
-use parquet::file::properties::WriterProperties;
+use parquet::file::properties::{WriterProperties, WriterVersion};
 
 use crate::common::{Fixture, collect};
 
@@ -198,6 +198,86 @@ fn full_dictionary_keeps_exact_values_object_within_each_row_group() {
             .map(String::as_str),
         Some("42")
     );
+}
+
+#[test]
+fn split_layout_covers_the_unpruned_range_and_keeps_sizing_per_open() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("mixed.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("dictionary", DataType::Utf8, false),
+        Field::new("mixed", DataType::Utf8, false),
+    ]));
+    let properties = WriterProperties::builder()
+        .set_writer_version(WriterVersion::PARQUET_1_0)
+        .set_dictionary_page_size_limit(64)
+        .set_data_page_row_count_limit(2)
+        .set_write_batch_size(2)
+        .build();
+    let mut writer = ArrowWriter::try_new(
+        File::create(&path).unwrap(),
+        schema.clone(),
+        Some(properties),
+    )
+    .unwrap();
+    let wide = "mixed-wide".repeat(60);
+    for group in 0..2 {
+        let mut mixed = vec!["a", "b", "a", "b", "a", "b", "a", "b"];
+        if group == 1 {
+            mixed[3..].fill(wide.as_str());
+        }
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec!["shared"; 8])),
+                Arc::new(StringArray::from(mixed)),
+            ],
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.flush().unwrap();
+    }
+    writer.close().unwrap();
+
+    let fixture = Fixture::from_path(directory, path);
+    let request = fixture.request(FileFormat::Parquet(DICTIONARY), FileProjection::All, 8, 256);
+    let footer = inspect_parquet_metadata(
+        request.file.clone(),
+        None,
+        request.context.clone(),
+        DICTIONARY,
+    )
+    .unwrap();
+    let has_plain_data = |group: usize, column: usize| {
+        footer
+            .raw_metadata()
+            .row_group(group)
+            .column(column)
+            .page_encoding_stats_mask()
+            .unwrap()
+            .is_set(Encoding::PLAIN)
+    };
+    assert!(!has_plain_data(0, 0));
+    assert!(!has_plain_data(1, 0));
+    assert!(!has_plain_data(0, 1));
+    assert!(has_plain_data(1, 1));
+    let footer = footer
+        .with_split_layout(request.range, &request.projection, vec![0, 1])
+        .unwrap();
+    let mut batch_rows = Vec::new();
+    for group in 0..2 {
+        let mut active = request.clone();
+        active.pruning.row_groups = Some(vec![group]);
+        let mut reader = open_file_reader_with_parquet_inspection(active, Some(&footer)).unwrap();
+        batch_rows.push(reader.reader_batch_rows().unwrap());
+        let batches = collect(reader.as_mut()).unwrap();
+        assert!(batches.iter().all(|batch| {
+            matches!(batch.batch.column(0).data_type(), DataType::Dictionary(..))
+                && batch.batch.column(1).data_type() == &DataType::Utf8View
+        }));
+        assert_eq!(decode_strings(&batches), vec!["shared"; 8]);
+    }
+    assert!(batch_rows[0] > batch_rows[1], "{batch_rows:?}");
 }
 
 #[test]

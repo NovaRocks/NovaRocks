@@ -17,10 +17,12 @@
 
 use crate::{
     ClientSession, Column, SessionEffects, StatementFailure, StatementResult, StatementTrace,
-    StatementTraceState, TrinoError, decode_value, session::insert, trace::TraceProgress,
+    StatementTraceState, TerminalStatementStats, TrinoError, decode_value,
+    session::insert,
+    trace::{TraceProgress, observation_monotonic_nanos},
 };
 use reqwest::{Method, Url, blocking::Client, header::HeaderMap};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use std::{
     sync::{Arc, Mutex},
@@ -136,19 +138,35 @@ impl TrinoClient {
             .base
             .join("/v1/statement")
             .map_err(|e| StatementFailure::protocol(e.to_string()))?;
+        let submitted_at = observation_monotonic_nanos();
+        progress.submitted_monotonic_nanos = Some(submitted_at);
         let response = self.request(Method::POST, uri, &headers, Some(sql), deadline)?;
         // Prepared definitions belong to this POST's request snapshot. Later
         // GET and DELETE address the registered statement by its exact URI.
         headers.remove("x-trino-prepared-statement");
-        let page = parse_page(&response.body)?;
+        let mut page = parse_page(&response.body)?;
+        let detail = page.info_uri.take().map(|uri| StatementDetailHandle {
+            request: Arc::new(DetailRequest {
+                query_id: page.id.clone(),
+                uri,
+                client: self.clone(),
+                headers: headers.clone(),
+                deadline,
+                submitted_at,
+            }),
+        });
         *progress = TraceProgress {
             query_id: Some(page.id.clone()),
             initial_next_uri: page.next_uri.clone(),
             pages: 1,
             update_type: page.update_type.clone(),
             update_count: page.update_count,
+            detail,
+            submitted_monotonic_nanos: Some(submitted_at),
+            terminal_monotonic_nanos: page.next_uri.is_none().then(observation_monotonic_nanos),
         };
-        if let Some(error) = page.error {
+        if let Some(mut error) = page.error.take() {
+            error.terminal_stats = page.take_terminal_stats().map(Box::new);
             return Err(StatementFailure::Trino(error));
         }
         let cancel = CancelHandle {
@@ -245,20 +263,41 @@ struct Response {
 #[serde(rename_all = "camelCase")]
 struct Page {
     id: String,
+    info_uri: Option<String>,
     next_uri: Option<String>,
     columns: Option<Vec<Column>>,
     data: Option<Vec<Vec<Box<RawValue>>>>,
     error: Option<TrinoError>,
     update_type: Option<String>,
     update_count: Option<u64>,
+    #[serde(default, deserialize_with = "present_raw_value")]
+    stats: Option<Box<RawValue>>,
+}
+
+impl Page {
+    fn take_terminal_stats(&mut self) -> Option<TerminalStatementStats> {
+        self.next_uri.is_none().then(|| TerminalStatementStats {
+            query_id: self.id.clone(),
+            raw_stats: self.stats.take(),
+        })
+    }
+}
+
+fn present_raw_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
 }
 
 fn parse_page(bytes: &[u8]) -> Result<Page, StatementFailure> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     // A nested Trino type signature uses several JSON containers per SQL level.
     deserializer.disable_recursion_limit();
-    let page = Page::deserialize(&mut deserializer)?;
+    let mut page = Page::deserialize(&mut deserializer)?;
     deserializer.end()?;
+    if page.next_uri.is_some() {
+        page.stats = None;
+    }
     Ok(page)
 }
 
@@ -346,7 +385,13 @@ impl PendingStatement {
             // state. A decode/header refusal can then cancel this exact query;
             // a foreign URI leaves the previous known local URI in custody.
             self.cancel.set_next(page.next_uri.as_deref())?;
+            if page.next_uri.is_none() {
+                self.progress
+                    .terminal_monotonic_nanos
+                    .get_or_insert_with(observation_monotonic_nanos);
+            }
             effects.absorb(&headers)?;
+            let terminal_stats = page.take_terminal_stats();
             pages += 1;
             if let Some(new) = page.columns {
                 for col in &new {
@@ -377,7 +422,8 @@ impl PendingStatement {
                     );
                 }
             }
-            if let Some(error) = page.error {
+            if let Some(mut error) = page.error {
+                error.terminal_stats = terminal_stats.map(Box::new);
                 return Err(StatementFailure::Trino(error));
             }
             if let Some(count) = page.update_count {
@@ -400,6 +446,7 @@ impl PendingStatement {
                         pages,
                         update_type,
                         update_count,
+                        terminal_stats,
                     },
                     effects,
                 ));
@@ -420,6 +467,115 @@ impl PendingStatement {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatementDetailView {
+    Full,
+    Pruned,
+}
+
+struct DetailRequest {
+    query_id: String,
+    uri: String,
+    client: TrinoClient,
+    headers: HeaderMap,
+    deadline: Instant,
+    submitted_at: u64,
+}
+
+/// Read-only lookup authority minted by the original POST. It retains the
+/// submitting FE and request headers even if the mutable session changes.
+#[derive(Clone)]
+pub struct StatementDetailHandle {
+    request: Arc<DetailRequest>,
+}
+
+impl std::fmt::Debug for StatementDetailHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatementDetailHandle")
+            .field("query_id", &self.query_id())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub enum StatementDetailFailure {
+    Request(StatementFailure),
+    InvalidResponse { reason: String, body: Vec<u8> },
+}
+
+impl StatementDetailHandle {
+    pub fn query_id(&self) -> &str {
+        &self.request.query_id
+    }
+
+    pub fn info_uri(&self) -> &str {
+        &self.request.uri
+    }
+
+    pub fn submitted_at(&self) -> u64 {
+        self.request.submitted_at
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.request.deadline
+    }
+
+    /// Fetch details without following redirects or acquiring a different
+    /// query's identity. A successful response has the original query id.
+    pub fn get(
+        &self,
+        view: StatementDetailView,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, StatementDetailFailure> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Identity {
+            query_id: String,
+        }
+        let mut uri = self
+            .request
+            .client
+            .continuation(&self.request.uri)
+            .map_err(StatementDetailFailure::Request)?;
+        if uri.query().is_some()
+            || uri
+                .path_segments()
+                .is_none_or(|segments| !segments.eq(["v1", "query", self.query_id()]))
+        {
+            return Err(StatementDetailFailure::Request(StatementFailure::protocol(
+                "Trino infoUri does not identify the original query",
+            )));
+        }
+        if view == StatementDetailView::Pruned {
+            uri.query_pairs_mut().append_pair("pruned", "true");
+        }
+        let response = self
+            .request
+            .client
+            .request(
+                Method::GET,
+                uri,
+                &self.request.headers,
+                None,
+                deadline.min(self.deadline()),
+            )
+            .map_err(StatementDetailFailure::Request)?;
+        let reason = match serde_json::from_slice::<Identity>(&response.body) {
+            Ok(identity) if identity.query_id == self.query_id() => return Ok(response.body),
+            Ok(identity) => format!(
+                "Trino query detail identity changed to {:?}",
+                identity.query_id
+            ),
+            Err(error) => format!("invalid Trino query detail identity: {error}"),
+        };
+        Err(StatementDetailFailure::InvalidResponse {
+            reason,
+            body: response.body,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct CancelHandle {
     client: TrinoClient,

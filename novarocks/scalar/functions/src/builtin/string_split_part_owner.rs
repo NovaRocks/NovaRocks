@@ -271,6 +271,10 @@ impl PreparedScalarKernel for PreparedStringSplitPart {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn instance_retained_upper_bound(&self) -> usize {
         std::mem::size_of::<StringSplitPartInstance>()
     }

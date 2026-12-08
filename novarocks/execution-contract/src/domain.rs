@@ -277,6 +277,13 @@ impl PlanNodeId {
     pub const fn get(self) -> i32 {
         self.0
     }
+
+    /// A multicast fragment owns a sink in addition to its physical nodes.
+    /// Address that observation after the last physical node of the original
+    /// fragment. This address is local to the graph, never a Task binding.
+    pub fn multicast_sink_observation(last_physical_node: Self) -> Option<Self> {
+        last_physical_node.0.checked_add(1).map(Self)
+    }
 }
 
 impl fmt::Display for PlanNodeId {

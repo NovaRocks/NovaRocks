@@ -35,6 +35,7 @@ use crate::exec::pipeline::task_context::TaskContext;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::ExchangeReceiverPort;
 use crate::runtime::task::io::exchange::test_support::Fixture;
+use novarocks_execution_contract::ExchangeInputOrder;
 use novarocks_types::SlotId;
 
 fn int32_chunk(values: Vec<i32>) -> Chunk {
@@ -64,15 +65,25 @@ fn int32_wire_layout() -> novarocks_local_program::StaticLayout {
 }
 
 fn register_int32_receiver(binding: &ExchangeBinding, fixture: &Fixture, sources: &[UniqueId]) {
+    register_int32_receiver_with_order(binding, fixture, sources, ExchangeInputOrder::Unordered)
+}
+
+fn register_int32_receiver_with_order(
+    binding: &ExchangeBinding,
+    fixture: &Fixture,
+    sources: &[UniqueId],
+    order: ExchangeInputOrder,
+) {
+    let key = receiver_key(binding.key);
     let layout = int32_wire_layout();
-    let creation_factory = fixture.creation(receiver_key(binding.key).task_key);
+    let creation_factory = fixture.creation(key.task_key);
     let expected_chunk_schema = creation_factory
         .create_compiled_chunk_schema(&layout)
         .unwrap();
     binding
         .receiver_port
         .register(crate::runtime::task::io::ExchangeReceiverRegistration {
-            key: receiver_key(binding.key),
+            key,
             expected_senders: binding.expected_senders,
             wire_chunk_schema: expected_chunk_schema.clone(),
             expected_chunk_schema,
@@ -80,7 +91,23 @@ fn register_int32_receiver(binding: &ExchangeBinding, fixture: &Fixture, sources
             creation_factory,
         })
         .expect("register typed receiver");
-    fixture.bind(receiver_key(binding.key), sources);
+    let streams = sources
+        .iter()
+        .enumerate()
+        .map(|(ordinal, source)| fixture.stream(*source, key.task_key, key.node_id, ordinal as u32))
+        .collect();
+    fixture
+        .runtime
+        .exchange_registry()
+        .bind_unit_receiver_with_order(
+            binding.key,
+            streams,
+            fixture.state(key.task_key).error_state().clone(),
+            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
+            None,
+            order,
+        )
+        .unwrap();
 }
 
 fn int32_values(chunk: &Chunk) -> Vec<i32> {
@@ -101,8 +128,8 @@ fn deliver_fixture_unit(
     ordinal: u32,
     chunk: Option<Chunk>,
     end: bool,
-) {
-    deliver_fixture_item(fixture, binding, source, ordinal, 1, chunk, end);
+) -> u64 {
+    deliver_fixture_item(fixture, binding, source, ordinal, (1, 0), chunk, end)
 }
 
 fn deliver_fixture_item(
@@ -110,17 +137,25 @@ fn deliver_fixture_item(
     binding: &ExchangeBinding,
     source: UniqueId,
     ordinal: u32,
-    sequence: u64,
+    position: (u64, u64),
     chunk: Option<Chunk>,
     end: bool,
-) {
+) -> u64 {
     use crate::runtime::task::io::exchange_unit::{
-        ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
-        ExchangeUnitReceiverFrame, ExchangeUnitSequence,
+        ExchangeBacklog, ExchangeDemandEntry, ExchangeDemandOperation, ExchangeEnd,
+        ExchangeUnitPayload, ExchangeUnitRange, ExchangeUnitReceiverFrame, ExchangeUnitSequence,
     };
     let key = receiver_key(binding.key);
     let stream = fixture.stream(source, key.task_key, key.node_id, ordinal);
-    let (item, payload) = if let Some(chunk) = chunk {
+    let (sequence, start_offset) = position;
+    let sequence = ExchangeUnitSequence::try_new(sequence).unwrap();
+    let register = |operation| {
+        binding
+            .receiver_port
+            .register_unit_demand(key, ExchangeDemandEntry { stream, operation })
+            .unwrap()
+    };
+    if let Some(chunk) = chunk {
         let creation = fixture.creation(source);
         let schema = creation
             .create_compiled_chunk_schema(&int32_wire_layout())
@@ -132,49 +167,50 @@ fn deliver_fixture_item(
         );
         let payload =
             exchange::online_unit::encode(&recipe, &chunk, creation.as_ref(), &control).unwrap();
-        let demand = ExchangeUnitDemand {
-            sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
+        let range = ExchangeUnitRange {
+            sequence,
+            start_offset,
             wire_bytes: payload.len() as u64,
         };
+        let end_offset = range.end_offset().unwrap();
+        let granted = register(ExchangeDemandOperation::Register(ExchangeBacklog {
+            next_sequence: sequence,
+            start_offset,
+            pending_wire_bytes: range.wire_bytes,
+            head_wire_bytes: range.wire_bytes,
+            following_wire_lengths: vec![],
+        }));
+        assert!(granted.facts.credit_end_offset >= end_offset);
         binding
             .receiver_port
-            .register_unit_demand(
+            .receive_unit(
                 key,
-                ExchangeDemandEntry {
+                ExchangeUnitReceiverFrame {
                     stream,
-                    operation: ExchangeDemandOperation::Register(demand),
+                    sender_count: u32::try_from(binding.expected_senders).unwrap(),
+                    sender_id: i32::try_from(ordinal).unwrap(),
+                    backend_number: 0,
+                    units: vec![ExchangeUnitPayload {
+                        range,
+                        payload: bytes::Bytes::from(payload),
+                    }],
+                    terminal_end: end.then(|| ExchangeEnd {
+                        sequence: sequence.checked_next().unwrap(),
+                        end_offset,
+                    }),
+                    backlog: None,
                 },
             )
             .unwrap();
-        (
-            ExchangeUnitItem::Unit {
-                demand,
-                end_after_unit: end,
-            },
-            bytes::Bytes::from(payload),
-        )
+        end_offset
     } else {
-        assert!(end, "the empty fixture message is an explicit End");
-        (
-            ExchangeUnitItem::End(ExchangeUnitSequence::try_new(sequence).unwrap()),
-            bytes::Bytes::new(),
-        )
-    };
-    binding
-        .receiver_port
-        .receive_unit(
-            key,
-            ExchangeUnitReceiverFrame {
-                stream,
-                sender_count: u32::try_from(binding.expected_senders).unwrap(),
-                sender_id: i32::try_from(ordinal).unwrap(),
-                backend_number: 0,
-                item,
-                payload,
-                next_demand: None,
-            },
-        )
-        .unwrap();
+        assert!(end, "the empty fixture sends an explicit End");
+        register(ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
+            sequence,
+            end_offset: start_offset,
+        }));
+        start_offset
+    }
 }
 
 struct CountingSink {
@@ -477,7 +513,7 @@ fn partial_data_stall_outlives_transport_deadline_and_real_end_rewakes_the_pipel
     );
     wait_until_parked(&parked);
     let before_data = observable.generation();
-    deliver_fixture_unit(
+    let end_offset = deliver_fixture_unit(
         &fixture,
         &binding,
         UniqueId::new(92_000, 1),
@@ -499,7 +535,7 @@ fn partial_data_stall_outlives_transport_deadline_and_real_end_rewakes_the_pipel
         &binding,
         UniqueId::new(92_000, 1),
         0,
-        2,
+        (2, end_offset),
         None,
         true,
     );
@@ -551,7 +587,7 @@ fn sibling_chunk_consumption_preserves_every_driver_receiver_wake_without_deadli
     assert!(Arc::ptr_eq(&second_wait.observable, &second_signal));
     let first_before = first_signal.generation();
     let second_before = second_signal.generation();
-    deliver_fixture_unit(
+    let end_offset = deliver_fixture_unit(
         &fixture,
         &binding,
         sources[0],
@@ -585,7 +621,15 @@ fn sibling_chunk_consumption_preserves_every_driver_receiver_wake_without_deadli
     assert_eq!(first_signal.generation(), first_after);
     assert_eq!(second_signal.generation(), second_after);
     assert!(state.error().is_none());
-    deliver_fixture_item(&fixture, &binding, sources[0], 0, 2, None, true);
+    deliver_fixture_item(
+        &fixture,
+        &binding,
+        sources[0],
+        0,
+        (2, end_offset),
+        None,
+        true,
+    );
     assert!(first_signal.generation() > first_after);
     assert!(second_signal.generation() > second_after);
     assert!(matches!(
@@ -828,39 +872,49 @@ fn exchange_source_coalesces_ready_units_and_flushes_before_waiting_for_input() 
         let state = fixture.state(receiver_key(key).task_key);
         source.prepare().unwrap();
         source.bind_runtime_state(&state).unwrap();
-        let send = |sequence, row| {
+        let send = |position, row| {
             deliver_fixture_item(
                 &fixture,
                 &binding,
                 source_task_key,
                 0,
-                sequence,
+                position,
                 Some(int32_chunk(vec![row])),
                 false,
             )
         };
 
-        send(1, 10);
-        if ready_together {
-            send(2, 20);
+        let first_end = send((1, 0), 10);
+        let second_end = if ready_together {
+            let end_offset = send((2, first_end), 20);
             assert_eq!(
                 int32_values(&source_step(&mut source, &state).output.unwrap()),
                 vec![10, 20]
             );
+            end_offset
         } else {
             assert_eq!(
                 int32_values(&source_step(&mut source, &state).output.unwrap()),
                 vec![10]
             );
             input_wait(&mut source, &state);
-            send(2, 20);
+            let end_offset = send((2, first_end), 20);
             assert_eq!(
                 int32_values(&source_step(&mut source, &state).output.unwrap()),
                 vec![20]
             );
-        }
+            end_offset
+        };
 
-        deliver_fixture_item(&fixture, &binding, source_task_key, 0, 3, None, true);
+        deliver_fixture_item(
+            &fixture,
+            &binding,
+            source_task_key,
+            0,
+            (3, second_end),
+            None,
+            true,
+        );
         assert!(matches!(
             source_step(&mut source, &state).next,
             NextStep::Finished
@@ -871,7 +925,7 @@ fn exchange_source_coalesces_ready_units_and_flushes_before_waiting_for_input() 
 }
 
 #[test]
-fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() {
+fn ordered_exchange_source_holds_zero_row_successor_until_publication() {
     let key = exchange::ExchangeKey {
         task_key_hi: 92_181,
         task_key_lo: 92_182,
@@ -884,7 +938,12 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         receiver_port: fixture.port.clone(),
     };
     let sources = [UniqueId::new(92_180, 1), UniqueId::new(92_180, 2)];
-    register_int32_receiver(&binding, &fixture, &sources);
+    register_int32_receiver_with_order(
+        &binding,
+        &fixture,
+        &sources,
+        ExchangeInputOrder::OrderedPerStream,
+    );
     let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone())
         .with_output_policy(ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::MIN,
@@ -898,12 +957,12 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         source.bind_runtime_state(&state).unwrap();
     }
 
-    deliver_fixture_item(
+    let first_end = deliver_fixture_item(
         &fixture,
         &binding,
         sources[0],
         0,
-        1,
+        (1, 0),
         Some(int32_chunk(vec![1, 2])),
         false,
     );
@@ -911,21 +970,20 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         first.source_drain().unwrap(),
         Some(SourceDrain::Intake)
     ));
-    let held = source_candidate_for_mode(&mut first, &state, true);
-    assert!(matches!(held.next, NextStep::Wait(_)));
-    assert!(held.output.is_none() && held.exchange_handoff.is_none());
+    // Intake is skipped while the driver drains. Once normal driving
+    // resumes, the source can take the first Unit without another packet.
     let mut first_candidate = source_candidate(&mut first, &state);
     assert_eq!(
         int32_values(first_candidate.output.as_ref().unwrap()),
         vec![1]
     );
 
-    deliver_fixture_item(
+    let second_end = deliver_fixture_item(
         &fixture,
         &binding,
         sources[0],
         0,
-        2,
+        (2, first_end),
         Some(int32_chunk(vec![])),
         false,
     );
@@ -934,11 +992,19 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         &binding,
         sources[1],
         1,
-        1,
+        (1, 0),
         Some(int32_chunk(vec![3])),
         true,
     );
-    deliver_fixture_item(&fixture, &binding, sources[0], 0, 3, None, true);
+    deliver_fixture_item(
+        &fixture,
+        &binding,
+        sources[0],
+        0,
+        (3, second_end),
+        None,
+        true,
+    );
     assert_eq!(
         int32_values(&source_step(&mut second, &state).output.unwrap()),
         vec![3]
@@ -975,5 +1041,95 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         NextStep::Finished
     ));
     assert_input_consumed(&fixture, &binding, &sources);
+    binding.receiver_port.cancel(receiver_key(key));
+}
+
+#[test]
+fn unordered_exchange_source_publishes_a_successor_while_earlier_rows_are_held() {
+    let key = exchange::ExchangeKey {
+        task_key_hi: 92_181,
+        task_key_lo: 92_183,
+        node_id: 34,
+    };
+    let fixture = Fixture::new();
+    let binding = ExchangeBinding {
+        key,
+        expected_senders: 1,
+        receiver_port: fixture.port.clone(),
+    };
+    let sender = UniqueId::new(92_184, 1);
+    register_int32_receiver(&binding, &fixture, &[sender]);
+    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone())
+        .with_output_policy(ScanOutputPolicy {
+            max_rows: std::num::NonZeroU32::MIN,
+            ..ENGINE_OUTPUT_POLICY
+        });
+    let (mut first, _) = factory.create_source(0);
+    let (mut second, _) = factory.create_source(1);
+    let state = fixture.state(receiver_key(key).task_key);
+    for source in [&mut first, &mut second] {
+        source.prepare().unwrap();
+        source.bind_runtime_state(&state).unwrap();
+    }
+
+    let first_end = deliver_fixture_unit(
+        &fixture,
+        &binding,
+        sender,
+        0,
+        Some(int32_chunk(vec![1, 2])),
+        false,
+    );
+    assert_eq!(
+        int32_values(&source_step(&mut first, &state).output.unwrap()),
+        vec![1]
+    );
+    let second_end = deliver_fixture_item(
+        &fixture,
+        &binding,
+        sender,
+        0,
+        (2, first_end),
+        Some(int32_chunk(vec![])),
+        false,
+    );
+    let mut zero = source_candidate(&mut second, &state);
+    assert!(zero.output.is_none() && matches!(zero.next, NextStep::Runnable));
+    zero.exchange_handoff.take().unwrap().publish().unwrap();
+    input_wait(&mut second, &state);
+
+    deliver_fixture_item(
+        &fixture,
+        &binding,
+        sender,
+        0,
+        (3, second_end),
+        Some(int32_chunk(vec![3])),
+        true,
+    );
+    assert!(matches!(
+        second.source_drain().unwrap(),
+        Some(SourceDrain::Intake)
+    ));
+    assert_eq!(
+        int32_values(&source_step(&mut second, &state).output.unwrap()),
+        vec![3]
+    );
+    input_wait(&mut second, &state);
+
+    let mut final_rows = source_candidate(&mut first, &state);
+    assert_eq!(int32_values(final_rows.output.as_ref().unwrap()), vec![2]);
+    input_wait(&mut second, &state);
+    final_rows
+        .exchange_handoff
+        .take()
+        .unwrap()
+        .publish()
+        .unwrap();
+    assert!(matches!(
+        source_step(&mut second, &state).next,
+        NextStep::Finished
+    ));
+    assert_input_consumed(&fixture, &binding, &[sender]);
     binding.receiver_port.cancel(receiver_key(key));
 }

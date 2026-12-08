@@ -220,26 +220,6 @@ pub struct IcebergTypedBoundary {
 }
 
 impl IcebergTypedBoundary {
-    fn preserve_top_level_dictionary(
-        &self,
-        relation: &crate::typed_read::IcebergRuntimeRelation,
-    ) -> bool {
-        #[cfg(novarocks_dev_controls)]
-        if relation.permits_dictionary_output()
-            && let Some(context) = self.request_context.as_ref()
-            && let Some(slot) = self
-                .runtime
-                .resources()
-                .planning_binding()
-                .test_observation()
-            && let Some(selection) = slot.dictionary_output(context)
-        {
-            return selection;
-        }
-        let _ = relation;
-        false
-    }
-
     fn check_request_active(&self) -> Result<(), ConnectorError> {
         if let Some(request) = &self.request_context {
             ConnectorOperationControl::check_active(request)?;
@@ -1690,7 +1670,7 @@ impl ProviderReadRuntime for IcebergTypedBoundary {
     fn freeze_read_execution(
         &self,
         session: &ConnectorSession,
-        table: &Self::Table,
+        _table: &Self::Table,
     ) -> Result<Option<Self::Execution>, ConnectorError> {
         self.check_request_active()?;
         let configuration = self.runtime.control_state().configuration();
@@ -1705,9 +1685,8 @@ impl ProviderReadRuntime for IcebergTypedBoundary {
                 ));
             }
         }
-        let mut execution =
+        let execution =
             Self::Execution::from_catalog_session(self.runtime.parquet_read_defaults(), session)?;
-        execution.preserve_top_level_dictionary = self.preserve_top_level_dictionary(table);
         self.check_request_active()?;
         Ok(Some(execution))
     }

@@ -1167,6 +1167,7 @@ pub(crate) mod tests {
         pub(crate) layout: StaticLayout,
         pub(crate) schema: ChunkSchemaRef,
         pub(crate) factory: Arc<dyn InputConstructionFactory>,
+        offsets: std::sync::Mutex<Vec<u64>>,
         control: crate::exec::operators::compiled_expression::RuntimeKernelControl,
     }
     impl IngressFixture {
@@ -1261,6 +1262,7 @@ pub(crate) mod tests {
                 kind,
                 registry,
                 key,
+                offsets: std::sync::Mutex::new(vec![0; streams.len()]),
                 streams,
                 layout,
                 schema,
@@ -1314,46 +1316,41 @@ pub(crate) mod tests {
                 })
                 .unwrap_or_default();
             use crate::runtime::task::io::exchange_unit::{
-                ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
-                ExchangeUnitReceiverFrame, ExchangeUnitSequence,
+                ExchangeDemandEntry, ExchangeUnitReceiverFrame,
             };
-            let sequence = ExchangeUnitSequence::try_new(sequence).unwrap();
-            let item = if value.is_some() {
-                let demand = ExchangeUnitDemand {
-                    sequence,
-                    wire_bytes: payload.len() as u64,
-                };
+            let mut offsets = self.offsets.lock().unwrap();
+            let start_offset = offsets[source];
+            if value.is_none() {
+                assert!(eos, "an empty summary request is an explicit End");
                 self.registry
                     .register_unit_demand(
                         self.key,
-                        ExchangeDemandEntry {
-                            stream,
-                            operation: ExchangeDemandOperation::Register(demand),
-                        },
+                        ExchangeDemandEntry::test_end(stream, sequence, start_offset),
                     )
                     .unwrap();
-                ExchangeUnitItem::Unit {
-                    demand,
-                    end_after_unit: eos,
-                }
-            } else {
-                assert!(eos, "an empty summary request is an explicit End");
-                ExchangeUnitItem::End(sequence)
-            };
+                return;
+            }
+            let bytes = payload.len() as u64;
+            self.registry
+                .register_unit_demand(
+                    self.key,
+                    ExchangeDemandEntry::test_backlog(stream, sequence, start_offset, bytes),
+                )
+                .unwrap();
             self.registry
                 .receive_unit(
                     self.key,
-                    ExchangeUnitReceiverFrame {
+                    ExchangeUnitReceiverFrame::test_single_unit(
                         stream,
-                        sender_count: u32::try_from(self.streams.len()).unwrap(),
-                        sender_id: source as i32,
-                        backend_number: 0,
-                        item,
-                        payload: bytes::Bytes::from(payload),
-                        next_demand: None,
-                    },
+                        u32::try_from(self.streams.len()).unwrap(),
+                        sequence,
+                        start_offset,
+                        bytes::Bytes::from(payload),
+                        eos,
+                    ),
                 )
                 .unwrap();
+            offsets[source] += bytes;
         }
     }
     fn declared_output(

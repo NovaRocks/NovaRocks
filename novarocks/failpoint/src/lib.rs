@@ -115,6 +115,8 @@ pub enum QueryLifecycleFaultKind {
     /// Fails an admitted Task, then withholds only that exact Task's original
     /// convergence frame until its finite runner action ends.
     TaskExecutionFailureHoldConvergence,
+    /// Holds the exact original typed reader's asynchronous close.
+    ConnectorReadReaderCloseHold,
     /// Fails only a prepared Root Task after RUNNING and before data polling.
     RootTaskExecutionFailureBeforeData,
     /// Holds the second Root read until the exact runner activation after
@@ -206,6 +208,8 @@ pub enum QueryLifecycleFaultKind {
     ConnectorWriteAppendHold,
     /// Holds original Exchange deliveries before an RPC exists.
     ExchangeDeliverBeforeRpcHold,
+    /// Holds a demand-driven Exchange sender before its first backlog registration.
+    ExchangeDeliverBeforeDemandHold,
     /// Holds the selected mark join at its original sole build publication point.
     JoinBuildBeforePublishHold,
     /// Exercises the original Work allocator across exact attempts one and two.
@@ -214,7 +218,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::TerminalAckDrop,
         Self::TerminalSnapshotConflict,
         Self::RuntimeFilterContributionAckDrop,
@@ -232,6 +236,7 @@ impl QueryLifecycleFaultKind {
         Self::LeaseRenewalStop,
         Self::TaskExecutionFailure,
         Self::TaskExecutionFailureHoldConvergence,
+        Self::ConnectorReadReaderCloseHold,
         Self::RootTaskExecutionFailureBeforeData,
         Self::TaskExecutionFailureAfterVisiblePrefix,
         Self::RestartAfterEstablishParticipation,
@@ -249,6 +254,7 @@ impl QueryLifecycleFaultKind {
         Self::ConnectorWriteFinalFinalizeFailure,
         Self::ConnectorWriteAppendHold,
         Self::ExchangeDeliverBeforeRpcHold,
+        Self::ExchangeDeliverBeforeDemandHold,
         Self::JoinBuildBeforePublishHold,
         Self::ReplacementMemorySixtySixty,
         Self::ReplacementMemorySeventyFifty,
@@ -277,6 +283,7 @@ impl QueryLifecycleFaultKind {
             Self::LeaseRenewalStop => "lease-renewal-stop",
             Self::TaskExecutionFailure => "task-execution-failure",
             Self::TaskExecutionFailureHoldConvergence => "task-execution-failure-hold-convergence",
+            Self::ConnectorReadReaderCloseHold => "connector-read-reader-close-hold",
             Self::RootTaskExecutionFailureBeforeData => "root-task-execution-failure-before-data",
             Self::TaskExecutionFailureAfterVisiblePrefix => {
                 "task-execution-failure-after-visible-prefix"
@@ -302,6 +309,7 @@ impl QueryLifecycleFaultKind {
             Self::ConnectorWriteFinalFinalizeFailure => "connector-write-final-finalize-failure",
             Self::ConnectorWriteAppendHold => "connector-write-append-hold",
             Self::ExchangeDeliverBeforeRpcHold => "exchange-deliver-before-rpc-hold",
+            Self::ExchangeDeliverBeforeDemandHold => "exchange-deliver-before-demand-hold",
             Self::JoinBuildBeforePublishHold => "join-build-before-publish-hold",
             Self::ReplacementMemorySixtySixty => "replacement-memory-sixty-sixty",
             Self::ReplacementMemorySeventyFifty => "replacement-memory-seventy-fifty",
@@ -324,7 +332,7 @@ impl QueryLifecycleFaultKind {
 /// Both the SQL runner's directive vocabulary and the cluster harness's
 /// arm-by-kind path read this list, so a fault that belongs to one belongs to
 /// both.
-pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 31] = [
+pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 33] = [
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -347,6 +355,7 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 31] = [
     // is not what the case is about.
     QueryLifecycleFaultKind::TaskExecutionFailure,
     QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+    QueryLifecycleFaultKind::ConnectorReadReaderCloseHold,
     QueryLifecycleFaultKind::RootTaskExecutionFailureBeforeData,
     QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
     QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
@@ -375,6 +384,7 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 31] = [
     QueryLifecycleFaultKind::ConnectorWriteFinalFinalizeFailure,
     QueryLifecycleFaultKind::ConnectorWriteAppendHold,
     QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
+    QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold,
 ];
 
 pub fn parse_runner_rfo_kind(value: &str) -> Option<QueryLifecycleFaultKind> {

@@ -352,3 +352,484 @@ fn claim_box_memory_and_original_stop_refuse_before_the_constructor_runs() {
     drop(factory);
     assert_eq!(tracker.current(), 0);
 }
+
+#[test]
+fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
+    use crate::typed_connector_runtime::TypedConnectorScanSource;
+    use crate::typed_scan_filter::TypedScanLiveDynamicFilterFactory;
+    use crate::{ScanStreamHost, TypedConnectorReadDescriptor};
+    use arrow::array::{
+        ArrayRef, BinaryViewArray, DictionaryArray, Int32Array, StringArray, StringViewArray,
+        new_empty_array,
+    };
+    use arrow::datatypes::{DataType, Field, Int32Type};
+    use futures::StreamExt;
+    use novarocks_execution::connector::{SplitQueueKey, SplitQueueRegistry};
+    use novarocks_execution::exec::chunk::ChunkSlotSchema;
+    use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanExitProof, ScanSource};
+    use novarocks_execution::runtime_filter::{
+        RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
+    };
+    use novarocks_spi::connector::read_stack::{
+        ColumnHandle, CompleteAllDynamicFilter, ConnectorPageStream, ConnectorReadDynamicFilter,
+        ConnectorReadRelation, ConnectorReadRelationKind, ConnectorReadSplit, ConnectorSession,
+        ConnectorSplit, ConnectorValueType, PageSourceMetrics, adapter::ProviderReadRuntime,
+        adapter::ReadRuntimeAdapter, runtime::ConnectorReadAssignment,
+    };
+    use novarocks_spi::connector::{
+        CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope, ConnectorRequestContext,
+        ConnectorStopOwner,
+    };
+    use novarocks_type_contract::FunctionValueType;
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId, UniqueId};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant, SystemTime};
+
+    const NODE: i32 = 17;
+    const PAYLOAD: &[u8] = b"\xff\x00";
+
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    enum Column {
+        Id,
+        Label,
+        Payload,
+    }
+    impl ColumnHandle for Column {}
+
+    #[derive(Debug)]
+    struct Split;
+    impl ConnectorSplit for Split {
+        fn retained_size_in_bytes(&self) -> u64 {
+            std::mem::size_of::<Self>() as u64
+        }
+    }
+
+    struct ReadRuntime {
+        descriptor: ConnectorInstanceDescriptor,
+        catalog: CatalogHandle,
+    }
+    impl ProviderReadRuntime for ReadRuntime {
+        type Table = ();
+        type Execution = ();
+        type Column = Column;
+        type Transaction = ();
+        type Split = Split;
+
+        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+            &self.descriptor
+        }
+        fn catalog_handle(&self) -> &CatalogHandle {
+            &self.catalog
+        }
+        fn transaction(&self) {}
+    }
+
+    struct NoLiveFilter;
+    impl TypedScanLiveDynamicFilterFactory for NoLiveFilter {
+        fn build(
+            &self,
+            _: Option<&RuntimeFilterSessionRef>,
+            _: &BTreeMap<u32, RuntimeFilterConsumerContract>,
+        ) -> Result<Arc<ConnectorReadDynamicFilter>, RuntimeFilterContractViolation> {
+            panic!("a scan without runtime-filter contracts must not request a live filter")
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[derive(Debug, Default)]
+    struct FirstChunks(std::sync::Mutex<Vec<String>>);
+    #[cfg(novarocks_dev_controls)]
+    impl novarocks_execution::runtime::exchange::TestEventObserver for FirstChunks {
+        fn is_active(&self) -> bool {
+            true
+        }
+
+        fn observe(&self, event: &str) {
+            use novarocks_failpoint::observation_marker::CONNECTOR_SCAN_FIRST_CHUNK;
+            if event.split_ascii_whitespace().next() == Some(CONNECTOR_SCAN_FIRST_CHUNK) {
+                self.0.lock().unwrap().push(event.to_owned());
+            }
+        }
+    }
+
+    struct Pages {
+        pages: VecDeque<SourcePage>,
+        close_release: Option<futures::channel::oneshot::Receiver<()>>,
+    }
+    impl Stream for Pages {
+        type Item = Result<SourcePage, ConnectorError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if self.close_release.is_some() {
+                return Poll::Ready(Some(Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "the actual reader failed on its first page",
+                ))));
+            }
+            Poll::Ready(self.pages.pop_front().map(Ok))
+        }
+    }
+    impl ConnectorPageStream for Pages {
+        fn metrics(&self) -> PageSourceMetrics {
+            PageSourceMetrics::default()
+        }
+        fn memory_usage_bytes(&self) -> u64 {
+            0
+        }
+        fn close(mut self: Pin<Box<Self>>) -> BoxFuture<'static, Result<(), ConnectorError>> {
+            let release = self.close_release.take();
+            Box::pin(async move {
+                if let Some(release) = release {
+                    release.await.expect("test releases the provider close");
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::Internal,
+                        "the original provider close returned an error",
+                    ));
+                }
+                Ok(())
+            })
+        }
+    }
+
+    fn label(sequence: u64) -> &'static str {
+        if sequence == 1 {
+            "Brighton Marina"
+        } else {
+            "Björk Harbour"
+        }
+    }
+
+    struct Provider {
+        adapter: ReadRuntimeAdapter<ReadRuntime>,
+        dictionary: bool,
+        close_release: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    }
+    impl ConnectorReadPageSourceProvider for Provider {
+        fn create_page_stream(
+            &self,
+            _: &ConnectorSession,
+            relation: &ConnectorReadRelation,
+            split: &ConnectorReadSplit,
+            sequence: u64,
+            assignments: &[ConnectorReadAssignment],
+            _: &Arc<ConnectorReadDynamicFilter>,
+            _: &ConnectorPollBudget,
+        ) -> Result<OwnedConnectorPageStream, ConnectorError> {
+            self.adapter.table(relation.table())?;
+            self.adapter.split(split)?;
+            let columns = assignments
+                .iter()
+                .map(|assignment| {
+                    let column: ArrayRef = match self.adapter.column(assignment.column())? {
+                        Column::Id => Arc::new(Int32Array::from(vec![Some(sequence as i32), None])),
+                        Column::Label if self.dictionary => Arc::new(
+                            DictionaryArray::<Int32Type>::try_new(
+                                Int32Array::from(vec![Some(0), None]),
+                                Arc::new(StringArray::from(vec![label(sequence)])),
+                            )
+                            .unwrap(),
+                        ),
+                        Column::Label => {
+                            Arc::new(StringViewArray::from(vec![Some(label(sequence)), None]))
+                        }
+                        Column::Payload => {
+                            Arc::new(BinaryViewArray::from(vec![Some(PAYLOAD), None]))
+                        }
+                    };
+                    Ok(column)
+                })
+                .collect::<Result<Vec<_>, ConnectorError>>()?;
+            let empty = columns
+                .iter()
+                .map(|column| new_empty_array(column.data_type()))
+                .collect();
+            let empty_page = SourcePage::try_new(0, empty)?;
+            let later = columns.iter().map(|column| column.slice(0, 1)).collect();
+            let first_nonempty = SourcePage::try_new(2, columns)?;
+            let later_nonempty = SourcePage::try_new(1, later)?;
+            Ok(Box::pin(Pages {
+                pages: [empty_page, first_nonempty, later_nonempty].into(),
+                close_release: self.close_release.lock().unwrap().take(),
+            }))
+        }
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let memory = novarocks_memory::MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
+        1 << 30,
+        3 << 28,
+        1 << 28,
+    ))
+    .unwrap();
+    let stream_host = ScanStreamHost::new(
+        Default::default(),
+        runtime.handle().clone(),
+        memory.root().create_lane_shards(),
+    );
+    let instance = ConnectorInstanceId::try_from_canonical("test.carriers").unwrap();
+    let fixture = Arc::new(ReadRuntime {
+        catalog: CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([1; 32])),
+        descriptor: ConnectorInstanceDescriptor {
+            provider_id: ConnectorProviderId::parse("fixture").unwrap(),
+            instance_id: instance,
+        },
+    });
+    let session =
+        ConnectorSession::try_new("q", "u", "UTC", "en_US", SystemTime::UNIX_EPOCH).unwrap();
+
+    use Column::{Id, Label, Payload};
+    for (projection, dictionary, fail_before_first_batch) in [
+        (&[Label][..], false, false),
+        (&[Label][..], true, false),
+        (&[Payload, Label, Id][..], false, false),
+        (&[Payload, Label, Id][..], true, false),
+        (&[Id, Label, Payload][..], false, false),
+        (&[Id, Label][..], true, false),
+        (&[Label][..], false, true),
+    ] {
+        let adapter = ReadRuntimeAdapter::new(fixture.clone());
+        let relation = adapter
+            .relation(
+                &session,
+                ConnectorReadRelationKind::Table,
+                adapter.wrap_table(()),
+            )
+            .unwrap();
+        let mut slots = Vec::new();
+        let mut assignments = Vec::new();
+        let storage = ValueTypeStorageLifetime::pure();
+        for (index, column) in projection.iter().enumerate() {
+            let (name, layout, sql_type) = match column {
+                Id => ("id", DataType::Int32, ConnectorValueType::Integer),
+                Label => ("label", DataType::Utf8View, ConnectorValueType::Varchar),
+                Payload => (
+                    "payload",
+                    DataType::BinaryView,
+                    ConnectorValueType::Varbinary,
+                ),
+            };
+            let value = FunctionValueType::new(layout.clone(), true);
+            slots.push(
+                ChunkSlotSchema::try_new_typed(
+                    SlotId::new(index as u32 + 1),
+                    Arc::new(Field::new(name, layout, true)),
+                    value.typed_binding().clone(),
+                    None,
+                    storage.clone(),
+                )
+                .unwrap(),
+            );
+            assignments.push(
+                ConnectorReadAssignment::try_new(name, adapter.wrap_column(*column), sql_type)
+                    .unwrap(),
+            );
+        }
+        let output_schema = Arc::new(ChunkSchema::try_new_typed(slots, storage).unwrap());
+        let queues = SplitQueueRegistry::new().open_attempt(
+            SplitQueueKey::new(
+                QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
+                UniqueId::new(3, 4),
+            ),
+            Default::default(),
+        );
+        queues
+            .queue(NODE)
+            .offer_splits(
+                NODE,
+                [1, 2]
+                    .map(|sequence| {
+                        ReceivedReadSplit::new(sequence, NODE, adapter.wrap_split(Split))
+                    })
+                    .into(),
+                true,
+            )
+            .unwrap();
+        let request = ConnectorRequestContext::try_new(
+            Instant::now() + Duration::from_secs(5),
+            ConnectorStopOwner::new().view(),
+            1 << 20,
+            1 << 22,
+        )
+        .unwrap()
+        .with_execution_source(
+            ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE).unwrap(),
+            ConnectorSourceOperations::for_test(),
+        );
+        let measurements =
+            novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements::default();
+        let (release_close, close_release) = futures::channel::oneshot::channel();
+        let reader_counts = || {
+            let (operators, truncated) = measurements.operator_snapshot();
+            assert!(!truncated);
+            assert_eq!(operators.len(), 1);
+            assert_eq!(operators[0].plan_node_id(), NODE);
+            assert_eq!(operators[0].operator().as_str(), "scan");
+            assert_eq!(
+                operators[0].output_rows(),
+                None,
+                "the driver owns output positions"
+            );
+            operators[0]
+                .counters()
+                .iter()
+                .map(|counter| (counter.name().as_str().to_string(), counter.value()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let assert_readers = |opens, closes| {
+            assert_eq!(
+                reader_counts(),
+                BTreeMap::from([
+                    ("readerOpens".to_string(), opens),
+                    ("readerCloses".to_string(), closes),
+                ])
+            );
+        };
+        #[cfg(novarocks_dev_controls)]
+        let first_chunks = Arc::new(FirstChunks::default());
+        let source = TypedConnectorScanSource::new(
+            TypedConnectorReadDescriptor::new(
+                relation,
+                assignments,
+                Arc::new(CompleteAllDynamicFilter::new(Default::default())),
+            ),
+            Arc::new(Provider {
+                adapter,
+                dictionary,
+                close_release: std::sync::Mutex::new(
+                    fail_before_first_batch.then_some(close_release),
+                ),
+            }),
+            session.clone(),
+            request,
+            queues,
+            NODE,
+            output_schema.slot_ids().to_vec(),
+            output_schema,
+            Arc::new(|| Ok(None)),
+            Arc::new(NoLiveFilter),
+            #[cfg(novarocks_dev_controls)]
+            Some(first_chunks.clone()),
+            stream_host.clone(),
+        )
+        .with_reader_measurement(measurements.scan_reader_measurement(NODE));
+        assert_readers(0, 0);
+        let op = source.bind(BoundScanRanges::None).unwrap();
+        let budget = ConnectorPollBudget::new();
+        let tracker = MemTracker::new_root("first provider scan chunk");
+        let reports = Arc::new(RuntimeErrorState::default());
+        let mut stream = op
+            .stream_source()
+            .claim(budget.clone(), None, factory(&tracker, reports.clone()))
+            .unwrap();
+        let observer = stream
+            .as_mut()
+            .take_exit_observation(reports.clone())
+            .unwrap();
+        if fail_before_first_batch {
+            runtime.block_on(async {
+                budget.refill(64);
+                assert!(stream.next().await.unwrap().is_err());
+                assert_readers(1, 0);
+                let mut close = stream.close(reports.clone());
+                assert!(futures::poll!(close.as_mut()).is_pending());
+                assert_readers(1, 0);
+                release_close.send(()).unwrap();
+                let (closed, proof) = tokio::join!(close, observer.actual_exit);
+                closed.unwrap();
+                assert_eq!(proof, ScanExitProof::Exited);
+                assert_readers(1, 1);
+            });
+            continue;
+        }
+        runtime.block_on(async {
+            for sequence in [1_u64, 2] {
+                #[cfg(novarocks_dev_controls)]
+                let expected_markers = usize::try_from(sequence).unwrap();
+                budget.refill(64);
+                assert!(stream.next().await.unwrap().unwrap().is_empty());
+                #[cfg(novarocks_dev_controls)]
+                assert_eq!(first_chunks.0.lock().unwrap().len(), expected_markers - 1);
+                budget.refill(64);
+                let chunk = stream.next().await.unwrap().unwrap();
+                assert_eq!(chunk.len(), 2);
+                assert_eq!(chunk.columns().len(), projection.len());
+                for (array, column) in chunk.columns().iter().zip(projection) {
+                    assert_eq!(array.null_count(), 1);
+                    assert!(array.is_null(1));
+                    match column {
+                        Id => assert_eq!(
+                            array
+                                .as_any()
+                                .downcast_ref::<Int32Array>()
+                                .unwrap()
+                                .value(0),
+                            sequence as i32,
+                        ),
+                        Label if dictionary => {
+                            let labels = array
+                                .as_any()
+                                .downcast_ref::<DictionaryArray<Int32Type>>()
+                                .unwrap();
+                            let values = labels
+                                .values()
+                                .as_any()
+                                .downcast_ref::<StringArray>()
+                                .unwrap();
+                            assert_eq!(
+                                values.value(labels.keys().value(0) as usize),
+                                label(sequence)
+                            );
+                        }
+                        Label => {
+                            let values = array.as_any().downcast_ref::<StringViewArray>().unwrap();
+                            assert_eq!(values.value(0), label(sequence));
+                        }
+                        Payload => {
+                            assert_eq!(
+                                array
+                                    .as_any()
+                                    .downcast_ref::<BinaryViewArray>()
+                                    .unwrap()
+                                    .value(0),
+                                PAYLOAD
+                            );
+                        }
+                    }
+                }
+                budget.refill(64);
+                assert_eq!(stream.next().await.unwrap().unwrap().len(), 1);
+                #[cfg(novarocks_dev_controls)]
+                {
+                    let markers = first_chunks.0.lock().unwrap();
+                    assert_eq!(markers.len(), expected_markers);
+                    let fields = markers[expected_markers - 1]
+                        .split_ascii_whitespace()
+                        .skip(1)
+                        .map(|field| field.split_once('=').unwrap())
+                        .collect::<BTreeMap<_, _>>();
+                    assert_eq!(fields.len(), 4);
+                    assert_eq!(fields["provider"], "fixture");
+                    assert_eq!(fields["plan_node"].parse::<i32>().unwrap(), NODE);
+                    assert_eq!(
+                        fields["scheduled_split_sequence_id"]
+                            .parse::<u64>()
+                            .unwrap(),
+                        sequence
+                    );
+                    assert_eq!(fields["rows"], "2");
+                }
+            }
+            budget.refill(64);
+            assert!(stream.next().await.is_none());
+            let (closed, proof) = tokio::join!(stream.close(reports.clone()), observer.actual_exit);
+            assert_eq!(proof, ScanExitProof::Exited);
+            closed.unwrap();
+            assert_readers(2, 2);
+        });
+        assert!(reports.error().is_none());
+    }
+}

@@ -135,6 +135,10 @@ impl<'a> FrameInput<'a> {
         self.input.batch()
     }
 
+    pub(super) fn has_finite_source(self) -> bool {
+        self.input.source_storage().is_some()
+    }
+
     pub(super) fn num_rows(self) -> usize {
         self.batch().num_rows()
     }
@@ -172,11 +176,7 @@ impl<'a> FrameInput<'a> {
     /// Called only after the original Frame has checked the lexical input
     /// node/role. An absent ordinal remains the original Slot error.
     pub(crate) fn checked_column(self, ordinal: usize) -> Option<BorrowedInputColumn<'a>> {
-        let physical = match self.projected_ordinals() {
-            Some(map) => map.binary_search(&ordinal).ok()?,
-            None => ordinal,
-        };
-        let array = self.batch().columns().get(physical)?;
+        let array = self.original_column(ordinal)?;
         let source = match self.input.source_storage() {
             Some(storage) => BorrowedInputSource::Storage(storage),
             None => BorrowedInputSource::NoStorage,
@@ -187,6 +187,16 @@ impl<'a> FrameInput<'a> {
             observer(column);
         }
         Some(column)
+    }
+
+    /// Inspect the carrier of an already validated input coordinate before
+    /// the Slot evaluation creates a custody wrapper or a compact source.
+    pub(super) fn original_column(self, ordinal: usize) -> Option<&'a ArrayRef> {
+        let physical = match self.projected_ordinals() {
+            Some(map) => map.binary_search(&ordinal).ok()?,
+            None => ordinal,
+        };
+        self.batch().columns().get(physical)
     }
 }
 

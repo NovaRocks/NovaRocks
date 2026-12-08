@@ -1312,7 +1312,11 @@ impl RpcTestControls {
                     continue;
                 }
                 Some((selected.stage_id, selected.task_id))
-            } else if kind == QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence {
+            } else if matches!(
+                kind,
+                QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence
+                    | QueryLifecycleFaultKind::ConnectorReadReaderCloseHold
+            ) {
                 let Some(task) = task else {
                     continue;
                 };

@@ -127,17 +127,17 @@ marker_registry! {
     CATALOG_RUNTIME_MATERIALIZED => ("NOVAROCKS_CATALOG_RUNTIME_MATERIALIZED", Catalog, Observation(CatalogMaterialization), ["catalog"]),
     CONNECTOR_PAGE_SOURCE_CLOSE => ("NOVAROCKS_CONNECTOR_PAGE_SOURCE_CLOSE", Reader, Observation(ReaderMarker), ["plan_node", "sequence"]),
     CONNECTOR_PAGE_SOURCE_OPEN => ("NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN", Reader, Observation(ReaderMarker), ["plan_node", "sequence"]),
-    CONNECTOR_PARQUET_FIRST_BATCH => ("NOVAROCKS_CONNECTOR_PARQUET_FIRST_BATCH", Reader, Observation(ReaderMarker), ["provider", "plan_node", "scheduled_split_sequence_id", "max_read_rows", "max_read_bytes", "reader_batch_rows", "decoded_rows"]),
-    CONNECTOR_SCAN_FIRST_CHUNK => ("NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK", Reader, Observation(ReaderMarker), ["provider", "plan_node", "scheduled_split_sequence_id", "rows", "utf8_offsets", "utf8_view", "utf8_dictionary", "binary_offsets", "binary_view"]),
+    CONNECTOR_SCAN_FIRST_CHUNK => ("NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK", Reader, Observation(ReaderMarker), ["provider", "plan_node", "scheduled_split_sequence_id", "rows"]),
     CONNECTOR_UNIT_READER_CLOSE => ("NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE", Reader, Observation(ReaderMarker), ["batches_delivered", "catalog_version", "instance", "page_index_attempts", "page_index_rows_pruned", "provider", "rows_decoded", "scheduled_split_sequence_id"]),
+    CONNECTOR_READER_CLOSE_HELD => ("NOVAROCKS_CONNECTOR_READER_CLOSE_HELD", Reader, FaultInjection, ["backend", "execution_id", "plan_node", "split_sequence", "stage", "task", "token"]),
     CONNECTOR_UNIT_READER_OPEN => ("NOVAROCKS_CONNECTOR_UNIT_READER_OPEN", Reader, Observation(ReaderMarker), ["catalog_version", "instance", "provider", "scheduled_split_sequence_id"]),
     CONNECTOR_WRITER_OPENED => ("NOVAROCKS_CONNECTOR_WRITER_OPENED", Writer, Observation(WriterMarker), ["driver_id", "execution_id", "plan_node", "role", "task_key", "write_target", "writer_ordinal"]),
     EXACT_MYSQL_TARGET_BOUND => ("NOVAROCKS_EXACT_MYSQL_TARGET_BOUND", Coordinator, Unconditional, ["connection_generation", "connection_id", "session_connection_id", "session_key", "sql_sha256", "statement_generation"]),
-    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "builder_logical_bytes", "close", "codec_body_copied_bytes", "copied_value_bytes", "current_generation", "custody_through", "decode_ns", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "empty_polls", "event", "execution_id", "expected_senders", "frozen_generation", "granted_through", "materialized_backing_upper_bytes", "node_id", "node_query_committed", "node_query_limit", "outcome", "path", "prepare_and_commit_ns", "reason", "requested", "required_growth", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "source_task_key", "task_key", "units", "wire_bytes", "wire_copied_bytes", "work_account", "work_committed", "work_limit"]),
+    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "builder_logical_bytes", "close", "codec_body_copied_bytes", "copied_value_bytes", "current_generation", "credit_end_offset", "custody_through", "decode_ns", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "empty_polls", "event", "execution_id", "expected_senders", "frozen_generation", "materialized_backing_upper_bytes", "node_id", "node_query_committed", "node_query_limit", "outcome", "path", "prepare_and_commit_ns", "reason", "requested", "required_growth", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "source_task_key", "task_key", "units", "wire_bytes", "wire_copied_bytes", "work_account", "work_committed", "work_limit"]),
     EXCHANGE_DELIVERY_RPC => ("NOVAROCKS_EXCHANGE_DELIVERY_RPC", Exchange, Unconditional, ["destination_task_key", "node_id", "queue_ns", "sender_ordinal", "sequence", "service_ns", "source_task_key"]),
     EXCHANGE_CTE_RETAINED => ("NOVAROCKS_EXCHANGE_CTE_RETAINED", Exchange, Observation(ExchangeSnapshot), ["cursor_capacity", "directory_capacity", "edge_id", "event", "execution_id", "lane", "published_rows", "queued_batches", "queued_rows", "reader_lag", "removed_batches", "retained_columns", "segment_slots", "source_stage", "source_task"]),
     EXCHANGE_MULTICAST_DRIVER_ENQUEUED => ("NOVAROCKS_EXCHANGE_MULTICAST_DRIVER_ENQUEUED", Exchange, Observation(ExchangeSnapshot), ["backend", "destination_task", "destination_task_key", "driver_id", "edge_id", "execution_id", "node_id", "rows", "stage", "task", "task_key"]),
-    EXCHANGE_GRANT_ONLY_PROBE => ("NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE", Exchange, Observation(ExchangeSnapshot), ["destination", "destination_stage", "destination_task", "event", "execution_id", "node_id", "sender_ordinal", "source", "source_stage", "source_task"]),
+    EXCHANGE_GRANT_ONLY_PROBE => ("NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE", Exchange, Observation(ExchangeSnapshot), ["destination", "destination_stage", "destination_task", "event", "execution_id", "node_id", "retained_units", "retained_wire_bytes", "sender_ordinal", "source", "source_stage", "source_task"]),
     COORDINATOR_ROOT_FIRST_READ => ("NOVAROCKS_COORDINATOR_ROOT_FIRST_READ", Coordinator, Unconditional, ["backend", "consumed", "execution_id", "installed_status_version", "stage", "task", "wanted"]),
     GRPC_FETCH_TYPED => ("NOVAROCKS_GRPC_FETCH_TYPED", Task, Observation(TaskProtocol), ["attempt", "backend", "eos", "packet_seq", "payload_bytes", "protocol", "query_hi", "query_lo", "stage", "status", "task"]),
     ICEBERG_WRITE_PHASE => ("NOVAROCKS_ICEBERG_WRITE_PHASE", Writer, Observation(WriterMarker), ["attempt", "elapsed_ms", "phase", "session_id"]),
@@ -254,6 +254,21 @@ mod tests {
             }
         }
         assert!(lookup("NOVAROCKS_UNKNOWN_MARKER").is_none());
+    }
+
+    #[test]
+    fn first_scan_chunk_keeps_the_split_observation_fields() {
+        let marker = lookup(CONNECTOR_SCAN_FIRST_CHUNK).unwrap();
+        assert_eq!(marker.activation, Observation(ReaderMarker));
+        assert_eq!(
+            marker.keys,
+            [
+                "provider",
+                "plan_node",
+                "scheduled_split_sequence_id",
+                "rows"
+            ]
+        );
     }
 
     #[test]

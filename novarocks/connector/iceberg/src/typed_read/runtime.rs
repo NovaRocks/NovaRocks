@@ -111,7 +111,6 @@ impl IcebergReadProjection {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IcebergReadExecution {
     pub(crate) sizing: IcebergCatalogReadConfig,
-    pub(crate) preserve_top_level_dictionary: bool,
     pub(crate) parquet_use_column_index: Option<bool>,
 }
 
@@ -149,7 +148,6 @@ impl IcebergReadExecution {
                 max_read_rows,
                 max_read_bytes,
             },
-            preserve_top_level_dictionary: false,
             parquet_use_column_index,
         })
     }
@@ -196,11 +194,8 @@ impl IcebergRuntimeRelation {
     }
 
     pub(crate) fn permits_dictionary_output(&self) -> bool {
-        match self {
-            Self::Table(table) => !table.is_data_rewrite_read(),
-            Self::ChangeWindow(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::Table(_) | Self::ChangeWindow(_))
+            && self.read_projection() == IcebergReadProjection::Sql
     }
 }
 
@@ -388,7 +383,6 @@ mod read_settings_tests {
         };
         let ordinary = IcebergReadExecution::from_catalog_session(defaults, &session([])).unwrap();
         assert_eq!(ordinary.sizing, defaults);
-        assert!(!ordinary.preserve_top_level_dictionary);
 
         let rows = IcebergReadExecution::from_catalog_session(
             defaults,
