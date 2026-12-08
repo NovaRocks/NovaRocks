@@ -223,6 +223,7 @@ mod tests {
 
     fn result(value: TrinoValue, ty: &str) -> StatementResult {
         StatementResult {
+            terminal_stats: None,
             columns: vec![Column {
                 name: "value".into(),
                 type_name: ty.into(),

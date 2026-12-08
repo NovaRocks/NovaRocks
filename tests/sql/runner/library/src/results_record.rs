@@ -623,6 +623,17 @@ pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
     if m.expect_update_count.is_some() {
         kinds.push("update_count");
     }
+    for scope in [
+        crate::statement_stats_directive::StatementStatsScope::Query,
+        crate::statement_stats_directive::StatementStatsScope::Stage,
+    ] {
+        if m.statement_stats
+            .iter()
+            .any(|directive| directive.scope == scope)
+        {
+            kinds.push(scope.directive_name());
+        }
+    }
     if !m.has_error_expectation() && crate::results::step_requires_recorded_result(step) {
         kinds.push("result_set");
     }

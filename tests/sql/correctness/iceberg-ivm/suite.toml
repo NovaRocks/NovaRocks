@@ -376,7 +376,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 [case_conditions.iceberg_ivm_whole_file_delete_matches_row_delete]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "derived" }
 
 [case_conditions.iceberg_mv_aggregate_change_stream_apply]
 catalogs = ["ice_rest"]
@@ -466,7 +465,6 @@ sequential_reason = { kind = "derived" }
 [case_conditions.rwm18_ivm_refresh_after_metadata_delete]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "derived" }
 
 [case_conditions.spark_rest_minio_v3_mv_refresh]
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]

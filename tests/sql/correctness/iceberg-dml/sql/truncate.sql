@@ -37,9 +37,9 @@ CREATE TABLE ${case_db}.t_v3 (id INT, v VARCHAR(16)) WITH (format_version = 3);
 
 -- query 2
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=3
 INSERT INTO ${case_db}.t_v3 VALUES ROW(1, 'a'), ROW(2, 'b'), ROW(3, 'c');
 
 -- query 3
@@ -48,9 +48,7 @@ SELECT COUNT(*) AS n FROM ${case_db}.t_v3;
 
 -- query 4
 -- @skip_result_check=true
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- TRUNCATE writes an operation=delete snapshot.
 TRUNCATE TABLE ${case_db}.t_v3;
 
@@ -77,9 +75,9 @@ CREATE TABLE ${case_db}.t_v2 (id INT, v VARCHAR(16)) WITH (format_version = 2);
 
 -- query 9
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=3
 INSERT INTO ${case_db}.t_v2 VALUES ROW(1, 'x'), ROW(2, 'y'), ROW(3, 'z');
 
 -- query 10
@@ -87,9 +85,7 @@ SELECT COUNT(*) AS n FROM ${case_db}.t_v2;
 
 -- query 11
 -- @skip_result_check=true
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 TRUNCATE TABLE ${case_db}.t_v2;
 
 -- query 12
@@ -116,9 +112,7 @@ SELECT COUNT(*) AS n FROM ${case_db}.t_empty;
 
 -- query 17
 -- @skip_result_check=true
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- TRUNCATE on empty still writes a delete snapshot (audit-trail entry).
 TRUNCATE TABLE ${case_db}.t_empty;
 
@@ -154,9 +148,9 @@ CREATE BRANCH dev IN TABLE ice_rest.${case_db}.t_branch;
 
 -- query 24
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=1
 INSERT INTO ${case_db}.t_branch @dev VALUES (3, 'dev_only');
 
 -- query 25
@@ -166,9 +160,7 @@ SELECT id, v FROM ${case_db}.t_branch
 
 -- query 26
 -- @skip_result_check=true
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- TRUNCATE only the dev branch.
 DELETE FROM ${case_db}.t_branch @dev;
 
@@ -196,9 +188,9 @@ CREATE TABLE ${case_db}.t_dv (id INT, v VARCHAR(16)) WITH (format_version = 3);
 
 -- query 31
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=4
 INSERT INTO ${case_db}.t_dv VALUES ROW(1, 'a'), ROW(2, 'b'), ROW(3, 'c'), ROW(4, 'd');
 
 -- query 32
@@ -213,9 +205,7 @@ SELECT id, v FROM ${case_db}.t_dv ORDER BY id;
 
 -- query 34
 -- @skip_result_check=true
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- TRUNCATE must mark both data files and delete-content files as DELETED.
 TRUNCATE TABLE ${case_db}.t_dv;
 

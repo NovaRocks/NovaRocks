@@ -50,9 +50,8 @@ SELECT id,t,age FROM ${case_db}.scalar_integer_mutation ORDER BY id;
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
 DELETE FROM ${case_db}.scalar_integer_partition WHERE age = 3;
 
 -- query 9

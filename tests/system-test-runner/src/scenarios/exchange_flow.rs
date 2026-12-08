@@ -2514,6 +2514,7 @@ mod tests {
     fn typed_result(fields: &[(&str, &str)], rows: Vec<Vec<TrinoValue>>) -> StatementResult {
         use novarocks_test_trino_client::{Column, TypeSignature};
         StatementResult {
+            terminal_stats: None,
             columns: fields
                 .iter()
                 .map(|(name, ty)| Column {

@@ -31,7 +31,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 -- @explain_contains=PARTITION: HASH_PARTITIONED
--- @be_log_be_count_at_least=NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE event=deliver_started,2
+-- @statement_stage_exists=nodes>=2,processedRows>0
 WITH p AS (
     SELECT at_timezone(k, 'Asia/Shanghai') AS k, id, from_unixtime(CAST(id AS DOUBLE)) AS epoch
     FROM ${case_db}.temporal_probe

@@ -17,10 +17,11 @@
 
 use crate::{
     ClientSession, Column, SessionEffects, StatementFailure, StatementResult, StatementTrace,
-    StatementTraceState, TrinoError, decode_value, session::insert, trace::TraceProgress,
+    StatementTraceState, TerminalStatementStats, TrinoError, decode_value, session::insert,
+    trace::TraceProgress,
 };
 use reqwest::{Method, Url, blocking::Client, header::HeaderMap};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use std::{
     sync::{Arc, Mutex},
@@ -140,7 +141,7 @@ impl TrinoClient {
         // Prepared definitions belong to this POST's request snapshot. Later
         // GET and DELETE address the registered statement by its exact URI.
         headers.remove("x-trino-prepared-statement");
-        let page = parse_page(&response.body)?;
+        let mut page = parse_page(&response.body)?;
         *progress = TraceProgress {
             query_id: Some(page.id.clone()),
             initial_next_uri: page.next_uri.clone(),
@@ -148,7 +149,8 @@ impl TrinoClient {
             update_type: page.update_type.clone(),
             update_count: page.update_count,
         };
-        if let Some(error) = page.error {
+        if let Some(mut error) = page.error.take() {
+            error.terminal_stats = page.take_terminal_stats().map(Box::new);
             return Err(StatementFailure::Trino(error));
         }
         let cancel = CancelHandle {
@@ -251,14 +253,34 @@ struct Page {
     error: Option<TrinoError>,
     update_type: Option<String>,
     update_count: Option<u64>,
+    #[serde(default, deserialize_with = "present_raw_value")]
+    stats: Option<Box<RawValue>>,
+}
+
+impl Page {
+    fn take_terminal_stats(&mut self) -> Option<TerminalStatementStats> {
+        self.next_uri.is_none().then(|| TerminalStatementStats {
+            query_id: self.id.clone(),
+            raw_stats: self.stats.take(),
+        })
+    }
+}
+
+fn present_raw_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
 }
 
 fn parse_page(bytes: &[u8]) -> Result<Page, StatementFailure> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     // A nested Trino type signature uses several JSON containers per SQL level.
     deserializer.disable_recursion_limit();
-    let page = Page::deserialize(&mut deserializer)?;
+    let mut page = Page::deserialize(&mut deserializer)?;
     deserializer.end()?;
+    if page.next_uri.is_some() {
+        page.stats = None;
+    }
     Ok(page)
 }
 
@@ -347,6 +369,7 @@ impl PendingStatement {
             // a foreign URI leaves the previous known local URI in custody.
             self.cancel.set_next(page.next_uri.as_deref())?;
             effects.absorb(&headers)?;
+            let terminal_stats = page.take_terminal_stats();
             pages += 1;
             if let Some(new) = page.columns {
                 for col in &new {
@@ -377,7 +400,8 @@ impl PendingStatement {
                     );
                 }
             }
-            if let Some(error) = page.error {
+            if let Some(mut error) = page.error {
+                error.terminal_stats = terminal_stats.map(Box::new);
                 return Err(StatementFailure::Trino(error));
             }
             if let Some(count) = page.update_count {
@@ -400,6 +424,7 @@ impl PendingStatement {
                         pages,
                         update_type,
                         update_count,
+                        terminal_stats,
                     },
                     effects,
                 ));

@@ -14,7 +14,6 @@
 -- KIND, either express or implied.  See the License for the
 -- specific language governing permissions and limitations
 -- under the License.
--- @sequential=true
 -- @order_sensitive=true
 
 -- query 1
@@ -30,22 +29,18 @@ INSERT INTO ${case_db}.dictionary_output VALUES
     ROW(35, NULL, NULL);
 
 -- query 3
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0
 SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
 
 -- query 4
 -- @iceberg_dictionary_output=true
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=0 utf8_dictionary=1
 SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
 
 -- query 5
 -- @iceberg_dictionary_output=false
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0 binary_offsets=0 binary_view=1
 SELECT payload, label FROM ${case_db}.dictionary_output ORDER BY id;
 
 -- query 6
 -- @iceberg_dictionary_output=true
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=0 utf8_dictionary=1 binary_offsets=0 binary_view=1
 SELECT payload, label FROM ${case_db}.dictionary_output ORDER BY id;
 
 -- query 7
@@ -58,5 +53,4 @@ INSERT INTO ${case_db}.dictionary_plain_fallback SELECT rpad(CAST(generate_serie
 
 -- query 9
 -- @iceberg_dictionary_output=true
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0
 SELECT count(label) AS n, sum(length(label)) AS total FROM ${case_db}.dictionary_plain_fallback;

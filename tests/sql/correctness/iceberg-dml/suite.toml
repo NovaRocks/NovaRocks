@@ -20,7 +20,6 @@ explicit_only = false
 
 [case_conditions.connector_data_mutation_add_files]
 catalogs = ["ice_rest_add_files", "ice_rest"]
-sequential_reason = { kind = "derived" }
 
 [case_conditions.connector_data_mutation_add_files_nested]
 catalogs = ["ice_rest_add_files"]

@@ -40,8 +40,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_void WHERE p = 10;
 -- query 4
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_void WHERE p = 10;
 
 -- query 5
@@ -79,8 +78,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_fallback_identity WHERE p = 10 AND payload 
 -- query 11
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_fallback_identity WHERE p = 10 AND payload = 100;
 
 -- query 12
@@ -103,8 +101,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_fallback_identity WHERE p = 10 AND random()
 -- query 15
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_fallback_identity WHERE p = 10 AND random() < 1.0;
 
 -- query 16

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::TerminalStatementStats;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use std::fmt;
@@ -25,6 +26,7 @@ pub struct TrinoError {
     pub error_code: i64,
     pub error_name: String,
     pub error_type: String,
+    pub terminal_stats: Option<Box<TerminalStatementStats>>,
     // Preserve the complete wire object, including unknown fields, numeric
     // source text and nested object order, independently of result decoding.
     wire_error: Box<RawValue>,
@@ -49,6 +51,7 @@ impl<'de> Deserialize<'de> for TrinoError {
             error_code: fields.error_code,
             error_name: fields.error_name,
             error_type: fields.error_type,
+            terminal_stats: None,
             wire_error,
         })
     }

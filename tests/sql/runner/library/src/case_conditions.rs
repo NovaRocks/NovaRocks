@@ -375,6 +375,22 @@ impl CaseRequirements {
                 self.minimum_backends = self.minimum_backends.max(Some(count));
                 self.source("minimum_backends", &at("distinct BE log count"));
             }
+            for directive in &meta.statement_stats {
+                if let Some(count) = directive.minimum_backends() {
+                    self.minimum_backends = self.minimum_backends.max(Some(count));
+                    let fact = directive.scope.directive_name();
+                    let source = match directive.source_line {
+                        Some(line) => ConditionSource::Step {
+                            path: path.clone(),
+                            query: step.query_number,
+                            line,
+                            fact,
+                        },
+                        None => at(fact),
+                    };
+                    self.source("minimum_backends", &source);
+                }
+            }
 
             let process_action = crate::fault_injection::has_fault(meta)
                 || meta.restart_fe_after_step
@@ -564,6 +580,55 @@ mod tests {
         );
         assert!(fault.exclusive);
         assert_eq!(fault.minimum_backends, Some(2));
+    }
+
+    #[test]
+    fn statement_stats_contributes_only_the_nodes_lower_bound() {
+        for (directive, expected) in [
+            ("statement_stats=nodes=0", None),
+            ("statement_stats=processedRows>100", None),
+            ("statement_stats=nodes=2", Some(2)),
+            ("statement_stage_exists=nodes>=2", Some(2)),
+            ("statement_stats=nodes>2", Some(3)),
+            ("statement_stage_exists=nodes>0", Some(1)),
+        ] {
+            let requirements = derive(&format!("-- query 1\n-- @{directive}\nSELECT 1;"), None);
+            assert_eq!(requirements.minimum_backends, expected, "{directive}");
+            assert!(!requirements.exclusive);
+            assert_eq!(requirements.conditions.runner_cross_process, None);
+        }
+    }
+
+    #[test]
+    fn statement_stats_retains_original_sources_and_log_exclusion() {
+        let marker = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+        let requirements = derive(
+            &format!(
+                "-- @statement_stats=nodes>=2\n\n-- query 1\n\
+                 -- @be_log_be_count_at_least={marker},4\n\
+                 -- @statement_stage_exists=nodes>=3,processedRows>0\nSELECT 1;\n\
+                 -- query 2\nSELECT 2;"
+            ),
+            None,
+        );
+        assert_eq!(requirements.minimum_backends, Some(4));
+        assert!(requirements.exclusive);
+        assert_eq!(requirements.conditions.runner_cross_process, Some(true));
+        let at = |query, line, fact| ConditionSource::Step {
+            path: "case.sql".into(),
+            query,
+            line,
+            fact,
+        };
+        assert_eq!(
+            requirements.sources["minimum_backends"],
+            [
+                at(1, 3, "distinct BE log count"),
+                at(1, 1, "statement_stats"),
+                at(1, 5, "statement_stage_exists"),
+                at(2, 1, "statement_stats"),
+            ]
+        );
     }
 
     #[test]

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 
 -- query 1
@@ -76,7 +75,7 @@ SELECT customer, amount FROM truncate_mv ORDER BY customer, amount;
 -- query 10
 -- @skip_result_check=true
 -- @expect_update_count=2
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=physicalWrittenBytes>0
 DELETE FROM row_delete_base WHERE amount >= 10;
 
 -- query 11

@@ -76,7 +76,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.rwm18_metadata_delete_read_by_spark]
 catalogs = ["ice_rest_add_files"]
-sequential_reason = { kind = "derived" }
 
 [case_conditions.spark_fixed_width_writes]
 catalogs = ["ice_rest_add_files"]

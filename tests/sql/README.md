@@ -107,6 +107,24 @@ DELETE FROM ${case_db}.events WHERE day_key = 20260101;
 
 `@expect_update_count` 接受非负十进制整数或 `NULL`。整数精确匹配实际完成响应的 `updateCount`，包括 0。`NULL` 要求响应带 `updateType` 且解码后无 `updateCount`。每步须有一条可执行 SQL。空步、shell、多语句和同一步的预期报错均拒绝。
 
+### 语句执行统计
+
+```sql
+-- @statement_stats=nodes>=1,processedRows>0
+SELECT id FROM example.orders;
+
+-- @statement_stage_exists=nodes>=2,processedRows>0
+SELECT a.id FROM example.orders a JOIN example.items b ON a.id = b.order_id;
+```
+
+`@statement_stats` 读取当前语句无 `nextUri` 的 Trino 页。`@statement_stage_exists` 在该页 `rootStage.subStages` 的后代中寻找一个满足整条指令的阶段。示例中的阶段谓词表示至少两个 BE 接管了这同一阶段的 Task，并且该阶段合计至少处理了一行。若要验证指定 exchange 或每台 BE 的工作，使用能识别相应事件的证据。
+
+数值字段使用 `=`、`>=` 或 `>` 和非负十进制整数。查询和阶段共有 `nodes`、`totalSplits`、`queuedSplits`、`runningSplits`、`completedSplits`、`processedRows`、`processedBytes`、`physicalInputBytes`。查询另有 `internalNetworkInputBytes`、`physicalWrittenBytes` 和布尔字段 `scheduled`。阶段另有 `failedTasks` 和布尔字段 `done`。布尔字段使用 `=true` 或 `=false`。一行用逗号连接谓词，同一步可以写多行，各行都须通过。
+
+原错误或结果检查通过后，runner 检查这一步的终页，包括匹配预期错误后的终页。查询级检查要求所有声明的字段都有值。阶段字段缺失时，runner 继续检查其余候选。字段类型错误、查询比较失败或没有合格阶段都会使断言失败。失败关联本次 query id 和实际 attempt，有终页统计时保留原始 JSON。定义列举与运行预检都会拒绝空指令、shell 和多语句步骤。
+
+两种指令的 `nodes` 下界参与最少 BE 条件推导。`--list-declarations` 显示生效条件及来源。语句统计可在普通池和外部 Trino 端点使用。仍有进程日志窗口、重启或故障控制要求的步骤继续使用对应的隔离。见 [ADR-0311](../../docs/adr/ADR-0311-assert-sql-stats-on-the-original-statement.md)。
+
 verify 和 record 都从原语句的完成响应取得实际计数，在 `update_count` oracle 中保留 query ID、命令类别、预期和实际计数。计数不符时直接判失败。
 
 ## golden 格式
@@ -236,11 +254,10 @@ SQL 测试步骤可使用 `-- @iceberg_dictionary_output=true` 或 `false` 控�
 默认关闭。runner 为该步骤的每个计划提交 token 请求原生 FE 语句授权，将独立的
 字典选择冻结到同一份 Iceberg 执行声明与载荷。
 
-`-- @be_log_contains=NOVAROCKS_CONNECTOR_PARQUET_FIRST_BATCH` 可断言
-`max_read_rows`、`max_read_bytes`、`reader_batch_rows`、`decoded_rows`。
-`NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK` 统计首个实际发布 Chunk 的顶层 UTF8
-offsets、view 与字典列，以及 BINARY offsets 与 view 列。观察沿准确的语句、角色和
-split 绑定，适用于开发构建的 cross-process 1FE+3BE。
+Iceberg reader 的首批行数、字节上限和列载体由原 Provider、Frontend 和 Worker 的 Rust 测试验证。
+`NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK` 仍记录每个已调度 split 实际发布首个非空 Chunk 的
+provider、plan node、split 序号与行数。需要检查不同 BE 各自产生 Chunk 的用例继续使用
+`@be_log_be_count_at_least`，由进程日志窗口保持独占。
 
 ## SSB/TPC 数据正确性
 

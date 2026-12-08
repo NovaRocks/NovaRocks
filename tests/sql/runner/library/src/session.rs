@@ -402,6 +402,11 @@ impl TrinoCaseSession {
                 Err(error) => {
                     if let Some(failure) = client_error {
                         facts.completed |= matches!(failure, StatementFailure::Trino(_));
+                        if let StatementFailure::Trino(error) = &failure
+                            && let Some(page) = &error.terminal_stats
+                        {
+                            facts.query_id.get_or_insert_with(|| page.query_id.clone());
+                        }
                         facts
                             .failures
                             .insert(0, SqlExecutionFailure::Client(failure));
@@ -5464,6 +5469,243 @@ mod session_tests {
                 assert_eq!(posted_requests(&peer.finish()), [statement]);
             }
         }
+    }
+
+    #[test]
+    fn statement_stats_checks_the_matched_error_in_verify_and_record() {
+        use crate::statement_stats_directive::{StatementStatsDirective, StatementStatsScope};
+        use crate::types::QueryMeta;
+        use serde_json::{Value, json};
+
+        for mode in [crate::Mode::Verify, crate::Mode::Record] {
+            for terminal_nodes in [Some(0), None] {
+                let mut terminal: Value = serde_json::from_str(&trino_error("expected")).unwrap();
+                terminal["id"] = json!("q-error");
+                if let Some(nodes) = terminal_nodes {
+                    terminal["stats"] = json!({"nodes":nodes});
+                }
+                let peer = Peer::start(vec![Reply::json(
+                    "POST",
+                    "/v1/statement",
+                    &terminal.to_string(),
+                )]);
+                let temp = tempfile::TempDir::new().unwrap();
+                let sql = "SELECT bad";
+                let step = boundary_step(
+                    1,
+                    sql,
+                    QueryMeta {
+                        expect_error: Some("expected".into()),
+                        retry_count: Some(2),
+                        statement_stats: vec![
+                            StatementStatsDirective::parse(
+                                StatementStatsScope::Query,
+                                "nodes=0".into(),
+                                None,
+                            )
+                            .unwrap(),
+                        ],
+                        ..Default::default()
+                    },
+                );
+                let (outcome, evidence, _) = run_boundary_steps(
+                    &peer,
+                    &temp,
+                    mode,
+                    false,
+                    vec![step],
+                    None,
+                    Box::new(BoundaryServer),
+                );
+                let passed = terminal_nodes.is_some();
+                assert_eq!(
+                    matches!(outcome.status, crate::CaseStatus::Pass),
+                    passed,
+                    "{}",
+                    outcome.log
+                );
+                let actual = &evidence.executed;
+                assert_eq!(actual[0]["kind"], "expected_error");
+                assert_eq!(actual[0]["outcome"], "pass");
+                assert_eq!(actual[1]["kind"], "statement_stats");
+                assert_eq!(actual[1]["policy"]["query_id"], "q-error");
+                assert_eq!(actual[1]["policy"]["terminal_page_observed"], true);
+                if !passed {
+                    assert_eq!(actual[1]["outcome"], "fail");
+                    assert!(outcome.log.contains("terminal page is missing stats"));
+                    assert!(outcome.log.contains("GENERIC_USER_ERROR"));
+                }
+                assert_eq!(posted_requests(&peer.finish()), [sql]);
+            }
+        }
+    }
+
+    #[test]
+    fn failed_statement_stats_does_not_record_or_convert_a_golden() {
+        use crate::statement_stats_directive::{StatementStatsDirective, StatementStatsScope};
+        use crate::types::QueryMeta;
+        use serde_json::{Value, json};
+
+        for (mode, convert, initial) in [
+            (
+                crate::Mode::Verify,
+                false,
+                Some("-- query 1\n-- types\tbigint\nv\n7\n"),
+            ),
+            (crate::Mode::Record, false, None),
+            (
+                crate::Mode::Record,
+                true,
+                Some("-- query 1\n-- legacy\nv\n7\n"),
+            ),
+        ] {
+            let mut terminal: Value = serde_json::from_str(&integer_result("v", 7)).unwrap();
+            terminal["stats"] = json!({"nodes":0,"processedRows":7});
+            let peer = Peer::start(vec![
+                Reply::json(
+                    "POST",
+                    "/v1/statement",
+                    r#"{"id":"q","nextUri":"$BASE/target","stats":{"nodes":9,"processedRows":1}}"#,
+                ),
+                Reply::json("GET", "/target", &terminal.to_string()),
+            ]);
+            let temp = tempfile::TempDir::new().unwrap();
+            let sql = "SELECT 7";
+            let step = boundary_step(
+                1,
+                sql,
+                QueryMeta {
+                    retry_count: Some(2),
+                    statement_stats: ["nodes=0", "processedRows=1"]
+                        .into_iter()
+                        .map(|predicate| {
+                            StatementStatsDirective::parse(
+                                StatementStatsScope::Query,
+                                predicate.into(),
+                                None,
+                            )
+                            .unwrap()
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+            );
+            let (outcome, evidence, golden) = run_boundary_steps(
+                &peer,
+                &temp,
+                mode,
+                convert,
+                vec![step],
+                initial,
+                Box::new(BoundaryServer),
+            );
+            assert!(
+                matches!(outcome.status, crate::CaseStatus::Fail),
+                "{}",
+                outcome.log
+            );
+            let actual = evidence
+                .executed
+                .iter()
+                .find(|item| item["kind"] == "statement_stats")
+                .expect("statistics follow the ordinary result comparison");
+            assert_eq!(actual["outcome"], "fail");
+            assert_eq!(actual["policy"]["query_id"], "q");
+            assert_eq!(actual["policy"]["assertions"][0]["passed"], true);
+            assert_eq!(
+                actual["policy"]["assertions"][1]["observed"]["processedRows"],
+                7
+            );
+            assert_eq!(actual["policy"]["assertions"][1]["passed"], false);
+            assert_eq!(std::fs::read_to_string(golden).ok().as_deref(), initial);
+            let requests = peer.finish();
+            assert_eq!(posted_requests(&requests), [sql]);
+            assert_eq!(requests.len(), 2);
+        }
+    }
+
+    #[test]
+    fn concurrent_cases_each_use_their_own_query_terminal_page() {
+        use crate::statement_stats_directive::{StatementStatsDirective, StatementStatsScope};
+        use crate::types::QueryMeta;
+        use serde_json::json;
+
+        let run = |id: &'static str, nodes: u64, gate: Arc<FaultPeerGate>| {
+            let mut terminal = Reply::json(
+                "POST",
+                "/v1/statement",
+                &json!({"id":id,"stats":{"nodes":nodes}}).to_string(),
+            );
+            terminal.fault_gate = Some(gate);
+            let peer = Peer::start(vec![terminal]);
+            let temp = tempfile::TempDir::new().unwrap();
+            let sql = "INSERT INTO t VALUES (1)";
+            let step = boundary_step(
+                1,
+                sql,
+                QueryMeta {
+                    skip_result_check: true,
+                    statement_stats: vec![
+                        StatementStatsDirective::parse(
+                            StatementStatsScope::Query,
+                            format!("nodes={nodes}"),
+                            None,
+                        )
+                        .unwrap(),
+                    ],
+                    ..Default::default()
+                },
+            );
+            let (outcome, evidence, _) = run_boundary_steps(
+                &peer,
+                &temp,
+                crate::Mode::Verify,
+                false,
+                vec![step],
+                None,
+                Box::new(BoundaryServer),
+            );
+            assert!(
+                matches!(outcome.status, crate::CaseStatus::Pass),
+                "{}",
+                outcome.log
+            );
+            assert_eq!(evidence.executed[0]["policy"]["query_id"], id);
+            assert_eq!(
+                evidence.executed[0]["policy"]["assertions"][0]["observed"]["nodes"],
+                nodes
+            );
+            assert_eq!(posted_requests(&peer.finish()), [sql]);
+        };
+        thread::scope(|scope| {
+            let held = || {
+                Arc::new(FaultPeerGate {
+                    wait_for_action: true,
+                    ..Default::default()
+                })
+            };
+            let metadata_gate = held();
+            let row_gate = held();
+            let metadata = scope.spawn({
+                let gate = metadata_gate.clone();
+                move || run("q-metadata", 0, gate)
+            });
+            let row = scope.spawn({
+                let gate = row_gate.clone();
+                move || run("q-row", 1, gate)
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !metadata_gate.request_seen.load(Ordering::Acquire)
+                || !row_gate.request_seen.load(Ordering::Acquire)
+            {
+                assert!(Instant::now() < deadline, "both POSTs must be in flight");
+                thread::sleep(Duration::from_millis(1));
+            }
+            metadata_gate.action_done.store(true, Ordering::Release);
+            row_gate.action_done.store(true, Ordering::Release);
+            metadata.join().unwrap();
+            row.join().unwrap();
+        });
     }
 
     #[test]

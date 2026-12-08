@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @sequential=true
 -- A projection MV refresh preserves a duplicate from a partition outside the metadata DELETE.
 
 -- query 1
@@ -42,9 +41,7 @@ SELECT customer, amount FROM orders_meta_delete_mv ORDER BY customer, amount;
 -- query 4
 -- @skip_result_check=true
 -- @expect_update_count=3
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM orders WHERE p = 10;
 
 -- query 5

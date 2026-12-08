@@ -127,6 +127,7 @@ mod tests {
     }
     fn result(ty: &str, name: &str, values: Vec<V>) -> StatementResult {
         StatementResult {
+            terminal_stats: None,
             columns: vec![Column {
                 name: name.into(),
                 type_name: ty.into(),
@@ -536,6 +537,7 @@ k1	v2
                 })
                 .collect();
             execution(vec![StatementResult {
+                terminal_stats: None,
                 columns,
                 rows: values,
                 query_id: "retained-artifact-fixture-not-original-query-id".into(),

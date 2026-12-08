@@ -92,6 +92,17 @@ fn staged_small_file() -> (
     IcebergPreparedPageSource,
     u64,
 ) {
+    staged_parquet_file(3)
+}
+
+fn staged_parquet_file(
+    rows: i64,
+) -> (
+    tokio::runtime::Runtime,
+    tempfile::TempDir,
+    IcebergPreparedPageSource,
+    u64,
+) {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let directory = tempfile::tempdir().expect("temporary directory");
     let path = directory.path().join("data.parquet");
@@ -109,7 +120,7 @@ fn staged_small_file() -> (
         .write(
             &RecordBatch::try_new(
                 arrow_schema,
-                vec![Arc::new(Int64Array::from(vec![1_i64, 2, 3]))],
+                vec![Arc::new(Int64Array::from_iter_values(1..=rows))],
             )
             .expect("batch"),
         )
@@ -162,7 +173,7 @@ fn staged_small_file() -> (
         start: 0,
         length: file_size as i64,
         file_size: file_size as i64,
-        file_record_count: 3,
+        file_record_count: rows,
         file_format: IcebergFileFormat::Parquet,
         partition_spec_id: 0,
         partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
@@ -622,6 +633,229 @@ fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
     let budget = ConnectorPollBudget::new();
     let stream = prepared.promote(&filter, &budget).expect("prepared stream");
     assert_output(stream, budget);
+}
+
+#[test]
+fn frozen_read_sizing_reaches_first_parquet_batch() {
+    use crate::catalog_config::{
+        PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE,
+        PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY, PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY,
+        parse_catalog_configuration,
+    };
+    use crate::catalog_control::IcebergCatalogControlState;
+    use crate::metadata_context::IcebergMetadataContext;
+    use crate::resources::IcebergMetadataResources;
+    use crate::testkit::rest_catalog::RestTestCatalog;
+    use crate::typed_boundary::IcebergTypedBoundary;
+    use crate::wire::read::IcebergReadWireCodec;
+    use futures::StreamExt;
+    use novarocks_spi::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_spi::connector::read_stack::{
+        Assignment, ConnectorReadRelationKind, ConnectorValueType, SessionPropertyValue,
+    };
+    use novarocks_spi::connector::{
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeContext,
+        ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader,
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        ProviderBindingEpoch,
+    };
+
+    let (runtime, _directory, fixture, file_size) = staged_parquet_file(1024);
+    let access = fixture.access_binding.clone();
+    let file_context = fixture.context.clone();
+    let options = fixture.options.clone();
+    let table = IcebergRuntimeRelation::Table(fixture.table.clone());
+    let split = IcebergReadSplit::Data(fixture.split.clone());
+    let columns = [Assignment::try_new(
+        "v_id",
+        fixture.columns[0].clone(),
+        ConnectorValueType::BigInt,
+    )
+    .unwrap()];
+    drop(fixture);
+    let warehouse = RestTestCatalog::start();
+    let catalog = |name, sizing: Option<(&str, &str)>| {
+        let mut properties = warehouse.catalog_properties().to_vec();
+        if let Some((max_rows, max_size)) = sizing {
+            properties.extend([
+                (PARQUET_MAX_READ_BLOCK_ROW_COUNT.into(), max_rows.into()),
+                (PARQUET_MAX_READ_BLOCK_SIZE.into(), max_size.into()),
+            ]);
+        }
+        let configuration = parse_catalog_configuration(name, &properties).unwrap();
+        let resources = IcebergMetadataResources::new(access.clone(), runtime.handle().clone());
+        let metadata = IcebergMetadataContext::try_new(
+            IcebergCatalogControlState::new(configuration),
+            resources,
+        )
+        .unwrap();
+        let instance_id = ConnectorInstanceId::parse(name).unwrap();
+        let provider_id = ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap();
+        let handle = CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([1; 32]));
+        let adapter = Arc::new(IcebergTypedBoundary::new(
+            ConnectorInstanceDescriptor {
+                instance_id,
+                provider_id: provider_id.clone(),
+            },
+            ProviderBindingEpoch::new(),
+            handle.clone(),
+            crate::typed_read::HiveTransactionHandle::new(true, [2; 16]),
+            Arc::new(metadata),
+        ))
+        .read_runtime_adapter();
+        let header =
+            ConnectorEnvelopeHeader::new(provider_id, handle, ConnectorCodecCategory::ReadTable);
+        (adapter, header)
+    };
+    let default = catalog("ice_default", None);
+    let output = catalog("ice_rest_parquet_output", Some(("512", "32MB")));
+    let session_catalog = catalog("ice_rest_parquet_session", Some(("128", "0B")));
+    let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
+        Arc::new(CompleteAllDynamicFilter::new(Default::default()));
+    // Steps in iceberg/iceberg_read_block_output_policy. Each row records
+    // only the overrides reaching the provider and that step's original oracle.
+    for (step, (adapter, header), rows, bytes, sizing, batch_rows) in [
+        (3, &default, None, None, (8192, 16 << 20), None),
+        (7, &output, None, None, (512, 32 << 20), Some(512)),
+        (8, &session_catalog, None, None, (128, 0), Some(1)),
+        (10, &output, Some(256), None, (256, 32 << 20), Some(256)),
+        (11, &session_catalog, None, None, (128, 0), Some(1)),
+        (12, &output, Some(512), Some("1kB"), (512, 1024), Some(128)),
+        (13, &output, Some(512), Some("0B"), (512, 0), Some(1)),
+        (
+            15,
+            &session_catalog,
+            Some(256),
+            Some("1kB"),
+            (256, 1024),
+            Some(128),
+        ),
+        (17, &output, None, None, (512, 32 << 20), Some(512)),
+        (18, &session_catalog, None, None, (128, 0), Some(1)),
+    ] {
+        let mut properties = novarocks_spi::connector::read_stack::ConnectorCatalogSession::new();
+        if let Some(rows) = rows {
+            properties.insert(
+                PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY.into(),
+                SessionPropertyValue::Integer(rows),
+            );
+        }
+        if let Some(bytes) = bytes {
+            properties.insert(
+                PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY.into(),
+                SessionPropertyValue::Varchar(bytes.into()),
+            );
+        }
+        let session = ConnectorSession::try_new(
+            "q-sizing",
+            "test",
+            "UTC",
+            "en_US",
+            std::time::SystemTime::UNIX_EPOCH,
+        )
+        .unwrap()
+        .try_with_properties(properties)
+        .unwrap();
+        let relation = adapter
+            .relation(
+                &session,
+                ConnectorReadRelationKind::Table,
+                adapter.wrap_table(table.clone()),
+            )
+            .unwrap();
+        let frozen = *adapter.read_execution(&relation).unwrap().unwrap();
+        assert_eq!(
+            (frozen.sizing.max_read_rows, frozen.sizing.max_read_bytes),
+            sizing,
+            "step {step}: frozen read sizing"
+        );
+        let payload = IcebergReadWireCodec
+            .encode_read_table(&table, frozen)
+            .unwrap();
+        let mut ledger = ConnectorDecodeLedger::new(
+            ConnectorDecodeLimits::try_new(1 << 20, 1 << 20, 1 << 20, 100_000, 64).unwrap(),
+        );
+        let (table, execution) = IcebergReadWireCodec
+            .decode_read_table(
+                &payload,
+                &mut ConnectorDecodeContext::new(header, &mut ledger),
+            )
+            .unwrap();
+        assert_eq!(execution, frozen, "step {step}: decoded read sizing");
+
+        let mut context = file_context.clone();
+        context.deadline = Some(Instant::now() + Duration::from_secs(10));
+        let provider = IcebergPageSourceProvider::new(access.clone(), context, options.clone());
+        let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+        let assert_first = |mut stream: OwnedConnectorPageStream, budget: ConnectorPollBudget| {
+            budget.refill(1024);
+            let page = runtime
+                .block_on(stream.next())
+                .expect("first data page")
+                .unwrap();
+            let batch = stream
+                .first_file_batch()
+                .expect("real Parquet decoder first batch");
+            assert_eq!(
+                (batch.max_read_rows, batch.max_read_bytes),
+                (sizing.0 as usize, sizing.1 as u64),
+                "step {step}: Parquet reader input"
+            );
+            if let Some(rows) = batch_rows {
+                assert_eq!(
+                    (batch.reader_batch_rows, batch.decoded_rows),
+                    (rows, rows),
+                    "step {step}: first batch size"
+                );
+                assert_eq!(
+                    ids_of(page),
+                    (1..=rows as i64).collect::<Vec<_>>(),
+                    "step {step}: first batch values"
+                );
+            }
+            runtime.block_on(stream.close()).expect("close stream");
+        };
+        let budget = ConnectorPollBudget::new();
+        let stream = provider
+            .create_page_stream(
+                &session,
+                &table,
+                Some(&execution),
+                &split,
+                0,
+                &columns,
+                &filter,
+                &budget,
+            )
+            .expect("cold stream");
+        assert_first(stream, budget);
+
+        let ProviderPreparationStart::Prepared(mut prepared) = provider
+            .prepare_page_source(
+                &session,
+                &table,
+                Some(&execution),
+                &split,
+                0,
+                &columns,
+                &filter,
+            )
+            .unwrap()
+        else {
+            panic!("step {step}: the Parquet split must support preparation");
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while prepared.advance(file_size).unwrap() != ConnectorPreparationProgress::Ready {
+            assert!(
+                Instant::now() < deadline,
+                "step {step}: preparation did not finish"
+            );
+            std::thread::yield_now();
+        }
+        let budget = ConnectorPollBudget::new();
+        let stream = prepared.promote(&filter, &budget).expect("prepared stream");
+        assert_first(stream, budget);
+    }
 }
 
 #[test]

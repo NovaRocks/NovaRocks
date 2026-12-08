@@ -31,9 +31,9 @@ CREATE TABLE ice_rest.ns_${uuid0}.v2_orders (
 
 -- query 2
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=3
 INSERT INTO ice_rest.ns_${uuid0}.v2_orders VALUES ROW(1), ROW(2), ROW(3);
 
 -- query 3
@@ -66,9 +66,7 @@ CALL ice_rest.system.rewrite_position_delete_files("table" => 'ns_${uuid0}.order
 CALL ice_rest.system.rewrite_position_delete_files("table" => 'ns_${uuid0}.orders', options => MAP(ARRAY['target-file-size-bytes'], ARRAY['134217728']));
 
 -- query 9
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 -- @expect_error=Procedure not registered: system.rewrite_position_delete_files
 CALL ice_rest.system.rewrite_position_delete_files("table" => 'ns_${uuid0}.v2_orders', options => MAP(ARRAY['rewrite-all'], ARRAY['true']));
