@@ -74,8 +74,8 @@ pub(crate) fn launch_server(
                 Some(catalogs) => catalogs.launch_inputs(),
                 None => (Default::default(), Default::default()),
             };
-            // Keep detail observations through the measured peak of 121 completions.
-            config_overlay.set(RoleTarget::Fe, RoleFile::Config, "query.max-history", "122");
+            // Allow for 169 measured possible completions, one history probe, and the target.
+            config_overlay.set(RoleTarget::Fe, RoleFile::Config, "query.max-history", "171");
             let options = CrossProcessClusterOptions {
                 binary: discover_novarocks_binary(repo_root)?,
                 role_template_dir: resolve_role_template(repo_root)?,

@@ -141,7 +141,7 @@ verify 和 record 都从原语句的完成响应取得实际计数，在 `update
 
 `cte/cte_multicast_consumer_layouts` 用 `rowsPublished` 观察实际发布的行，仍用 `source_finished` 日志证明源的自然结束，因此保留日志独占。
 
-SQL runner 启动的测试 FE 使用 `query.max-history=122`。1FE+3BE 探索批在同一 FE 上以默认 10 个 worker 混跑迁移成员和高吞吐 SQL。最长取证窗口的保守上界约为 1.031 秒，同长度窗口内最多可能完成 121 条语句，单个目标最多可能有 55 条后继完成。配置额外保留目标本身。出现 `detail pruned before observation` 时，按结果记录的 query ID 核对同 FE 结束顺序、生效配置和 GET 时间窗口。产品部署的保留规则见 [ADR-0312](../../docs/adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
+SQL runner 启动的测试 FE 使用 `query.max-history=171`。1FE+3BE 探索批在同一 FE 上以默认 10 个 worker 混跑 19 个成员。最长取证窗口的保守上界约为 1.754 秒，同长度窗口内最多可能完成 169 条语句，单个目标最多可能有 56 条后继完成。配置额外保留用于核对结束顺序的一条查询和目标本身。出现 `detail pruned before observation` 时，按结果记录的 query ID 核对同 FE 结束顺序、生效配置和 GET 时间窗口。产品部署的保留规则见 [ADR-0312](../../docs/adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
 
 ## golden 格式
 
