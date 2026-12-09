@@ -507,7 +507,8 @@ fn memory_statistics(context: &mut ScenarioContext, actor: &TrinoClient) -> Resu
             &format!("INSERT INTO {TABLE} VALUES (1), (2), (3), (4)"),
         )?;
         let sql = format!(
-            "SELECT sum(length(rpad('x', n * 8192, 'x'))) FROM {TABLE} +             WHERE CASE WHEN n = 1 THEN sleep(4) ELSE true END",
+            "SELECT sum(length(rpad('x', n * 8192, 'x'))) FROM {TABLE} \
+             WHERE CASE WHEN n = 1 THEN sleep(4) ELSE true END",
         );
         with_original_query(actor, &sql, |query| {
             let mut running = None;

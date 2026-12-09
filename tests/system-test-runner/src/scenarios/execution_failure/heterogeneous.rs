@@ -451,7 +451,6 @@ fn observe_overlapping_read(
         .cloned()
         .context("pressure query omitted infoUri")?;
     let cancel = pending.cancel_handle();
-    let backend = observer_process(context, 0, selected)?;
     std::thread::scope(|scope| -> Result<_> {
         let pressure = scope.spawn(move || run_rejected_read(pending, deadline));
         let observed = (|| -> Result<_> {
@@ -483,6 +482,7 @@ fn observe_overlapping_read(
                         .min(std::time::Duration::from_millis(20)),
                 );
             };
+            let backend = observer_process(context, 0, selected)?;
             let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
             let probe_pending = session.submit(&probe.sql)?;
             let probe_query_id = probe_pending.query_id.clone();
