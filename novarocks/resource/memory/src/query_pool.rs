@@ -266,10 +266,19 @@ impl Drop for PoolDecreaseWait {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct QueryRegistry {
     entries: Mutex<BTreeMap<ExternalRef, QueryEntry>>,
     generation: AtomicU64,
+}
+
+impl Default for QueryRegistry {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(BTreeMap::new()),
+            generation: AtomicU64::new(1),
+        }
+    }
 }
 
 #[derive(Debug)]

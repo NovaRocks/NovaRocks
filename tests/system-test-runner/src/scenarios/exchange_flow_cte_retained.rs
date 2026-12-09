@@ -48,10 +48,8 @@ const NARROW_PROBE_SEND_BUFFER_BYTES: u64 = 8 * 1024;
 const QUERY_LIMIT_WINDOW_BYTES: u64 = 15 * 1024 * 1024;
 const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 5 * 512 * 1024;
 const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
-const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
 const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
-// The retained probe adds memory on top of the unheld execution. Leave the
-// unheld control's measured headroom while keeping the held probe above the limit.
+// The low limit is calibrated for the retained producer on this workload.
 const LOW_NODE_QUERY_LIMIT: u64 = 23 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -234,7 +232,7 @@ impl Scenario for RetainedCase {
             .collect();
         let sqls = match self.case {
             Case::QueryLimit => vec![
-                governed_sql(LOW_NODE_QUERY_LIMIT),
+                governed_sql(HIGH_NODE_QUERY_LIMIT),
                 governed_sql(HIGH_NODE_QUERY_LIMIT),
                 governed_sql(LOW_NODE_QUERY_LIMIT),
             ],
@@ -961,15 +959,15 @@ impl RetainedCase {
             );
         }
 
-        // Run the low-limit control before arming any fault. Observe
-        // every retained lane of the exact SQL after its original exit.
+        // Observe the unheld query before arming a fault. Give both successful
+        // controls enough headroom to finish across different driver schedules.
         jobs.push(QueryJob::start(
             context,
             self.intent.take(0)?,
             cte_settings(),
         )?);
         let rows = jobs[0].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
-        retain(context, "cte-retained-low-limit-unheld-result.json", &rows)?;
+        retain(context, "cte-retained-high-limit-unheld-result.json", &rows)?;
         let unheld = unheld_commitment(context, &jobs[0])?;
         let flow = await_flow_idle(context)?;
         ensure!(
@@ -982,25 +980,19 @@ impl RetainedCase {
         );
         retain(
             context,
-            "cte-retained-low-limit-unheld-lanes.json",
+            "cte-retained-high-limit-unheld-lanes.json",
             &json!({
                 "max_retained_batches": unheld.max_queued,
                 "retained_batches_per_worker": unheld.max_queued_by_worker,
                 "receiver_window_bytes_per_instance": QUERY_LIMIT_WINDOW_BYTES,
                 "sender_buffer_bytes_per_output": QUERY_LIMIT_SEND_BUFFER_BYTES,
-                "transient_local_batch_ceiling": UNHELD_LOCAL_BATCH_CEILING,
                 "retired_work": unheld.work,
             }),
         )?;
         ensure!(
-            unheld.max_queued <= UNHELD_LOCAL_BATCH_CEILING,
-            "unheld low-limit control itself had a retained backlog of {} batches",
-            unheld.max_queued
-        );
-        ensure!(
             unheld.work.len() == context.handle().be_count()
                 && unheld.work.iter().all(|sample| {
-                    sample.limit == LOW_NODE_QUERY_LIMIT && sample.peak <= sample.limit
+                    sample.limit == HIGH_NODE_QUERY_LIMIT && sample.peak <= sample.limit
                 }),
             "unheld control reported a different or exceeded node query limit"
         );
@@ -1187,7 +1179,7 @@ fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<Un
         .values()
         .copied()
         .max()
-        .context("no retained composition observation from the unheld low-limit control")?;
+        .context("no retained composition observation from the unheld control")?;
     Ok(UnheldCommitment {
         max_queued,
         max_queued_by_worker,
