@@ -402,12 +402,21 @@ pub(super) async fn original_root_census(
     let mut backend_idle = [false; 3];
     let mut execution: [Value; 3] = std::array::from_fn(|_| Value::Null);
     for index in 0..3 {
-        let value = http_json(ports[index], "/metrics?type=json", deadline).await?;
-        let rows = value
-            .as_array()
-            .context("public backend observation is not an array")?;
-        roots[index] = super::result_delivery::root_census(rows)?
-            .context("public context-held original_root_census unavailable/busy")?;
+        let (rows, root) = loop {
+            let Value::Array(rows) =
+                http_json(ports[index], "/metrics?type=json", deadline).await?
+            else {
+                anyhow::bail!("public backend observation is not an array");
+            };
+            if let Some(root) = super::result_delivery::root_census(&rows)? {
+                break (rows, root);
+            }
+            sleep_original_root_sample(deadline)
+                .await
+                .context("public context-held Root census remained unavailable")?;
+        };
+        let rows = &rows;
+        roots[index] = root;
         created[index] = metric(rows, "novarocks_task_execution_tasks_created_total", &[])?;
         let observed = execution_quiescence_observation(rows)?;
         let mut idle = observed.idle;
