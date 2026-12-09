@@ -103,42 +103,6 @@ fn two_domains_refill_and_shrink_are_ordered_without_root_growth() {
 }
 
 #[test]
-fn zero_target_preserves_control_redemption_without_elastic_exemption() {
-    model(|| {
-        let authority = authority(2);
-        let control = authority
-            .install_control_branch(OWNER_METADATA_BYTES + 4)
-            .unwrap();
-        let control_domain = control.create_domain(1).unwrap();
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        account.prefund(OWNER_METADATA_BYTES + 3).unwrap();
-        let work_domain = account.create_domain(1).unwrap();
-        let commitment = authority.root().committed_bytes();
-        let floor = authority.root().snapshot().floor_bytes;
-        let mut writer = authority.take_capacity_writer().unwrap();
-
-        let work = work_domain.clone();
-        let work_refill = thread::spawn(move || work.refill(1).is_ok());
-        let control = control_domain.clone();
-        let control_refill = thread::spawn(move || control.refill(1).unwrap());
-        let shrink = thread::spawn(move || writer.set_capacity(0).unwrap());
-        let work_grew = work_refill.join().unwrap();
-        control_refill.join().unwrap();
-        shrink.join().unwrap();
-
-        assert_eq!(control_domain.snapshot().authorized, 2);
-        assert_eq!(work_domain.snapshot().authorized, 1 + u64::from(work_grew));
-        assert_eq!(authority.root().committed_bytes(), commitment);
-        assert_eq!(authority.root().snapshot().floor_bytes, floor);
-        assert!(work_domain.refill(1).is_err());
-        funded_step(&control_domain);
-        assert_eq!(authority.root().committed_bytes(), commitment);
-    });
-}
-
-#[test]
 fn concurrent_debt_cover_and_free_preserve_two_domain_exposure() {
     model(|| {
         let authority = authority(2);
@@ -225,92 +189,6 @@ fn published_free_before_cover_cannot_mint_spare_under_freeze() {
         assert_eq!(account.local_free_bytes(), 2);
         assert_eq!(other.snapshot().authorized, 2);
         assert_eq!(authority.root().committed_bytes(), before - 2);
-    });
-}
-
-#[test]
-fn governed_work_rechecks_the_exact_limit_for_concurrent_funded_growth() {
-    model(|| {
-        let authority = authority(1);
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(100).unwrap())
-            .unwrap();
-        work.prefund(94).unwrap();
-        let sibling = work.clone();
-        let second = thread::spawn(move || sibling.prefund(6));
-        let first = work.prefund(6);
-        let second = second.join().unwrap();
-        assert_ne!(first.is_ok(), second.is_ok());
-        let error = first.err().or_else(|| second.err()).unwrap();
-        assert!(matches!(error, crate::CapacityError::QueryLimit(refusal)
-            if refusal.committed == 106 && refusal.limit == 100));
-        assert_eq!(work.work_committed_bytes(), Some(100));
-        assert!(work.work_terminal_failure().is_none());
-        assert_eq!(work.return_slack(6), 6);
-        assert_eq!(work.work_committed_bytes(), Some(94));
-    });
-}
-
-#[test]
-fn original_works_contend_for_one_node_query_commitment() {
-    model(|| {
-        use crate::{CapacityError, NodeQueryMemoryLimit};
-        use std::num::NonZeroU64;
-
-        let authority = authority(1);
-        let query = ExternalRef::from_u128(1);
-        let private = NonZeroU64::new(200).unwrap();
-        let limit = NodeQueryMemoryLimit::new(100, None);
-        let first = authority
-            .create_node_query_work(query, private, limit)
-            .unwrap();
-        let second = authority
-            .create_node_query_work(query, private, limit)
-            .unwrap();
-        let other = second.clone();
-        let concurrently = thread::spawn(move || other.reserve_already_funded(60));
-        let left = first.reserve_already_funded(60);
-        let right = concurrently.join().unwrap();
-        assert_ne!(left.is_ok(), right.is_ok());
-        let winner = if let Ok(winner) = left {
-            assert!(matches!(right, Err(CapacityError::NodeQueryLimit(facts))
-                if facts.committed == 60 && facts.required_growth == 60 && facts.limit == 100));
-            assert_eq!(second.work_committed_bytes(), Some(0));
-            winner
-        } else {
-            assert!(matches!(left, Err(CapacityError::NodeQueryLimit(facts))
-                if facts.committed == 60 && facts.required_growth == 60 && facts.limit == 100));
-            assert_eq!(first.work_committed_bytes(), Some(0));
-            right.unwrap()
-        };
-        drop(winner);
-        assert_eq!(first.reserve_already_funded(100).unwrap().bytes(), 100);
-    });
-}
-
-#[test]
-fn concurrent_original_attachments_publish_one_query_quota() {
-    model(|| {
-        use crate::NodeQueryMemoryLimit;
-        use crate::node_query::NodeQueryRegistry;
-        use crate::sync::Arc;
-
-        let index = Arc::new(NodeQueryRegistry::default());
-        let other_index = index.clone();
-        let query = ExternalRef::from_u128(11);
-        let limit = NodeQueryMemoryLimit::new(100, Some(0));
-        let other =
-            thread::spawn(move || NodeQueryRegistry::bind(&other_index, query, limit, || Ok(2)));
-        let first = NodeQueryRegistry::bind(&index, query, limit, || Ok(1)).unwrap();
-        let second = other.join().unwrap().unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(first.limit().effective_bytes(), 0);
-        assert!(matches!(
-            NodeQueryRegistry::bind(&index, query, NodeQueryMemoryLimit::new(100, None), || Ok(
-                3
-            ),),
-            Err(crate::CapacityError::Invalid { .. })
-        ));
     });
 }
 

@@ -179,6 +179,51 @@ fn query_pool_remote_release_racing_seal_leaves_no_old_writer() {
     });
 }
 
+#[cfg(all(test, loom))]
+#[test]
+fn query_pool_last_remote_release_allows_original_record_reclamation() {
+    use crate::{
+        ExternalRef, LocalMemoryManager,
+        lane::{SlotCore, UNATTRIBUTED_RECORDS},
+    };
+
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
+        let manager = LocalMemoryManager::for_worker(1024, 0, 512).unwrap();
+        let query = manager.open_query(ExternalRef::new(9, 10), None).unwrap();
+        let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 32);
+        let scope = query
+            .open_scope(
+                &store,
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+                None,
+            )
+            .unwrap();
+        let reference = scope.record_ref();
+        // SAFETY: the scope owns this generation, and this event establishes
+        // the outstanding allocation that pins its later remote release.
+        unsafe { SlotCore::direct(store.store(), reference, 128, 0, 1) };
+        drop(scope);
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(manager.pool().unwrap().residual_bytes(), 128);
+        assert!(!store.store().reclaim_exact(reference));
+
+        let other = store.clone();
+        let release = loom::thread::spawn(move || {
+            // SAFETY: this is the one matching release of the live allocation.
+            unsafe { SlotCore::direct(other.store(), reference, -128, 0, -1) };
+        });
+        store.store().reclaim_exact(reference);
+        release.join().unwrap();
+        assert!(store.store().reclaim_exact(reference));
+        assert!(store.store().resolve(reference).is_none());
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+        assert_eq!(manager.pool().unwrap().residual_bytes(), 0);
+    });
+}
+
 impl QueryRoute {
     fn report_ancestors(&self, delta: i64) {
         let mut parent = self.parent.as_ref();

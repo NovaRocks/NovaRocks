@@ -391,3 +391,35 @@ pub use scope::{
     ActiveMemoryScope, MemoryConsumer, MemoryConsumerBytes, MemoryScope, MemoryScopeObservation,
     PrepaidMemory, PrepaidMemoryError,
 };
+
+#[cfg(all(test, loom))]
+#[test]
+fn query_pool_open_racing_last_close_keeps_one_live_generation() {
+    loom::model(|| {
+        let manager = Arc::new(LocalMemoryManager::for_worker(1024, 0, 512).unwrap());
+        let id = ExternalRef::new(11, 12);
+        let original = manager.open_query(id, None).unwrap();
+        let original_generation = original.generation();
+        let other = manager.clone();
+        let opening = loom::thread::spawn(move || other.open_query(id, Some(512)).unwrap());
+        drop(original);
+        let installed = opening.join().unwrap();
+        let attached = manager.open_query(id, None).unwrap();
+        assert!(installed.same_query(&attached));
+        assert_eq!(manager.live_queries(), 1);
+        assert!(matches!(
+            installed.generation() - original_generation,
+            0 | 1
+        ));
+        assert!(matches!(
+            manager.open_query(id, Some(256)),
+            Err(QueryMemoryError::LimitMismatch {
+                original: 512,
+                requested: 256
+            }),
+        ));
+        drop(attached);
+        drop(installed);
+        assert_eq!(manager.live_queries(), 0);
+    });
+}
