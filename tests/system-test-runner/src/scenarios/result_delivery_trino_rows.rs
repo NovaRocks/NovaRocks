@@ -20,6 +20,7 @@
 //! adapter encoder or historical MySQL packet bytes.
 use super::result_delivery_support::await_idle;
 use crate::actors::trino_protocol::TrinoClient;
+use crate::scenario::ScenarioDeclaration;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
@@ -31,6 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const WORKERS: usize = 3;
 const SEGMENT_BYTES: usize = 1_048_576;
 const MANY_SQL: &str = "SELECT generate_series FROM TABLE(sequence(1, 200000)) AS src(generate_series) ORDER BY generate_series";
 const LARGE_SQL: &str = "SELECT rpad('', 1048575 + sequential_number, 'q') AS c0, rpad('', 1048575 + sequential_number, 'q') AS c1, rpad('', 1048575 + sequential_number, 'q') AS c2 FROM TABLE(sequence(1, 1))";
@@ -142,12 +144,8 @@ impl Scenario for Rows {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "result_delivery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(WORKERS)
     }
     fn name(&self) -> &'static str {
         match self.0 {
@@ -157,7 +155,7 @@ impl Scenario for Rows {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "Trino row correctness requires 1FE+3BE"
         );
         let epoch = Instant::now();

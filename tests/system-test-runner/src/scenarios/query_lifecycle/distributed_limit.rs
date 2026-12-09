@@ -17,9 +17,11 @@ use super::limit_zero::{FAULT, QueryRead, release_observed_then_clear};
 use super::*;
 use crate::actors::sql::{StatementFailure, StatementResult};
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::paimon::scan_statement_actor::combine;
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
-use novarocks_cluster_harness::{LaunchProfile, fixture_run::RunBudget};
+use novarocks_cluster_harness::LaunchProfile;
 use novarocks_failpoint::observation_marker::{
     COORDINATOR_FROZEN_LIMIT, EXCHANGE_SNAPSHOT, ObservationAction, TASK_PREPARED_DOP,
     TASK_PREPARED_LIMIT, TASK_SPLIT_ASSIGNMENT_ACCEPTED,
@@ -52,16 +54,19 @@ impl Scenario for DistributedLimitStages {
         }
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_member(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "exact SQL, Task stages and cross-worker gather delivery",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "query-lifecycle/distributed-limit-stages"
+        "limit/distributed-stages"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -70,14 +75,6 @@ impl Scenario for DistributedLimitStages {
 
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
         Some(LaunchProfile::FaultScenario)
-    }
-
-    fn check_static_run_inputs(&self, cluster_size: usize, _: &RunBudget) -> Result<()> {
-        ensure!(
-            cluster_size == REQUIRED_BACKENDS,
-            "distributed LIMIT requires 1FE+3BE"
-        );
-        Ok(())
     }
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {

@@ -178,6 +178,23 @@ def selector_arguments(features, exact):
 
 
 # Design: ADR-0304 (docs/adr/ADR-0304-verify-declared-features-in-development.md)
+def system_execution_selection(features, exact, listing, filtered_listing):
+    report = listing['selection']
+    paused = {row['id'] for row in report['paused']}
+    active = [row for row in report['members'] if row['id'] not in paused]
+    if not active:
+        return [], []
+    arguments = selector_arguments(features, exact.keys() - paused)
+    execution_listing = filtered_listing('system', arguments)
+    projected = execution_listing['selection']
+    projected_paused = {row['id'] for row in projected['paused']}
+    execution_active = [row for row in projected['members'] if row['id'] not in projected_paused]
+    expected_batches = listing['batch_requirements']
+    if execution_active != active or execution_listing['batch_requirements'] != expected_batches:
+        raise ValueError('active System dispatch differs from the original discovery')
+    return arguments, [row['id'] for row in active]
+
+
 def resolve(paths, declaration, sql, system, filtered_listing):
     owners = owned_inputs(sql, system)
     exact = exact_members(paths, owners, declaration['inputs'])
@@ -189,16 +206,22 @@ def resolve(paths, declaration, sql, system, filtered_listing):
         if not arguments:
             result[side] = {'arguments': [], 'members': [], 'paused': [], 'empty': [],
                             'batch_requirements': []}
+            if side == 'system':
+                result[side].update(execution_arguments=[], execution_members=[])
             continue
         listing = filtered_listing(side, arguments)
         report = listing['selection']
         paused = {row['id'] for row in report['paused']}
         members = []
+        system_scenarios = {item['id']: item for item in listing.get('scenarios', [])}
         for row in report['members']:
             active = row['id'] not in paused
             if active:
                 active_features.update(reason['feature'] for reason in row['reasons'])
-            members.append(dict(row, active=active, input_reasons=exact[side].get(row['id'], [])))
+            member = dict(row, active=active, input_reasons=exact[side].get(row['id'], []))
+            if side == 'system' and row['id'] in system_scenarios:
+                member['features'] = system_scenarios[row['id']]['features']
+            members.append(member)
         result[side] = {
             'arguments': arguments,
             'members': members,
@@ -206,6 +229,11 @@ def resolve(paths, declaration, sql, system, filtered_listing):
             'empty': report['empty'],
             'batch_requirements': listing.get('batch_requirements', []),
         }
+        if side == 'system':
+            execution_arguments, execution_members = system_execution_selection(
+                features, exact[side], listing, filtered_listing)
+            result[side].update(execution_arguments=execution_arguments,
+                                execution_members=execution_members)
     missing = set(features) - active_features
     if missing:
         raise ValueError(f'no active native members for declared features: {sorted(missing)}')

@@ -20,6 +20,8 @@ use super::super::mv_uea7::install_role_local_catalogs;
 use super::super::paimon::scan_statement_actor::combine;
 use super::*;
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::process_resources::{
     ProcessLaunchIdentity, recheck_process_launch_identity,
@@ -308,18 +310,18 @@ impl Scenario for CoordinatorCrash {
 
     fn name(&self) -> &'static str {
         if self.retained_build {
-            "query-lifecycle/fe-terminal-retained-crash"
+            "coordinator-lifecycle/crash-with-retained-terminal"
         } else {
-            "query-lifecycle/fe-crash"
+            "coordinator-lifecycle/crash-during-slow-read"
         }
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+        .with_workers(REQUIRED_BACKENDS)
+        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_observation(ScenarioObservation::Prelaunch("original SQL and role-scoped crash witnesses, with the selected coordinator replacement"))
     }
 
     fn launch_config_with_fixture_run(

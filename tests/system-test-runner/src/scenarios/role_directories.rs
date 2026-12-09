@@ -16,6 +16,7 @@ use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::resource_registration::{Registration, register};
 use novarocks_cluster_harness::{BePorts, CrossProcessRuntime, PublishedRoleDirectories};
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use novarocks_test_support::{ManagedCommand, capture_command_until};
 use novarocks_test_trino_client::{ClientConfig, ClientSession, TrinoClient, TrinoValue};
 use serde_json::{Value, json};
@@ -24,8 +25,9 @@ use sha2::{Digest, Sha256};
 use crate::actors::sql::{SqlSession, integer_column};
 use crate::actors::trino_protocol::TrinoClient as RawTrinoClient;
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioFeatures,
-    ScenarioHeavyReason, ScenarioLaunchConfig,
+    SUPPLIED_REST_PUBLICATION, Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv,
+    ScenarioEnvRequirement, ScenarioFeatures, ScenarioFixture, ScenarioHeavyReason,
+    ScenarioLaunchConfig,
 };
 
 mod health;
@@ -35,7 +37,25 @@ pub(super) use health::RoleHealthTrino484;
 
 const INSTANCES: [&str; 4] = ["coordinator", "worker0", "worker1", "worker2"];
 const STOCK_RECEIPT: &str = "trino-cluster.json";
-const NOVA_ROLE_MOUNT: &str = "NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT";
+const WORKERS: usize = INSTANCES.len() - 1;
+const ROLE_MOUNT: ScenarioEnv = ScenarioEnv::optional_value(
+    "NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT",
+    "path to the existing read-only mount of the NovaRocks roles",
+);
+const ROLE_PUBLICATION_ENVIRONMENT: &[ScenarioEnv] = &[
+    SUPPLIED_REST_PUBLICATION,
+    ScenarioEnv::new(
+        "NOVA_ENV_MANIFEST",
+        "file-content",
+        ScenarioEnvRequirement::Optional,
+        "published fixture manifest evidence",
+    ),
+    ROLE_MOUNT,
+];
+const ROLE_DIRECTORIES_REFERENCES: &[ReferenceInput] = &[
+    ReferenceInput::TrinoImage,
+    ReferenceInput::TrinoHelmDirectories,
+];
 
 #[derive(Default)]
 pub(super) struct RoleDirectories {
@@ -67,24 +87,29 @@ impl Scenario for RoleDirectories {
         true
     }
 
-    fn reference_inputs(&self) -> &'static [ReferenceInput] {
-        &[
-            ReferenceInput::TrinoImage,
-            ReferenceInput::TrinoHelmDirectories,
-        ]
-    }
-
     fn declaration(&self) -> ScenarioDeclaration {
-        role_declaration(
-            self.name(),
-            self.reference_inputs(),
-            novarocks_test_functional_catalog::InputKind::Container,
-        )
+        let mut declaration = role_declaration(ScenarioDeclaration::container(file!()))
+            .with_references(ROLE_DIRECTORIES_REFERENCES);
+        declaration.owned_inputs.extend([
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/role_directories/migration.rs".into(),
+                kind: InputKind::Member,
+            },
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/role_directories/object_errors.rs"
+                    .into(),
+                kind: InputKind::Member,
+            },
+            OwnedInput {
+                path: "docker/iceberg-rest/trino_run.py".into(),
+                kind: InputKind::Container,
+            },
+        ]);
+        declaration
     }
 
-    fn check_static_run_inputs(&self, cluster_size: usize, budget: &RunBudget) -> Result<()> {
-        ensure!(cluster_size == 3, "role directories require 1FE+3BE");
-        crate::scenario::supplied_rest_publication(budget)?;
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        read_role_publication(budget)?;
         Ok(())
     }
 
@@ -94,36 +119,14 @@ impl Scenario for RoleDirectories {
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         budget.check_work()?;
-        let (env_file, storage) = crate::scenario::supplied_rest_publication(budget)?;
-        let publication = env_file
-            .parent()
-            .context("role-directory publication parent")?;
-        let nova_role_mount = std::env::var_os(NOVA_ROLE_MOUNT)
-            .map(PathBuf::from)
-            .map_or_else(|| Ok(publication.to_path_buf()), fs::canonicalize)
-            .context("resolve the NovaRocks mount of the role publication")?;
-        let storage = storage.to_json()?;
-        let manifest: Value =
-            serde_json::from_slice(&fs::read(publication.join("manifest.json"))?)?;
-        let settings = &manifest["novarocks"];
-        let roles = &settings["role_endpoints"];
-        let mut installation_ids = BTreeMap::new();
-        let mut directories = BTreeMap::new();
-        for instance in INSTANCES {
-            let etc = PathBuf::from(required_text(&settings["role_etc_dirs"], instance)?);
-            ensure!(
-                etc.canonicalize()? == etc && etc.starts_with(publication),
-                "role {instance} escaped its fixed publication"
-            );
-            directories.insert(
-                instance,
-                nova_role_mount.join(etc.strip_prefix(publication)?),
-            );
-            installation_ids.insert(
-                instance,
-                required_text(&roles[instance], "installation_id")?.to_owned(),
-            );
-        }
+        let RolePublication {
+            env_file,
+            storage,
+            nova_role_mount,
+            roles,
+            installation_ids,
+            role_files,
+        } = read_role_publication(budget)?;
         let working_directory = root.join("nova-role-work");
         fs::create_dir(&working_directory)?;
         // Select the host address on its actual routed interface without sending a packet.
@@ -135,52 +138,14 @@ impl Scenario for RoleDirectories {
             "the host has no routable IPv4 address for the cross-namespace probe"
         );
         let deployment = PublishedRoleDirectories {
-            coordinator: directories
-                .remove("coordinator")
-                .context("FE role directory")?,
-            backends: INSTANCES[1..]
-                .iter()
-                .map(|instance| directories.remove(instance).context("BE role directory"))
-                .collect::<Result<_>>()?,
-            runtime: CrossProcessRuntime {
-                fe_http_port: port(&roles["coordinator"], "http_port")?,
-                fe_trino_port: port(&roles["coordinator"], "local_sql_port")?,
-                be: INSTANCES[1..]
-                    .iter()
-                    .map(|instance| {
-                        Ok(BePorts {
-                            http: port(&roles[instance], "http_port")?,
-                            grpc: port(&roles[instance], "native_port")?,
-                            control_grpc: port(&roles[instance], "control_port")?,
-                        })
-                    })
-                    .collect::<Result<_>>()?,
-            },
+            coordinator: roles.coordinator,
+            backends: roles.backends,
+            runtime: roles.runtime,
+            environment: roles.environment,
+            local_sql_user: roles.local_sql_user,
             working_directory: working_directory.canonicalize()?,
-            environment: required_text(settings, "node_environment")?.to_owned(),
             advertise_host: host.to_string(),
-            local_sql_user: required_text(&roles["coordinator"], "local_sql_user")?.to_owned(),
         };
-        let files: BTreeMap<String, String> =
-            serde_json::from_slice(&fs::read(publication.join("files.json"))?)?;
-        let role_files: BTreeMap<_, _> = files
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("roles/"))
-            .collect();
-        ensure!(
-            !role_files.is_empty(),
-            "fixture omitted role-file content identities"
-        );
-        verify_files(publication, &role_files)?;
-        if nova_role_mount != publication {
-            verify_files(&nova_role_mount, &role_files)?;
-            for instance in INSTANCES {
-                ensure!(
-                    read_only_mount(&nova_role_mount.join("roles").join(instance))?,
-                    "NovaRocks role {instance} is not mounted read-only"
-                );
-            }
-        }
         fs::write(
             root.join("role-files.json"),
             serde_json::to_vec_pretty(&role_files)?,
@@ -616,42 +581,118 @@ impl Scenario for RoleDirectories {
     }
 }
 
-#[track_caller]
-fn role_declaration(
-    name: &'static str,
-    reference_inputs: &[ReferenceInput],
-    kind: novarocks_test_functional_catalog::InputKind,
-) -> ScenarioDeclaration {
-    let mut declaration = super::declarations::for_definition("role_directories", name, true, kind);
-    declaration.reference_inputs = reference_inputs.to_vec();
-    declaration.env_inputs = vec![
-        ScenarioEnvironmentInput {
-            name: "NOVA_ENV_REST_ENV_FILE",
-            kind: "file-content",
-        },
-        ScenarioEnvironmentInput {
-            name: "NOVA_ENV_MANIFEST",
-            kind: "file-content",
-        },
-        ScenarioEnvironmentInput {
-            name: NOVA_ROLE_MOUNT,
-            kind: "value",
-        },
-        ScenarioEnvironmentInput {
-            name: "DOCKER_HOST",
-            kind: "value",
-        },
-        ScenarioEnvironmentInput {
-            name: "DOCKER_CONTEXT",
-            kind: "value",
-        },
-    ];
-
-    declaration.heavy = Some(ScenarioHeavyReason {
-        reason: "external-programs",
-        detail: "Requires a pinned Trino 484 image, the shared Docker REST and object-store publication, and network access between the host and fixture containers.",
-    });
+fn role_declaration(declaration: ScenarioDeclaration) -> ScenarioDeclaration {
     declaration
+        .with_environment(ROLE_PUBLICATION_ENVIRONMENT)
+        .with_environment(super::declarations::DOCKER_ENVIRONMENT)
+        .with_workers(WORKERS)
+        .with_fixture(ScenarioFixture::PublishedRest)
+        .with_heavy(ScenarioHeavyReason {
+            reason: "external-programs",
+            detail: "Requires a pinned Trino 484 image, the shared Docker REST and object-store publication, and network access between the host and fixture containers.",
+        })
+}
+
+struct PublishedRoles {
+    coordinator: PathBuf,
+    backends: Vec<PathBuf>,
+    runtime: CrossProcessRuntime,
+    environment: String,
+    local_sql_user: String,
+}
+
+struct RolePublication {
+    env_file: PathBuf,
+    storage: String,
+    nova_role_mount: PathBuf,
+    roles: PublishedRoles,
+    installation_ids: BTreeMap<&'static str, String>,
+    role_files: BTreeMap<String, String>,
+}
+
+fn read_role_publication(budget: &RunBudget) -> Result<RolePublication> {
+    let (env_file, storage) = crate::scenario::supplied_rest_publication(budget)?;
+    let publication = env_file
+        .parent()
+        .context("role-directory publication parent")?;
+    let nova_role_mount = std::env::var_os(ROLE_MOUNT.input.name)
+        .map(PathBuf::from)
+        .map_or_else(|| Ok(publication.to_path_buf()), fs::canonicalize)
+        .context("resolve the NovaRocks mount of the role publication")?;
+    let storage = storage.to_json()?;
+    let manifest: Value = serde_json::from_slice(&fs::read(publication.join("manifest.json"))?)?;
+    let settings = &manifest["novarocks"];
+    let roles = &settings["role_endpoints"];
+    let mut installation_ids = BTreeMap::new();
+    let mut directories = BTreeMap::new();
+    for instance in INSTANCES {
+        let etc = PathBuf::from(required_text(&settings["role_etc_dirs"], instance)?);
+        ensure!(
+            etc.canonicalize()? == etc && etc.starts_with(publication),
+            "role {instance} escaped its fixed publication"
+        );
+        directories.insert(
+            instance,
+            nova_role_mount.join(etc.strip_prefix(publication)?),
+        );
+        installation_ids.insert(
+            instance,
+            required_text(&roles[instance], "installation_id")?.to_owned(),
+        );
+    }
+    let roles = PublishedRoles {
+        coordinator: directories
+            .remove("coordinator")
+            .context("FE role directory")?,
+        backends: INSTANCES[1..]
+            .iter()
+            .map(|instance| directories.remove(instance).context("BE role directory"))
+            .collect::<Result<_>>()?,
+        runtime: CrossProcessRuntime {
+            fe_http_port: port(&roles["coordinator"], "http_port")?,
+            fe_trino_port: port(&roles["coordinator"], "local_sql_port")?,
+            be: INSTANCES[1..]
+                .iter()
+                .map(|instance| {
+                    Ok(BePorts {
+                        http: port(&roles[instance], "http_port")?,
+                        grpc: port(&roles[instance], "native_port")?,
+                        control_grpc: port(&roles[instance], "control_port")?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        },
+        environment: required_text(settings, "node_environment")?.to_owned(),
+        local_sql_user: required_text(&roles["coordinator"], "local_sql_user")?.to_owned(),
+    };
+    let files: BTreeMap<String, String> =
+        serde_json::from_slice(&fs::read(publication.join("files.json"))?)?;
+    let role_files: BTreeMap<_, _> = files
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("roles/"))
+        .collect();
+    ensure!(
+        !role_files.is_empty(),
+        "fixture omitted role-file content identities"
+    );
+    verify_files(publication, &role_files)?;
+    if nova_role_mount != publication {
+        verify_files(&nova_role_mount, &role_files)?;
+        for instance in INSTANCES {
+            ensure!(
+                read_only_mount(&nova_role_mount.join("roles").join(instance))?,
+                "NovaRocks role {instance} is not mounted read-only"
+            );
+        }
+    }
+    Ok(RolePublication {
+        env_file,
+        storage,
+        nova_role_mount,
+        roles,
+        installation_ids,
+        role_files,
+    })
 }
 
 fn verify_instances(

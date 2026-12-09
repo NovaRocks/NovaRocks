@@ -28,7 +28,7 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 "$runner" --binary "$server" \
   --role-template-dir tools/ci/fixtures/system-scenarios-base \
   --artifact-root "$(mktemp -d)" --cluster-size 3 --timeout-secs 300 \
-  --only query-lifecycle/distributed-baseline
+  --only task-lifecycle/distributed-baseline
 ```
 
 `--fixture-budget-secs` 表示整个CLI调用的预算（默认3600），先于scenario launch_config副作用准入；`--timeout-secs`进一步收窄每个scenario工作期限，不延长原完整期限。fixture、FE/BE首次启动/重启/执行、嵌套producer与teardown继承同一run identity和时钟，并通过独立 `NOVA_FIXTURE_RUN_STORAGE` 继承固定运行范围；普通JDBC位置不依赖namespace location，rename与显式/CTAS使用同一归属谓词。运行期到期由原monitor停止并等待真实进程组退出，即使payload原生exit0也保持FAIL；清理使用原完整期限的reserve，清理错误独立保留。每个prepared cluster有唯一deployment ID，重启稳定。vended保留私有REST，只有准确run scope的MinIO共享，真实双STS语义保持；未确认私有writer退出时不清共享IAM/S3。机器维护与TTL边界见 [ADR-0191](../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
@@ -39,7 +39,9 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 [功能目录](../functional-catalog/README.md)列出每个功能的 SQL 用例与 System 场景。
 用 `"$runner" --list-declarations --feature limit` 查看匹配场景与主次命中理由。
-重复的 `--feature <id>` 和 `--member system-scenario:<registry-name>` 可取并集。暂停场景显示原因，具名诊断可继续用 `--only`。
+重复的 `--feature <id>` 和 `--member system-scenario:<name>` 取并集，按注册顺序去重。纯精确选择可重复使用 `--member` 或 `--only <name>`，按首次出现顺序去重。离线发现显示暂停原因。预检和执行拒绝直接点名的暂停成员，按功能命中的暂停成员留在选择报告中。
+
+成员声明的固定 profile 优先。`--launch-profile` 为其余成员提供回退值。有效 profile 按首次出现的顺序分批，每批保持成员相对顺序。列举、预检、执行和调用记录使用相同批次。
 
 开发角色模板为 FE 设置 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 设置 `catalog.management=dynamic`。harness 复制 FE 和 BE 模板，再为每个进程绑定端口、数据目录和内部通信。需要静态 catalog 的场景按角色安装预置文件，并在文件中使用环境变量引用。角色目录和环境在同一集群重启时复用。
 
@@ -47,7 +49,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 `coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
-`catalog/mem-1-m07-real-rest-listing` 沿旧动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。`catalog/static-real-rest-listing` 使用独立 READY 数据，从角色启动前观察同一组断言。两者按原声明在 Linux arm64 运行。在同一候选取得完整对照和 `catalog-state/drop-blocked-by-mv` 的真实退出与清理证据之后才切换正式入口。
+`catalog/real-rest-listing` 验证真实 REST 的零枚举注册、SQL 精确计数、独立余量核对和清理。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
 
 UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用本次运行独占的 REST Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 
@@ -59,7 +61,7 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 `--list-declarations` 无需启动 fixture 或集群。schema 1 的注册集合保留 default、explicit、paused/paused_reason、环境输入、重项依据及主次功能，并在各成员下列出 `owned_inputs`。专有场景定义文件是 `member`，含多场景、公共逻辑或注册的定义模块是 `container`。用途由定义处声明。纯注册表与纯 helper 不授予成员归属。
 
-`--check-run-inputs` 用实际选中的配置与场景执行只读预检。开发入口一次调用运行该侧的全部活动成员，按需要的 launch profile 分批，每个场景保留自己的启动、验证和收尾。整侧共享调用预算，成员保留原 timeout。调用材料记录成员的开始与完成、批次和共享期限，场景断言与进程公共退出分别核对。
+`--check-run-inputs` 对整次选中的活动批次执行只读检查。普通执行先完成同样的检查，再写一份 `system-invocation.json`，随后才取得参照构件、准备 fixture 和启动场景。空侧和只读检查不写调用记录。预检允许 Trino 镜像、JDBC JAR 和 Helm 派生目录处于冷缓存，正式运行经共用 resolver 取得准确引用。场景共享原调用预算，各自保留原 timeout、断言和真实退出。
 
 每个场景在 cluster shutdown 和 fixture teardown 后另写 schema 1 `scenario-teardown.json`，无论断言通过还是失败；`scenario-evidence.json` schema 6 记录角色模板路径和摘要。`scenario-effective-launch-config.json` 保留完整有效配置附件，每个角色在启动前由 Server 的 `--print-config --format json` 生成脱敏的准备结果。收束材料分别给出 fixture launch_config、teardown 状态/错误、外部 resources，cluster launch、shutdown、error 和 partial_cleanup。部分 cluster 启动失败会注明由 monitor 补证，不能由一次总退出码推断清理。缺记录或缺必需 monitor/资源终态一律未知。`tools/ci` 调用 owner 在执行前后写 invocation 和范围身份，关联这两份材料；直接 CLI 的本地输出仍需完整材料才能组合。
 
@@ -157,7 +159,7 @@ invocation, so every scenario gets an independent summary row, log and
 artifact directory. It selects and reports only — `tools/ci/lib/system_scenarios.sh`
 holds no cluster lifecycle of its own.
 
-The same `query-lifecycle/distributed-baseline` scenario is reused by the
+The same `task-lifecycle/distributed-baseline` scenario is reused by the
 FoundationDB and MySQL StateStore provider gates as a feature-binary
 coexistence smoke. Read it narrowly: it proves a feature-enabled binary still
 completes a standard FE/BE topology, query and cleanup, not that any query
@@ -256,9 +258,9 @@ pass and transport supervisor composition tests, not by these scenarios.
 |---|---|---|
 | 慢读与完全不读客户端 | `result-delivery/slow-client-progress`、`result-delivery/unread-client-progress` | 真实 Trino body 慢读/不读与暂停 GET 分开，独立行/字节预期，进展/取消与 owner 收敛分开 |
 | 独立并发结果 | `result-delivery/concurrent-results-drain` | 有限actors，失败取消其他live peers、实际join，保留primary及cleanup错误 |
-| range/短查询 | `uea4/iceberg-range-functional`、`connector/iceberg-short-range-concurrent` | 私有 REST/MinIO/Spark 在运行内生成 24 文件和 4096 行单文件；核对准确行序、算术、LIMIT、并发、持有 GET 与退出 |
+| range/短查询 | `iceberg/multi-file-range-reads`、`iceberg/short-range-concurrent` | 私有 REST/MinIO/Spark 在运行内生成 24 文件和 4096 行单文件；核对准确行序、算术、LIMIT、并发、持有 GET 与退出 |
 | 同provider排队进展 | `catalog/provider-read-queued-progress` | held真实Parquet读、同provider waiting，释放后两个查询正确并退出 |
-| planning责任与取消 | `uea4/catalog-planning-responsibility`、`uea4/catalog-planning-no-fe-quota`、`uea4/iceberg-held-read-cancellation`、`uea4/catalog-planning-smoke` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
+| planning责任与取消 | `catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog-planning/direct-and-proxied-provider-rows` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
 | warm异质delete | `connector/iceberg-delete-warm-concurrent` | 私有 Spark 现场生成 typed Java corpus；核对固定旧/latest snapshot、私有 DELETE、有限并发及真实退出 |
 | cold delete | `connector/iceberg-delete-applicability` | 私有 Spark 现场生成 corpus/anomaly，核对独立 Java 行袋、适用性、原始 manifest 与实际退出。旧手工规模矩阵退役 |
 | manifest 裁剪 | `connector/iceberg-manifest-pruning` | 私有 REST/MinIO/Spark 与 `fault-scenario` 的 FE 阶段授权。按路径核对 current、历史、PROFILE、删摘要必读和取消退出。配置 JDK 21+ 与 Maven，使用声明的 Trino 484 镜像和 Iceberg 1.12.0 作者复查五组边界行袋 |
@@ -339,7 +341,7 @@ A before-forward proxy hold cannot substitute for the late-request scene.
 
 ### JSON membership lifecycle
 
-The explicit `query-lifecycle/json-membership-full-eos`, `json-membership-cancel`
+The explicit `json/membership-full-eos`, `json-membership-cancel`
 and `json-membership-capacity` scenarios protect the null-aware mark join's real
 build/probe lifecycle. Run them on the main dev artifact with 1FE+3BE when
 changing SQL mark planning, signed JSON IN equality, join build/probe or the

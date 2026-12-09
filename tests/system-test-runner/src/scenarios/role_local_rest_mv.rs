@@ -13,6 +13,7 @@ use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioHeavyReason,
     ScenarioLaunchConfig,
 };
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, anyhow, ensure};
 use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::RpcTrustFixture;
@@ -52,13 +53,17 @@ impl Scenario for RoleLocalRestMv {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = super::declarations::for_member("connector", self.name(), true);
-
-        declaration.heavy = Some(ScenarioHeavyReason {
-            reason: "fixture",
-            detail: "requires private rest-mv, MinIO, and 1FE+3BE",
-        });
-        declaration
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
+            .with_heavy(ScenarioHeavyReason {
+                reason: "fixture",
+                detail: "requires private rest-mv, MinIO, and 1FE+3BE",
+            })
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize reader observation for the direct role-local materialized view query",
+            ))
     }
 
     fn launch_config_with_fixture_run(

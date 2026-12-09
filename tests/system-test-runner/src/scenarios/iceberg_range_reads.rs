@@ -18,6 +18,7 @@
 //! Multi-file and short-range reads through scenario-owned Iceberg and S3.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST_SPARK};
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
@@ -28,6 +29,7 @@ use super::provider_mysql_actors::{
 };
 use crate::actors::sql::{SqlSession, StatementFailure, TrinoValue, integer_column};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::CrossProcessChildEnvironment;
 use novarocks_cluster_harness::delayed_s3::{
@@ -214,24 +216,35 @@ fn parse_source(
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::<RangeFunctional>::default(),
-        Box::new(RangeFunctional {
-            short: true,
-            fixture: Mutex::new(None),
-        }),
+        Box::new(RangeFunctional::new(RangeCase::MultiFile)),
+        Box::new(RangeFunctional::new(RangeCase::ShortConcurrent)),
     ]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeCase {
+    MultiFile,
+    ShortConcurrent,
+}
+
 /// Range reads and cancellation against scenario-owned Iceberg data.
-#[derive(Default)]
 struct RangeFunctional {
     fixture: Mutex<Option<LiveFixture>>,
-    short: bool,
+    case: RangeCase,
+}
+
+impl RangeFunctional {
+    fn new(case: RangeCase) -> Self {
+        Self {
+            case,
+            fixture: Mutex::new(None),
+        }
+    }
 }
 
 impl Scenario for RangeFunctional {
     fn features(&self) -> ScenarioFeatures {
-        if self.short {
+        if self.case == RangeCase::ShortConcurrent {
             ScenarioFeatures::primary("iceberg.read")
         } else {
             ScenarioFeatures {
@@ -242,23 +255,45 @@ impl Scenario for RangeFunctional {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_range_reads",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        use crate::scenarios::connector::ACCEPTANCE_WORKERS;
+        let declaration = crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST_SPARK)
+            .with_observation(ScenarioObservation::AfterSetup(
+                "private Spark snapshot and exact data files",
+            ));
+        match self.case {
+            RangeCase::MultiFile => {
+                declaration.with_observation(ScenarioObservation::DuringExecution(
+                    "held Parquet GET and independent event source manifest windows",
+                ))
+            }
+            RangeCase::ShortConcurrent => declaration.with_observation(
+                ScenarioObservation::DuringExecution("four independent short range clients"),
+            ),
+        }
     }
 
     fn name(&self) -> &'static str {
-        if self.short {
-            "connector/iceberg-short-range-concurrent"
+        if self.case == RangeCase::ShortConcurrent {
+            "iceberg/short-range-concurrent"
         } else {
-            "uea4/iceberg-range-functional"
+            "iceberg/multi-file-range-reads"
         }
     }
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn check_static_run_inputs(&self, _: usize, _: &RunBudget) -> Result<()> {
+        ensure!(
+            cfg!(unix),
+            "private Spark fixture process ownership requires Unix"
+        );
+        Ok(())
     }
 
     fn launch_config_with_fixture_run(
@@ -280,11 +315,16 @@ impl Scenario for RangeFunctional {
             proxy: None,
             event_right_proxy: None,
         });
-        let files = seed_source(&fixture.rest, scenario_root, budget, self.short)?;
-        let proxy = DelayedS3Proxy::start(DelayedS3Config {
+        let files = seed_source(
+            &fixture.rest,
+            scenario_root,
+            budget,
+            self.case == RangeCase::ShortConcurrent,
+        )?;
+        let proxy = fixture.proxy.insert(DelayedS3Proxy::start(DelayedS3Config {
             downstream: fixture.rest.endpoints().minio_endpoint.clone(),
             delay: Duration::ZERO,
-        })?;
+        })?);
         for (index, file) in files.iter().enumerate() {
             let path = file
                 .path
@@ -292,7 +332,6 @@ impl Scenario for RangeFunctional {
                 .context("source file is not S3")?;
             proxy.label_object(&format!("/{path}"), &format!("range_data_{index}"))?;
         }
-        let proxy = fixture.proxy.insert(proxy);
         let endpoints = fixture.rest.endpoints();
         let mut catalogs = vec![role_local_rest_catalog(
             CATALOG,
@@ -302,7 +341,7 @@ impl Scenario for RangeFunctional {
             (ACCESS_KEY_ENV, SECRET_KEY_ENV),
             Default::default(),
         )];
-        if !self.short {
+        if self.case == RangeCase::MultiFile {
             // Each proxy owns one exact pending hold. Independent gates prove
             // that B could not have produced its split before A was held.
             let event_right =
@@ -373,7 +412,7 @@ impl Scenario for RangeFunctional {
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         require_preconfigured_catalog(&mut connection, CATALOG, context.deadline())?;
-        if self.short {
+        if self.case == RangeCase::ShortConcurrent {
             drop(connection);
             run_range_clients(context, &table, true)?;
             context.action("four short-range clients independently verified (id, 3 * id) for id=1..10 and exited");

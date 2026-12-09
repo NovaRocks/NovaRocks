@@ -145,7 +145,7 @@ Group formation, aggregate evaluation, and partial-state merging
 
 **System primary**
 
-- `system-scenario:query-output/ordered-aggregate-depth64`
+- `system-scenario:query-output/ordered-aggregate-depth64` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 
 ### `catalog.lifecycle`
 
@@ -153,15 +153,15 @@ Catalog attachment, role-local installation, versions, and restart
 
 **System primary**
 
-- `system-scenario:catalog-state/catalog-attachment-restart`
-- `system-scenario:connector/catalog-fe-restart-cache`
-- `system-scenario:connector/catalog-read-write-runtime`
-- `system-scenario:connector/catalog-ready-lifecycle`
-- `system-scenario:connector/catalog-version-drain`
+- `system-scenario:catalog-state/catalog-attachment-restart` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
+- `system-scenario:connector/catalog-fe-restart-cache` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/catalog-read-write-runtime` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/catalog-ready-lifecycle` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/catalog-version-drain` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 **System secondary**
 
-- `system-scenario:coordinator-lifecycle/static-file-disposable-carrier`
+- `system-scenario:coordinator-lifecycle/static-file-disposable-carrier` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
 
 ### `catalog.listing`
 
@@ -181,15 +181,15 @@ Catalog and schema enumeration, metadata visibility, and inspection
 
 **System primary**
 
-- `system-scenario:catalog/mem-1-m07-opendal-listing-boundary`
-- `system-scenario:catalog/mem-1-m07-real-rest-listing`
-- `system-scenario:catalog/mem-1-m07-sdk-listing`
-- `system-scenario:catalog/mem-1-m07-sdk-listing-cancellation`
+- `system-scenario:catalog/opendal-listing-boundary` · [definition](../system-test-runner/src/scenarios/listing.rs)
+- `system-scenario:catalog/real-rest-listing` · [definition](../system-test-runner/src/scenarios/listing_real_rest.rs)
+- `system-scenario:catalog/sdk-listing` · [definition](../system-test-runner/src/scenarios/listing.rs)
+- `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
 
 **System secondary**
 
-- `system-scenario:membership/duplicate-coordinator-installation`
-- `system-scenario:membership/duplicate-worker-installations`
+- `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
+- `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 
 ### `catalog.placement`
 
@@ -197,13 +197,13 @@ Task placement against installed or advertised catalog definitions
 
 **System primary**
 
-- `system-scenario:connector/static-catalog-placement`
-- `system-scenario:coordinator-lifecycle/catalog-partial-readiness`
-- `system-scenario:membership/catalog-manifest-pages`
+- `system-scenario:connector/static-catalog-placement` · [definition](../system-test-runner/src/scenarios/static_catalog_placement.rs)
+- `system-scenario:coordinator-lifecycle/catalog-partial-readiness` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
+- `system-scenario:membership/catalog-manifest-pages` · [definition](../system-test-runner/src/scenarios/catalog_manifest_pages.rs)
 
 **System secondary**
 
-- `system-scenario:membership/discovery-iceberg`
+- `system-scenario:membership/discovery-iceberg` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 
 ### `catalog.planning`
 
@@ -211,10 +211,10 @@ Connector metadata planning, admission, and scan preparation
 
 **System primary**
 
-- `system-scenario:catalog/provider-read-queued-progress` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:uea4/catalog-planning-no-fe-quota` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:uea4/catalog-planning-responsibility` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:uea4/catalog-planning-smoke` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:catalog-planning/direct-and-proxied-provider-rows` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog/provider-read-queued-progress` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 
 ### `catalog.publication`
 
@@ -222,14 +222,14 @@ Catalog commit outcomes, preparation replay, and visibility
 
 **System primary**
 
-- `system-scenario:catalog-publication/expiry-concurrency`
-- `system-scenario:catalog-publication/late-commit-observation`
-- `system-scenario:catalog-publication/manifest-reprepare`
-- `system-scenario:catalog-publication/stream-deadline`
-- `system-scenario:connector/vended-credential-create-database-post-publish-404`
-- `system-scenario:connector/vended-credential-write-outcome`
-- `system-scenario:connector/vended-credential-write-outcome-post-publish-400`
-- `system-scenario:connector/vended-credential-write-outcome-post-publish-404`
+- `system-scenario:catalog-publication/expiry-concurrency` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:catalog-publication/manifest-reprepare` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:catalog-publication/stream-deadline` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:connector/vended-credential-create-database-post-publish-404` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/vended-credential-write-outcome-post-publish-400` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/vended-credential-write-outcome-post-publish-404` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 ### `catalog.view`
 
@@ -307,13 +307,13 @@ Coordinator start, drain, shutdown, and in-flight control
 
 **System primary**
 
-- `system-scenario:coordinator-lifecycle/blue-green-session-cutover`
-- `system-scenario:coordinator-lifecycle/forced-drain`
-- `system-scenario:coordinator-lifecycle/graceful-drain`
-- `system-scenario:coordinator-lifecycle/management-response-drain`
-- `system-scenario:query-lifecycle/fe-crash`
-- `system-scenario:query-lifecycle/fe-terminal-retained-crash`
-- `system-scenario:trino-protocol/drain`
+- `system-scenario:coordinator-lifecycle/blue-green-session-cutover` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
+- `system-scenario:coordinator-lifecycle/crash-during-slow-read` · [definition](../system-test-runner/src/scenarios/query_lifecycle/coordinator_crash.rs)
+- `system-scenario:coordinator-lifecycle/crash-with-retained-terminal` · [definition](../system-test-runner/src/scenarios/query_lifecycle/coordinator_crash.rs)
+- `system-scenario:coordinator-lifecycle/forced-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
+- `system-scenario:coordinator-lifecycle/graceful-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
+- `system-scenario:coordinator-lifecycle/management-response-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle/management_response_drain.rs)
+- `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 ### `cte`
 
@@ -331,8 +331,8 @@ Common table expression binding, sharing, and consumer execution
 
 **System primary**
 
-- `system-scenario:task-execution/cte-retained-branch-progress`
-- `system-scenario:task-execution/cte-retained-cancel`
+- `system-scenario:task-execution/cte-retained-branch-progress` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
+- `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
 ### `decimal`
 
@@ -390,15 +390,15 @@ Writer placement, partition routing, batching, and result delivery
 
 **System primary**
 
-- `system-scenario:connector/distributed-writer-concurrent-progress`
-- `system-scenario:connector/distributed-writer-dataflow`
-- `system-scenario:connector/distributed-writer-faults`
-- `system-scenario:connector/distributed-writer-row-level`
-- `system-scenario:connector/distributed-writer-row-level-small-slots`
+- `system-scenario:connector/distributed-writer-concurrent-progress` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-dataflow` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-faults` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
 **System secondary**
 
-- `system-scenario:connector/managed-output-storage-conformance`
+- `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 
 ### `exchange.flow`
 
@@ -406,9 +406,9 @@ Exchange flow control, backpressure, and progress
 
 **System primary**
 
-- `system-scenario:exchange/bounded-backpressure`
-- `system-scenario:exchange/control-liveness`
-- `system-scenario:exchange/long-wait-without-idle-failure`
+- `system-scenario:exchange/bounded-backpressure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/control-liveness` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/long-wait-without-idle-failure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 
 ### `exchange.gather`
 
@@ -418,7 +418,7 @@ This entry covers delivery through the gather stage and its use in a distributed
 
 **System secondary**
 
-- `system-scenario:query-lifecycle/distributed-limit-stages`
+- `system-scenario:limit/distributed-stages` · [definition](../system-test-runner/src/scenarios/query_lifecycle/distributed_limit.rs)
 
 ### `exchange.layout`
 
@@ -439,11 +439,11 @@ Exchange identity, route replay, and independently closing delivery edges
 
 **System primary**
 
-- `system-scenario:exchange/cross-query-probe-build`
-- `system-scenario:exchange/grant-subscription-rebuild`
-- `system-scenario:exchange/unit-replay`
-- `system-scenario:task-execution/multicast-normal-close-keeps-sibling`
-- `system-scenario:task-execution/same-edge-normal-close-keeps-sibling`
+- `system-scenario:exchange/cross-query-probe-build` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/grant-subscription-rebuild` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/unit-replay` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:task-execution/multicast-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
+- `system-scenario:task-execution/same-edge-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
 
 ### `filter`
 
@@ -523,7 +523,7 @@ Iceberg column defaults and their application to existing and new rows
 
 **System primary**
 
-- `system-scenario:connector/iceberg-complex-defaults`
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 
 ### `iceberg.delete`
 
@@ -562,8 +562,8 @@ Application of Iceberg delete records to reads across formats and snapshots
 
 **System primary**
 
-- `system-scenario:connector/iceberg-delete-applicability`
-- `system-scenario:connector/iceberg-delete-warm-concurrent`
+- `system-scenario:connector/iceberg-delete-applicability` · [definition](../system-test-runner/src/scenarios/iceberg_delete_applicability.rs)
+- `system-scenario:connector/iceberg-delete-warm-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_delete_warm.rs)
 
 ### `iceberg.dml`
 
@@ -625,8 +625,8 @@ Iceberg insert, update, merge, and write-side value adaptation
 
 **System secondary**
 
-- `system-scenario:connector/distributed-writer-row-level`
-- `system-scenario:connector/distributed-writer-row-level-small-slots`
+- `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
 ### `iceberg.interop`
 
@@ -718,9 +718,9 @@ Iceberg file, manifest, and partition elimination during scans
 
 **System primary**
 
-- `system-scenario:connector/iceberg-manifest-pruning`
-- `system-scenario:connector/predicate-page-index-pruning`
-- `system-scenario:connector/static-page-index-defaults`
+- `system-scenario:connector/iceberg-manifest-pruning` · [definition](../system-test-runner/src/scenarios/iceberg_manifest_pruning.rs)
+- `system-scenario:connector/predicate-page-index-pruning` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 ### `iceberg.publication`
 
@@ -782,9 +782,9 @@ Iceberg scan results, lineage, and data decoding
 
 **System primary**
 
-- `system-scenario:connector/iceberg-short-range-concurrent`
-- `system-scenario:connector/iceberg-typed-read-data`
-- `system-scenario:uea4/iceberg-range-functional`
+- `system-scenario:connector/iceberg-typed-read-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
+- `system-scenario:iceberg/short-range-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
 ### `iceberg.refs`
 
@@ -807,19 +807,19 @@ Iceberg REST catalog integration and request behavior
 
 **System primary**
 
-- `system-scenario:connector/role-local-rest-identity`
-- `system-scenario:connector/vended-credential-late-close`
-- `system-scenario:connector/vended-credential-read-write`
-- `system-scenario:connector/vended-credential-refresh`
-- `system-scenario:connector/vended-credential-targeted-deadline`
-- `system-scenario:connector/vended-credential-unreachable`
+- `system-scenario:connector/role-local-rest-identity` · [definition](../system-test-runner/src/scenarios/role_local_rest_identity.rs)
+- `system-scenario:connector/vended-credential-late-close` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/vended-credential-read-write` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/vended-credential-refresh` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/vended-credential-targeted-deadline` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/vended-credential-unreachable` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 **System secondary**
 
-- `system-scenario:connector/vended-credential-write-outcome`
-- `system-scenario:rpc-trust/vended-credential-transport-parity`
-- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic`
-- `system-scenario:rpc-trust/vended-credential-transport-parity-pem`
+- `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 
 ### `iceberg.schema`
 
@@ -935,10 +935,10 @@ JSON value identity, field and path access, and SQL conversion semantics
 
 **System primary**
 
-- `system-scenario:query-lifecycle/json-membership-cancel`
-- `system-scenario:query-lifecycle/json-membership-capacity`
-- `system-scenario:query-lifecycle/json-membership-full-eos`
-- `system-scenario:query-lifecycle/json-relational-keys`
+- `system-scenario:json/membership-cancel` · [definition](../system-test-runner/src/scenarios/json_membership.rs)
+- `system-scenario:json/membership-capacity` · [definition](../system-test-runner/src/scenarios/json_membership.rs)
+- `system-scenario:json/membership-full-eos` · [definition](../system-test-runner/src/scenarios/json_membership.rs)
+- `system-scenario:json/relational-keys` · [definition](../system-test-runner/src/scenarios/json_membership/relational.rs)
 
 ### `limit`
 
@@ -957,8 +957,8 @@ Ordered Top-N selection belongs to sort; its optimizer rewrites belong to optimi
 
 **System primary**
 
-- `system-scenario:query-lifecycle/distributed-limit-stages`
-- `system-scenario:query-lifecycle/limit-zero-unknown-sender`
+- `system-scenario:limit/distributed-stages` · [definition](../system-test-runner/src/scenarios/query_lifecycle/distributed_limit.rs)
+- `system-scenario:limit/zero-before-sender-create` · [definition](../system-test-runner/src/scenarios/query_lifecycle/limit_zero.rs)
 
 ### `mv.admission`
 
@@ -983,16 +983,16 @@ Incremental aggregate state, repair, and refresh continuation
 
 **System primary**
 
-- `system-scenario:mv/aggregate-reset-cold-continuation`
-- `system-scenario:mv/private-aggregate-conformance/bigint-avg`
-- `system-scenario:mv/private-aggregate-conformance/empty-repair-scope`
-- `system-scenario:mv/private-aggregate-conformance/floating-extrema-refusal`
-- `system-scenario:mv/private-aggregate-conformance/hll-default`
-- `system-scenario:mv/private-aggregate-conformance/hll-explicit`
-- `system-scenario:mv/private-aggregate-conformance/hll-explicit-p14`
-- `system-scenario:mv/private-aggregate-conformance/integral-extrema`
-- `system-scenario:mv/private-aggregate-conformance/join-empty-repair-scope`
-- `system-scenario:mv/private-aggregate-conformance/present-repair-scope`
+- `system-scenario:mv/aggregate-reset-cold-continuation` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/l3_cold.rs)
+- `system-scenario:mv/private-aggregate-conformance/bigint-avg` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/empty-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/floating-extrema-refusal` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/hll-default` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/hll-explicit` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/hll-explicit-p14` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/integral-extrema` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/join-empty-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
+- `system-scenario:mv/private-aggregate-conformance/present-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 
 ### `mv.lifecycle`
 
@@ -1014,8 +1014,8 @@ Materialized view creation, discovery, administration, and dependency lifecycle
 
 **System primary**
 
-- `system-scenario:catalog-state/drop-blocked-by-mv`
-- `system-scenario:mv/base-identity-replacement`
+- `system-scenario:catalog-state/drop-blocked-by-mv` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
+- `system-scenario:mv/base-identity-replacement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.publication`
 
@@ -1046,8 +1046,8 @@ Materialized view visibility, publication conflicts, and verification
 
 **System primary**
 
-- `system-scenario:mv/current-dependency-recheck`
-- `system-scenario:mv/first-refresh-staging`
+- `system-scenario:mv/current-dependency-recheck` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/first-refresh-staging` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.recovery`
 
@@ -1066,14 +1066,14 @@ Materialized view reconstruction and recovery after interrupted or lost state
 
 **System primary**
 
-- `system-scenario:mv/content-deployment-budget`
-- `system-scenario:mv/content-pending-slot-change`
-- `system-scenario:mv/content-strict-recovery-restart`
-- `system-scenario:mv/content-unknown-pending-release`
-- `system-scenario:mv/lake-publication-restart-rebuild`
-- `system-scenario:mv/name-grace-restart`
-- `system-scenario:mv/staged-published-recovery`
-- `system-scenario:mv/state-store-restart`
+- `system-scenario:mv/content-deployment-budget` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-pending-slot-change` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-strict-recovery-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-unknown-pending-release` · [definition](../system-test-runner/src/scenarios/mv_recovery/unknown_registration.rs)
+- `system-scenario:mv/lake-publication-restart-rebuild` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/name-grace-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/staged-published-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/state-store-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.refresh`
 
@@ -1173,14 +1173,14 @@ Materialized view refresh strategies and incremental result maintenance
 
 **System primary**
 
-- `system-scenario:mv/concurrent-external-refresh`
-- `system-scenario:mv/content-late-landing`
-- `system-scenario:mv/content-late-pending-marker`
-- `system-scenario:mv/content-late-retirement`
-- `system-scenario:mv/content-unknown-pending-marker`
-- `system-scenario:mv/content-unknown-publication`
-- `system-scenario:mv/content-unknown-retirement`
-- `system-scenario:mv/external-refresh-and-cold-recovery`
+- `system-scenario:mv/concurrent-external-refresh` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-late-landing` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-late-pending-marker` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-late-retirement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-unknown-pending-marker` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-unknown-publication` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/content-unknown-retirement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/external-refresh-and-cold-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.rewrite`
 
@@ -1207,8 +1207,8 @@ Query substitution using materialized views and rewrite eligibility
 
 **System primary**
 
-- `system-scenario:mv/rewrite-final-target-binding`
-- `system-scenario:mv/rewrite-pinned-projection`
+- `system-scenario:mv/rewrite-final-target-binding` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/rewrite-pinned-projection` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.storage`
 
@@ -1242,11 +1242,11 @@ Materialized view storage identities, layout, and result read contracts
 
 **System primary**
 
-- `system-scenario:connector/role-local-rest-mv`
-- `system-scenario:mv/document-consistent-read`
-- `system-scenario:mv/document-expiry-channel`
-- `system-scenario:mv/document-keyed-writes`
-- `system-scenario:mv/storage-contract`
+- `system-scenario:connector/role-local-rest-mv` · [definition](../system-test-runner/src/scenarios/role_local_rest_mv.rs)
+- `system-scenario:mv/document-consistent-read` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
+- `system-scenario:mv/document-expiry-channel` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
+- `system-scenario:mv/document-keyed-writes` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
+- `system-scenario:mv/storage-contract` · [definition](../system-test-runner/src/scenarios/mv_uea7_storage.rs)
 
 ### `native.ingress`
 
@@ -1254,12 +1254,12 @@ Native request bounds, admission, and concurrent control
 
 **System primary**
 
-- `system-scenario:rpc-ingress/async-scheduling-pressure`
-- `system-scenario:rpc-ingress/blocking-saturation-control`
-- `system-scenario:rpc-ingress/current-gate-observation`
-- `system-scenario:rpc-ingress/outer-preflight-rejection`
-- `system-scenario:rpc-ingress/partial-body-deadline`
-- `system-scenario:rpc-ingress/query-message-bounds`
+- `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/current-gate-observation` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/outer-preflight-rejection` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/partial-body-deadline` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/query-message-bounds` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 
 ### `native.trust`
 
@@ -1267,20 +1267,20 @@ Role-local transport authentication and authorization
 
 **System primary**
 
-- `system-scenario:rpc-trust/automatic-dns`
-- `system-scenario:rpc-trust/automatic-encoded-ip`
-- `system-scenario:rpc-trust/directional-automatic-dns`
-- `system-scenario:rpc-trust/directional-pem-ip`
-- `system-scenario:rpc-trust/directional-plaintext-ip`
-- `system-scenario:rpc-trust/pem-encoded-ip`
-- `system-scenario:rpc-trust/pem-ip`
-- `system-scenario:rpc-trust/plaintext-ip`
-- `system-scenario:rpc-trust/reject-automatic-pem-mismatch`
-- `system-scenario:rpc-trust/reject-jwt-domain-mismatch`
-- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch`
-- `system-scenario:rpc-trust/vended-credential-transport-parity`
-- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic`
-- `system-scenario:rpc-trust/vended-credential-transport-parity-pem`
+- `system-scenario:rpc-trust/automatic-dns` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/automatic-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/directional-automatic-dns` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-pem-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-plaintext-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/pem-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/pem-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/plaintext-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-automatic-pem-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-jwt-domain-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 
 ### `object-storage`
 
@@ -1292,9 +1292,9 @@ Object-store access and object read, write, and delete behavior
 
 **System primary**
 
-- `system-scenario:connector/access-domain-cache-isolation`
-- `system-scenario:connector/managed-output-storage-conformance`
-- `system-scenario:connector/static-credential-generation`
+- `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
+- `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 ### `optimizer.aggregate`
 
@@ -1450,12 +1450,12 @@ Paimon catalog admission and query behavior
 
 **System primary**
 
-- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:connector/paimon-read-data` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-read-data` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 
 ### `plan.capacity`
 
@@ -1463,10 +1463,10 @@ Admission limits for compiled plan packages and constant payloads
 
 **System primary**
 
-- `system-scenario:task-creation/default-optional-fold`
-- `system-scenario:task-creation/default-static-values`
-- `system-scenario:task-creation/large-static-values`
-- `system-scenario:task-creation/oversize-fragment-refusal`
+- `system-scenario:task-creation/default-optional-fold` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
+- `system-scenario:task-creation/default-static-values` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
+- `system-scenario:task-creation/large-static-values` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
+- `system-scenario:task-creation/oversize-fragment-refusal` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 
 ### `projection`
 
@@ -1484,9 +1484,9 @@ Query concurrency, capacity, and Work admission
 
 **System primary**
 
-- `system-scenario:query-concurrency/16-64-256-governance`
-- `system-scenario:query-concurrency/terminal-releases-slot`
-- `system-scenario:query-concurrency/warehouse-admission`
+- `system-scenario:query-concurrency/16-64-256-governance` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/warehouse-admission` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 
 ### `query.cancel`
 
@@ -1498,21 +1498,21 @@ Query cancellation and cleanup of canceled execution
 
 **System primary**
 
-- `system-scenario:connector/distributed-reader-cancel`
-- `system-scenario:connector/distributed-reader-kill-connection`
-- `system-scenario:query-lifecycle/client-abandonment`
-- `system-scenario:result-delivery/unread-body-cancel`
-- `system-scenario:trino-protocol/abandon-releases`
-- `system-scenario:trino-protocol/delete-cancels`
-- `system-scenario:trino-protocol/query-observation-and-kill`
-- `system-scenario:uea4/iceberg-held-read-cancellation` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:uea4/scan-producer-cancel` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:connector/distributed-reader-cancel` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/distributed-reader-kill-connection` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
+- `system-scenario:trino-protocol/abandon-releases` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 **System secondary**
 
-- `system-scenario:catalog/mem-1-m07-sdk-listing-cancellation`
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `system-scenario:task-execution/cte-retained-cancel`
+- `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
 ### `query.memory`
 
@@ -1520,18 +1520,18 @@ Runtime query memory attribution and retention
 
 **System primary**
 
-- `system-scenario:execution-failure/heterogeneous-node-query-limits`
-- `system-scenario:memory-attribution/observation-families`
-- `system-scenario:task-creation/creation-payload-lifetime`
-- `system-scenario:task-creation/replacement-memory-60-60-released`
-- `system-scenario:task-creation/replacement-memory-60-60-retained`
-- `system-scenario:task-creation/replacement-memory-70-50-released`
-- `system-scenario:task-creation/replacement-memory-70-50-retained`
-- `system-scenario:task-execution/cte-retained-query-limit`
+- `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:memory-attribution/observation-families` · [definition](../system-test-runner/src/scenarios/memory_attribution.rs)
+- `system-scenario:task-creation/creation-payload-lifetime` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/replacement-memory-60-60-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:task-creation/replacement-memory-60-60-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:task-creation/replacement-memory-70-50-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:task-creation/replacement-memory-70-50-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:task-execution/cte-retained-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
 **System secondary**
 
-- `system-scenario:uea4/catalog-planning-no-fe-quota` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 
 ### `query.recovery`
 
@@ -1545,14 +1545,14 @@ Query recovery or explicit failure after execution participants exit
 
 **System primary**
 
-- `system-scenario:execution-failure/after-visible-row`
-- `system-scenario:execution-failure/before-schema`
-- `system-scenario:execution-failure/representation-recovery-policy`
-- `system-scenario:execution-failure/resource-recovery-policy`
-- `system-scenario:membership/pre-ready-dml-no-recovery`
-- `system-scenario:membership/pre-ready-replan`
-- `system-scenario:query-lifecycle/no-effect-read-after-backend-exit`
-- `system-scenario:task-creation/fixed-plan-recovery`
+- `system-scenario:execution-failure/after-visible-row` · [definition](../system-test-runner/src/scenarios/execution_failure_streaming.rs)
+- `system-scenario:execution-failure/before-schema` · [definition](../system-test-runner/src/scenarios/execution_failure_streaming.rs)
+- `system-scenario:execution-failure/representation-recovery-policy` · [definition](../system-test-runner/src/scenarios/execution_failure_representation.rs)
+- `system-scenario:execution-failure/resource-recovery-policy` · [definition](../system-test-runner/src/scenarios/execution_failure.rs)
+- `system-scenario:membership/pre-ready-dml-no-recovery` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
+- `system-scenario:membership/pre-ready-replan` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
+- `system-scenario:query-recovery/no-effect-read-after-worker-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:task-creation/fixed-plan-recovery` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 
 ### `query.result`
 
@@ -1560,26 +1560,26 @@ Query result layout, delivery, replay, and retention
 
 **System primary**
 
-- `system-scenario:query-output/deep-wide-types`
-- `system-scenario:query-output/typed-layout`
-- `system-scenario:result-delivery/concurrent-results-drain`
-- `system-scenario:result-delivery/held-response-late-ack`
-- `system-scenario:result-delivery/installed-root-replay-final-ack-interference`
-- `system-scenario:result-delivery/installed-root-zero-ack-normal-wire`
-- `system-scenario:result-delivery/interrupted-large-body-replay`
-- `system-scenario:result-delivery/large-row-cross-segment`
-- `system-scenario:result-delivery/many-small-rows-cross-segment`
-- `system-scenario:result-delivery/minimum-new-row-normal-wire`
-- `system-scenario:result-delivery/one-byte-continuation-normal-wire`
-- `system-scenario:result-delivery/producer-exit-participation-retention`
-- `system-scenario:result-delivery/producer-wait-query-deadline-separation`
-- `system-scenario:result-delivery/root-read-profile-kind-refusal`
-- `system-scenario:result-delivery/root-reply-kind-refusal`
-- `system-scenario:result-delivery/root-reply-prefix-only-refusal`
-- `system-scenario:result-delivery/root-reply-profile-refusal`
-- `system-scenario:result-delivery/root-reply-valid-row-prefix-suffix-refusal`
-- `system-scenario:result-delivery/slow-client-progress`
-- `system-scenario:result-delivery/unread-client-progress`
+- `system-scenario:query-output/deep-wide-types` · [definition](../system-test-runner/src/scenarios/query_output.rs)
+- `system-scenario:query-output/typed-layout` · [definition](../system-test-runner/src/scenarios/query_output.rs)
+- `system-scenario:result-delivery/concurrent-results-drain` · [definition](../system-test-runner/src/scenarios/result_delivery_concurrency.rs)
+- `system-scenario:result-delivery/held-response-late-ack` · [definition](../system-test-runner/src/scenarios/result_delivery_held_late_ack.rs)
+- `system-scenario:result-delivery/installed-root-replay-final-ack-interference` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
+- `system-scenario:result-delivery/installed-root-zero-ack-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
+- `system-scenario:result-delivery/interrupted-large-body-replay` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
+- `system-scenario:result-delivery/large-row-cross-segment` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_rows.rs)
+- `system-scenario:result-delivery/many-small-rows-cross-segment` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_rows.rs)
+- `system-scenario:result-delivery/minimum-new-row-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
+- `system-scenario:result-delivery/one-byte-continuation-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
+- `system-scenario:result-delivery/producer-exit-participation-retention` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
+- `system-scenario:result-delivery/producer-wait-query-deadline-separation` · [definition](../system-test-runner/src/scenarios/result_delivery_deadline.rs)
+- `system-scenario:result-delivery/root-read-profile-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery.rs)
+- `system-scenario:result-delivery/root-reply-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
+- `system-scenario:result-delivery/root-reply-prefix-only-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
+- `system-scenario:result-delivery/root-reply-profile-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
+- `system-scenario:result-delivery/root-reply-valid-row-prefix-suffix-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
+- `system-scenario:result-delivery/slow-client-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
+- `system-scenario:result-delivery/unread-client-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
 
 ### `query.timeout`
 
@@ -1592,8 +1592,8 @@ Query deadlines, timeout reporting, and cleanup
 
 **System primary**
 
-- `system-scenario:query-lifecycle/query-timeout`
-- `system-scenario:result-delivery/original-query-deadline-cancels-producer-wait`
+- `system-scenario:query-timeout/statement-deadline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:result-delivery/original-query-deadline-cancels-producer-wait` · [definition](../system-test-runner/src/scenarios/result_delivery_deadline.rs)
 
 ### `role.configuration`
 
@@ -1601,14 +1601,14 @@ Native role settings, directories, and startup readiness
 
 **System primary**
 
-- `system-scenario:deployment/example-role-directories`
-- `system-scenario:deployment/role-directories-trino-484`
-- `system-scenario:deployment/role-startup-sigterm`
+- `system-scenario:deployment/example-role-directories` · [definition](../system-test-runner/src/scenarios/example_role_directories.rs)
+- `system-scenario:deployment/role-directories-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories.rs)
+- `system-scenario:deployment/role-startup-sigterm` · [definition](../system-test-runner/src/scenarios/role_startup.rs)
 
 **System secondary**
 
-- `system-scenario:membership/duplicate-coordinator-installation`
-- `system-scenario:membership/duplicate-worker-installations`
+- `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
+- `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 
 ### `role.health`
 
@@ -1616,7 +1616,7 @@ Native role health discovery and endpoint behavior
 
 **System primary**
 
-- `system-scenario:deployment/role-health-trino-484`
+- `system-scenario:deployment/role-health-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories/health.rs)
 
 ### `row-type`
 
@@ -1687,18 +1687,18 @@ Runtime filter generation, delivery, and safe application
 
 **System primary**
 
-- `system-scenario:runtime-filter/accepted-after-ack-drop`
-- `system-scenario:runtime-filter/cancel-terminal-ack-replay`
-- `system-scenario:runtime-filter/ncp-5-feedback-contract-digest-corrupt`
-- `system-scenario:runtime-filter/ncp-5-feedback-unavailable`
-- `system-scenario:runtime-filter/ncp-5-partitioned-feedback-pruning`
-- `system-scenario:runtime-filter/nid-2-foreign-attempt-rejection`
+- `system-scenario:runtime-filter/accepted-after-ack-drop` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/cancel-terminal-ack-replay` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/feedback-contract-digest-corrupt` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
 **System secondary**
 
-- `system-scenario:rpc-trust/directional-automatic-dns`
-- `system-scenario:rpc-trust/directional-pem-ip`
-- `system-scenario:rpc-trust/directional-plaintext-ip`
+- `system-scenario:rpc-trust/directional-automatic-dns` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-pem-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-plaintext-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
 ### `scalar-function`
 
@@ -1777,8 +1777,8 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
-- `system-scenario:connector/uea5d-multi-split-dop`
-- `system-scenario:uea4/scan-producer-readiness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/producer-readiness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 
 ### `set-operation`
 
@@ -1878,11 +1878,11 @@ SQL session configuration and property semantics
 
 **System secondary**
 
-- `system-scenario:connector/static-page-index-defaults`
-- `system-scenario:execution-failure/heterogeneous-node-query-limits`
-- `system-scenario:query-output/single-statement-and-effects`
-- `system-scenario:trino-protocol/session-effects`
-- `system-scenario:trino-protocol/shared-client-session-and-control`
+- `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
+- `system-scenario:trino-protocol/session-effects` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
 
 ### `sql.syntax`
 
@@ -1907,8 +1907,8 @@ Coordinator state lifecycle and restart behavior
 
 **System primary**
 
-- `system-scenario:coordinator-lifecycle/static-file-disposable-carrier`
-- `system-scenario:state-family/wipe-start-rebuild`
+- `system-scenario:coordinator-lifecycle/static-file-disposable-carrier` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
+- `system-scenario:state-family/wipe-start-rebuild` · [definition](../system-test-runner/src/scenarios/state_family.rs)
 
 ### `statistics`
 
@@ -1941,7 +1941,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 **System primary**
 
-- `system-scenario:statistics/aggregate-and-collect-on-write`
+- `system-scenario:statistics/aggregate-and-collect-on-write` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
 ### `subquery`
 
@@ -1975,8 +1975,8 @@ Table function binding, output rows, and use as a relation
 
 **System secondary**
 
-- `system-scenario:connector/static-catalog-placement`
-- `system-scenario:uea4/iceberg-range-functional`
+- `system-scenario:connector/static-catalog-placement` · [definition](../system-test-runner/src/scenarios/static_catalog_placement.rs)
+- `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
 ### `table-maintenance`
 
@@ -1998,7 +1998,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 
 **System primary**
 
-- `system-scenario:table-maintenance/target-replacement`
+- `system-scenario:table-maintenance/target-replacement` · [definition](../system-test-runner/src/scenarios/table_maintenance.rs)
 
 ### `task.lifecycle`
 
@@ -2013,30 +2013,30 @@ Native Task creation, progress, retry, and closure
 
 **System primary**
 
-- `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit`
-- `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation`
-- `system-scenario:execution-failure/participation-owner-panic-isolation`
-- `system-scenario:execution-failure/participation-owner-panic-retained-expiry`
-- `system-scenario:execution-failure/participation-owner-panic-retained-isolation`
-- `system-scenario:query-concurrency/late-participation-lease-expiry`
-- `system-scenario:query-concurrency/remote-cleanup-retires`
-- `system-scenario:query-lifecycle/distributed-baseline`
-- `system-scenario:query-lifecycle/nid-2-create-receipt-foreign-task`
-- `system-scenario:query-lifecycle/nid-2-create-rejected`
-- `system-scenario:query-lifecycle/nid-2-foreign-status-process`
-- `system-scenario:rpc-ingress/registry-contention-control`
-- `system-scenario:task-creation/accepted-preparation-control-races`
-- `system-scenario:task-creation/frozen-replay-and-membership`
-- `system-scenario:task-creation/normal-close-byte-capacity`
-- `system-scenario:task-creation/normal-close-count-capacity`
+- `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/participation-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/participation-owner-panic-retained-expiry` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/participation-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:query-concurrency/late-participation-lease-expiry` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/remote-cleanup-retires` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:rpc-ingress/registry-contention-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:task-creation/accepted-preparation-control-races` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/foreign-task-receipt` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
+- `system-scenario:task-creation/frozen-replay-and-membership` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/normal-close-byte-capacity` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/normal-close-count-capacity` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
+- `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 
 **System secondary**
 
-- `system-scenario:task-creation/replacement-memory-60-60-released`
-- `system-scenario:task-creation/replacement-memory-60-60-retained`
-- `system-scenario:task-creation/replacement-memory-70-50-released`
-- `system-scenario:task-creation/replacement-memory-70-50-retained`
-- `system-scenario:trino-protocol/delete-cancels`
+- `system-scenario:task-creation/replacement-memory-60-60-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:task-creation/replacement-memory-60-60-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:task-creation/replacement-memory-70-50-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:task-creation/replacement-memory-70-50-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
+- `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 ### `task.preparation`
 
@@ -2044,10 +2044,10 @@ Task preparation admission, resource custody, and independent progress
 
 **System primary**
 
-- `system-scenario:task-creation/preparation-byte-capacity`
-- `system-scenario:task-creation/preparation-cross-backend-nonparking`
-- `system-scenario:task-creation/preparation-fifo-capacity`
-- `system-scenario:task-creation/preparation-same-batch-fast-slow`
+- `system-scenario:task-creation/preparation-byte-capacity` · [definition](../system-test-runner/src/scenarios/preparation_capacity.rs)
+- `system-scenario:task-creation/preparation-cross-backend-nonparking` · [definition](../system-test-runner/src/scenarios/preparation_capacity.rs)
+- `system-scenario:task-creation/preparation-fifo-capacity` · [definition](../system-test-runner/src/scenarios/preparation_capacity.rs)
+- `system-scenario:task-creation/preparation-same-batch-fast-slow` · [definition](../system-test-runner/src/scenarios/preparation_capacity.rs)
 
 ### `trino.client`
 
@@ -2055,9 +2055,9 @@ SQL client session, statement completion, and query control
 
 **System primary**
 
-- `system-scenario:tools/trino-query`
-- `system-scenario:trino-protocol/shared-client-ctas-count`
-- `system-scenario:trino-protocol/shared-client-session-and-control`
+- `system-scenario:tools/trino-query` · [definition](../system-test-runner/src/scenarios/query_tool.rs)
+- `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
+- `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
 
 ### `trino.interop`
 
@@ -2065,9 +2065,9 @@ Compatibility with Trino clients and independent Trino oracles
 
 **System primary**
 
-- `system-scenario:trino-interop/encoding-conformance`
-- `system-scenario:trino-interop/jdbc-probe`
-- `system-scenario:trino-interop/official-cli`
+- `system-scenario:trino-interop/encoding-conformance` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
+- `system-scenario:trino-interop/jdbc-probe` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
+- `system-scenario:trino-interop/official-cli` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 
 ### `trino.protocol`
 
@@ -2075,25 +2075,25 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 **System primary**
 
-- `system-scenario:query-output/single-statement-and-effects`
-- `system-scenario:trino-protocol/command-completion-shape`
-- `system-scenario:trino-protocol/ddl-update-type`
-- `system-scenario:trino-protocol/info-and-head`
-- `system-scenario:trino-protocol/interrupted-response-retry`
-- `system-scenario:trino-protocol/paging-ack-and-replay`
-- `system-scenario:trino-protocol/query-history`
-- `system-scenario:trino-protocol/refusals`
-- `system-scenario:trino-protocol/row-exceeds-page-budget`
-- `system-scenario:trino-protocol/session-effects`
-- `system-scenario:trino-protocol/show-metadata-type-signatures`
-- `system-scenario:trino-protocol/statement-too-large`
+- `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
+- `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/info-and-head` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/interrupted-response-retry` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/paging-ack-and-replay` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/query-history` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/refusals` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/row-exceeds-page-budget` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/session-effects` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/show-metadata-type-signatures` · [definition](../system-test-runner/src/scenarios/show_metadata_type_signatures.rs)
+- `system-scenario:trino-protocol/statement-too-large` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 **System secondary**
 
-- `system-scenario:trino-protocol/abandon-releases`
-- `system-scenario:trino-protocol/delete-cancels`
-- `system-scenario:trino-protocol/drain`
-- `system-scenario:trino-protocol/query-observation-and-kill`
+- `system-scenario:trino-protocol/abandon-releases` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 ### `variant`
 
@@ -2161,13 +2161,13 @@ Backend registration, placement eligibility, and process replacement
 
 **System primary**
 
-- `system-scenario:membership/discovery-iceberg`
-- `system-scenario:membership/drain-and-replacement`
-- `system-scenario:membership/duplicate-coordinator-installation`
-- `system-scenario:membership/duplicate-worker-installations`
-- `system-scenario:membership/self-registration`
-- `system-scenario:membership/worker-drain-shutdown`
-- `system-scenario:query-lifecycle/live-backend-partition`
+- `system-scenario:membership/discovery-iceberg` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
+- `system-scenario:membership/drain-and-replacement` · [definition](../system-test-runner/src/scenarios/worker_membership/drain_and_replacement.rs)
+- `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
+- `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
+- `system-scenario:membership/live-worker-partition` · [definition](../system-test-runner/src/scenarios/query_lifecycle/worker_partition.rs)
+- `system-scenario:membership/self-registration` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
+- `system-scenario:membership/worker-drain-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/worker_drain.rs)
 
 ### `workload-query`
 

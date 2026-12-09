@@ -21,6 +21,7 @@
 use super::result_delivery_support::await_idle;
 use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
+use crate::scenario::ScenarioDeclaration;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
@@ -35,6 +36,7 @@ use std::{
 };
 use tokio::task::{Id, JoinError, JoinSet};
 
+const WORKERS: usize = 3;
 const CLIENTS: usize = 4;
 const ROWS: usize = 4096;
 const SUFFIX_BYTES: usize = 512;
@@ -89,12 +91,10 @@ impl Scenario for ConcurrentResults {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "result_delivery_concurrency",
-            self.name(),
-            true,
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
     }
     fn name(&self) -> &'static str {
         "result-delivery/concurrent-results-drain"
@@ -104,7 +104,7 @@ impl Scenario for ConcurrentResults {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "concurrent results require 1FE+3BE"
         );
         let epoch = Instant::now();

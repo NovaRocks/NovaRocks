@@ -24,6 +24,8 @@ use super::trino_protocol::require_error;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     CrossProcessRpcFaultProxyConfig, RoleTarget, RpcTrustFixture, TestClusterOwner,
@@ -177,12 +179,12 @@ impl Scenario for BackendSelfRegistration {
         ScenarioFeatures::primary("worker.membership")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "worker_membership",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "accepted registration, worker readiness and replacement identities",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -225,8 +227,15 @@ impl Scenario for BackendDiscoveryIceberg {
         true
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("worker_membership", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "accepted registration and catalog readiness for the private test warehouse",
+            ))
     }
 
     fn launch_config_with_fixture_run(
@@ -1109,12 +1118,14 @@ impl Scenario for PreReadyReplan {
         ScenarioFeatures::primary("query.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "worker_membership",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original read Task and held worker readiness",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1331,12 +1342,14 @@ impl Scenario for PreReadyDmlNoRecovery {
         ScenarioFeatures::primary("query.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "worker_membership",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original write Task and held worker readiness",
+            ))
     }
 
     fn name(&self) -> &'static str {

@@ -20,6 +20,8 @@
 
 use super::*;
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
@@ -27,6 +29,8 @@ use novarocks_failpoint::observation_marker::{
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
 };
 use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const RETAINED_TABLE: &str = "retained_rows";
 const PARTITIONS_PER_INSERT: i64 = 72;
@@ -131,8 +135,15 @@ impl Scenario for RetainedCase {
         true
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_container("exchange_flow_cte_retained", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Task protocol and retained Exchange stages for the selected CTE statement",
+            ))
     }
 
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
@@ -206,7 +217,10 @@ impl Scenario for RetainedCase {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        ensure!(cluster_size == 3, "retained CTE requires 1FE+3BE");
+        ensure!(
+            cluster_size == REQUIRED_BACKENDS,
+            "retained CTE requires 1FE+3BE"
+        );
         let observations: Vec<_> = (0..cluster_size)
             .flat_map(|index| {
                 [

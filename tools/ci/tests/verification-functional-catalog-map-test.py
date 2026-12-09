@@ -110,6 +110,8 @@ class FunctionalCatalogMapTest(unittest.TestCase):
         self.assertIn('**System primary**\n\n- `system-scenario:query/limit`', functional)
         self.assertIn('Use this for CTE consumers.', functional)
         self.assertIn('system-scenario:lifecycle/replacement', functional)
+        self.assertIn('[definition](', functional)
+        self.assertIn('scenarios/query/limit.rs)', functional)
         self.assertIn('| `relation` | `limit` | admission |', sql)
         self.assertIn('| `mixed` | — | admission |', sql)
         self.assertNotIn('Reuse scope', sql)

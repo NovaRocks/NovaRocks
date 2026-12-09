@@ -16,6 +16,7 @@ use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_s
 use super::sql_execution_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
 use control_plan::FeLaunchIntent;
 use novarocks_cluster_harness::TestClusterOwner;
@@ -30,6 +31,7 @@ use novarocks_failpoint::observation_marker::{
     MV_ACTION_ACTUAL_EXIT, MV_SCAN_PRUNING_COVERAGE, ObservationAction,
     RF_SPLIT_INITIAL_WAIT_RESOLVED, WRITER_DIAGNOSTIC,
 };
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::blocking::Client;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const WORKERS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// The task protocol's only fault that fails a participant which was admitted,
 /// published RUNNING, and then failed on its own. It replaces the retired
@@ -110,8 +113,14 @@ impl Scenario for MvExternallyTriggeredRefresh {
         ScenarioFeatures::primary("mv.refresh")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("mv_recovery", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Freeze controls for the original refresh and cold recovery statements",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -856,8 +865,25 @@ impl Scenario for MvConcurrentExternalRefresh {
         ScenarioFeatures::primary("mv.refresh")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("mv_recovery", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Freeze controls for both independent refresh actors",
+            ));
+        declaration.owned_inputs.extend([
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent/partition_isolation.rs".into(),
+                kind: InputKind::Member,
+            },
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent/partition_isolation.scala".into(),
+                kind: InputKind::Member,
+            },
+        ]);
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -2508,12 +2534,11 @@ impl Scenario for MvNameGraceRestart {
         ScenarioFeatures::primary("mv.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
     }
 
     fn name(&self) -> &'static str {
@@ -2794,12 +2819,20 @@ impl Scenario for MvContentEffect {
         ScenarioFeatures::primary("mv.refresh")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        let declaration = ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS);
+        if self.kind == RetainedMvCommit::Retirement {
+            declaration
+                .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "Authorize retirement-only content apply and its original successor",
+                ))
+        } else {
+            declaration
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -3411,12 +3444,18 @@ impl Scenario for MvContentPendingRecovery {
         ScenarioFeatures::primary("mv.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(if self.mode == ContentRecoveryMode::Budget {
+                ScenarioFixture::PrivateRest
+            } else {
+                ScenarioFixture::PrivateRestWithSpark
+            })
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the selected pending recovery phase and its successor",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -4387,12 +4426,14 @@ impl Scenario for MvStateStoreRestart {
         ScenarioFeatures::primary("mv.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the restart and state-store verification phases",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -4771,12 +4812,14 @@ impl Scenario for MvRewriteBindingBarrier {
         ScenarioFeatures::primary("mv.rewrite")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the selected rewrite binding barrier and observations",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -5531,12 +5574,14 @@ impl Scenario for MvCurrentDependencyRecheck {
         ScenarioFeatures::primary("mv.publication")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the dependency replacement and recheck phases",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -5721,12 +5766,14 @@ impl Scenario for MvStagedPublishedRecovery {
         ScenarioFeatures::primary("mv.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the staged publication recovery phase",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -5931,12 +5978,14 @@ impl Scenario for MvFirstRefreshStaging {
         ScenarioFeatures::primary("mv.publication")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the first refresh staging phase",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -6162,12 +6211,14 @@ impl Scenario for MvBaseIdentityReplacement {
         ScenarioFeatures::primary("mv.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the base identity replacement phase",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -6382,12 +6433,14 @@ impl Scenario for MvLakePublicationRestartRebuild {
         ScenarioFeatures::primary("mv.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize lake publication and the recovery phase",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -6529,7 +6582,7 @@ fn total_be_marker_count(context: &mut ScenarioContext, marker: &str) -> Result<
 
 fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let be_count = context.handle().be_count();
-    if be_count != 3 {
+    if be_count != WORKERS {
         bail!(
             "{} requires 1FE+3BE, but runner launched {} BE(s)",
             context.name(),

@@ -27,6 +27,8 @@ use super::task_creation::{
 };
 use crate::actors::sql;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
+use crate::scenarios::declarations::EXPLICIT_DISTRIBUTED;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
@@ -49,6 +51,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const ACTION: &str = "prepared-failure-exit-hold";
 // Local Display is diagnostic; the boundary carries the neutral summary.
@@ -77,12 +81,12 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container(
-            "execution_failure_prepared",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "accepted Task preparation and delayed process exit",
+            ))
     }
     fn name(&self) -> &'static str {
         "execution-failure/accepted-prepared-failure-delayed-exit"
@@ -94,7 +98,10 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        ensure!(cluster_size == 3, "prepared exit requires 1FE+3BE");
+        ensure!(
+            cluster_size == REQUIRED_BACKENDS,
+            "prepared exit requires 1FE+3BE"
+        );
         Ok(Some(self.intent.freeze(
             ACTION,
             2,
@@ -129,7 +136,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == REQUIRED_BACKENDS,
             "prepared exit requires 1FE+3BE"
         );
         let intent = self.intent.get()?;
@@ -837,12 +844,13 @@ mod participation_owner_panic {
             ScenarioFeatures::primary("task.lifecycle")
         }
 
-        fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            super::super::declarations::for_container(
-                "execution_failure_prepared",
-                self.name(),
-                self.is_explicit_stage(),
-            )
+        fn declaration(&self) -> ScenarioDeclaration {
+            ScenarioDeclaration::container(file!())
+                .with_workers(REQUIRED_BACKENDS)
+                .with_heavy(EXPLICIT_DISTRIBUTED)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "bound Task preparation owner and the held accepted Task",
+                ))
         }
         fn name(&self) -> &'static str {
             if self.held_prepared {
@@ -863,7 +871,7 @@ mod participation_owner_panic {
         ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>>
         {
             ensure!(
-                cluster_size == 3,
+                cluster_size == REQUIRED_BACKENDS,
                 "Participation isolation requires 1FE+3BE"
             );
             if self.held_prepared {
@@ -889,7 +897,7 @@ mod participation_owner_panic {
         }
         fn run(&self, context: &mut ScenarioContext) -> Result<()> {
             ensure!(
-                context.handle().be_count() == 3,
+                context.handle().be_count() == REQUIRED_BACKENDS,
                 "Participation isolation requires 1FE+3BE"
             );
             let intent = self.intent.get()?;
@@ -1147,12 +1155,13 @@ mod participation_owner_panic {
             ScenarioFeatures::primary("task.lifecycle")
         }
 
-        fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            super::super::declarations::for_container(
-                "execution_failure_prepared",
-                self.name(),
-                self.is_explicit_stage(),
-            )
+        fn declaration(&self) -> ScenarioDeclaration {
+            ScenarioDeclaration::container(file!())
+                .with_workers(REQUIRED_BACKENDS)
+                .with_heavy(EXPLICIT_DISTRIBUTED)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "bound Task preparation owner and retained expiry",
+                ))
         }
         fn name(&self) -> &'static str {
             if self.with_expiry {
@@ -1173,7 +1182,7 @@ mod participation_owner_panic {
         ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>>
         {
             ensure!(
-                cluster_size == 3,
+                cluster_size == REQUIRED_BACKENDS,
                 "retained Participation isolation requires 1FE+3BE"
             );
             Ok(Some(self.intent.freeze(
@@ -1190,7 +1199,7 @@ mod participation_owner_panic {
         }
         fn run(&self, context: &mut ScenarioContext) -> Result<()> {
             ensure!(
-                context.handle().be_count() == 3,
+                context.handle().be_count() == REQUIRED_BACKENDS,
                 "retained Participation isolation requires 1FE+3BE"
             );
             let intent = self.intent.get()?;

@@ -23,6 +23,8 @@ use super::result_delivery_support::await_idle;
 use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
+use crate::scenarios::declarations::EXPLICIT_DISTRIBUTED;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_test_trino_client::{Column, StatementFailure, TrinoError};
@@ -33,6 +35,8 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const PRODUCER_SQL: &str = "SELECT SLEEP(35) AS value";
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -56,8 +60,13 @@ impl Scenario for ResponseDeadline {
         })
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("result_delivery_deadline", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "original Trino response and the selected producer or query deadline",
+            ))
     }
     fn name(&self) -> &'static str {
         match self.0 {
@@ -70,7 +79,7 @@ impl Scenario for ResponseDeadline {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == REQUIRED_BACKENDS,
             "response deadlines require 1FE+3BE"
         );
         let epoch = Instant::now();

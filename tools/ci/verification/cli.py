@@ -210,7 +210,7 @@ def main(argv=None):
         source = source_snapshot(repo)
         entry = run_store.exclusive(directory / 'resumes', 'resume')
         write_record(entry / 'source-start.json', source)
-    saved = read_json(directory / 'selection.json', run.FROZEN_SELECTION_SCHEMA)
+    saved = read_json(directory / 'selection.json', run.READABLE_FROZEN_SELECTION_SCHEMAS)
     if saved.get('run_id') != target['run_id'] or saved['native']['inputs'] != target['inputs']:
         raise ValueError('saved selection belongs to another run or preparation')
     if functional.read_declaration(directory / 'declaration.json') != saved['selection']['declaration']:

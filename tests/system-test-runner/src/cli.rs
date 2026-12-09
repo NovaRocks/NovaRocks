@@ -162,7 +162,7 @@ mod tests {
     fn only_is_repeatable() {
         let cli = Cli::parse(vec![
             "--only".to_string(),
-            "query-lifecycle/client-abandonment".to_string(),
+            "query-cancel/client-abandonment".to_string(),
             "--only".to_string(),
             "connector/catalog-version-drain".to_string(),
         ])
@@ -180,9 +180,9 @@ mod tests {
                 "--feature",
                 "exchange.gather",
                 "--member",
-                "system-scenario:query-lifecycle/distributed-limit-stages",
+                "system-scenario:limit/distributed-stages",
                 "--member",
-                "system-scenario:query-lifecycle/limit-zero-unknown-sender",
+                "system-scenario:limit/zero-before-sender-create",
             ]
             .map(str::to_owned),
         )
@@ -192,14 +192,14 @@ mod tests {
         assert_eq!(
             cli.members,
             [
-                "system-scenario:query-lifecycle/distributed-limit-stages",
-                "system-scenario:query-lifecycle/limit-zero-unknown-sender",
+                "system-scenario:limit/distributed-stages",
+                "system-scenario:limit/zero-before-sender-create",
             ]
         );
         for flag in ["--list", "--list-default", "--only"] {
             let mut args = vec!["--feature", "limit", flag];
             if flag == "--only" {
-                args.push("query-lifecycle/distributed-limit-stages");
+                args.push("limit/distributed-stages");
             }
             let error = Cli::parse(args.into_iter().map(str::to_owned)).unwrap_err();
             assert!(

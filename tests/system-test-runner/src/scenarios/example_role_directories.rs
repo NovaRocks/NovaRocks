@@ -2,20 +2,38 @@
 
 use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioFeatures,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv, ScenarioFeatures, ScenarioFixture,
     ScenarioLaunchConfig,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use novarocks_cluster_harness::{TestClusterOwner, role_template_digest};
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
-const CATALOG_ENVIRONMENT: [&str; 5] = [
-    "NOVAROCKS_ICEBERG_REST_URI",
-    "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
-    "AWS_S3_ENDPOINT",
-    "AWS_S3_ACCESS_KEY_ID",
-    "AWS_S3_SECRET_ACCESS_KEY",
+const WORKERS: usize = 3;
+const ROLE_EXAMPLES: [(&str, &str); 2] = [
+    ("fe", "novarocks-coordinator.example"),
+    ("be", "novarocks-worker.example"),
+];
+const CATALOG_ENVIRONMENT: &[ScenarioEnv] = &[
+    ScenarioEnv::required_value(
+        "NOVAROCKS_ICEBERG_REST_URI",
+        "published Iceberg REST endpoint",
+    ),
+    ScenarioEnv::required_value(
+        "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
+        "published Iceberg warehouse",
+    ),
+    ScenarioEnv::required_value("AWS_S3_ENDPOINT", "published object store endpoint"),
+    ScenarioEnv::required_value(
+        "AWS_S3_ACCESS_KEY_ID",
+        "access key for the published Iceberg warehouse",
+    ),
+    ScenarioEnv::required_value(
+        "AWS_S3_SECRET_ACCESS_KEY",
+        "secret key for the published Iceberg warehouse",
+    ),
 ];
 
 pub(super) struct ExampleRoleDirectories;
@@ -34,38 +52,48 @@ impl Scenario for ExampleRoleDirectories {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_member("example_role_directories", self.name(), true);
-        declaration.env_inputs = CATALOG_ENVIRONMENT
-            .iter()
-            .map(|name| ScenarioEnvironmentInput {
-                name,
-                kind: "value",
-            })
-            .collect();
+        let mut declaration = ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PublishedRest)
+            .with_environment(CATALOG_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_heavy(super::declarations::EXPLICIT_DISTRIBUTED);
+        for (_, directory) in ROLE_EXAMPLES {
+            for file in [
+                "catalog/lake.properties",
+                "config.properties",
+                "log.properties",
+                "node.properties",
+                "secrets.toml",
+            ] {
+                declaration.owned_inputs.push(OwnedInput {
+                    path: format!("{directory}/{file}"),
+                    kind: InputKind::Container,
+                });
+            }
+        }
+        declaration.owned_inputs.push(OwnedInput {
+            path: format!("{}/novarocks.properties", ROLE_EXAMPLES[0].1),
+            kind: InputKind::Container,
+        });
         declaration
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         let catalog_environment: BTreeMap<String, String> = CATALOG_ENVIRONMENT
-            .into_iter()
-            .map(|name| {
-                let value = std::env::var(name)
-                    .with_context(|| format!("missing published REST fixture variable {name}"))?;
-                ensure!(
-                    !value.is_empty(),
-                    "empty published REST fixture variable {name}"
-                );
+            .iter()
+            .map(|input| {
+                let name = input.input.name;
+                let value = input
+                    .read()?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("{name} must be valid UTF-8"))?;
                 Ok((name.into(), value))
             })
             .collect::<Result<_>>()?;
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let template = root.join("role-template");
         fs::create_dir(&template)?;
-        for (role, example) in [
-            ("fe", "novarocks-coordinator.example"),
-            ("be", "novarocks-worker.example"),
-        ] {
+        for (role, example) in ROLE_EXAMPLES {
             let source = repository.join(example);
             let copy = template.join(role);
             copy_role_template(&source, &copy)?;
@@ -91,7 +119,7 @@ impl Scenario for ExampleRoleDirectories {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "example role directories require 1FE+3BE"
         );
         let mut sql =

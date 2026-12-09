@@ -20,6 +20,7 @@
 
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::{
     actors::sql,
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -32,6 +33,7 @@ use novarocks_cluster_harness::{
 use novarocks_test_trino_client::{CancelHandle, StatementFailure, StatementResult};
 use std::{path::Path, sync::Mutex, thread::JoinHandle, time::Instant};
 
+const WORKERS: usize = 3;
 const HELD_SQL: &str = "SELECT SLEEP(10)";
 
 #[derive(Default)]
@@ -52,8 +54,14 @@ impl Scenario for SharedSqlClient {
         "trino-protocol/shared-client-session-and-control"
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_member("sql_client", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Freeze separate original controls for both SQL client actors",
+            ))
     }
 
     fn test_session_plan(
@@ -81,7 +89,7 @@ impl Scenario for SharedSqlClient {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "shared SQL client requires 1FE+3BE"
         );
         let warehouse = super::connector::create_warehouse(context, "shared-client")?;

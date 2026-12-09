@@ -1,5 +1,6 @@
 use crate::actors::sql::{self, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 
@@ -32,12 +33,11 @@ impl Scenario for WipeStartRebuild {
         ScenarioFeatures::primary("state.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "state_family",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
     }
 
     fn name(&self) -> &'static str {

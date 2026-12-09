@@ -24,6 +24,8 @@ use super::{
     writer_statement_actor::{ReadSessionSettings, WriterActor, retain_write_result},
 };
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::{
     actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -39,6 +41,8 @@ use std::{
 
 #[path = "json_membership/relational.rs"]
 mod relational;
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const CATALOG: &str = "json_mark";
 const DATABASE: &str = "membership";
@@ -92,16 +96,21 @@ impl Scenario for JsonMembership {
 
     fn name(&self) -> &'static str {
         match self.case {
-            Case::FullEos => "query-lifecycle/json-membership-full-eos",
-            Case::Cancel => "query-lifecycle/json-membership-cancel",
-            Case::Capacity => "query-lifecycle/json-membership-capacity",
+            Case::FullEos => "json/membership-full-eos",
+            Case::Cancel => "json/membership-cancel",
+            Case::Capacity => "json/membership-capacity",
         }
     }
     fn is_explicit_stage(&self) -> bool {
         true
     }
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container("query_lifecycle", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+        .with_workers(REQUIRED_BACKENDS)
+        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_heavy(PRIVATE_REST)
+        .with_observation(ScenarioObservation::Prelaunch("selected JSON membership SQL, Task and Exchange observations, and the join build hold when selected"))
     }
     fn test_session_plan(
         &self,
@@ -138,7 +147,7 @@ impl Scenario for JsonMembership {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == REQUIRED_BACKENDS,
             "JSON membership requires 1FE+3BE"
         );
         let mut control =

@@ -113,6 +113,59 @@ ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$ROLE_TEMPLATE" "$OUTPUT/artifacts
             'sha256': 'd1c31bf0e1fe83e4d60b08866a9f1acd39e70940e0f6199616c489f81ffcfab3',
         })
 
+    def test_paused_input_discovery_is_retained_but_filtered_from_dispatch(self):
+        active = 'system-scenario:fixture/one'
+        paused = 'system-scenario:fixture/paused'
+        active_row = {'id': active, 'explicit': True,
+                      'reasons': [{'feature': 'limit', 'role': 'primary'}]}
+        paused_row = {'id': paused, 'explicit': True, 'reasons': []}
+        batch = [{'launch_profile': 'performance', 'members': [active]}]
+        original = {'selection': {'members': [active_row, paused_row],
+                                  'paused': [{'id': paused, 'reason': 'provider disabled'}]},
+                    'batch_requirements': batch}
+        def list_dispatch(side, argv):
+            self.assertEqual(side, 'system')
+            self.assertEqual(argv, ['--feature', 'limit', '--member', active])
+            return {'selection': {'members': [active_row], 'paused': []},
+                    'batch_requirements': batch}
+
+        argv, members = run.functional.system_execution_selection(
+            ['limit'], {active: [], paused: []}, original, list_dispatch)
+        self.assertEqual(members, [active])
+        self.assertEqual(original['selection']['paused'][0]['id'], paused)
+        side = self.chosen['functional_verification']['system']
+        side['arguments'] = ['--feature', 'limit', '--member', active, '--member', paused]
+        side['execution_arguments'] = argv
+        side['batch_requirements'] = batch
+        for output in (None, self.root / 'artifacts'):
+            dispatch = run.functional_argv(self.native, self.chosen, 'system', output=output)
+            self.assertNotIn(paused, dispatch)
+            self.assertIn(active, dispatch)
+
+        def changed_profile(side, argv):
+            result = list_dispatch(side, argv)
+            result['batch_requirements'] = [dict(batch[0], launch_profile='fault-scenario')]
+            return result
+        with self.assertRaisesRegex(ValueError, 'differs from the original discovery'):
+            run.functional.system_execution_selection(
+                ['limit'], {active: [], paused: []}, original, changed_profile)
+
+    def test_loads_v5_and_v6_without_rewriting_frozen_argv(self):
+        path = self.root / 'selection.json'
+        argument_sets = {5: ['--member', 'system-scenario:fixture/one'],
+                         6: ['--feature', 'limit']}
+        for schema, expected in argument_sets.items():
+            side = dict(self.chosen['functional_verification']['system'])
+            if schema == 6:
+                side['execution_arguments'] = expected
+            choice = dict(self.chosen, functional_verification={'system': side})
+            serialized = json.dumps({'schema': schema, 'selection': choice})
+            path.write_text(serialized)
+            saved = run.read_json(path, run.READABLE_FROZEN_SELECTION_SCHEMAS)
+            argv = run.functional_argv(self.native, saved['selection'], 'system')
+            self.assertEqual(argv[-3:-1], expected)
+            self.assertEqual(path.read_text(), serialized)
+
     def test_template_override_is_bound_to_frozen_directory_content(self):
         custom = self.root / 'custom template'
         custom.mkdir()

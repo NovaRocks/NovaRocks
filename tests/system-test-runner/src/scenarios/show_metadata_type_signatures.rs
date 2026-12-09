@@ -19,6 +19,7 @@ use std::time::Instant;
 
 pub(super) struct ShowMetadataTypeSignatures;
 
+const WORKERS: usize = 3;
 const PAUSED_CATALOG: &str = "trc7_paused_paimon";
 
 impl Scenario for ShowMetadataTypeSignatures {
@@ -31,7 +32,7 @@ impl Scenario for ShowMetadataTypeSignatures {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_member("trino_protocol", self.name(), false)
+        ScenarioDeclaration::member(file!()).with_workers(WORKERS)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -59,7 +60,7 @@ impl Scenario for ShowMetadataTypeSignatures {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "SHOW coverage requires 1FE+3BE"
         );
         let epoch = Instant::now();

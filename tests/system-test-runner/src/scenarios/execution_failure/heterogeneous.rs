@@ -10,6 +10,8 @@ use crate::actors::sql::{PendingStatement, StatementFailure, expect_update_count
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
@@ -81,7 +83,12 @@ impl Scenario for NodeQueryLimits {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::super::declarations::for_member("execution_failure", self.name(), true)
+        ScenarioDeclaration::member(file!())
+        .with_workers(BACKENDS)
+        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_heavy(PRIVATE_REST)
+        .with_observation(ScenarioObservation::Prelaunch("Task and query-work observations for the selected narrow and wide worker statements"))
     }
 
     fn launch_config_with_fixture_run(

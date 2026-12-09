@@ -1,6 +1,7 @@
 use crate::scenario::Scenario;
 
 mod catalog_manifest_pages;
+mod catalog_planning;
 mod catalog_publication;
 mod catalog_state;
 mod connector;
@@ -21,6 +22,7 @@ mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
 mod iceberg_delete_warm;
 mod iceberg_manifest_pruning;
+mod iceberg_range_reads;
 #[cfg(unix)]
 mod independent_root_target;
 mod json_membership;
@@ -62,6 +64,7 @@ mod rpc;
 mod rpc_ingress;
 mod rpc_trust;
 mod runtime_filter;
+mod scan_readiness;
 mod show_metadata_type_signatures;
 mod sql_client;
 mod sql_client_ctas;
@@ -74,9 +77,6 @@ mod task_creation;
 mod task_evidence;
 mod trino_interop;
 mod trino_protocol;
-mod uea4_catalog_planning;
-mod uea4_range_reads;
-mod uea4_scan_readiness;
 mod worker_membership;
 mod writer_statement_actor;
 
@@ -100,9 +100,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     #[cfg(unix)]
     scenarios.extend(result_delivery_held_late_ack::scenarios());
     scenarios.extend(result_delivery_closing::scenarios());
-    scenarios.extend(uea4_catalog_planning::scenarios());
-    scenarios.extend(uea4_range_reads::scenarios());
-    scenarios.extend(uea4_scan_readiness::scenarios());
+    scenarios.extend(catalog_planning::scenarios());
+    scenarios.extend(iceberg_range_reads::scenarios());
+    scenarios.extend(scan_readiness::scenarios());
     scenarios.extend(runtime_filter::scenarios());
     scenarios.extend(runtime_filter::rpc_trust_directional_scenarios());
     scenarios.extend(connector::scenarios());
@@ -160,28 +160,6 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.push(Box::new(sql_client_ctas::SharedCtasCount::default()));
     scenarios.push(Box::new(query_tool::QueryTool));
     scenarios
-}
-
-/// Kept discoverable for audit; these scenes must not provision or run fixtures.
-pub fn disabled_reason(name: &str) -> Option<&'static str> {
-    match name {
-        "connector/paimon-read-data"
-        | "connector/paimon-snapshot-and-schema"
-        | "connector/paimon-merge-filter-correctness"
-        | "connector/paimon-cancel-and-budget"
-        | "connector/paimon-unsupported-and-binding"
-        | "connector/iceberg-paimon-read"
-        | "uea4/catalog-planning-smoke"
-        | "uea4/iceberg-held-read-cancellation"
-        | "uea4/catalog-planning-no-fe-quota"
-        | "uea4/catalog-planning-responsibility"
-        | "catalog/provider-read-queued-progress"
-        | "uea4/scan-producer-readiness"
-        | "uea4/scan-producer-cancel" => Some(
-            "Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14",
-        ),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

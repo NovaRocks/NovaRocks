@@ -22,6 +22,7 @@ use super::mv_uea7::{
 };
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::publication::PublicationFixture;
@@ -41,6 +42,7 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+const WORKERS: usize = 3;
 const ACCESS_ENV: &str = "NOVA_PUBLICATION_ACCESS_KEY";
 const SECRET_ENV: &str = "NOVA_PUBLICATION_SECRET_KEY";
 const CATALOG: &str = "publication_catalog";
@@ -106,12 +108,15 @@ impl Scenario for PublicationScenario {
         ScenarioFeatures::primary("catalog.publication")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "catalog_publication",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Freeze the original stream deadline and publication race statement controls",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -208,7 +213,7 @@ impl Scenario for PublicationScenario {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "publication scenarios require 1FE+3BE"
         );
         let fixture = self

@@ -21,12 +21,14 @@
 //! coarse check only rejects large regressions; it is not a formal benchmark.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::declarations::{PAIMON_SUSPENDED, PREPARED_DATASET};
 use super::provider_mysql_actors::{
     ProviderActor, finish_provider_operation, provider_failure_receipt,
     record_cancelled_proxy_read, unsigned_first, unsigned_pairs, unsigned_rows,
 };
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioEnv, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::preconfigured_catalog::{
@@ -37,7 +39,6 @@ use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::env;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -45,8 +46,28 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const ICEBERG_FIXTURE_ENV: &str = "NOVAROCKS_UEA4A4_ICEBERG_FIXTURE_MANIFEST";
-const PAIMON_FIXTURE_ENV: &str = "NOVAROCKS_UEA4A4_PAIMON_FIXTURE_MANIFEST";
+const ICEBERG_FIXTURE_ENV: ScenarioEnv = ScenarioEnv::required_file(
+    "NOVAROCKS_UEA4A4_ICEBERG_FIXTURE_MANIFEST",
+    "published Iceberg fixture manifest and READY",
+);
+const PAIMON_FIXTURE_ENV: ScenarioEnv = ScenarioEnv::required_file(
+    "NOVAROCKS_UEA4A4_PAIMON_FIXTURE_MANIFEST",
+    "published Paimon fixture manifest and READY",
+);
+const SOURCE_ACCESS_KEY: ScenarioEnv = ScenarioEnv::required_value(
+    "AWS_S3_ACCESS_KEY_ID",
+    "prepared provider fixture S3 access key",
+);
+const SOURCE_SECRET_KEY: ScenarioEnv = ScenarioEnv::required_value(
+    "AWS_S3_SECRET_ACCESS_KEY",
+    "prepared provider fixture S3 secret key",
+);
+const PLANNING_INPUTS: [ScenarioEnv; 4] = [
+    ICEBERG_FIXTURE_ENV,
+    PAIMON_FIXTURE_ENV,
+    SOURCE_ACCESS_KEY,
+    SOURCE_SECRET_KEY,
+];
 const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA4A4_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA4A4_S3_SECRET_ACCESS_KEY";
 
@@ -78,11 +99,8 @@ struct CheckedFixture {
 }
 
 impl CheckedFixture {
-    fn load(variable: &str, provider: &'static str, minimum_data_files: u64) -> Result<Self> {
-        let path = PathBuf::from(
-            env::var(variable)
-                .with_context(|| format!("{variable} must name a published fixture"))?,
-        );
+    fn load(input: ScenarioEnv, provider: &'static str, minimum_data_files: u64) -> Result<Self> {
+        let path = PathBuf::from(input.read()?);
         let bytes = fs::read(&path)
             .with_context(|| format!("read {provider} fixture manifest {}", path.display()))?;
         let manifest_sha256 = sha256(&bytes);
@@ -291,14 +309,14 @@ fn launch_planning_config(
         downstream: paimon.facts.s3_endpoint.clone(),
         delay,
     })?;
-    let access_key = env::var("AWS_S3_ACCESS_KEY_ID")
-        .context("provider fixture requires AWS_S3_ACCESS_KEY_ID")?;
-    let secret_key = env::var("AWS_S3_SECRET_ACCESS_KEY")
-        .context("provider fixture requires AWS_S3_SECRET_ACCESS_KEY")?;
-    ensure!(
-        !access_key.is_empty() && !secret_key.is_empty(),
-        "UEA-4A-4 fixture credentials must be nonempty"
-    );
+    let read_credential = |input: ScenarioEnv| {
+        input
+            .read()?
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("provider fixture {} must be UTF-8", input.input.name))
+    };
+    let access_key = read_credential(SOURCE_ACCESS_KEY)?;
+    let secret_key = read_credential(SOURCE_SECRET_KEY)?;
     let mut child_environment = CrossProcessChildEnvironment::default();
     for values in [&mut child_environment.fe, &mut child_environment.be] {
         values.insert(ACCESS_KEY_ENV.to_owned(), access_key.clone());
@@ -403,15 +421,19 @@ impl Scenario for CatalogPlanningResponsibility {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_catalog_planning",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&PLANNING_INPUTS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "independent progress during a held provider read",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "uea4/catalog-planning-responsibility"
+        "catalog-planning/independent-progress-during-held-read"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -578,15 +600,19 @@ impl Scenario for CatalogPlanningNoFeQuota {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_catalog_planning",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&PLANNING_INPUTS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "worker low-memory refusal and normal-budget recovery",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "uea4/catalog-planning-no-fe-quota"
+        "catalog-planning/worker-memory-refusal-and-recovery"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -701,15 +727,19 @@ impl Scenario for IcebergHeldReadCancellation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_catalog_planning",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&PLANNING_INPUTS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "held manifest and data reads and provider cancellation",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "uea4/iceberg-held-read-cancellation"
+        "query-cancel/held-iceberg-read"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -1232,15 +1262,19 @@ impl Scenario for CatalogPlanningSmoke {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_catalog_planning",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&PLANNING_INPUTS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "complete rows through direct and proxied provider catalogs",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "uea4/catalog-planning-smoke"
+        "catalog-planning/direct-and-proxied-provider-rows"
     }
     fn is_explicit_stage(&self) -> bool {
         true
@@ -1323,11 +1357,15 @@ impl Scenario for ProviderReadQueuedProgress {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_catalog_planning",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&PLANNING_INPUTS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "queued provider reads and eventual progress",
+            ))
     }
 
     fn name(&self) -> &'static str {

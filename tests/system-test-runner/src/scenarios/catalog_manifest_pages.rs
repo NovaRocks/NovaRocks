@@ -2,6 +2,7 @@
 
 use super::rpc::{HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until};
 use super::static_catalog_placement::StaticRestCatalogs;
+use crate::scenario::ScenarioFixture;
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
@@ -27,6 +28,7 @@ pub(super) struct CatalogManifestPages {
     rest_catalogs: StaticRestCatalogs,
 }
 
+const WORKERS: usize = 3;
 const MANIFEST_PATH: &str = "/novarocks.NovaRocksGrpc/FetchCatalogManifestPage";
 const PAGE_BYTES: usize = 2048;
 const CATALOG_COUNT: usize = 48;
@@ -45,7 +47,11 @@ impl Scenario for CatalogManifestPages {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_container("worker_membership", self.name(), true)
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::PRIVATE_REST)
     }
 
     fn launch_config_with_fixture_run(
@@ -88,7 +94,7 @@ impl Scenario for CatalogManifestPages {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "manifest scenario requires 1FE+3BE"
         );
         let deadline = context.deadline();

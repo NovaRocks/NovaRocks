@@ -16,15 +16,25 @@
 // under the License.
 
 //! Receipt-bound repository tools on the ordinary topology.
-use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv, ScenarioFeatures,
+};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde_json::{Value, json};
 use std::{
     fs,
     path::PathBuf,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
+
+const WORKERS: usize = 3;
+const TOOL_RECEIPT: ScenarioEnv = ScenarioEnv::required_file(
+    "NOVA_CI_ARTIFACT_RECEIPT",
+    "bound repository tool artifact receipt",
+);
+const PROBE: &str = "tests/system-test-runner/fixtures/trino_query_probe.py";
 
 #[derive(Default)]
 pub(super) struct QueryTool;
@@ -39,8 +49,16 @@ impl Scenario for QueryTool {
     fn is_explicit_stage(&self) -> bool {
         true
     }
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_member("query_tool", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::member(file!())
+            .with_workers(WORKERS)
+            .with_environment(&[TOOL_RECEIPT])
+            .with_heavy(super::declarations::EXPLICIT_DISTRIBUTED);
+        declaration.owned_inputs.push(OwnedInput {
+            path: PROBE.into(),
+            kind: InputKind::Member,
+        });
+        declaration
     }
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
         Some(LaunchProfile::FaultScenario)
@@ -56,7 +74,7 @@ impl Scenario for QueryTool {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "Trino query tool requires 1FE+3BE"
         );
         let epoch = Instant::now();
@@ -107,9 +125,7 @@ impl Scenario for QueryTool {
     }
 }
 fn receipt() -> Result<PathBuf> {
-    let path = std::env::var_os("NOVA_CI_ARTIFACT_RECEIPT")
-        .map(PathBuf::from)
-        .context("NOVA_CI_ARTIFACT_RECEIPT is required for tools/trino-query")?;
+    let path = PathBuf::from(TOOL_RECEIPT.read()?);
     let path = path
         .canonicalize()
         .context("resolve original tool receipt")?;
@@ -126,7 +142,7 @@ fn invoke(
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
-    let program = repository.join("tests/system-test-runner/fixtures/trino_query_probe.py");
+    let program = repository.join(PROBE);
     let directory = context.scenario_root().join("query-tool-command");
     fs::create_dir(&directory)?;
     // Capture wall time before reading remaining monotonic time so conversion

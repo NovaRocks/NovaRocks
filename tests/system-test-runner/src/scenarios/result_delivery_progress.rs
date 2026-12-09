@@ -24,6 +24,7 @@ use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{
     HeldHttpResponse, JoinedHttpResponse, RawResponse, TrinoClient,
 };
+use crate::scenario::ScenarioDeclaration;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
@@ -36,6 +37,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const WORKERS: usize = 3;
 const ROWS: u64 = 8192;
 const BASE_CELL_BYTES: usize = 1024;
 const READ_BYTES: usize = 65536;
@@ -59,8 +61,10 @@ impl Scenario for ClientProgress {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("result_delivery_progress", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
     }
     fn name(&self) -> &'static str {
         match self.0 {
@@ -73,7 +77,7 @@ impl Scenario for ClientProgress {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "client progress requires 1FE+3BE"
         );
         let epoch = Instant::now();

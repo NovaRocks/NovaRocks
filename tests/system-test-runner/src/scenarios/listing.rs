@@ -16,10 +16,12 @@
 // under the License.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::declarations::EXPLICIT_DISTRIBUTED;
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
+use crate::scenario::ScenarioFixture;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::listing_rest::{
@@ -164,15 +166,17 @@ impl Scenario for CatalogListing {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "listing",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::InProcessRest)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(crate::scenario::ScenarioObservation::DuringExecution(
+                "catalog listing and independent page-count observations",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "catalog/mem-1-m07-sdk-listing"
+        "catalog/sdk-listing"
     }
     fn is_explicit_stage(&self) -> bool {
         true
@@ -629,15 +633,17 @@ impl Scenario for ObjectStoreListingBoundary {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "listing",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::InProcessRest)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(crate::scenario::ScenarioObservation::DuringExecution(
+                "object-store response boundary and listing outcomes",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "catalog/mem-1-m07-opendal-listing-boundary"
+        "catalog/opendal-listing-boundary"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -721,15 +727,17 @@ impl Scenario for CatalogListingCancellation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "listing",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::InProcessRest)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(crate::scenario::ScenarioObservation::DuringExecution(
+                "held catalog configuration and listing cancellation observations",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "catalog/mem-1-m07-sdk-listing-cancellation"
+        "catalog/sdk-listing-cancellation"
     }
     fn is_explicit_stage(&self) -> bool {
         true

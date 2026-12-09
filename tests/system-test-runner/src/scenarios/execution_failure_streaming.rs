@@ -20,6 +20,8 @@
 use super::query_lifecycle;
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
+use crate::scenarios::declarations::EXPLICIT_DISTRIBUTED;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     LaunchProfile, QueryLifecycleFailureSite, QueryLifecycleStatementObservation,
@@ -37,6 +39,8 @@ use std::{
 };
 
 pub(super) const ACTION: &str = "task-execution-failure-after-visible-prefix";
+const REQUIRED_BACKENDS: usize = 3;
+
 const BEFORE_SCHEMA_ACTION: &str = "root-task-execution-failure-before-data";
 const PROPOSED: &str = novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_INJECTED;
 const ACCEPTED: &str =
@@ -105,12 +109,11 @@ impl Scenario for ExecutionFailureScene {
         ScenarioFeatures::primary("query.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container(
-            "execution_failure_streaming",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+        .with_workers(REQUIRED_BACKENDS)
+        .with_heavy(EXPLICIT_DISTRIBUTED)
+        .with_observation(ScenarioObservation::Prelaunch("original result delivery and Task observations for the selected row-visibility stage"))
     }
     fn name(&self) -> &'static str {
         self.stage.name()
@@ -186,7 +189,7 @@ fn run_failure_trino(
     use crate::actors::trino_protocol::TrinoClient;
     use novarocks_test_trino_client::TrinoError;
     ensure!(
-        context.handle().be_count() == 3,
+        context.handle().be_count() == REQUIRED_BACKENDS,
         "failure requires real 1FE+3BE"
     );
     let launches = context.recheck_live_process_launch_identities()?;

@@ -25,9 +25,11 @@
 use super::connector::{
     await_resource_convergence, connector_launch_config, require_three_backends, resource_baseline,
 };
+use super::declarations::{DOCKER_ENVIRONMENT, PAIMON_SUSPENDED, PREPARED_DATASET, PRIVATE_REST};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::static_catalog_placement::StaticRestCatalogs;
 use super::task_evidence::assert_query_completed_across_boundary;
+use crate::scenario::{ScenarioEnv, ScenarioEnvRequirement, ScenarioFixture, ScenarioObservation};
 use novarocks_cluster_harness::RoleTarget;
 #[path = "scan_statement_actor.rs"]
 pub(super) mod scan_statement_actor;
@@ -53,8 +55,16 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const FIXTURE_MANIFEST_ENV: &str = "NOVAROCKS_PAIMON_FIXTURE_MANIFEST";
-const FIXTURE_ENV_FILE_ENV: &str = "NOVA_ENV_REST_ENV_FILE";
+pub(super) const FIXTURE_MANIFEST_INPUT: ScenarioEnv = ScenarioEnv::required_file(
+    "NOVAROCKS_PAIMON_FIXTURE_MANIFEST",
+    "published Paimon dataset manifest",
+);
+const FIXTURE_ENV_FILE_INPUT: ScenarioEnv = ScenarioEnv::new(
+    "NOVA_ENV_REST_ENV_FILE",
+    "file-content",
+    ScenarioEnvRequirement::Optional,
+    "REST machine publication override for the owned Paimon producer",
+);
 const FIXTURE_KIND: &str = "novarocks-paimon-read-v1";
 const SPLIT_ACCEPTED: &str =
     novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
@@ -62,8 +72,17 @@ const SPLIT_NO_MORE: &str = novarocks_failpoint::observation_marker::TASK_SPLIT_
 const PAGE_SOURCE_OPEN: &str = novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_OPEN;
 const PAGE_SOURCE_CLOSE: &str =
     novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_CLOSE;
-const ACCESS_KEY_ENV: &str = "AWS_S3_ACCESS_KEY_ID";
-const SECRET_KEY_ENV: &str = "AWS_S3_SECRET_ACCESS_KEY";
+pub(super) const PAIMON_S3_ACCESS_KEY: ScenarioEnv =
+    ScenarioEnv::required_value("AWS_S3_ACCESS_KEY_ID", "Paimon backend data access key");
+pub(super) const PAIMON_S3_SECRET_KEY: ScenarioEnv =
+    ScenarioEnv::required_value("AWS_S3_SECRET_ACCESS_KEY", "Paimon backend data secret key");
+const ACCESS_KEY_ENV: &str = PAIMON_S3_ACCESS_KEY.input.name;
+const SECRET_KEY_ENV: &str = PAIMON_S3_SECRET_KEY.input.name;
+const SHARED_PAIMON_INPUTS: [ScenarioEnv; 3] = [
+    FIXTURE_MANIFEST_INPUT,
+    PAIMON_S3_ACCESS_KEY,
+    PAIMON_S3_SECRET_KEY,
+];
 const FIXTURE_SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 const FIXTURE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 const FIXTURE_PROCESS_POLL: Duration = Duration::from_millis(20);
@@ -122,11 +141,13 @@ impl Scenario for PaimonReadData {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SHARED_PAIMON_INPUTS)
+            .with_observation(ScenarioObservation::Prelaunch("shared scan evidence"))
     }
 
     fn name(&self) -> &'static str {
@@ -249,11 +270,20 @@ impl Scenario for PaimonSnapshotAndSchema {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivatePaimonWithSpark)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&[
+                FIXTURE_ENV_FILE_INPUT,
+                PAIMON_S3_ACCESS_KEY,
+                PAIMON_S3_SECRET_KEY,
+            ])
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader at the owned snapshot transition",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -411,11 +441,12 @@ impl Scenario for PaimonMergeFilterCorrectness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SHARED_PAIMON_INPUTS)
     }
 
     fn name(&self) -> &'static str {
@@ -533,11 +564,15 @@ impl Scenario for PaimonCancelAndBudget {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SHARED_PAIMON_INPUTS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader for the canceled scan",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -638,11 +673,12 @@ impl Scenario for PaimonUnsupportedAndBinding {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedDataset)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SHARED_PAIMON_INPUTS)
     }
 
     fn name(&self) -> &'static str {
@@ -797,11 +833,16 @@ impl Scenario for IcebergPaimonRead {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "paimon",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedDatasetWithPrivateLocalWarehouseRest)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PRIVATE_REST)
+            .with_environment(&SHARED_PAIMON_INPUTS)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original mixed-provider distributed scan",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1232,18 +1273,21 @@ pub(super) fn dormant_paimon_catalog(
     }
 }
 
+fn read_paimon_credential(input: ScenarioEnv) -> Result<String> {
+    input
+        .read()?
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Paimon fixture {} must be UTF-8", input.input.name))
+}
+
 fn paimon_launch_config(
     root: &Path,
     name: &str,
     fixture: &Fixture,
     iceberg: Option<RoleCatalogFixture>,
 ) -> Result<ScenarioLaunchConfig> {
-    let access = env::var(ACCESS_KEY_ENV).with_context(|| {
-        format!("Paimon fixture requires {ACCESS_KEY_ENV} for backend data access")
-    })?;
-    let secret = env::var(SECRET_KEY_ENV).with_context(|| {
-        format!("Paimon fixture requires {SECRET_KEY_ENV} for backend data access")
-    })?;
+    let access = read_paimon_credential(PAIMON_S3_ACCESS_KEY)?;
+    let secret = read_paimon_credential(PAIMON_S3_SECRET_KEY)?;
     ensure!(
         !access.is_empty() && !secret.is_empty(),
         "Paimon fixture object-store credentials must be nonempty"
@@ -1286,12 +1330,7 @@ fn connect(context: &ScenarioContext, operation: &str) -> Result<SqlSession> {
 }
 
 pub(super) fn load_shared_fixture(expected_stage: &str) -> Result<Fixture> {
-    let path = env::var(FIXTURE_MANIFEST_ENV).with_context(|| {
-        format!(
-            "{FIXTURE_MANIFEST_ENV} must name the manifest produced by docker/paimon-read/prepare.sh"
-        )
-    })?;
-    load_fixture(Path::new(&path), expected_stage)
+    load_fixture(Path::new(&FIXTURE_MANIFEST_INPUT.read()?), expected_stage)
 }
 
 fn load_fixture(path: &Path, expected_stage: &str) -> Result<Fixture> {
@@ -1584,7 +1623,7 @@ fn fixture_cleanup_script() -> PathBuf {
 }
 
 fn fixture_env_file() -> PathBuf {
-    env::var_os(FIXTURE_ENV_FILE_ENV)
+    env::var_os(FIXTURE_ENV_FILE_INPUT.input.name)
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -24,6 +24,8 @@ use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, Statement
 use crate::actors::sql::{self, SqlSession, TrinoValue};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultSelector, RootReplyFaultBounds,
@@ -48,6 +50,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const TWO_ROW_QUERY: &str =
     "SELECT v FROM (SELECT CAST(1 AS BIGINT) AS v UNION ALL SELECT CAST(2 AS BIGINT)) t ORDER BY v";
@@ -104,29 +108,36 @@ impl Scenario for TypedLayout {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("query_output", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "JSON-path Task observations for the fault-scenario profile",
+            ))
     }
     fn name(&self) -> &'static str {
         "query-output/typed-layout"
     }
 
-    fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
+    fn configure_launch_profile(&self, profile: LaunchProfile) {
         self.observe
             .store(profile == LaunchProfile::FaultScenario, Ordering::Relaxed);
-        Ok(())
     }
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = ScenarioLaunchConfig::default();
         if self.observe.load(Ordering::Relaxed) {
             config.rpc_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
-                backend_indices: (0..3).collect(),
+                backend_indices: (0..REQUIRED_BACKENDS).collect(),
                 bounds: RootReplyFaultBounds::default(),
             });
             config.fault_proxies = CrossProcessRpcFaultProxyConfig {
                 // The existing separate Control proxy budget used by exchange/control-liveness.
-                backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
+                backend_retained_byte_limits: (0..REQUIRED_BACKENDS)
+                    .map(|index| (index, 1024 * 1024))
+                    .collect(),
             };
         }
         Ok(config)
@@ -143,7 +154,7 @@ impl Scenario for TypedLayout {
             return Ok(None);
         }
         ensure!(
-            cluster_size == 3,
+            cluster_size == REQUIRED_BACKENDS,
             "the JSON path witness requires three BEs"
         );
         let specs = (0..2)
@@ -1130,8 +1141,15 @@ impl Scenario for DeepWideTypes {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("query_output", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Task and Exchange observations for the fault-scenario profile",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1150,9 +1168,12 @@ impl Scenario for DeepWideTypes {
             ),
             "deep types require the fault-scenario or performance launch profile"
         );
+        Ok(())
+    }
+
+    fn configure_launch_profile(&self, profile: LaunchProfile) {
         self.observe
             .store(profile == LaunchProfile::FaultScenario, Ordering::Relaxed);
-        Ok(())
     }
 
     fn test_session_plan(
@@ -1220,8 +1241,15 @@ impl Scenario for OrderedAggregateDepth {
         ScenarioFeatures::primary("aggregate")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("query_output", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "ordered-aggregate Exchange snapshots for the fault-scenario profile",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1240,9 +1268,12 @@ impl Scenario for OrderedAggregateDepth {
             ),
             "ordered aggregates require the fault-scenario or performance launch profile"
         );
+        Ok(())
+    }
+
+    fn configure_launch_profile(&self, profile: LaunchProfile) {
         self.observe
             .store(profile == LaunchProfile::FaultScenario, Ordering::Relaxed);
-        Ok(())
     }
 
     fn test_session_plan(
@@ -2066,8 +2097,8 @@ impl Scenario for SingleStatementEffects {
         }
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("query_output", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
     fn name(&self) -> &'static str {
         "query-output/single-statement-and-effects"
@@ -2173,7 +2204,7 @@ impl Scenario for SingleStatementEffects {
 fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let actual = context.handle().be_count();
     ensure!(
-        actual == 3,
+        actual == REQUIRED_BACKENDS,
         "{} requires 1FE+3BE, got 1FE+{actual}BE",
         context.name()
     );
@@ -2183,6 +2214,38 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
 #[cfg(test)]
 mod json_path_tests {
     use super::*;
+
+    #[test]
+    fn typed_layout_preflight_leaves_profile_configuration_to_dispatch() {
+        let scenario = TypedLayout::default();
+        let root = Path::new("profile-only");
+        let has_reply_faults = || {
+            scenario
+                .launch_config(root)
+                .unwrap()
+                .rpc_root_reply_fault
+                .is_some()
+        };
+
+        scenario
+            .validate_runner_inputs(LaunchProfile::FaultScenario)
+            .unwrap();
+        scenario
+            .declaration()
+            .check_fixed_inputs(REQUIRED_BACKENDS)
+            .unwrap();
+        assert!(!has_reply_faults());
+
+        scenario.configure_launch_profile(LaunchProfile::FaultScenario);
+        assert!(has_reply_faults());
+        scenario
+            .validate_runner_inputs(LaunchProfile::Performance)
+            .unwrap();
+        assert!(has_reply_faults());
+
+        scenario.configure_launch_profile(LaunchProfile::Performance);
+        assert!(!has_reply_faults());
+    }
 
     const CONTRACT: &str = "EXPLAIN CONTRACT
 PLAN FRAGMENT 4
