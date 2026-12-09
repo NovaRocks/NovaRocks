@@ -587,7 +587,7 @@ impl ExchangeGrantClients {
     ) -> Result<(), FailureFact> {
         let watch = || self.watch_peer(destination, stream, wake);
         match self.runtime.transport_memory_observation() {
-            Some(owner) => owner.run(watch),
+            Some(owner) => owner.run_service(watch),
             None => watch(),
         }
     }
@@ -673,7 +673,7 @@ impl ExchangeGrantClients {
     pub(crate) fn forget(&self, stream: ExchangeStreamIdentity) {
         let forget = || self.forget_peer_watch(stream);
         match self.runtime.transport_memory_observation() {
-            Some(owner) => owner.run(forget),
+            Some(owner) => owner.run_service(forget),
             None => forget(),
         }
     }
