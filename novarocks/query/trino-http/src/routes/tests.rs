@@ -560,7 +560,7 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
 }
 
 #[tokio::test]
-async fn detail_encoding_refusal_does_not_withdraw_the_statement() {
+async fn detail_encoding_does_not_require_funding_or_withdraw_the_statement() {
     use novarocks_query::query_control::ClientQueryTime;
 
     let registry = registry(Arc::new(AtomicUsize::new(0)));
@@ -578,6 +578,9 @@ async fn detail_encoding_refusal_does_not_withdraw_the_statement() {
         .body(Body::empty())
         .unwrap();
     let response = local.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.status(), StatusCode::OK);
+    let detail = json(response).await;
+    assert_eq!(detail["queryId"], registration.id().as_str());
+    assert_eq!(detail["state"], "QUEUED");
     assert!(control.withdraw_client_query(&registration));
 }

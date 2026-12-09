@@ -2562,12 +2562,24 @@ mod tests {
                 .expect("legal factory set"),
             );
             let filter_installer = Arc::clone(&filter_factory);
-            let host = Arc::new(RpcParticipationHost::new(
-                crate::rpc_query_context::RpcQueryContextRuntime::new(
+            let queries = match node_limit {
+                Some(limit) => crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::new(
+                    novarocks_memory::MemoryAuthority::observation_only(128 << 20).unwrap(),
+                ))
+                .with_local_memory_manager(Arc::new(
+                    novarocks_memory::LocalMemoryManager::for_worker(
+                        128 << 20,
+                        32 << 20,
+                        limit.get(),
+                    )
+                    .unwrap(),
+                )),
+                None => crate::rpc_query_context::RpcQueryContextRuntime::new(
                     crate::worker_test_support::test_memory_authority(),
-                )
-                .with_query_work_limit(node_limit)
-                .with_node_query_limit(node_limit),
+                ),
+            };
+            let host = Arc::new(RpcParticipationHost::new(
+                queries,
                 Arc::clone(&catalog_manager),
                 factories,
                 Arc::new(move |execution_id, contribution, work| {
@@ -3201,7 +3213,7 @@ mod tests {
             .unwrap();
         let context = fixture.host.query_context(execution).unwrap();
         let weak = Arc::downgrade(&context);
-        let account = context.memory_binding().account().id();
+        let query = context.memory_binding().memory_scope().unwrap().query();
         let first = fixture
             .host
             .queries
@@ -3223,15 +3235,9 @@ mod tests {
             .queries
             .prepare_query_memory_typed(&later, &original)
             .unwrap();
-        assert_eq!(later_task.binding().account().id(), account);
-        assert_eq!(
-            later_task
-                .binding()
-                .account()
-                .node_query_memory_limit()
-                .map(|limit| limit.effective_bytes()),
-            Some(4096)
-        );
+        let later_query = later_task.binding().memory_scope().unwrap().query();
+        assert!(later_query.same_query(query));
+        assert_eq!(later_query.limit_bytes(), 4096);
         assert!(
             fixture
                 .host
@@ -3247,14 +3253,7 @@ mod tests {
             1,
             "a rejected limit cannot create another actual Task reference"
         );
-        assert_eq!(
-            context
-                .memory_binding()
-                .account()
-                .snapshot()
-                .policy_limit_bytes,
-            Some(4096)
-        );
+        assert_eq!(query.limit_bytes(), 4096);
         drop(later_task);
         drop(later);
         fixture.release(participation);
@@ -3340,9 +3339,8 @@ mod tests {
         assert_eq!(
             context
                 .memory_binding()
-                .account()
-                .node_query_memory_limit()
-                .map(|limit| limit.effective_bytes()),
+                .memory_scope()
+                .map(|scope| scope.query().limit_bytes()),
             Some(query_limit as u64),
         );
         assert_eq!(
@@ -3403,14 +3401,10 @@ mod tests {
 
     #[test]
     fn an_establish_decodes_runtime_filters_with_the_original_narrow_node_query_limit() {
-        let mut fixture = Fixture::new();
-        Arc::get_mut(&mut fixture.host)
-            .expect("fixture has not shared its host")
-            .queries = crate::rpc_query_context::RpcQueryContextRuntime::new(
-            crate::worker_test_support::test_memory_authority(),
-        )
-        .with_query_work_limit(std::num::NonZeroU64::new(64 << 20))
-        .with_node_query_limit(std::num::NonZeroU64::new(64 << 20));
+        let fixture = Fixture::with_policies(
+            novarocks_worker::CatalogManagerConfig::default(),
+            std::num::NonZeroU64::new(64 << 20),
+        );
         let participation = participation(1);
         let session_limit = 4 << 20;
         fixture
@@ -3432,9 +3426,8 @@ mod tests {
         assert_eq!(
             context
                 .memory_binding()
-                .account()
-                .node_query_memory_limit()
-                .map(|limit| limit.effective_bytes()),
+                .memory_scope()
+                .map(|scope| scope.query().limit_bytes()),
             Some(session_limit as u64),
         );
         assert_eq!(

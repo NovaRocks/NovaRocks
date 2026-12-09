@@ -476,9 +476,22 @@ fn recent_query_history_keeps_the_original_detail_for_its_principal() {
     };
     assert_eq!(row.observation.state, ClientQueryState::Finished);
     assert_eq!(row.observation.end, Some(fixture.at(2).wall_clock));
-    assert_eq!(row.observation.source.unwrap().as_str(), "JDBC");
     assert!(Arc::ptr_eq(&row.observation.query.unwrap().0, &sql.0));
     assert!(!row.storage_unavailable);
+    let list_row = fixture
+        .service
+        .next_client_query(
+            "root",
+            None,
+            ClientQueryColumns {
+                source: true,
+                ..Default::default()
+            },
+            fixture.at(5),
+        )
+        .unwrap();
+    assert_eq!(list_row.query_id.as_str(), first.id().as_str());
+    assert_eq!(list_row.source.unwrap().as_str(), "JDBC");
     assert!(matches!(
         lookup("another-user", first.id()),
         ClientQueryDetailLookup::Forbidden

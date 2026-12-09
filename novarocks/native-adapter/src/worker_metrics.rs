@@ -2827,8 +2827,8 @@ mod tests {
         assert!(!rendered.contains("novarocks_process_counted_live_bytes  "));
         assert!(!rendered.contains("novarocks_process_counted_live_bytes 80"));
         assert!(!rendered.contains("novarocks_memory_unattributed_bytes 56"));
-        assert!(rendered.contains("excluding in-flight allocations"));
-        assert!(rendered.contains("not an instantaneous or concurrent mathematical upper bound"));
+        assert!(rendered.contains("Pending slot balances and in-flight events"));
+        assert!(rendered.contains("Sampled pins of thread-local allocation attribution slots"));
     }
 
     #[test]

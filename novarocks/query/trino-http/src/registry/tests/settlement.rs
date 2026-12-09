@@ -200,7 +200,7 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     assert_eq!(progress["stats"]["nodes"], 1);
     assert_eq!(progress["stats"]["completedSplits"], 1);
     assert_eq!(progress["stats"]["physicalWrittenBytes"], 4);
-    assert_eq!(progress["stats"]["peakMemoryBytes"], 2_049);
+    assert_eq!(progress["stats"]["peakMemoryBytes"], 1_537);
     assert_eq!(progress["stats"]["rootStage"]["processedRows"], 3);
     assert!(progress["stats"].get("cpuTimeMillis").is_none());
     let terminal_token = next(&data);
@@ -265,7 +265,7 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     );
     assert!(wire.get("nextUri").is_none());
     assert!(wire.get("error").is_none());
-    assert_eq!(wire["stats"]["peakMemoryBytes"], 2_049);
+    assert_eq!(wire["stats"]["peakMemoryBytes"], 1_537);
     for pruned in [false, true] {
         let detail = crate::query_detail::response(
             &fixture.state.control,
@@ -282,8 +282,8 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
         assert_eq!(memory["userMemoryReservation"], "1537B");
         assert_eq!(memory["totalMemoryReservation"], "1537B");
         assert_eq!(memory["revocableMemoryReservation"], "0B");
-        assert_eq!(memory["peakUserMemoryReservation"], "2049B");
-        assert_eq!(memory["peakTotalMemoryReservation"], "2049B");
+        assert_eq!(memory["peakUserMemoryReservation"], "1537B");
+        assert_eq!(memory["peakTotalMemoryReservation"], "1537B");
         assert_eq!(memory["peakTaskUserMemory"], "2049B");
         assert_eq!(memory["cumulativeUserMemory"], 12.5);
         assert_eq!(memory["failedCumulativeUserMemory"], 0.0);

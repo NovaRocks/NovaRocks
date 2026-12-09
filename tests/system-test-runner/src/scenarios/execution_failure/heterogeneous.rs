@@ -29,7 +29,8 @@ const OVERRIDE: u64 = 96;
 const INPUT_ROWS: usize = 136;
 const REQUEST_BYTES: u64 = INPUT_ROWS as u64 * MIB;
 const DEFAULT_BACKEND: usize = 2;
-const DEFAULT_PROCESS_LIMIT: u64 = 384 * MIB;
+// The existing process memory resolver uses 90% of the absolute mem-limit.
+const DEFAULT_PROCESS_LIMIT: u64 = 384 * MIB * 9 / 10;
 const DEFAULT_LIMIT_BYTES: u64 = DEFAULT_PROCESS_LIMIT * 30 / 100;
 const SESSION_LIMIT: u64 = 16;
 const SESSION_PROBE_DIVISOR: u64 = 8;

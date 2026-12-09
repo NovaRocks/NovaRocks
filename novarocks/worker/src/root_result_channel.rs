@@ -3089,12 +3089,13 @@ mod tests {
     #[test]
     fn darwin_credit_controls_cover_the_notification_exit_version_mutex() {
         let (channel, _) = channel(FrozenRootOutput::CountOnly);
-        // Opening realizes all three root-owned mutexes and the common Notify
+        // Exercise all four root-owned mutexes and the common Notify
         // condvar. Their Darwin pal backing is boxed outside the inline owner
         // layouts. Private reservation locks have their own finite positions.
         let notice = channel.notification_exit_notice();
         let _ = notice.version();
         assert!(channel.state.try_lock().is_ok());
+        assert!(channel.pool_wait.try_lock().is_ok());
         assert!(channel.physical.notification.try_lock().is_ok());
         let geometry = ResultSupportGeometry::V1;
         let reservations = RootResultChannel::retained_reservation_positions();
@@ -3109,7 +3110,12 @@ mod tests {
         let private_mutexes = std::alloc::Layout::array::<(isize, [u8; 56])>(reservations)
             .unwrap()
             .size();
-        let root_mutexes = ["channel state", "notification batch", "exit version"];
+        let root_mutexes = [
+            "channel state",
+            "pool registration",
+            "notification batch",
+            "exit version",
+        ];
         let root_mutex_backing =
             root_mutexes.len() * std::alloc::Layout::new::<(isize, [u8; 56])>().size();
         let root_condvar_backing = std::alloc::Layout::new::<(isize, [u8; 40])>().size();
