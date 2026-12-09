@@ -681,7 +681,7 @@ mod tests {
 
     #[test]
     fn worker_observation_owners_open_with_zero_legacy_funding_capacity() {
-        let observation = compose_backend_observation(&NovaRocksConfig::default()).unwrap();
+        let observation = super::compose_backend_observation(&NovaRocksConfig::default()).unwrap();
         let account = observation
             .create_account(
                 novarocks_memory::AccountKind::Service,
