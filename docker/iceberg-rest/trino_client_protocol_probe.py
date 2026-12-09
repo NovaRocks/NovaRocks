@@ -1048,9 +1048,9 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
         source = "trc9-cli-" + self.namespace
         arguments = ["--server", self.args.nova, "--user", self.args.user, "--source", source,
                      "--catalog", self.nova_catalog, "--schema", self.namespace]
-        table = f"{self.nova_catalog}.{self.namespace}.cli_ddl"
+        # Use the same running scalar workload as the query-observation scenario.
         interactive_cli(self.env_file, self.image, self.root / "cli-interactive-container",
-                        arguments, self.args.handoff, source, f"SELECT count(*) FROM {table} WHERE sleep(60)")
+                        arguments, self.args.handoff, source, "SELECT sleep(60)")
 
     def invoke_jdbc(self, arguments, label):
         source = self.repository / "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
@@ -1069,8 +1069,9 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
             if status != 200:
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
-            if state.get("schema_version") != 4:
-                raise ProbeFailure("unsupported cluster resource schema in JDBC admission observation")
+            schema_version = state.get("schema_version")
+            if schema_version != 5:
+                raise ProbeFailure(f"unsupported cluster resource schema in JDBC admission observation: {schema_version}")
             workload = state["workload"]
             governance = workload["governance"]
             observed = (workload["active"]["statement"], governance["admitted_queries"],
