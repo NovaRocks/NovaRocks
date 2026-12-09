@@ -50,7 +50,9 @@ const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 5 * 512 * 1024;
 const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
 const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
 const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
-const LOW_NODE_QUERY_LIMIT: u64 = 24 * 1024 * 1024;
+// The retained probe adds memory on top of the unheld execution. Leave the
+// unheld control's measured headroom while keeping the held probe above the limit.
+const LOW_NODE_QUERY_LIMIT: u64 = 23 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum Case {
