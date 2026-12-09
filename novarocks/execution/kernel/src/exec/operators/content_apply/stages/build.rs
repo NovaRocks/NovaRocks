@@ -40,6 +40,7 @@ use crate::exec::{
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_type_contract::ValueTypeStorageLifetime;
+use std::alloc::Layout;
 
 pub(super) enum Finalize {
     Collect,
@@ -113,7 +114,10 @@ pub(super) fn capture_input(
 
 enum PreparePhase {
     Collect(Vec<SealedCapture>),
-    Graph(BulkBuildPreparation),
+    Graph {
+        preparation: Box<BulkBuildPreparation>,
+        _storage: ValueTypeStorageLifetime,
+    },
 }
 
 pub(super) struct BuildPreparation {
@@ -166,16 +170,21 @@ impl BuildPreparation {
             if step.remaining(pages.rows()) == 0 {
                 return Ok(None);
             }
-            self.phase = PreparePhase::Graph(BulkBuildPreparation::new(
+            work.owner.request(Layout::new::<BulkBuildPreparation>())?;
+            let preparation = BulkBuildPreparation::new(
                 &frame.domain,
                 (std::mem::take(runs), self.storage.clone()),
                 IndexPurpose::KeyIds,
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,
                 work,
-            )?);
+            )?;
+            self.phase = PreparePhase::Graph {
+                preparation: Box::new(preparation),
+                _storage: work.owner.storage_lifetime(),
+            };
         }
-        let PreparePhase::Graph(preparation) = &mut self.phase else {
+        let PreparePhase::Graph { preparation, .. } = &mut self.phase else {
             unreachable!("content runs have moved to graph preparation");
         };
         preparation.advance(pages, step, work)
