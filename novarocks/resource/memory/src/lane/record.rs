@@ -181,7 +181,6 @@ impl LaneRecord {
         }
     }
 
-    #[cfg(not(loom))]
     pub(crate) fn has_live_route(&self) -> bool {
         self.flags.load(Ordering::Acquire) & LIVE_ROUTE != 0
     }

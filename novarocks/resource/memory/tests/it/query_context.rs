@@ -228,10 +228,7 @@ fn covered_regions_preserve_pending_bytes_until_a_large_report() {
     let covered = RecordStorePin::Global
         .acquire(1, ResponsibilityClass::Service, RecordRegion::Observation)
         .unwrap();
-    let observation = novarocks_memory::MemoryAuthority::new(
-        novarocks_memory::AuthorityConfig::new(4 * MIB, 0, 4 * MIB),
-    )
-    .unwrap();
+    let observation = novarocks_memory::MemoryAuthority::observation_only(4 * MIB).unwrap();
     let service = observation.root().create_lane_shards();
     let allocator = AttributingAllocator::new(System);
     let small = Layout::from_size_align(512, 8).unwrap();
@@ -275,4 +272,48 @@ fn covered_regions_preserve_pending_bytes_until_a_large_report() {
         allocator.dealloc(allocations.1, large);
     }
     assert_eq!(pool.accounted_bytes(), 0);
+}
+
+#[test]
+fn reported_task_bytes_and_prepaid_credit_share_one_query_limit() {
+    let limit = 4 * MIB;
+    let manager = LocalMemoryManager::for_worker(16 * MIB, 0, limit).unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let prepaid = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let ordinary = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(2),
+        )
+        .unwrap();
+    let available = 256 * 1024;
+    let credit = prepaid.try_prepaid(limit - available).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(600, 8).unwrap();
+    let block = ordinary.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!block.is_null());
+    let backing_bytes = 600 + 8;
+    let allocated = (limit - available + backing_bytes) as i64;
+    assert_eq!(query.accounted_bytes(), allocated);
+    let requested = available - backing_bytes + 1;
+    assert_eq!(
+        prepaid.try_prepaid(requested).unwrap_err(),
+        PrepaidMemoryError::QueryLimit {
+            requested,
+            limit,
+            allocated
+        },
+    );
+    assert_eq!(query.peak_bytes(), allocated as u64);
+    assert!(prepaid.check_limit().is_ok());
+    unsafe { allocator.dealloc(block, layout) };
+    assert_eq!(prepaid.try_prepaid(available).unwrap().bytes(), available);
+    drop(credit);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 0);
 }

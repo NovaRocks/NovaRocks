@@ -921,32 +921,3 @@ fn funded_residual_refunds_physical_payload_without_waiting_for_domain_settlemen
     assert_eq!(next.work_committed_bytes(), Some(2000));
     drop((remaining, returned, origin, domain));
 }
-
-#[test]
-fn funded_and_ordinary_tls_reservations_share_one_node_query_ceiling() {
-    let authority = common::authority(16 * MIB);
-    let query = ExternalRef::from_u128(8);
-    let first = query_work(&authority, query, 8 * MIB, 4 * MIB, None);
-    let second = query_work(&authority, query, 8 * MIB, 4 * MIB, None);
-    let first_credit = first.reserve_already_funded(4 * MIB - 256 * 1024).unwrap();
-    let allocator = AttributingAllocator::new(System);
-    let layout = Layout::from_size_align(600, 8).unwrap();
-    second.run_work_scope(|| {
-        let block = unsafe { allocator.alloc(layout) };
-        assert!(!block.is_null());
-        // A small tracked ordinary allocation claims one node reservation
-        // slot. Reserved bytes compete even before physical redemption.
-        let with_idle = second.work_committed_bytes().unwrap();
-        assert!(with_idle > 608);
-        let too_large = 256 * 1024 - with_idle + 1;
-        assert!(matches!(first.reserve_already_funded(too_large),
-            Err(CapacityError::NodeQueryLimit(facts)) if facts.committed == 4 * MIB - 256 * 1024 + with_idle));
-        unsafe { allocator.dealloc(block, layout) };
-    }).unwrap();
-    assert_eq!(second.work_committed_bytes(), Some(0));
-    assert_eq!(
-        first.reserve_already_funded(256 * 1024).unwrap().bytes(),
-        256 * 1024
-    );
-    drop(first_credit);
-}

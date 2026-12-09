@@ -105,11 +105,14 @@ impl SlotCore {
         transfer: bool,
     ) {
         if !buffered
-            || (self.bound != reference
-                && tagged
-                    .unsigned_abs()
-                    .saturating_add(r1_small.unsigned_abs())
-                    >= SLOT_QUANTUM_BYTES)
+            || (tagged
+                .unsigned_abs()
+                .saturating_add(r1_small.unsigned_abs())
+                >= SLOT_QUANTUM_BYTES
+                && (self.bound != reference
+                    || !store
+                        .resolve(reference)
+                        .is_some_and(|record| record.has_live_route())))
         {
             // Pending facts may have pins even if a direct event releases the
             // last already-published allocation. Flush ordering preserves both.
