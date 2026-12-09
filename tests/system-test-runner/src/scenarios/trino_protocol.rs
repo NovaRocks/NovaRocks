@@ -20,14 +20,16 @@
 //! These default System assets protect facts not covered by MySQL actors:
 //! page acknowledgement/replay, explicit client session changes, statement
 //! cancellation, tombstone lifetime and drain across a real FE/BE boundary.
-//! Every case requires a fresh 1FE+3BE harness. Inputs are finite constants in
-//! this module; no Trino image or external shared endpoint is used. The Trino
+//! Every case requires a fresh 1FE+3BE harness. Catalog cases use a private REST
+//! service with a local warehouse. The Trino
 //! entrypoint owner maintains these cases with the default functional suite.
 pub(super) mod query_observation;
 
 use super::result_delivery_support::{await_idle, metric};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
-use crate::scenario::ScenarioFeatures;
+use crate::scenario::{
+    ScenarioDeclaration, ScenarioFeatures, ScenarioFixture, ScenarioObservation,
+};
 use crate::{
     actors::trino_protocol::{QueryDetails, RawResponse, TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -42,6 +44,7 @@ use novarocks_failpoint::observation_marker::{
     CONNECTOR_READER_CLOSE_HELD, ObservationAction, TASK_CONVERGENCE_OBSERVED,
     TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED, TASK_PREPARED_CLIENT_ROOT,
 };
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::{
@@ -52,6 +55,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const WORKERS: usize = 3;
 const PAGING_ROWS: usize = 64;
 const PAYLOAD_BYTES: usize = 65_536;
 const ABANDON_MS: u64 = 2_500;
@@ -109,6 +113,43 @@ enum Case {
     QueryObservation,
     QueryHistory,
 }
+#[derive(Clone, Copy)]
+enum StatementControls {
+    Completion,
+    Cancellation,
+    History,
+}
+
+impl StatementControls {
+    fn observation(self) -> ScenarioObservation {
+        ScenarioObservation::Prelaunch(match self {
+            Self::Completion => "Authorize isolated row DELETE append and reader close holds",
+            Self::Cancellation => {
+                "Authorize management cancel observation, execution failure and worker-exit fault"
+            }
+            Self::History => "Authorize execution failure for the query-history witness",
+        })
+    }
+}
+
+impl Case {
+    fn controls(self) -> Option<StatementControls> {
+        match self {
+            Self::Completion => Some(StatementControls::Completion),
+            Self::Delete => Some(StatementControls::Cancellation),
+            Self::QueryHistory => Some(StatementControls::History),
+            _ => None,
+        }
+    }
+
+    fn uses_private_warehouse(self) -> bool {
+        matches!(
+            self,
+            Self::Session | Self::UpdateType | Self::Completion | Self::QueryObservation
+        )
+    }
+}
+
 struct TrinoProtocol {
     case: Case,
     resource: Mutex<Option<LocalWarehouseRestFixture>>,
@@ -152,8 +193,24 @@ impl Scenario for TrinoProtocol {
             Case::QueryHistory => "trino-protocol/query-history",
         }
     }
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("trino_protocol", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::container(file!()).with_workers(WORKERS);
+        if self.case.uses_private_warehouse() {
+            declaration = declaration
+                .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+                .with_environment(super::declarations::DOCKER_ENVIRONMENT);
+        }
+        if let Some(controls) = self.case.controls() {
+            declaration = declaration.with_observation(controls.observation());
+        }
+        if matches!(self.case, Case::QueryObservation | Case::QueryHistory) {
+            declaration.owned_inputs.push(OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/trino_protocol/query_observation.rs"
+                    .into(),
+                kind: InputKind::Container,
+            });
+        }
+        declaration
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
@@ -178,7 +235,7 @@ impl Scenario for TrinoProtocol {
             Case::QueryHistory => query_observation::apply_history_overrides(overlay),
             Case::Delete => {
                 launch.fault_proxies.backend_retained_byte_limits =
-                    (0..3).map(|index| (index, 64 * 1024)).collect();
+                    (0..WORKERS).map(|index| (index, 64 * 1024)).collect();
             }
             _ => {}
         }
@@ -191,8 +248,11 @@ impl Scenario for TrinoProtocol {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let selected = match self.case {
-            Case::Completion => vec![
+        let Some(controls) = self.case.controls() else {
+            return Ok(None);
+        };
+        let selected = match controls {
+            StatementControls::Completion => vec![
                 StatementSpec {
                     sql: ROW_DELETE.into(),
                     faults: (0..cluster_size)
@@ -208,7 +268,7 @@ impl Scenario for TrinoProtocol {
                     observations: vec![],
                 },
             ],
-            Case::Delete => vec![
+            StatementControls::Cancellation => vec![
                 StatementSpec {
                     sql: ADMIN_CANCEL_SQL.into(),
                     faults: vec![],
@@ -233,16 +293,15 @@ impl Scenario for TrinoProtocol {
                         .collect(),
                 },
             ],
-            Case::QueryHistory => vec![StatementSpec {
+            StatementControls::History => vec![StatementSpec {
                 sql: EXECUTION_FAILURE_SQL.into(),
                 faults: (0..cluster_size)
                     .map(|index| (index, EXECUTION_FAILURE))
                     .collect(),
                 observations: vec![],
             }],
-            _ => return Ok(None),
         };
-        let replacements = if matches!(self.case, Case::Delete) {
+        let replacements = if matches!(controls, StatementControls::Cancellation) {
             (0..cluster_size).collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -256,7 +315,7 @@ impl Scenario for TrinoProtocol {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "Trino protocol cases require 1FE+3BE"
         );
         context.action("verified 1FE+3BE topology for Trino protocol correctness");
@@ -298,10 +357,7 @@ impl Scenario for TrinoProtocol {
                 query_observation::history(context, &actor, &self.statement_controls.take(0)?)
             }
         };
-        if matches!(
-            self.case,
-            Case::Session | Case::UpdateType | Case::Completion | Case::QueryObservation
-        ) {
+        if self.case.uses_private_warehouse() {
             let cleanup = success(&actor, "DROP CATALOG IF EXISTS trc1_catalog");
             match (outcome, cleanup) {
                 (Err(primary), Err(cleanup)) => {

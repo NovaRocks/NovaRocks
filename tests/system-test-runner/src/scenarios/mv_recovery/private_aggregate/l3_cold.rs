@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::mv_uea7_documents::wire::{Record, ViewBindingAnchor, unhex};
 use std::collections::BTreeSet;
 
@@ -42,8 +43,15 @@ impl Scenario for AggregateResetColdRecovery {
         "mv/aggregate-reset-cold-continuation"
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_member("mv_recovery", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the aggregate reset and cold continuation phases",
+            ))
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {

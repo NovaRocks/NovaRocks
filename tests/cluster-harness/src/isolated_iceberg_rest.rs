@@ -355,6 +355,13 @@ impl IsolatedIcebergRestFixture {
         )
     }
 
+    /// Read the same machine publication consumed when attaching scoped S3.
+    pub fn check_shared_minio_inputs(budget: &RunBudget) -> Result<()> {
+        budget.check_work()?;
+        let machine = load_shared_machine(&shared_env_file(&repository_root()?)?)?;
+        shared_storage_scope(budget, &machine).map(drop)
+    }
+
     /// Keep a private REST namespace owner while using the machine's scoped S3.
     pub fn start_with_shared_minio(
         scenario_root: impl AsRef<Path>,
@@ -499,13 +506,7 @@ impl IsolatedIcebergRestFixture {
             sweep_stale_fixtures(&repo_root);
         }
         let run_storage = match (&fixture_budget, &shared_machine) {
-            (Some(budget), Some(snapshot)) => {
-                budget.validate_machine(snapshot)?;
-                Some(RunStorageScope::from_environment(
-                    budget.identity(),
-                    snapshot,
-                )?)
-            }
+            (Some(budget), Some(snapshot)) => Some(shared_storage_scope(budget, snapshot)?),
             _ => None,
         };
         if let (Some(budget), Some(_snapshot)) = (&fixture_budget, &shared_machine) {
@@ -2974,6 +2975,14 @@ fn load_shared_machine(env: &Path) -> Result<serde_json::Value> {
         "BLOCKED: fixture publication has no machine snapshot"
     );
     Ok(snapshot)
+}
+
+fn shared_storage_scope(
+    budget: &RunBudget,
+    snapshot: &serde_json::Value,
+) -> Result<RunStorageScope> {
+    budget.validate_machine(snapshot)?;
+    RunStorageScope::from_environment(budget.identity(), snapshot)
 }
 
 fn shared_env_file(repo: &Path) -> Result<PathBuf> {

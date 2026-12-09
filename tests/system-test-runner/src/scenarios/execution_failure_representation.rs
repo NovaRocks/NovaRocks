@@ -23,6 +23,7 @@ use super::execution_failure::{
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::QueryLifecycleStructuredSnapshot;
 use novarocks_execution_contract::failure::{
@@ -32,6 +33,8 @@ use std::{path::Path, time::Instant};
 
 // Each level repeats the same inexpensive UNKNOWN child list. The last concat
 // needs 2^31 child slots, which one List offset cannot represent.
+const REQUIRED_BACKENDS: usize = 3;
+
 fn representation_sql() -> String {
     let inputs = ["items"; 32].join(", ");
     format!(
@@ -67,12 +70,12 @@ impl Scenario for RepresentationRecoveryPolicy {
         ScenarioFeatures::primary("query.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container(
-            "execution_failure_representation",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original SQL and typed representation rejection",
+            ))
     }
     fn name(&self) -> &'static str {
         "execution-failure/representation-recovery-policy"
@@ -85,7 +88,7 @@ impl Scenario for RepresentationRecoveryPolicy {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
-            cluster_size == 3,
+            cluster_size == REQUIRED_BACKENDS,
             "representation rejection requires 1FE+3BE"
         );
         let rejected = StatementSpec {

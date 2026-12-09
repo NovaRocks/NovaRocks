@@ -15,6 +15,7 @@
 
 //! One real producer keeps sending to B after A's exact normal departure.
 
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::path::Path;
 use std::sync::Mutex;
@@ -55,6 +56,7 @@ use super::task_creation::{
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
+const WORKERS: usize = 3;
 const ROWS: [i64; 5] = [7, -11, 0, i64::MAX, i64::MIN];
 const POLL: Duration = Duration::from_millis(50);
 const PHYSICAL_EDGE_A: u32 = 1;
@@ -119,7 +121,10 @@ impl ExchangeObservationOwner {
             .lock()
             .map_err(|_| anyhow::anyhow!("exchange observation owner poisoned"))?;
         ensure!(owner.is_none(), "exchange observation already frozen");
-        ensure!(cluster_size == 3, "exchange observations require 1FE+3BE");
+        ensure!(
+            cluster_size == WORKERS,
+            "exchange observations require 1FE+3BE"
+        );
         // This is the fixture producer's original request identity, allocated
         // once before launch and then used unchanged in all three contexts.
         let identity = RawBackendSession::declare_identity();
@@ -224,12 +229,12 @@ impl Scenario for SameProducerNormalClose {
         ScenarioFeatures::primary("exchange.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "exchange_normal_close",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the original producer and sibling exchange observations",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -277,7 +282,7 @@ impl Scenario for SameProducerNormalClose {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "exchange evidence requires 1FE+3BE"
         );
         let fault = if self.multicast {

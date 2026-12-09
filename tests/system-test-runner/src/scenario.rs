@@ -31,6 +31,9 @@ pub trait Scenario: Send + Sync {
         Ok(())
     }
 
+    /// Applies the effective profile after preflight, before the scenario prepares resources.
+    fn configure_launch_profile(&self, _profile: LaunchProfile) {}
+
     /// A profile fixed by this scenario's assertions or fixture. Unrestricted
     /// scenarios use the caller's ordinary launch profile.
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
@@ -59,11 +62,6 @@ pub trait Scenario: Send + Sync {
     /// default functional baseline.
     fn is_explicit_stage(&self) -> bool {
         false
-    }
-
-    /// Released-reference components resolved once before any selected scenario starts.
-    fn reference_inputs(&self) -> &'static [ReferenceInput] {
-        &[]
     }
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
@@ -146,6 +144,216 @@ pub struct ScenarioDeclaration {
     pub owned_inputs: Vec<OwnedInput>,
     pub env_inputs: Vec<ScenarioEnvironmentInput>,
     pub heavy: Option<ScenarioHeavyReason>,
+    #[serde(skip)]
+    pub paused_reason: Option<&'static str>,
+    pub fixture: ScenarioFixture,
+    pub conditions: ScenarioConditions,
+    pub observations: Vec<ScenarioObservation>,
+}
+
+impl ScenarioDeclaration {
+    pub fn member(file: &str) -> Self {
+        Self::definition(file, InputKind::Member)
+    }
+
+    pub fn container(file: &str) -> Self {
+        Self::definition(file, InputKind::Container)
+    }
+
+    fn definition(file: &str, kind: InputKind) -> Self {
+        Self {
+            owned_inputs: vec![definition_input(file, kind)],
+            ..Self::default()
+        }
+    }
+
+    pub fn with_fixture(mut self, fixture: ScenarioFixture) -> Self {
+        self.fixture = fixture;
+        self
+    }
+
+    pub fn with_pause(mut self, reason: &'static str) -> Self {
+        self.paused_reason = Some(reason);
+        self
+    }
+
+    pub fn with_heavy(mut self, reason: ScenarioHeavyReason) -> Self {
+        self.heavy = Some(reason);
+        self
+    }
+
+    pub fn with_workers(mut self, count: usize) -> Self {
+        self.conditions.workers = Some(count);
+        self
+    }
+
+    pub fn with_host(mut self, host: ScenarioHost) -> Self {
+        self.conditions.host = Some(host);
+        self
+    }
+
+    pub fn with_environment(mut self, inputs: &[ScenarioEnv]) -> Self {
+        self.env_inputs.extend(inputs.iter().map(|env| env.input));
+        self.conditions.environment.extend_from_slice(inputs);
+        self
+    }
+
+    pub fn with_references(mut self, inputs: &[ReferenceInput]) -> Self {
+        self.reference_inputs.extend_from_slice(inputs);
+        self
+    }
+
+    pub fn with_observation(mut self, observation: ScenarioObservation) -> Self {
+        self.observations.push(observation);
+        self
+    }
+
+    pub fn check_fixed_inputs(&self, workers: usize) -> Result<()> {
+        if let Some(required) = self.conditions.workers {
+            anyhow::ensure!(
+                workers == required,
+                "requires {required} workers, got {workers}"
+            );
+        }
+        if let Some(host) = self.conditions.host {
+            host.check()?;
+        }
+        for input in &self.conditions.environment {
+            if input.requirement == ScenarioEnvRequirement::Required {
+                input.read()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScenarioFixture {
+    #[default]
+    None,
+    Docker,
+    LocalFilesystem,
+    InProcessRest,
+    PrivateRest,
+    PrivateLocalWarehouseRest,
+    PrivateRestWithSpark,
+    PrivateRestWithScopedSharedStorage,
+    MachineSharedRest,
+    PublishedRest,
+    PublishedDataset,
+    PublishedDatasetWithPrivateLocalWarehouseRest,
+    PrivatePaimonWithSpark,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ScenarioConditions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workers: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<ScenarioHost>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<ScenarioEnv>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ScenarioHost {
+    pub os: &'static str,
+    pub architecture: Option<&'static str>,
+}
+
+impl ScenarioHost {
+    pub const LINUX: Self = Self {
+        os: "linux",
+        architecture: None,
+    };
+
+    fn check(self) -> Result<()> {
+        anyhow::ensure!(
+            std::env::consts::OS == self.os
+                && self
+                    .architecture
+                    .is_none_or(|arch| arch == std::env::consts::ARCH),
+            "requires {}{} host, got {}/{}",
+            self.os,
+            self.architecture
+                .map_or(String::new(), |arch| format!("/{arch}")),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScenarioEnvRequirement {
+    Required,
+    Optional,
+    Conditional,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ScenarioEnv {
+    #[serde(flatten)]
+    pub input: ScenarioEnvironmentInput,
+    pub requirement: ScenarioEnvRequirement,
+    pub purpose: &'static str,
+}
+
+impl ScenarioEnv {
+    pub const fn new(
+        name: &'static str,
+        kind: &'static str,
+        requirement: ScenarioEnvRequirement,
+        purpose: &'static str,
+    ) -> Self {
+        Self {
+            input: ScenarioEnvironmentInput { name, kind },
+            requirement,
+            purpose,
+        }
+    }
+
+    pub const fn required_value(name: &'static str, purpose: &'static str) -> Self {
+        Self::new(name, "value", ScenarioEnvRequirement::Required, purpose)
+    }
+
+    pub const fn required_file(name: &'static str, purpose: &'static str) -> Self {
+        Self::new(
+            name,
+            "file-content",
+            ScenarioEnvRequirement::Required,
+            purpose,
+        )
+    }
+
+    pub const fn optional_value(name: &'static str, purpose: &'static str) -> Self {
+        Self::new(name, "value", ScenarioEnvRequirement::Optional, purpose)
+    }
+
+    /// The relevant fixture branch calls this for its conditional inputs.
+    /// Environment values themselves never enter declaration output or errors.
+    pub fn read(self) -> Result<std::ffi::OsString> {
+        let name = self.input.name;
+        let value = std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("missing {name} ({})", self.purpose))?;
+        if self.input.kind == "file-content" {
+            let file = fs::File::open(Path::new(&value))
+                .with_context(|| format!("cannot read {name} ({})", self.purpose))?;
+            anyhow::ensure!(file.metadata()?.is_file(), "{name} must name a file");
+        }
+        Ok(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "phase", content = "purpose", rename_all = "kebab-case")]
+pub enum ScenarioObservation {
+    Prelaunch(&'static str),
+    AfterSetup(&'static str),
+    DuringExecution(&'static str),
 }
 
 pub(crate) fn definition_input(file: &str, kind: InputKind) -> OwnedInput {
@@ -170,14 +378,24 @@ pub(crate) fn definition_input(file: &str, kind: InputKind) -> OwnedInput {
     }
 }
 
+pub(crate) const PUBLISHED_ROLE_DIRECTORIES: &[ScenarioEnv] = {
+    let [coordinator, worker0, worker1, worker2] =
+        novarocks_cluster_harness::preconfigured_catalog::PUBLISHED_ROLE_DIRECTORY_ENVS;
+    &[
+        ScenarioEnv::required_value(coordinator, "published coordinator role directory"),
+        ScenarioEnv::required_value(worker0, "published worker 0 role directory"),
+        ScenarioEnv::required_value(worker1, "published worker 1 role directory"),
+        ScenarioEnv::required_value(worker2, "published worker 2 role directory"),
+    ]
+};
+
+pub(crate) const SUPPLIED_REST_PUBLICATION: ScenarioEnv = ScenarioEnv::required_file(
+    "NOVA_ENV_REST_ENV_FILE",
+    "published REST fixture configuration",
+);
+
 pub(crate) fn supplied_rest_publication(budget: &RunBudget) -> Result<(PathBuf, RunStorageScope)> {
-    let path = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            rejected(anyhow::anyhow!(
-                "missing generated REST fixture publication"
-            ))
-        })?
+    let path = PathBuf::from(SUPPLIED_REST_PUBLICATION.read().map_err(rejected)?)
         .canonicalize()
         .context("resolve generated REST fixture publication")?;
     anyhow::ensure!(path.is_file(), "REST fixture publication is not a file");
@@ -185,7 +403,7 @@ pub(crate) fn supplied_rest_publication(budget: &RunBudget) -> Result<(PathBuf, 
     Ok((path, storage))
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct ScenarioEnvironmentInput {
     pub name: &'static str,
     pub kind: &'static str,

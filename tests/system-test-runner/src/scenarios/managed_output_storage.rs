@@ -40,10 +40,11 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256, Sha512};
 
+use super::declarations::SHARED_MINIO_PUBLICATION_OVERRIDE;
 use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioHeavyReason,
-    ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
+    ScenarioHeavyReason, ScenarioLaunchConfig, ScenarioObservation,
 };
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
@@ -123,18 +124,21 @@ impl Scenario for ManagedOutputStorage {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_member("managed_output_storage", self.name(), true);
-
-        declaration.heavy = Some(ScenarioHeavyReason {
-            reason: "fixture",
-            detail: "requires a ready shared MinIO publication, isolated REST scratch, and 1FE+3BE",
-        });
-        declaration
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
+            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
+            .with_heavy(ScenarioHeavyReason { reason: "fixture", detail: "requires a ready shared MinIO publication, isolated REST scratch, and 1FE+3BE" })
+            .with_observation(ScenarioObservation::Prelaunch("Authorize scoped CTAS and INSERT faults and original writer observations"))
     }
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
     }
 
     fn launch_config_with_fixture_run(

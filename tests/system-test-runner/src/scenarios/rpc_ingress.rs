@@ -23,6 +23,8 @@ use super::task_creation::{
     receipt_verdict, session_control,
 };
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
+use crate::scenarios::declarations::EXPLICIT_DISTRIBUTED;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use h2::client;
@@ -120,12 +122,8 @@ impl Scenario for OuterPreflightRejection {
         ScenarioFeatures::primary("native.ingress")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_ingress",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
 
     fn name(&self) -> &'static str {
@@ -231,12 +229,8 @@ impl Scenario for QueryMessageBounds {
         ScenarioFeatures::primary("native.ingress")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_ingress",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
 
     fn name(&self) -> &'static str {
@@ -401,12 +395,13 @@ impl Scenario for CurrentGateObservation {
         ScenarioFeatures::primary("native.ingress")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_ingress",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "bounded RPC admission probes for the active roles",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -559,12 +554,13 @@ impl Scenario for BlockingSaturationControl {
         ScenarioFeatures::primary("native.ingress")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_ingress",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "bounded RPC admission and the blocked preparation gate",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -948,12 +944,10 @@ impl Scenario for AsyncSchedulingPressure {
         ScenarioFeatures::primary("native.ingress")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_ingress",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
     }
 
     fn name(&self) -> &'static str {
@@ -1086,12 +1080,10 @@ impl Scenario for PartialBodyDeadline {
         ScenarioFeatures::primary("native.ingress")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_ingress",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
     }
 
     fn name(&self) -> &'static str {
@@ -1155,12 +1147,13 @@ impl Scenario for RegistryContentionControl {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_ingress",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "bounded RPC admission and the exact contended Task registry target",
+            ))
     }
 
     fn name(&self) -> &'static str {

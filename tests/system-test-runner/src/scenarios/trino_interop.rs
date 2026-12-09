@@ -6,8 +6,9 @@
 //! Same-signature values have no divergence allowance. The independent producer
 //! is Spark SQL plus Iceberg Java records inside the same original Spark JVM.
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioFeatures,
-    ScenarioHeavyReason, ScenarioLaunchConfig,
+    PUBLISHED_ROLE_DIRECTORIES, SUPPLIED_REST_PUBLICATION, Scenario, ScenarioContext,
+    ScenarioDeclaration, ScenarioEnv, ScenarioEnvRequirement, ScenarioFeatures, ScenarioFixture,
+    ScenarioHeavyReason, ScenarioHost, ScenarioLaunchConfig, ScenarioObservation,
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::RunBudget;
@@ -16,7 +17,11 @@ use novarocks_cluster_harness::preconfigured_catalog::{
 };
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::resource_registration::{Registration, register};
-use novarocks_cluster_harness::{RoleFile, RoleTarget};
+use novarocks_cluster_harness::{CrossProcessChildEnvironment, RoleFile, RoleTarget};
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+use std::collections::BTreeMap;
+
+use super::declarations::DOCKER_ENVIRONMENT;
 use novarocks_test_support::ManagedCommand;
 use novarocks_types::ClusterRole;
 use serde_json::{Value, json};
@@ -30,7 +35,24 @@ mod cancellation;
 #[cfg(target_os = "linux")]
 mod mysql;
 
-const S3_CREDENTIAL_ENV: [&str; 2] = ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"];
+const S3_CREDENTIAL_ENV: [ScenarioEnv; 2] = [
+    ScenarioEnv::new(
+        "AWS_S3_ACCESS_KEY_ID",
+        "value",
+        ScenarioEnvRequirement::Conditional,
+        "static S3 access key for the published warehouse",
+    ),
+    ScenarioEnv::new(
+        "AWS_S3_SECRET_ACCESS_KEY",
+        "value",
+        ScenarioEnvRequirement::Conditional,
+        "static S3 secret key for the published warehouse",
+    ),
+];
+const PYTHON_ENVIRONMENT: &[ScenarioEnv] = &[
+    ScenarioEnv::optional_value("NOVA_FIXTURE_STORE", "fixture store override"),
+    ScenarioEnv::optional_value("XDG_CACHE_HOME", "fixture cache directory override"),
+];
 const CATALOG: &str = "ice_rest";
 
 #[derive(Clone, Copy)]
@@ -112,12 +134,18 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     .collect()
 }
 
-fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaunchConfig> {
-    let mut launch = ScenarioLaunchConfig::default();
+struct PublishedInteropCatalog {
+    catalog: RoleCatalogFixture,
+    scopes: BTreeMap<String, Vec<String>>,
+    child_environment: CrossProcessChildEnvironment,
+}
+
+fn published_interop_catalog(publication: &Path) -> Result<PublishedInteropCatalog> {
+    let mut child_environment = CrossProcessChildEnvironment::default();
     let published = PublishedRoleCatalogs::from_environment(publication)?;
-    let mut s3_properties = std::collections::BTreeMap::new();
-    let mut extension = std::collections::BTreeMap::new();
-    let mut scopes = std::collections::BTreeMap::new();
+    let mut s3_properties = BTreeMap::new();
+    let mut extension = BTreeMap::new();
+    let mut scopes = BTreeMap::new();
     if published.is_node_local() {
         extension.insert("s3.credential-source".into(), "aliyun-ecs-ram-role".into());
         extension.insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
@@ -125,13 +153,9 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
             (
                 ClusterRole::Coordinator,
                 "metadata",
-                &mut launch.child_environment.fe,
+                &mut child_environment.fe,
             ),
-            (
-                ClusterRole::Worker,
-                "data",
-                &mut launch.child_environment.be,
-            ),
+            (ClusterRole::Worker, "data", &mut child_environment.be),
         ] {
             let (role_name, prefixes) = published.node_local_scope(role)?;
             environment.insert("NOVA_OSS_ROLE_NAME".into(), role_name.into());
@@ -143,18 +167,17 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
             scopes.insert(filename, prefixes);
         }
     } else {
-        for (property, variable) in ["s3.aws-access-key", "s3.aws-secret-key"]
+        for (property, input) in ["s3.aws-access-key", "s3.aws-secret-key"]
             .into_iter()
             .zip(S3_CREDENTIAL_ENV)
         {
-            let value = std::env::var(variable)
-                .with_context(|| format!("missing published fixture {variable}"))?;
-            ensure!(!value.is_empty(), "empty published fixture {variable}");
-            launch
-                .child_environment
-                .fe
-                .insert(variable.into(), value.clone());
-            launch.child_environment.be.insert(variable.into(), value);
+            let variable = input.input.name;
+            let value = input
+                .read()?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("published fixture {variable} must be UTF-8"))?;
+            child_environment.fe.insert(variable.into(), value.clone());
+            child_environment.be.insert(variable.into(), value);
             s3_properties.insert(property.into(), format!("${{ENV:{variable}}}"));
         }
     }
@@ -165,7 +188,7 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
         .get("env")
         .and_then(toml::Value::as_table)
         .context("published interop SQL fixture configuration has no environment inputs")?;
-    let mut properties = std::collections::BTreeMap::from([
+    let mut properties = BTreeMap::from([
         ("connector.name".into(), "iceberg".into()),
         ("iceberg.catalog.type".into(), "rest".into()),
         ("fs.s3.enabled".into(), "true".into()),
@@ -185,12 +208,29 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
             .with_context(|| format!("published interop SQL fixture omitted {input}"))?;
         properties.insert(property.into(), value.into());
     }
-    let catalogs = [RoleCatalogFixture {
-        name: CATALOG.to_owned(),
-        properties,
-        extension: (!extension.is_empty()).then_some(extension),
-        trino_compatible: true,
-    }];
+    Ok(PublishedInteropCatalog {
+        catalog: RoleCatalogFixture {
+            name: CATALOG.to_owned(),
+            properties,
+            extension: (!extension.is_empty()).then_some(extension),
+            trino_compatible: true,
+        },
+        scopes,
+        child_environment,
+    })
+}
+
+fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaunchConfig> {
+    let PublishedInteropCatalog {
+        catalog,
+        scopes,
+        child_environment,
+    } = published_interop_catalog(publication)?;
+    let mut launch = ScenarioLaunchConfig {
+        child_environment,
+        ..Default::default()
+    };
+    let catalogs = [catalog];
     let fe = PreparedRoleCatalogDirectory::prepare_with_scope_files(
         &root.join("role-catalog-fe"),
         &catalogs,
@@ -217,90 +257,105 @@ impl Scenario for TrinoInterop {
     fn is_explicit_stage(&self) -> bool {
         true
     }
-    fn reference_inputs(&self) -> &'static [ReferenceInput] {
-        match self.mode {
-            Mode::Encoding | Mode::Cli | Mode::View => &[ReferenceInput::TrinoImage],
-            Mode::Jdbc => &[ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver],
-            Mode::Python => &[ReferenceInput::TrinoPythonClient],
-            Mode::Mysql => &[ReferenceInput::MysqlClientImage],
-        }
-    }
-    fn check_static_run_inputs(&self, cluster_size: usize, budget: &RunBudget) -> Result<()> {
-        ensure!(cluster_size == 3, "Trino interop requires 1FE+3BE");
-        ensure!(
-            !matches!(self.mode, Mode::Cli | Mode::Jdbc | Mode::Mysql) || cfg!(target_os = "linux"),
-            "{} requires Linux host networking",
-            self.mode.name()
-        );
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        ensure!(cfg!(unix), "Trino probe process ownership requires Unix");
         if self.mode.uses_rest() {
             let (publication, _) = crate::scenario::supplied_rest_publication(budget)?;
-            let catalogs = PublishedRoleCatalogs::from_environment(&publication)?;
-            if catalogs.is_node_local() {
-                for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
-                    catalogs.node_local_scope(role)?;
-                }
-            } else {
-                for variable in S3_CREDENTIAL_ENV {
-                    let value = std::env::var(variable)
-                        .with_context(|| format!("missing published fixture {variable}"))?;
-                    ensure!(!value.is_empty(), "empty published fixture {variable}");
-                }
-            }
+            published_interop_catalog(&publication)?;
         }
         Ok(())
     }
+
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut env = Vec::new();
-        if self.mode.uses_rest() {
-            env.extend([
-                ("NOVA_ENV_REST_ENV_FILE", "file-content"),
-                ("NOVA_ENV_MANIFEST", "file-content"),
-                (S3_CREDENTIAL_ENV[0], "value"),
-                (S3_CREDENTIAL_ENV[1], "value"),
-            ]);
-        }
-        if !matches!(self.mode, Mode::Mysql) {
-            env.extend([("NOVA_FIXTURE_STORE", "value"), ("XDG_CACHE_HOME", "value")]);
-        }
-        if !matches!(self.mode, Mode::Python) {
-            env.extend([
-                ("DOCKER_HOST", "value"),
-                ("DOCKER_CONTEXT", "value"),
-                ("DOCKER_CONFIG", "value"),
-            ]);
-        }
-        ScenarioDeclaration {
-            reference_inputs: self.reference_inputs().to_vec(),
-            owned_inputs: vec![crate::scenario::definition_input(
-                file!(),
-                novarocks_test_functional_catalog::InputKind::Container,
-            )],
-            env_inputs: env
-                .into_iter()
-                .map(|(name, kind)| ScenarioEnvironmentInput { name, kind })
-                .collect(),
-            heavy: Some(ScenarioHeavyReason {
+        let detail = match self.mode {
+            Mode::Encoding => {
+                "Requires the declared Trino reference image on the original Spark/Iceberg REST fixture network and host HTTP access to 1FE+3BE."
+            }
+            Mode::Cli => {
+                "Requires the declared Trino reference image, Linux Docker host networking, original Spark/Iceberg REST fixture and 1FE+3BE."
+            }
+            Mode::Jdbc => {
+                "Requires the declared Trino reference image, its read-only JDBC driver, Linux Docker host networking, the original Spark/Iceberg REST fixture and 1FE+3BE."
+            }
+            Mode::Python => {
+                "Requires the declared Trino DB-API interpreter on Linux amd64 and 1FE+3BE."
+            }
+            Mode::View => {
+                "Requires the declared Trino reference image, an ordinary Iceberg REST catalog with views, and 1FE+3BE."
+            }
+            Mode::Mysql => {
+                "Requires the declared MySQL client image, Linux Docker host networking, Linux listener observation, and 1FE+3BE."
+            }
+        };
+        let mut declaration = ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "released client and independent scenario results",
+            ))
+            .with_heavy(ScenarioHeavyReason {
                 reason: "external-programs",
-                detail: match self.mode {
-                    Mode::Encoding => {
-                        "Requires the declared Trino reference image on the original Spark/Iceberg REST fixture network and host HTTP access to 1FE+3BE."
-                    }
-                    Mode::Cli => {
-                        "Requires the declared Trino reference image, Linux Docker host networking, original Spark/Iceberg REST fixture and 1FE+3BE."
-                    }
-                    Mode::Jdbc => {
-                        "Requires the declared Trino reference image, its read-only JDBC driver, Linux Docker host networking, the original Spark/Iceberg REST fixture and 1FE+3BE."
-                    }
-                    Mode::Python => "Requires the declared Trino DB-API interpreter and 1FE+3BE.",
-                    Mode::View => {
-                        "Requires the declared Trino reference image, an ordinary Iceberg REST catalog with views, and 1FE+3BE."
-                    }
-                    Mode::Mysql => {
-                        "Requires the declared MySQL client image, Linux Docker host networking, Linux listener observation, and 1FE+3BE."
-                    }
-                },
-            }),
+                detail,
+            });
+
+        if self.mode.uses_rest() {
+            declaration = declaration
+                .with_fixture(ScenarioFixture::PublishedRest)
+                .with_references(&[ReferenceInput::TrinoImage])
+                .with_environment(&[SUPPLIED_REST_PUBLICATION])
+                .with_environment(PUBLISHED_ROLE_DIRECTORIES)
+                .with_environment(&S3_CREDENTIAL_ENV)
+                .with_environment(DOCKER_ENVIRONMENT);
+            declaration.owned_inputs.extend(
+                [
+                    "docker/iceberg-rest/trino_client_protocol_probe.py",
+                    "docker/iceberg-rest/trino_run.py",
+                ]
+                .map(|path| OwnedInput {
+                    path: path.into(),
+                    kind: InputKind::Container,
+                }),
+            );
         }
+
+        let source = match self.mode {
+            Mode::Encoding => {
+                "tests/system-test-runner/src/scenarios/trino_interop/supplemental.scala"
+            }
+            Mode::Cli => {
+                declaration = declaration.with_host(ScenarioHost::LINUX);
+                "docker/iceberg-rest/trino_cli_terminal.py"
+            }
+            Mode::Jdbc => {
+                declaration = declaration
+                    .with_host(ScenarioHost::LINUX)
+                    .with_references(&[ReferenceInput::TrinoJdbcDriver]);
+                "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
+            }
+            Mode::Python => {
+                declaration = declaration
+                    .with_host(ScenarioHost {
+                        os: "linux",
+                        architecture: Some("x86_64"),
+                    })
+                    .with_references(&[ReferenceInput::TrinoPythonClient])
+                    .with_environment(PYTHON_ENVIRONMENT);
+                "tests/system-test-runner/src/scenarios/trino_interop/python_dbapi.py"
+            }
+            Mode::View => "docker/iceberg-rest/trino_view_roundtrip.py",
+            Mode::Mysql => {
+                declaration = declaration
+                    .with_host(ScenarioHost::LINUX)
+                    .with_fixture(ScenarioFixture::Docker)
+                    .with_references(&[ReferenceInput::MysqlClientImage])
+                    .with_environment(DOCKER_ENVIRONMENT);
+                "tests/system-test-runner/src/scenarios/trino_interop/mysql_client_refusal.py"
+            }
+        };
+        declaration.owned_inputs.push(OwnedInput {
+            path: source.into(),
+            kind: InputKind::Member,
+        });
+        declaration
     }
     fn launch_config_with_fixture_run(
         &self,

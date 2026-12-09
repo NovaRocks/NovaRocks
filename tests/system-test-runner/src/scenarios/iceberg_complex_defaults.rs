@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::scenario::ScenarioFixture;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -33,7 +34,9 @@ impl Scenario for IcebergComplexDefaults {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_member("iceberg_complex_defaults", self.name(), false)
+        crate::scenario::ScenarioDeclaration::member(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::InProcessRest)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {

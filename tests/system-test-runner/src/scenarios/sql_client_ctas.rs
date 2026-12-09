@@ -20,6 +20,7 @@
 use super::catalog_publication::{publication_catalog_binding, publication_role_config};
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture};
 use crate::{
     actors::{sql, trino_protocol::TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
@@ -28,6 +29,7 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner, publication::PublicationFixture};
 use std::{path::Path, sync::Mutex};
 
+const WORKERS: usize = 3;
 const CATALOG: &str = "trc3_ctas_count";
 const TABLE: &str = "trc3_ctas_count.ns.copied";
 const RAW_TABLE: &str = "trc3_ctas_count.ns.raw_copied";
@@ -49,8 +51,12 @@ impl Scenario for SharedCtasCount {
         "trino-protocol/shared-client-ctas-count"
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_member("sql_client_ctas", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -88,7 +94,7 @@ impl Scenario for SharedCtasCount {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "shared-client CTAS count requires 1FE+3BE"
         );
         let mut client =

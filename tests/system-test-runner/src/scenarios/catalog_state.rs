@@ -1,5 +1,6 @@
 use super::connector::connector_control_plan::{self, Owner, READER, Spec};
 use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
+use super::declarations::DOCKER_ENVIRONMENT;
 use super::mv_recovery::control_plan::with_cleanup;
 use super::mv_uea7::{assert_rows, install_role_local_catalogs, mv_public_error};
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata};
@@ -7,6 +8,7 @@ use crate::actors::sql::{self, StatementResult, TrinoValue};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioFeatures, ScenarioHeavyReason, ScenarioLaunchConfig,
 };
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
@@ -42,11 +44,13 @@ impl Scenario for CatalogAttachmentRestart {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "catalog_state",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader replay after coordinator restart",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -217,14 +221,14 @@ impl Scenario for CatalogDropBlockedByMv {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_container("catalog_state", self.name(), true);
-
-        declaration.heavy = Some(ScenarioHeavyReason {
-            reason: "fixture",
-            detail: "requires private local-warehouse rest-mv and two 1FE+3BE deployments",
-        });
-        declaration
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(ScenarioHeavyReason {
+                reason: "fixture",
+                detail: "requires private local-warehouse rest-mv and two 1FE+3BE deployments",
+            })
     }
 
     fn launch_config_with_fixture_run(

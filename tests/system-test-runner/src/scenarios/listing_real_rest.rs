@@ -17,12 +17,14 @@
 
 //! Real stock REST functional metadata acceptance retains its private preparation owner.
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::declarations::{DOCKER_ENVIRONMENT, PROVIDER_FIXTURE};
 use super::listing::{
     join_listing_client, listing_count, listing_sql, listing_views, listing_with_cleanup,
     record_listing_phase,
 };
 use super::mv_uea7::ManagedMvRestFixture;
 use crate::actors::sql::SqlSession;
+use crate::scenario::ScenarioFixture;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::RunBudget;
@@ -688,15 +690,25 @@ impl Scenario for RealRestListing {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_member(
-            "listing_real_rest",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        let mut declaration = crate::scenario::ScenarioDeclaration::member(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PROVIDER_FIXTURE)
+            .with_observation(crate::scenario::ScenarioObservation::DuringExecution("frozen linux/arm64 REST image, live listing windows and independent remainder verification"));
+        declaration.owned_inputs.extend([
+            "tests/system-test-runner/tools/prepare_real_rest_cl.py",
+            "tests/system-test-runner/fixtures/mem-1-m07/real-rest-cl-producer-template-v1.json",
+            "docs/testing/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json",
+        ].map(|path| novarocks_test_functional_catalog::OwnedInput {
+            path: path.into(),
+            kind: novarocks_test_functional_catalog::InputKind::Member,
+        }));
+        declaration
     }
 
     fn name(&self) -> &'static str {
-        "catalog/mem-1-m07-real-rest-listing"
+        "catalog/real-rest-listing"
     }
     fn is_explicit_stage(&self) -> bool {
         true

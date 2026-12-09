@@ -25,10 +25,12 @@ use super::mv_uea7::{mv_public_error, mv_text_lines};
 use super::mv_uea7_documents::{current_mv_storage_name, load_metadata, load_mv_storage_metadata};
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::recording_rest_catalog::RestTransportFailure;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,12 +56,29 @@ impl Scenario for MvStorageContract {
         ScenarioFeatures::primary("mv.storage")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_uea7_storage",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
+            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize original rewrite and provider storage checks",
+            ));
+        declaration.owned_inputs.extend([
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mv_uea7_storage/persistent_hash.rs"
+                    .into(),
+                kind: InputKind::Member,
+            },
+            OwnedInput {
+                path:
+                    "tests/system-test-runner/src/scenarios/mv_uea7_storage/persistent_hash.scala"
+                        .into(),
+                kind: InputKind::Member,
+            },
+        ]);
+        declaration
     }
 
     fn name(&self) -> &'static str {

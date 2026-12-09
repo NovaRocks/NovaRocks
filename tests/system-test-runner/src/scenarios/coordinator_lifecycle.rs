@@ -1,6 +1,8 @@
+use super::declarations::{DOCKER_ENVIRONMENT, PROVIDER_FIXTURE};
 use super::static_catalog_placement::StaticRestCatalogs;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioEnv, ScenarioFixture};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -20,6 +22,29 @@ use std::time::{Duration, Instant};
 mod management_response_drain;
 
 const REQUIRED_BACKENDS: usize = 3;
+const REST_URI: ScenarioEnv =
+    ScenarioEnv::required_value("NOVAROCKS_ICEBERG_REST_URI", "blue/green REST catalog URI");
+const REST_WAREHOUSE: ScenarioEnv = ScenarioEnv::required_value(
+    "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
+    "blue/green REST warehouse",
+);
+const S3_ENDPOINT: ScenarioEnv =
+    ScenarioEnv::required_value("AWS_S3_ENDPOINT", "blue/green REST warehouse S3 endpoint");
+const S3_ACCESS_KEY: ScenarioEnv = ScenarioEnv::required_value(
+    "AWS_S3_ACCESS_KEY_ID",
+    "blue/green shared warehouse access key",
+);
+const S3_SECRET_KEY: ScenarioEnv = ScenarioEnv::required_value(
+    "AWS_S3_SECRET_ACCESS_KEY",
+    "blue/green shared warehouse secret key",
+);
+const BLUE_GREEN_INPUTS: [ScenarioEnv; 5] = [
+    REST_URI,
+    REST_WAREHOUSE,
+    S3_ENDPOINT,
+    S3_ACCESS_KEY,
+    S3_SECRET_KEY,
+];
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -49,11 +74,10 @@ impl Scenario for CatalogPartialReadiness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "coordinator_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
     }
 
     fn name(&self) -> &'static str {
@@ -165,11 +189,10 @@ impl Scenario for StaticFileDisposableCarrier {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "coordinator_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
     }
 
     fn name(&self) -> &'static str {
@@ -354,11 +377,11 @@ impl Scenario for BlueGreenSessionCutover {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "coordinator_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PublishedRest)
+            .with_heavy(PROVIDER_FIXTURE)
+            .with_environment(&BLUE_GREEN_INPUTS)
     }
 
     fn name(&self) -> &'static str {
@@ -367,27 +390,6 @@ impl Scenario for BlueGreenSessionCutover {
 
     fn is_explicit_stage(&self) -> bool {
         true
-    }
-
-    fn check_static_run_inputs(
-        &self,
-        cluster_size: usize,
-        _: &novarocks_cluster_harness::fixture_run::RunBudget,
-    ) -> Result<()> {
-        ensure!(
-            cluster_size == REQUIRED_BACKENDS,
-            "blue/green requires 1FE+3BE"
-        );
-        for key in [
-            "NOVAROCKS_ICEBERG_REST_URI",
-            "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
-            "AWS_S3_ENDPOINT",
-            "AWS_S3_ACCESS_KEY_ID",
-            "AWS_S3_SECRET_ACCESS_KEY",
-        ] {
-            rest_fixture_input(key)?;
-        }
-        Ok(())
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -422,11 +424,9 @@ impl Scenario for ForcedDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "coordinator_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::None)
     }
 
     fn name(&self) -> &'static str {
@@ -501,11 +501,9 @@ impl Scenario for GracefulDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "coordinator_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::None)
     }
 
     fn name(&self) -> &'static str {
@@ -667,8 +665,11 @@ fn role_catalog_launch(
     Ok(launch)
 }
 
-fn rest_fixture_input(key: &str) -> Result<String> {
-    std::env::var(key).with_context(|| format!("blue/green REST fixture omitted {key}"))
+fn rest_fixture_input(input: ScenarioEnv) -> Result<String> {
+    input
+        .read()?
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("blue/green REST fixture {} must be UTF-8", input.input.name))
 }
 
 fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> {
@@ -679,22 +680,22 @@ fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> 
             ("iceberg.catalog.type".into(), "rest".into()),
             (
                 "iceberg.rest-catalog.uri".into(),
-                rest_fixture_input("NOVAROCKS_ICEBERG_REST_URI")?,
+                rest_fixture_input(REST_URI)?,
             ),
             (
                 "iceberg.rest-catalog.warehouse".into(),
-                rest_fixture_input("NOVAROCKS_ICEBERG_REST_WAREHOUSE")?,
+                rest_fixture_input(REST_WAREHOUSE)?,
             ),
             ("fs.s3.enabled".into(), "true".into()),
-            ("s3.endpoint".into(), rest_fixture_input("AWS_S3_ENDPOINT")?),
+            ("s3.endpoint".into(), rest_fixture_input(S3_ENDPOINT)?),
             ("s3.path-style-access".into(), "true".into()),
             (
                 "s3.aws-access-key".into(),
-                "${ENV:AWS_S3_ACCESS_KEY_ID}".into(),
+                format!("${{ENV:{}}}", S3_ACCESS_KEY.input.name),
             ),
             (
                 "s3.aws-secret-key".into(),
-                "${ENV:AWS_S3_SECRET_ACCESS_KEY}".into(),
+                format!("${{ENV:{}}}", S3_SECRET_KEY.input.name),
             ),
         ]
         .into(),
@@ -702,8 +703,9 @@ fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> 
         trino_compatible: true,
     }];
     let mut launch = role_catalog_launch(root, &catalogs, &catalogs)?;
-    for key in ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"] {
-        let value = rest_fixture_input(key)?;
+    for input in [S3_ACCESS_KEY, S3_SECRET_KEY] {
+        let value = rest_fixture_input(input)?;
+        let key = input.input.name;
         launch
             .child_environment
             .fe

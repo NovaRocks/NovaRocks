@@ -2,6 +2,7 @@ use super::mv_uea7::{ManagedMvRestFixture, require_preconfigured_catalog};
 use super::sql_execution_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     TestClusterOwner,
@@ -19,6 +20,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+const WORKERS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const OPTIMIZE_SQL: &str = "ALTER TABLE orders EXECUTE optimize";
 const CATALOG: &str = "system_stat2f_maintenance";
@@ -45,12 +47,14 @@ impl Scenario for OptimizeTargetReplacement {
         ScenarioFeatures::primary("table-maintenance")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "table_maintenance",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the original optimize target planning barrier",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -80,7 +84,7 @@ impl Scenario for OptimizeTargetReplacement {
         cluster_size: usize,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        ensure!(cluster_size == 3, "maintenance race requires 1FE+3BE");
+        ensure!(cluster_size == WORKERS, "maintenance race requires 1FE+3BE");
         let mut intent = self
             .intent
             .lock()
@@ -220,7 +224,7 @@ impl Scenario for OptimizeTargetReplacement {
 
 fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let be_count = context.handle().be_count();
-    if be_count != 3 {
+    if be_count != WORKERS {
         bail!(
             "{} requires 1FE+3BE, but runner launched {} BE(s)",
             context.name(),

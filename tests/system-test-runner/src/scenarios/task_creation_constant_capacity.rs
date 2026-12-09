@@ -18,6 +18,7 @@
 //! SQL witnesses for constant capacity on the managed cluster.
 
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioHeavyReason, ScenarioObservation};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
@@ -36,7 +37,7 @@ use crate::{
     actors::sql::SqlSession,
     scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig},
     scenarios::{
-        declarations, query_lifecycle,
+        query_lifecycle,
         sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
         task_evidence,
     },
@@ -138,7 +139,19 @@ impl Scenario for Witness {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        declarations::for_container("task_creation", self.name(), self.is_explicit_stage())
+        let declaration = ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Task protocol and static plan observations for the selected VALUES corpus",
+            ));
+        if self.is_explicit_stage() {
+            declaration.with_heavy(ScenarioHeavyReason {
+                reason: "cost",
+                detail: "Generates and transports two large static VALUES inputs with an isolated FE SQL text length overlay.",
+            })
+        } else {
+            declaration
+        }
     }
 
     fn required_launch_profile(&self) -> Option<LaunchProfile> {

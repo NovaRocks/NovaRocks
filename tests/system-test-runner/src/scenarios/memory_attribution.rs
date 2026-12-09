@@ -18,6 +18,7 @@
 //! Functional execution observation and cancellation on independent processes.
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::scenarios::{query_lifecycle, task_evidence};
 use anyhow::{Context, Result, ensure};
@@ -35,6 +36,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+const WORKERS: usize = 3;
 const OBSERVATION_QUERIES: [&str; 2] = [
     "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v",
     "SELECT SUM(i) FROM TABLE(sequence(1, 1000)) AS t(i)",
@@ -57,12 +59,12 @@ impl Scenario for ObservationFamilies {
         ScenarioFeatures::primary("query.memory")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "memory_attribution",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the original statement memory attribution observations",
+            ))
     }
     fn name(&self) -> &'static str {
         "memory-attribution/observation-families"
@@ -94,7 +96,7 @@ impl Scenario for ObservationFamilies {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "execution observation requires 1FE+3BE"
         );
         let ids = context.process_ids();

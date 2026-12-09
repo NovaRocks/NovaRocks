@@ -40,7 +40,8 @@ def read_json(path, schema=1, schema_field="schema"):
         value = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:
         raise MaterialError("cannot read {}: {}".format(path, error)) from error
-    if not isinstance(value, dict) or value.get(schema_field) != schema:
+    allowed = schema if isinstance(schema, tuple) else (schema,)
+    if not isinstance(value, dict) or value.get(schema_field) not in allowed:
         raise MaterialError("unsupported schema in " + str(path))
     return value
 

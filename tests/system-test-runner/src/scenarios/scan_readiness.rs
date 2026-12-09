@@ -46,16 +46,19 @@
 //! `NOVAROCKS_PAIMON_FIXTURE_MANIFEST`. Role-local catalogs use the scoped
 //! fixture object-store credentials.
 
+use super::catalog_planning::await_coordinator_local_exit;
 use super::connector::{
     await_resource_convergence, connector_reader_environment, require_three_backends,
     resource_baseline,
 };
+use super::declarations::{PAIMON_SUSPENDED, PREPARED_DATASET};
 use super::paimon::scan_statement_actor::{ScanActor, combine};
+use super::paimon::{FIXTURE_MANIFEST_INPUT, PAIMON_S3_ACCESS_KEY, PAIMON_S3_SECRET_KEY};
 use super::paimon::{Fixture as PaimonFixture, load_shared_fixture};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
-use super::uea4_catalog_planning::await_coordinator_local_exit;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioEnv, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::delayed_s3::{
     DelayedS3Config, DelayedS3ConnectionEventKind, DelayedS3EventKind, DelayedS3Proxy,
@@ -68,12 +71,37 @@ use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
 use std::path::Path;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const REST_URI: ScenarioEnv = ScenarioEnv::required_value(
+    "NOVAROCKS_ICEBERG_REST_URI",
+    "parallel scan Iceberg catalog URI",
+);
+const REST_WAREHOUSE: ScenarioEnv = ScenarioEnv::required_value(
+    "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
+    "parallel scan Iceberg warehouse",
+);
+const S3_ENDPOINT: ScenarioEnv =
+    ScenarioEnv::required_value("AWS_S3_ENDPOINT", "parallel scan S3 endpoint");
+const SCAN_INPUTS: [ScenarioEnv; 6] = [
+    REST_URI,
+    REST_WAREHOUSE,
+    S3_ENDPOINT,
+    FIXTURE_MANIFEST_INPUT,
+    PAIMON_S3_ACCESS_KEY,
+    PAIMON_S3_SECRET_KEY,
+];
+
+fn read_scan_input(input: ScenarioEnv) -> Result<String> {
+    input
+        .read()?
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("scan fixture {} must be UTF-8", input.input.name))
+}
 
 const DATABASE: &str = "uea4a3_scan";
 const DIRECT_ICEBERG: &str = "uea4a3_ice_direct";
@@ -126,9 +154,9 @@ fn launch_config(root: &Path, catalogs: &Mutex<Option<Catalogs>>) -> Result<Scen
         child_environment: connector_reader_environment(),
         ..Default::default()
     };
-    for variable in ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"] {
-        let value =
-            env::var(variable).with_context(|| format!("scan fixture requires {variable}"))?;
+    for descriptor in [PAIMON_S3_ACCESS_KEY, PAIMON_S3_SECRET_KEY] {
+        let value = read_scan_input(descriptor)?;
+        let variable = descriptor.input.name;
         launch
             .child_environment
             .fe
@@ -182,15 +210,10 @@ struct Environment {
 
 impl Environment {
     fn load() -> Result<Self> {
-        let required = |name: &str| {
-            env::var(name).with_context(|| {
-                format!("{name} is required; source docker/iceberg-rest/runtime/current/env.sh")
-            })
-        };
         Ok(Self {
-            rest_uri: required("NOVAROCKS_ICEBERG_REST_URI")?,
-            warehouse: required("NOVAROCKS_ICEBERG_REST_WAREHOUSE")?,
-            s3_endpoint: required("AWS_S3_ENDPOINT")?,
+            rest_uri: read_scan_input(REST_URI)?,
+            warehouse: read_scan_input(REST_WAREHOUSE)?,
+            s3_endpoint: read_scan_input(S3_ENDPOINT)?,
             paimon: load_shared_fixture("schema")?,
         })
     }
@@ -864,15 +887,19 @@ impl Scenario for ScanProducerReadiness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_scan_readiness",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedRest)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SCAN_INPUTS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "independent scans and the held producer readiness window",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "uea4/scan-producer-readiness"
+        "scan/producer-readiness"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -1130,15 +1157,19 @@ impl Scenario for ScanProducerCancel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "uea4_scan_readiness",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PublishedRest)
+            .with_pause(PAIMON_SUSPENDED)
+            .with_heavy(PREPARED_DATASET)
+            .with_environment(&SCAN_INPUTS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "held producer reads, cancellation and split protocol",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "uea4/scan-producer-cancel"
+        "query-cancel/held-scan-producer"
     }
 
     fn is_explicit_stage(&self) -> bool {

@@ -122,7 +122,8 @@ def selection(repo, base, native, declaration):
     return chosen
 
 
-FROZEN_SELECTION_SCHEMA = 5
+FROZEN_SELECTION_SCHEMA = 6
+READABLE_FROZEN_SELECTION_SCHEMAS = (5, FROZEN_SELECTION_SCHEMA)
 DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR = 'tools/ci/fixtures/system-scenarios-base'
 
 
@@ -320,7 +321,10 @@ def functional_argv(native, chosen, side, *, output=None):
         argv += ['--config', config]
     argv += settings[side + '_arguments']
     argv += ['--fixture-budget-secs', str(settings['fixture_budget_secs'])]
-    argv += chosen['functional_verification'][side]['arguments']
+    selected = chosen['functional_verification'][side]
+    # Schema 5 saved its only argv in arguments. Resume keeps those bytes.
+    dispatch_arguments = selected.get('execution_arguments', selected['arguments'])
+    argv += dispatch_arguments
     if output is None:
         return argv + ['--check-run-inputs']
     return argv + (['--results-file', str(output)] if side == 'sql'
@@ -576,7 +580,7 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
     value['delivery'] = independent_delivery(value, target, independent_results)
     if layer == 'dev':
         saved_path = root / 'selection.json'
-        saved = read_json(saved_path, FROZEN_SELECTION_SCHEMA)['selection'] if saved_path.is_file() else {}
+        saved = read_json(saved_path, READABLE_FROZEN_SELECTION_SCHEMAS)['selection'] if saved_path.is_file() else {}
         side_reports = saved.get('functional_verification', {})
         active = {row['key']: row for row in value['scopes']}
         preflights = {side: [] for side in side_reports}

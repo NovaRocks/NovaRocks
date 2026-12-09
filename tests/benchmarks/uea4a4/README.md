@@ -21,7 +21,7 @@ python3 tests/benchmarks/uea4a4/paimon_fixture.py verify \
 
 消费环境变量为 `NOVAROCKS_UEA4A4_ICEBERG_FIXTURE_MANIFEST`、`NOVAROCKS_UEA4A4_PAIMON_FIXTURE_MANIFEST`，以及既有 `NOVAROCKS_UEA4A4_S3_ACCESS_KEY_ID`/`NOVAROCKS_UEA4A4_S3_SECRET_ACCESS_KEY`。保留的 consumer 实现拒绝缺 READY/hash/对象/凭据，使用私有 proxy 明确区分 metadata 与 data 请求；当前 registry 在输入准备前拒绝启动它们，不读取旧 workload 时间窗或门限。
 
-已关闭、仅保留实现的 selector：`uea4/catalog-planning-smoke`、`uea4/catalog-planning-responsibility`、`uea4/catalog-planning-no-fe-quota`、`uea4/iceberg-held-read-cancellation`、`catalog/provider-read-queued-progress`。历史场景使用 clean `--launch-profile performance --cluster-size 3`，验证真实请求、provider进展、精确hold终态/取消与FE/BE owner收敛；profile名称不是性能实验。所有actor失败须cancel、release hold并实际join，原始错误与cleanup错误保留。
+已关闭、仅保留实现的 selector：`catalog-planning/direct-and-proxied-provider-rows`、`catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog/provider-read-queued-progress`。历史场景使用 clean `--launch-profile performance --cluster-size 3`，验证真实请求、provider进展、精确hold终态/取消与FE/BE owner收敛；profile名称不是性能实验。所有actor失败须cancel、release hold并实际join，原始错误与cleanup错误保留。
 
 原先要求对应修改必跑本功能组的规则随 Paimon 测试一并暂停，当前不执行手工维护轮次或自动调度；后续详细设计再决定恢复范围。共享输入工具与私有 fixture cleanup 继续保留。命令骨架与材料位置见 [system指南](../../system-test-runner/README.md)。
 

@@ -28,6 +28,7 @@
 //! markers it prints; the coordinator half through the task-creation gauges it
 //! exports, which fall only when a payload's last holder drops it.
 
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -135,12 +136,12 @@ impl Scenario for FrozenReplayAndMembership {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "task_creation",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "direct Task control for frozen replay and membership",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1327,12 +1328,12 @@ impl Scenario for CreationPayloadLifetime {
         ScenarioFeatures::primary("query.memory")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "task_creation",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "direct Task control for the original creation payload",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1943,12 +1944,12 @@ impl Scenario for FixedPlanRecovery {
         ScenarioFeatures::primary("query.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "task_creation",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original SQL and direct Task controls for fixed-plan recovery",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -2160,12 +2161,8 @@ impl Scenario for NormalCloseRetainedAdmission {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "task_creation",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
 
     fn name(&self) -> &'static str {
@@ -2492,12 +2489,8 @@ impl Scenario for AcceptedPreparationControlRaces {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "task_creation",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
 
     fn name(&self) -> &'static str {

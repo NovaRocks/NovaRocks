@@ -26,6 +26,8 @@ use super::connector::{
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultObservation, ExchangeFaultSelector,
@@ -48,6 +50,8 @@ use std::time::{Duration, Instant};
 
 #[path = "exchange_flow_cte_retained.rs"]
 mod cte_retained;
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const CATALOG: &str = "exchange_flow";
 const DATABASE: &str = "flow";
@@ -937,8 +941,12 @@ impl Scenario for ExchangeFlow {
         }
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container("exchange_flow", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+        .with_workers(REQUIRED_BACKENDS)
+        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_observation(ScenarioObservation::Prelaunch("Task protocol and Exchange snapshots for the selected SQL and its original replay hold"))
     }
 
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
@@ -965,7 +973,7 @@ impl Scenario for ExchangeFlow {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         ensure!(
-            cluster_size == 3,
+            cluster_size == REQUIRED_BACKENDS,
             "Exchange acceptance requires real 1FE+3BE"
         );
         let specs = self

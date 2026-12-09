@@ -26,6 +26,7 @@ use super::connector::{configure_vended_callers, role_local_vended_catalog};
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use crate::actors::sql;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::sql_execution_controls::SqlIntentOwner;
 use crate::scenarios::task_evidence;
 
@@ -129,12 +130,12 @@ impl Scenario for RpcTrustPositive {
         ScenarioFeatures::primary("native.trust")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_trust",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(3)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the original RPC trust witness for the selected role fixture",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -393,12 +394,8 @@ impl Scenario for RpcTrustNegative {
         ScenarioFeatures::primary("native.trust")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_trust",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(3)
     }
 
     fn name(&self) -> &'static str {
@@ -516,12 +513,16 @@ impl Scenario for VendedCredentialTransportParity {
         }
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "rpc_trust",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
+            .with_environment(&[super::declarations::SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
+            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the vended credential read observations",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -530,6 +531,14 @@ impl Scenario for VendedCredentialTransportParity {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn check_static_run_inputs(
+        &self,
+        _: usize,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<()> {
+        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
     }
 
     fn launch_config_with_fixture_run(

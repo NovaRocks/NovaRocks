@@ -26,6 +26,7 @@ use super::result_delivery_trino_protocol::{ProtocolMode, installed_root_protoco
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue, expect_error};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     RootReplyFaultBounds, RootReplyFaultControl, RootReplyFaultObservation,
@@ -38,6 +39,7 @@ use novarocks_test_trino_client::{CancelHandle, TypeArgument};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, thread, time::Instant};
 
+const WORKERS: usize = 3;
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     [
         ProtocolMode::Retention,
@@ -64,12 +66,12 @@ impl Scenario for RetainedRoot {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "result_delivery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize task and root reply observation for the selected statement",
+            ))
     }
     fn name(&self) -> &'static str {
         match self.mode {
@@ -112,7 +114,7 @@ impl Scenario for RetainedRoot {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "retained Root requires 1FE+3BE"
         );
         // Bind the real roster before any SQL; ordinary Exchange traffic keeps

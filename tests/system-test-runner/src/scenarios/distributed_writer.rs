@@ -46,10 +46,12 @@
 //! unchanged" is the process-boundary form of "the provider's commit was
 //! invoked exactly zero times".
 
+use super::declarations::DOCKER_ENVIRONMENT;
 use crate::actors::sql::{
     self, PendingStatement, SqlSession, StatementFailure, StatementResult, TrinoValue,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, anyhow, bail};
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
@@ -1048,11 +1050,13 @@ impl Scenario for DistributedWriterConcurrentProgress {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "distributed_writer",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "per-worker write holds for concurrent inserts",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1287,15 +1291,18 @@ impl Scenario for DistributedWriterDataflow {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "distributed_writer",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
     }
 
     fn name(&self) -> &'static str {
         "connector/distributed-writer-dataflow"
+    }
+
+    fn check_static_run_inputs(&self, _: usize, _: &RunBudget) -> Result<()> {
+        require_multi_driver_host().map(drop)
     }
 
     fn launch_config_with_fixture_run(
@@ -1496,11 +1503,10 @@ impl Scenario for DistributedStatisticsDataflow {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "distributed_writer",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
     }
 
     fn name(&self) -> &'static str {
@@ -2139,11 +2145,13 @@ impl Scenario for DistributedWriterRowLevel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "distributed_writer",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "row-level writer statements and small-slot phases when selected",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -2863,11 +2871,13 @@ impl Scenario for DistributedWriterFaults {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "distributed_writer",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "fault matrix and recovery statements",
+            ))
     }
 
     fn name(&self) -> &'static str {

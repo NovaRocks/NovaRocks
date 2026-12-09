@@ -301,7 +301,9 @@ class FunctionalSelection(unittest.TestCase):
             self.assertEqual(arguments, ['--feature', 'limit'])
             return {'selection': {'members': [{'id': 'system-scenario:limit/gather', 'explicit': False,
                                                'reasons': [{'feature': 'limit', 'role': 'primary'}]}],
-                                  'paused': [], 'empty': []}}
+                                  'paused': [], 'empty': []},
+                    'batch_requirements': [{'launch_profile': 'fault-scenario',
+                                            'members': ['system-scenario:limit/gather']}]}
 
         sides, recognized = resolve([self.golden], declaration, sql, system, filtered)
         self.assertIn(self.golden, recognized)

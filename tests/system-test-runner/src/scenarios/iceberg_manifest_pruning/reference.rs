@@ -29,6 +29,50 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::super::iceberg_delete_applicability::{CATALOG, with_cleanup};
 
+/// Validate fixed native tool paths without starting the writer or its runtime.
+pub(super) fn check_writer_commands() -> Result<()> {
+    let search_path = std::env::var_os("PATH").context("manifest reference needs PATH")?;
+    let directories = std::env::split_paths(&search_path).collect::<Vec<_>>();
+    let search = |command: &str| {
+        directories
+            .iter()
+            .any(|base| executable(&base.join(command)))
+    };
+    for command in ["python3", "mvn"] {
+        ensure!(
+            search(command),
+            "manifest reference needs {command} on PATH"
+        );
+    }
+    let java = std::env::var_os("JAVA_HOME").filter(|home| !home.is_empty());
+    ensure!(
+        match java {
+            Some(home) => executable(&Path::new(&home).join("bin/java")),
+            None => search("java"),
+        },
+        "manifest reference needs Java on PATH or under JAVA_HOME/bin"
+    );
+    Ok(())
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub(super) struct ReferenceRun {
     publication: PathBuf,
     root: PathBuf,

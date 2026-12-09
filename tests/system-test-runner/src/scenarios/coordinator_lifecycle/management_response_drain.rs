@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::declarations::PROVIDER_FIXTURE;
 use super::{
     CoordinatorStatementActor, require_completed_sleep, require_three_backends,
     wait_for_active_statement, wait_for_drain_observation,
 };
 use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use crate::scenarios::role_startup::RoleRendezvous;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
@@ -69,11 +71,13 @@ impl Scenario for ManagementResponseDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_member(
-            "coordinator_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::member(file!())
+            .with_workers(super::REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::None)
+            .with_heavy(PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "coordinator and worker response-drain gates",
+            ))
     }
 
     fn name(&self) -> &'static str {

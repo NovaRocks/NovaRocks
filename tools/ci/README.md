@@ -213,7 +213,10 @@ preparation when its recorded source matches the current checkout.
 preflight before either runner or a cluster-owning stage starts. Each side with
 active members executes one invocation in compatible batches, sharing the side's
 `--fixture-budget-secs` budget (default 3600 seconds). An inherited absolute
-deadline and cleanup reserve remain in effect.
+deadline and cleanup reserve remain in effect. The System selection saves the
+original feature and input matches, including paused members, and independently
+records the active dispatch arguments. Preflight, execution and resume use the
+same frozen dispatch arguments and batch order.
 
 `resume` reads the frozen selection while its run and preparation are current.
 It retains a completed side. After the old invocation and resources settle, it
@@ -271,7 +274,7 @@ subsequent invocation checks its actual template against those inputs.
 | `run.json`, `source-start.json`, `source-end.json` | The run references its preparation. Source observations retain HEAD, dirty state and full Git porcelain. |
 | `execution-index.json` | Native batch checkpoints preserve execution, exits and cleanup. A closed domain can contribute even if a later domain is interrupted. |
 | `invocations/*.started.json`, final `*.json` | Run and attempt ownership, frozen selected members, argv/cwd, declared environment facts and program paths. Development-side starts also retain planned batches and native material paths. The final record adds the observed exit and cleanup references. |
-| System `system-invocation.json` | One development-side journal with ordered batches, effective budget, and native members marked not started, started or finished. Scenario evidence, teardown and the monitored process exit provide separate facts. |
+| System `system-invocation.json` | One journal per nonempty System invocation with ordered batches, effective budget, and native members marked not started, started or finished. Scenario evidence, teardown and the monitored process exit provide separate facts. |
 | System `scenario-evidence.json`, `scenario-effective-launch-config.json` | Schema 6 binds the role-template directory and tree digest to the invocation. The exact schema 4 effective launch artifact supplies both recorded digests and contains a schema 2 product report for every role. |
 | System `scenario-teardown.json` | Schema 1 fixture/cluster cleanup facts, partial startup monitor responsibility and external resources, separate from scenario evidence. Total process exit is not cleanup proof. |
 | External resource registration | Atomic pre-side-effect owner/id/label/PID fact and released/cleanup_failed settlement; recursive collection preserves unsettled or corrupt records. Registration is no deletion authority. See [System owner rule](../../tests/system-test-runner/README.md#声明与收束材料). |

@@ -21,6 +21,7 @@ use super::{
     load_mv_storage_metadata, prepare_content_effect_source, refresh, require_three_backends,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::publication_catalog::{PublicationFault, RetainedMvCommit};
 use serde_json::json;
@@ -41,8 +42,11 @@ impl Scenario for MvPendingReleaseProof {
         ScenarioFeatures::primary("mv.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_member("mv_recovery", self.name(), false)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(super::WORKERS)
     }
 
     fn name(&self) -> &'static str {

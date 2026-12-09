@@ -15,6 +15,7 @@ use novarocks_cluster_harness::fixture_run::{RunBudget, rejected};
 use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::resource_registration::register;
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use novarocks_test_support::{CapturedCommandOutcome, ManagedCommand, capture_command_until};
 use serde_json::json;
 
@@ -23,7 +24,8 @@ use super::{
     read_only_mount, save, split_http, verify_files, verify_info,
 };
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioHost,
+    ScenarioLaunchConfig,
 };
 
 mod edge;
@@ -78,23 +80,25 @@ impl Scenario for RoleHealthTrino484 {
         true
     }
 
-    fn reference_inputs(&self) -> &'static [ReferenceInput] {
-        self.0.reference_inputs()
-    }
-
     fn declaration(&self) -> ScenarioDeclaration {
-        super::role_declaration(
-            self.name(),
-            self.reference_inputs(),
-            novarocks_test_functional_catalog::InputKind::Member,
-        )
+        let mut declaration = super::role_declaration(ScenarioDeclaration::member(file!()))
+            .with_host(ScenarioHost::LINUX)
+            .with_references(&[ReferenceInput::TrinoImage]);
+        declaration.owned_inputs.extend([
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/role_directories.rs".into(),
+                kind: InputKind::Container,
+            },
+            OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/role_directories/health/edge.rs"
+                    .into(),
+                kind: InputKind::Member,
+            },
+        ]);
+        declaration
     }
 
     fn check_static_run_inputs(&self, cluster_size: usize, budget: &RunBudget) -> Result<()> {
-        ensure!(
-            cfg!(target_os = "linux"),
-            "Trino localhost health checks require Linux"
-        );
         self.0.check_static_run_inputs(cluster_size, budget)
     }
 

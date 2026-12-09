@@ -20,6 +20,7 @@
 use super::super::exchange_flow::metric;
 use super::REQUIRED_BACKENDS;
 use crate::actors::sql::{self, SqlSession};
+use crate::scenario::ScenarioObservation;
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
@@ -44,7 +45,11 @@ impl Scenario for DrainAndReplacement {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("worker_membership", self.name(), false)
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "worker drain, replacement identity and readiness",
+            ))
     }
 
     fn launch_config(&self, _root: &std::path::Path) -> Result<ScenarioLaunchConfig> {

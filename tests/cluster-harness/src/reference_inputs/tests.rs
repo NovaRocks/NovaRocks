@@ -218,3 +218,52 @@ fn nonzero_and_missing_result_preserve_original_command_and_both_channels() {
         );
     }
 }
+
+#[test]
+fn preflight_checks_recipes_without_invoking_the_builder_or_reading_cached_artifacts() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture_root = root.path().join("docker/fixture-inputs");
+    fs::create_dir_all(&fixture_root).unwrap();
+    // This cannot be executed. A successful preflight proves it was only inspected.
+    fs::write(fixture_root.join("provision.sh"), "intentionally invalid").unwrap();
+    let declaration_path = fixture_root.join("versions.json");
+    let mut declaration: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docker/fixture-inputs/versions.json"
+    ))
+    .unwrap();
+    fs::write(&declaration_path, declaration.to_string()).unwrap();
+    let inputs = BTreeSet::from([
+        ReferenceInput::TrinoImage,
+        ReferenceInput::TrinoJdbcDriver,
+        ReferenceInput::TrinoHelmDirectories,
+        ReferenceInput::TrinoPythonClient,
+    ]);
+    check_static_inputs(root.path(), &inputs).unwrap();
+
+    declaration["images"]["helm"]["variants"] = serde_json::json!({});
+    fs::write(&declaration_path, declaration.to_string()).unwrap();
+    check_static_inputs(
+        root.path(),
+        &BTreeSet::from([ReferenceInput::TrinoJdbcDriver]),
+    )
+    .unwrap();
+    let error = check_static_inputs(root.path(), &inputs).unwrap_err();
+    assert!(error.to_string().contains("reference image helm has no"));
+}
+
+#[test]
+fn mysql_image_preflight_checks_only_its_local_recipe() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = root.path().join("docker/mysql-state-store");
+    fs::create_dir_all(&fixture).unwrap();
+    fs::write(fixture.join("resolve-image.sh"), "intentionally invalid").unwrap();
+    let inputs = BTreeSet::from([ReferenceInput::MysqlClientImage]);
+    let error = check_static_inputs(root.path(), &inputs).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("docker/mysql-state-store/compose.yml")
+    );
+    fs::write(fixture.join("compose.yml"), "intentionally invalid").unwrap();
+    check_static_inputs(root.path(), &inputs).unwrap();
+}

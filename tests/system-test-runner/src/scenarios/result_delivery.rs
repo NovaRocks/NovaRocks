@@ -18,6 +18,7 @@
 use super::result_delivery_support::await_idle;
 use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
@@ -208,12 +209,12 @@ impl Scenario for RootReadRefusal {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "result_delivery",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(WORKERS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Observe the selected root read refusal on its registered root",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -222,7 +223,7 @@ impl Scenario for RootReadRefusal {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "root refusal requires 1FE+3BE"
         );
         let manifest: RefusalManifest = serde_json::from_str(include_str!(
@@ -333,6 +334,7 @@ impl Scenario for RootReadRefusal {
     }
 }
 
+const WORKERS: usize = 3;
 const ROOT_RESOURCES: [&str; 14] = [
     "channels",
     "terminal_task_records",

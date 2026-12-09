@@ -20,6 +20,8 @@
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use crate::scenarios::{
     query_lifecycle::{await_resource_convergence, resource_snapshot},
     sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
@@ -71,12 +73,12 @@ impl Scenario for ResourceRecoveryPolicy {
         ScenarioFeatures::primary("query.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container(
-            "execution_failure",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+        .with_workers(BACKENDS)
+        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_observation(ScenarioObservation::Prelaunch("original SQL, typed resource rejection and Task identities for both rejection witnesses"))
     }
     fn name(&self) -> &'static str {
         "execution-failure/resource-recovery-policy"
