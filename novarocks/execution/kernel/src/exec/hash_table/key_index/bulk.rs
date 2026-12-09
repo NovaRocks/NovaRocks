@@ -23,11 +23,12 @@ use super::capture::BulkOccurrence;
 use super::{
     IndexPurpose,
     capture::{BulkDomain, BulkInput, CaptureWork, CapturedPage, CapturedPageId, SealedPages},
-    checkpoint_at, invariant, shared,
+    invariant, shared,
     sizing::{SizingDomain, SizingSketch},
     statistics::BuildRangeStats,
     vector,
 };
+use crate::exec::pipeline::driver_step::StepWork;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_type_contract::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
@@ -98,6 +99,7 @@ impl NdvHint {
 
 struct RunDirectory {
     runs: Vec<SealedPages>,
+    _runs_storage: ValueTypeStorageLifetime,
     _storage: ValueTypeStorageLifetime,
 }
 /// Moving or cloning this holder keeps the actual captured pages and directory
@@ -159,75 +161,131 @@ pub(crate) struct CompleteInput {
     stats: CompleteStats,
 }
 impl CompleteInput {
+    #[cfg(test)]
     pub(crate) fn from_captures(
         input: BulkInput,
         purpose: IndexPurpose,
         work: &CaptureWork<'_>,
     ) -> ExecutionResult<Self> {
         let domain = input.domain().clone();
-        let result = Self::merge(input, purpose, work);
+        let result = (|| {
+            CompleteInputMerge::new(input, purpose, work)?
+                .advance(&mut StepWork::default(), usize::MAX, work)
+                .map(|input| input.expect("the synchronous constructor has a full page"))
+        })();
         if let Err(cause) = &result {
             domain.latch(cause.clone());
         }
         result
     }
-    fn merge(
-        mut input: BulkInput,
+
+    pub(super) fn stats(&self) -> &CompleteStats {
+        &self.stats
+    }
+    pub(super) fn runs(&self) -> &CapturedRuns {
+        &self.runs
+    }
+    pub(super) fn into_parts(self) -> (CapturedRuns, CompleteStats) {
+        (self.runs, self.stats)
+    }
+}
+
+pub(super) struct CompleteInputMerge {
+    input: BulkInput,
+    purpose: IndexPurpose,
+    runs: Vec<SealedPages>,
+    runs_storage: ValueTypeStorageLifetime,
+    exact: Option<BuildRangeStats>,
+    sketch: Option<SizingSketch>,
+    reverse: usize,
+}
+
+impl CompleteInputMerge {
+    pub(super) fn new(
+        input: BulkInput,
         purpose: IndexPurpose,
         work: &CaptureWork<'_>,
     ) -> ExecutionResult<Self> {
-        let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
-        let domain = input.domain().clone();
+        let domain = input.domain();
         domain.check_failure()?;
-        checkpoint()?;
+        work.control.checkpoint(0)?;
         let count = input.sealed_runs();
         if input.len() != count {
             return Err(invariant(ValueViolation::RowTransaction));
         }
-        let mut runs = vector(work.owner, count)?;
-        let mut exact = BuildRangeStats::empty_for_spec(domain.spec());
-        let mut sketch: Option<SizingSketch> = None;
-        for expected in (0..count).rev() {
-            checkpoint_at(expected, &checkpoint)?;
-            let capture = input
+        let exact = BuildRangeStats::empty_for_spec(domain.spec());
+        Ok(Self {
+            input,
+            purpose,
+            runs: vector(work.owner, count)?,
+            runs_storage: work.owner.storage_lifetime(),
+            exact: Some(exact),
+            sketch: None,
+            reverse: 0,
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        work: &CaptureWork<'_>,
+    ) -> ExecutionResult<Option<CompleteInput>> {
+        let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
+        let exact = self
+            .exact
+            .as_mut()
+            .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
+        let domain = self.input.domain().clone();
+        while self.input.len() != 0 {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
+            checkpoint()?;
+            let expected = self.input.len() - 1;
+            let capture = self
+                .input
                 .pop_capture()
                 .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
             let (pages, counts, payload) = capture.into_parts();
             if pages.run_id().index() != expected {
                 return Err(invariant(ValueViolation::RowTransaction));
             }
-            // The private capture writer updates a sketch only for eligible
-            // occurrences. An exact empty participating domain needs neither
-            // a destination sketch nor a decoder for that empty partial.
+            // An exact empty participating domain has no sketch to merge.
             if counts.indexable_rows() != 0 {
-                if sketch.is_none() {
-                    sketch = Some(SizingSketch::new(
+                if self.sketch.is_none() {
+                    self.sketch = Some(SizingSketch::new(
                         domain.sizing_domain(),
                         Arc::clone(&work.host),
                         work.control,
                     )?);
                 }
-                sketch
+                self.sketch
                     .as_mut()
                     .expect("the participating run created a sketch")
                     .merge_payload(payload, work.control)?;
             }
             exact.merge_completed_range(counts, &checkpoint)?;
-            runs.push(pages);
+            self.runs.push(pages);
         }
-        // Reverse only E directory headers. Payload/page/occurrence storage is
-        // moved intact and remains indexed by its privately minted run id.
-        for ordinal in 0..count / 2 {
-            checkpoint_at(ordinal, &checkpoint)?;
-            runs.swap(ordinal, count - 1 - ordinal);
+        // Move original directory headers back to minted run-ID order.
+        let count = self.input.sealed_runs();
+        while self.reverse != count / 2 {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
+            checkpoint()?;
+            self.runs.swap(self.reverse, count - 1 - self.reverse);
+            self.reverse += 1;
         }
-        let (estimate, method) = match sketch {
+        let (estimate, method) = match self.sketch.take() {
             Some(sketch) => (
                 sketch.estimate_observed(work.control)?,
                 NdvMethod::WholeInputHll,
             ),
             None => (0, NdvMethod::EmptyIndexableDomain),
         };
+        let exact = self.exact.take().expect("complete counts have one owner");
         let hint = NdvHint {
             domain: domain.sizing_domain().clone(),
             input_rows: exact.input_rows(),
@@ -238,27 +296,19 @@ impl CompleteInput {
         let runs = CapturedRuns(shared(
             work.owner,
             RunDirectory {
-                runs,
+                runs: std::mem::take(&mut self.runs),
+                _runs_storage: self.runs_storage.clone(),
                 _storage: work.owner.storage_lifetime(),
             },
         )?);
         let stats = CompleteStats {
             exact,
             hint,
-            purpose,
+            purpose: self.purpose,
             domain,
         };
         stats.check()?;
         checkpoint()?;
-        Ok(Self { runs, stats })
-    }
-    pub(super) fn stats(&self) -> &CompleteStats {
-        &self.stats
-    }
-    pub(super) fn runs(&self) -> &CapturedRuns {
-        &self.runs
-    }
-    pub(super) fn into_parts(self) -> (CapturedRuns, CompleteStats) {
-        (self.runs, self.stats)
+        Ok(Some(CompleteInput { runs, stats }))
     }
 }

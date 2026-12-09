@@ -136,7 +136,8 @@ pub struct WorkMemorySample {
     pub revision: u64,
     pub revision_stable: bool,
     inconsistent_records: u64,
-    activity_epoch: Option<u64>,
+    start_activity_epoch: u64,
+    scanned_in_one_call: bool,
 }
 
 impl WorkMemorySample {
@@ -162,16 +163,33 @@ impl WorkMemorySample {
         Some((query, residual))
     }
 
-    pub(crate) fn conservative_extra(self, activity_epoch: u64) -> Option<u64> {
-        (self.revision_stable && self.activity_epoch == Some(activity_epoch))
-            .then_some(self.upper_comparison)
+    pub(crate) fn conservative_extra(self, activity_epoch: u64) -> Result<u64, ObservationGap> {
+        if !self.revision_stable {
+            return Err(ObservationGap::Revision);
+        }
+        if !self.scanned_in_one_call {
+            return Err(ObservationGap::PartialScan);
+        }
+        if self.start_activity_epoch != activity_epoch {
+            return Err(ObservationGap::Activity);
+        }
+        Ok(self.upper_comparison)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObservationGap {
+    Revision,
+    Activity,
+    PartialScan,
+    NoSample,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct WorkScan {
     cursor: u32,
     start_revision: u64,
+    start_activity_epoch: u64,
     sampled: WorkMemorySample,
 }
 
@@ -580,6 +598,7 @@ impl RecordStore {
             *scan = WorkScan {
                 cursor: region.start,
                 start_revision: revision,
+                start_activity_epoch: activity,
                 sampled: WorkMemorySample::default(),
             };
         }
@@ -627,8 +646,8 @@ impl RecordStore {
         }
         sampled.revision = authority.revision();
         sampled.revision_stable = sampled.revision == revision;
-        sampled.activity_epoch =
-            (is_one_observation_turn && activity == authority.activity_epoch()).then_some(activity);
+        sampled.start_activity_epoch = scan.start_activity_epoch;
+        sampled.scanned_in_one_call = is_one_observation_turn;
         let result = *sampled;
         *scan = WorkScan::default();
         Some(result)

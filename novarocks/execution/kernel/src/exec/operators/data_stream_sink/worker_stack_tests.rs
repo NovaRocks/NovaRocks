@@ -254,6 +254,7 @@ fn runtime() -> Arc<ExecutionRuntime> {
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 64 * 1024 * 1024,
                 // Flush the actual one-row batch during push, before the source waits.
                 exchange_max_transmit_batched_bytes: 1,

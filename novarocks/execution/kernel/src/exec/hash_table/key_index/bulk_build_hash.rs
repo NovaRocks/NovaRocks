@@ -56,8 +56,15 @@ pub(super) struct HashState {
     purpose: IndexPurpose,
     expected: usize,
     workspaces: Vec<Option<RouteWorkspace>>,
+    next_workspace: usize,
+    workspace_selected: bool,
+    available_workspaces: usize,
     partitions: Vec<Partition>,
     frontier: Vec<Frontier>,
+    next_merge_slot: usize,
+    next_vacant_slot: usize,
+    vacant_frontier: usize,
+    queued_frontier: usize,
     routed: usize,
     merges: usize,
     next_partition: usize,
@@ -78,26 +85,69 @@ fn build_work<'a>(work: &'a DirectWork<'_>) -> BuildWork<'a> {
         control: work.control,
     }
 }
-impl HashState {
+pub(super) struct HashPreparation {
+    layout: HashLayout,
+    workers: usize,
+    live_slots: NonZeroUsize,
+    frontier_len: usize,
+    domains: Vec<SizingDomain>,
+    plan: Option<Arc<RoutePlan>>,
+    partitions: Vec<Partition>,
+    workspaces: Vec<Option<RouteWorkspace>>,
+    active_workspace: Option<RouteWorkspace>,
+    frontier: Vec<Frontier>,
+    storage: ValueTypeStorageLifetime,
+}
+
+impl HashPreparation {
     pub(super) fn new(
-        input: &CompleteInput,
         layout: HashLayout,
         workers: NonZeroUsize,
         live_slots: NonZeroUsize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Self> {
+        let frontier_len = workers
+            .get()
+            .checked_mul(live_slots.get().min(layout.partitions()))
+            .ok_or_else(arithmetic)?;
+        Ok(Self {
+            layout,
+            workers: workers.get(),
+            live_slots,
+            frontier_len,
+            domains: vector(work.owner, layout.partitions())?,
+            plan: None,
+            partitions: vector(work.owner, layout.partitions())?,
+            workspaces: vector(work.owner, workers.get())?,
+            active_workspace: None,
+            frontier: vector(work.owner, frontier_len)?,
+            storage: work.owner.storage_lifetime(),
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        input: &CompleteInput,
+        step: &mut StepWork,
+        limit: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Option<HashState>> {
         let domain = input.stats().domain();
-        let mut domains = vector(work.owner, layout.partitions())?;
-        let mut partitions = vector(work.owner, layout.partitions())?;
-        for p in 0..layout.partitions() {
+        while self.partitions.len() != self.layout.partitions() {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
             work.control.checkpoint(0)?;
-            domains.push(SizingDomain::new(
+            let p = self.partitions.len();
+            let partition_domain = SizingDomain::new(
                 domain.spec(),
                 domain.policy(),
                 SizingDomainKind::Partition(p),
                 work.owner,
-            )?);
-            partitions.push(Partition {
+            )?;
+            RoutePlan::check_partition(domain, p, &partition_domain)?;
+            self.domains.push(partition_domain);
+            self.partitions.push(Partition {
                 accumulator: None,
                 busy: false,
                 build: None,
@@ -107,42 +157,66 @@ impl HashState {
                 retired: None,
             });
         }
-        let plan = RoutePlan::new(input, layout, domains, &route_work(work))?;
-        let mut workspaces = vector(work.owner, workers.get())?;
-        for _ in 0..workers.get() {
+        let route = route_work(work);
+        if self.plan.is_none() {
+            self.plan = Some(RoutePlan::from_checked_partitions(
+                input,
+                self.layout,
+                std::mem::take(&mut self.domains),
+                self.storage.clone(),
+                &route,
+            )?);
+        }
+        let plan = self.plan.as_ref().expect("ready partition plan");
+        while self.workspaces.len() != self.workers {
+            if self.active_workspace.is_none() {
+                if step.take(limit, 1) == 0 {
+                    return Ok(None);
+                }
+                self.active_workspace = Some(RouteWorkspace::prepare(
+                    Arc::clone(plan),
+                    self.live_slots,
+                    &route,
+                )?);
+            }
+            let workspace = self.active_workspace.as_mut().expect("original workspace");
+            if !workspace.advance_prepare(self.live_slots, step, limit, &route)? {
+                return Ok(None);
+            }
+            self.workspaces.push(self.active_workspace.take());
+        }
+        while self.frontier.len() != self.frontier_len {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
             work.control.checkpoint(0)?;
-            workspaces.push(Some(RouteWorkspace::new(
-                Arc::clone(&plan),
-                live_slots,
-                &route_work(work),
-            )?));
+            self.frontier.push(Frontier::Empty);
         }
-        let frontier_len = workers
-            .get()
-            .checked_mul(live_slots.get().min(layout.partitions()))
-            .ok_or_else(arithmetic)?;
-        let mut frontier = vector(work.owner, frontier_len)?;
-        for i in 0..frontier_len {
-            super::super::checkpoint_at(i, &|| {
-                work.control.checkpoint(0).map_err(ExecutionFailure::from)
-            })?;
-            frontier.push(Frontier::Empty);
-        }
-        Ok(Self {
-            plan,
-            layout,
+        Ok(Some(HashState {
+            plan: self.plan.take().expect("ready partition plan"),
+            layout: self.layout,
             purpose: input.stats().purpose(),
             expected: input.stats().exact().indexable_rows(),
-            workspaces,
-            partitions,
-            frontier,
+            workspaces: std::mem::take(&mut self.workspaces),
+            next_workspace: 0,
+            workspace_selected: true,
+            available_workspaces: self.workers,
+            partitions: std::mem::take(&mut self.partitions),
+            frontier: std::mem::take(&mut self.frontier),
+            next_merge_slot: self.frontier_len,
+            next_vacant_slot: 0,
+            vacant_frontier: self.frontier_len,
+            queued_frontier: 0,
             routed: 0,
             merges: 0,
             next_partition: 0,
             next_chunk: 0,
-            _storage: work.owner.storage_lifetime(),
-        })
+            _storage: self.storage.clone(),
+        }))
     }
+}
+
+impl HashState {
     /// Eager merges remain claimable while W route cursors retain workspaces.
     /// Both use the same parent's leases and caller's existing CPU allowance.
     pub(super) fn claim_route(
@@ -150,10 +224,19 @@ impl HashState {
         ranges: &mut InputRanges,
         exhausted: &mut bool,
         workers: usize,
+        step: &mut StepWork,
+        limit: usize,
         work: &DirectWork<'_>,
-    ) -> ExecutionResult<Option<HashSeed>> {
-        if self.merges < workers {
-            for slot in 0..self.frontier.len() {
+    ) -> ExecutionResult<ClaimAttempt<HashSeed>> {
+        // Slots below the cursor are ineligible until a route queues new
+        // work or a merge releases its partition.
+        if self.merges < workers && self.queued_frontier != 0 {
+            while self.next_merge_slot != self.frontier.len() {
+                if step.take(limit, 1) == 0 {
+                    return Ok(ClaimAttempt::PagePending);
+                }
+                let slot = self.next_merge_slot;
+                self.next_merge_slot += 1;
                 super::super::checkpoint_at(slot, &|| {
                     work.control.checkpoint(0).map_err(ExecutionFailure::from)
                 })?;
@@ -171,7 +254,8 @@ impl HashState {
                 };
                 self.partitions[p].busy = true;
                 self.merges += 1;
-                return Ok(Some(HashSeed::Merge {
+                self.queued_frontier -= 1;
+                return Ok(ClaimAttempt::Selected(HashSeed::Merge {
                     slot,
                     p,
                     partial,
@@ -179,21 +263,38 @@ impl HashState {
                 }));
             }
         }
-        if *exhausted || !self.frontier.iter().any(|s| matches!(s, Frontier::Empty)) {
-            return Ok(None);
+        if *exhausted || self.vacant_frontier == 0 || self.available_workspaces == 0 {
+            return Ok(ClaimAttempt::NoCandidate);
         }
-        let Some(worker) = self.workspaces.iter().position(Option::is_some) else {
-            return Ok(None);
-        };
-        let Some(range) = ranges.next(self.plan.sources(), &|| {
+        while !self.workspace_selected {
+            if step.take(limit, 1) == 0 {
+                return Ok(ClaimAttempt::PagePending);
+            }
+            work.control.checkpoint(0)?;
+            if self.workspaces[self.next_workspace].is_some() {
+                self.workspace_selected = true;
+            } else {
+                self.next_workspace += 1;
+            }
+        }
+        // Keep this choice on a page cutoff, including when its discovery
+        // consumed the last visit of a one-row page.
+        let worker = self.next_workspace;
+        let range = match ranges.next(self.plan.sources(), step, limit, &|| {
             work.control.checkpoint(0).map_err(ExecutionFailure::from)
-        })?
-        else {
-            *exhausted = true;
-            return Ok(None);
+        })? {
+            ClaimAttempt::Selected(range) => range,
+            ClaimAttempt::NoCandidate => {
+                *exhausted = true;
+                return Ok(ClaimAttempt::NoCandidate);
+            }
+            ClaimAttempt::PagePending => return Ok(ClaimAttempt::PagePending),
         };
         let workspace = self.workspaces[worker].take().expect("selected workspace");
-        Ok(Some(HashSeed::Route {
+        self.available_workspaces -= 1;
+        self.next_workspace += 1;
+        self.workspace_selected = false;
+        Ok(ClaimAttempt::Selected(HashSeed::Route {
             worker,
             workspace,
             range,
@@ -201,13 +302,29 @@ impl HashState {
     }
     /// Reserve before advancing a route cursor: no yielded partial exists
     /// outside this W*L frontier, including queued and currently merging data.
-    pub(super) fn reserve_frontier(&mut self) -> Option<usize> {
-        let slot = self
-            .frontier
-            .iter()
-            .position(|s| matches!(s, Frontier::Empty))?;
-        self.frontier[slot] = Frontier::Reserved;
-        Some(slot)
+    pub(super) fn reserve_frontier(
+        &mut self,
+        quota: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<ClaimAttempt<(usize, usize)>> {
+        if self.vacant_frontier == 0 {
+            return Ok(ClaimAttempt::NoCandidate);
+        }
+        for visited in 1..=quota {
+            work.control.checkpoint(0)?;
+            let slot = self.next_vacant_slot;
+            let entry = self
+                .frontier
+                .get_mut(slot)
+                .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
+            self.next_vacant_slot += 1;
+            if matches!(entry, Frontier::Empty) {
+                *entry = Frontier::Reserved;
+                self.vacant_frontier -= 1;
+                return Ok(ClaimAttempt::Selected((slot, quota - visited)));
+            }
+        }
+        Ok(ClaimAttempt::PagePending)
     }
     pub(super) fn route_advanced(
         &mut self,
@@ -222,8 +339,22 @@ impl HashState {
             return Err(invariant(ValueViolation::RowTransaction));
         }
         *target = match partial {
-            Some(partial) => Frontier::Queued(partial),
-            None => Frontier::Empty,
+            Some(partial) => {
+                if !self.partitions[partial.partition()].busy {
+                    self.next_merge_slot = if self.queued_frontier == 0 {
+                        slot
+                    } else {
+                        self.next_merge_slot.min(slot)
+                    };
+                }
+                self.queued_frontier += 1;
+                Frontier::Queued(partial)
+            }
+            None => {
+                self.next_vacant_slot = self.next_vacant_slot.min(slot);
+                self.vacant_frontier += 1;
+                Frontier::Empty
+            }
         };
         Ok(())
     }
@@ -231,15 +362,21 @@ impl HashState {
         &mut self,
         phase: Phase,
         exhausted: &mut bool,
+        step: &mut StepWork,
+        limit: usize,
         work: &DirectWork<'_>,
-    ) -> ExecutionResult<Option<HashSeed>> {
+    ) -> ExecutionResult<ClaimAttempt<HashSeed>> {
         loop {
-            work.control.checkpoint(0)?;
             let p = self.next_partition;
-            let Some(part) = self.partitions.get_mut(p) else {
+            if p == self.partitions.len() {
                 *exhausted = true;
-                return Ok(None);
-            };
+                return Ok(ClaimAttempt::NoCandidate);
+            }
+            if phase == Phase::HashMaterialize && step.take(limit, 1) == 0 {
+                return Ok(ClaimAttempt::PagePending);
+            }
+            work.control.checkpoint(0)?;
+            let part = &mut self.partitions[p];
             if phase == Phase::HashMaterialize {
                 let source = part
                     .source
@@ -252,7 +389,7 @@ impl HashState {
                 }
                 let ordinal = self.next_chunk;
                 self.next_chunk += 1;
-                return Ok(Some(HashSeed::Materialize {
+                return Ok(ClaimAttempt::Selected(HashSeed::Materialize {
                     p,
                     ordinal,
                     source: Arc::clone(source),
@@ -260,7 +397,7 @@ impl HashState {
             }
             self.next_partition += 1;
             let missing = || invariant(ValueViolation::RowTransaction);
-            return Ok(Some(match phase {
+            return Ok(ClaimAttempt::Selected(match phase {
                 Phase::HashInit => HashSeed::Init {
                     p,
                     accumulator: part.accumulator.take(),
@@ -311,6 +448,11 @@ impl HashState {
                 check_work(account)?;
                 self.routed = routed;
                 *target = Some(workspace);
+                self.available_workspaces += 1;
+                if worker <= self.next_workspace {
+                    self.next_workspace = worker;
+                    self.workspace_selected = true;
+                }
             }
             (
                 Phase::HashRoute,
@@ -331,7 +473,14 @@ impl HashState {
                 part.accumulator = Some(accumulator);
                 part.busy = false;
                 self.frontier[slot] = Frontier::Empty;
+                self.next_vacant_slot = self.next_vacant_slot.min(slot);
+                self.vacant_frontier += 1;
                 self.merges -= 1;
+                // Releasing this partition can make an earlier queued
+                // slot eligible again before the cached choice.
+                if self.queued_frontier != 0 {
+                    self.next_merge_slot = 0;
+                }
             }
             (Phase::HashInit, HashOutput::Initialized { p, cursor }) => {
                 let part = self.partitions.get_mut(p).ok_or_else(missing)?;
@@ -398,8 +547,8 @@ impl HashState {
     }
     pub(super) fn route_drained(&self) -> bool {
         self.merges == 0
-            && self.workspaces.iter().all(Option::is_some)
-            && self.frontier.iter().all(|s| matches!(s, Frontier::Empty))
+            && self.available_workspaces == self.workspaces.len()
+            && self.vacant_frontier == self.frontier.len()
     }
     /// Called only after the common exact completion/actual Body-exit barrier.
     pub(super) fn cross_barrier(
@@ -409,10 +558,7 @@ impl HashState {
     ) -> ExecutionResult<Phase> {
         let next = match phase {
             Phase::HashRoute => {
-                if self.merges != 0
-                    || self.workspaces.iter().any(Option::is_none)
-                    || self.frontier.iter().any(|s| !matches!(s, Frontier::Empty))
-                {
+                if !self.route_drained() {
                     return Err(invariant(ValueViolation::RowTransaction));
                 }
                 let mut merged = 0usize;
@@ -541,6 +687,7 @@ pub(super) enum HashBody {
     Route {
         worker: usize,
         cursor: RouteCursor,
+        reserved_slot: Option<usize>,
     },
     Merge {
         slot: usize,
@@ -582,6 +729,7 @@ impl HashSeed {
             } => HashBody::Route {
                 worker,
                 cursor: workspace.start(range.page, range.occurrences, &route_work(work))?,
+                reserved_slot: None,
             },
             Self::Merge {
                 slot,
@@ -626,19 +774,36 @@ impl HashBody {
             .as_mut()
             .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
         let done = match active {
-            Self::Route { cursor, .. } => {
-                let slot = {
+            Self::Route {
+                cursor,
+                reserved_slot,
+                ..
+            } => {
+                let remaining = if reserved_slot.is_some() {
+                    quota
+                } else {
                     let mut state = shared.state()?;
-                    state
+                    match state
                         .hash
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::Layout))?
-                        .reserve_frontier()
+                        .reserve_frontier(quota, work)?
+                    {
+                        ClaimAttempt::Selected((slot, remaining)) => {
+                            *reserved_slot = Some(slot);
+                            remaining
+                        }
+                        ClaimAttempt::NoCandidate => return Ok(HashAdvance::Blocked),
+                        ClaimAttempt::PagePending => return Ok(HashAdvance::Progressed),
+                    }
                 };
-                let Some(slot) = slot else {
-                    return Ok(HashAdvance::Blocked);
-                };
-                let result = cursor.advance(quota, &route_work(work))?;
+                // The same route body retains the original slot across a
+                // cutoff. Only its advance can publish to the reserved slot.
+                if remaining == 0 {
+                    return Ok(HashAdvance::Progressed);
+                }
+                let slot = reserved_slot.expect("the route owns its reserved slot");
+                let result = cursor.advance(remaining, &route_work(work))?;
                 let (partial, done) = match result {
                     RouteAdvance::Progress => (None, false),
                     RouteAdvance::Yielded(partial) => (Some(partial), false),
@@ -650,6 +815,7 @@ impl HashBody {
                     .as_mut()
                     .ok_or_else(|| invariant(ValueViolation::Layout))?
                     .route_advanced(slot, partial)?;
+                *reserved_slot = None;
                 done
             }
             Self::Build { cursor, .. } => cursor.advance(quota, &build_work(work))?,
@@ -669,7 +835,7 @@ impl HashBody {
         }
         let active = body.take().expect("advanced original hash body");
         let output = match active {
-            Self::Route { worker, cursor } => {
+            Self::Route { worker, cursor, .. } => {
                 let (workspace, range) = cursor.finish(&route_work(work))?;
                 HashOutput::Routed {
                     worker,

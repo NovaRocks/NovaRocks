@@ -431,7 +431,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
 #[test]
 fn native_install_refuses_retained_projection_metadata_at_work_publication() {
     use novarocks_execution::runtime::execution_runtime::{
-        ExecutionRuntime, ExecutionRuntimeConfig,
+        DEFAULT_DRIVER_TIME_SLICE, ExecutionRuntime, ExecutionRuntimeConfig,
     };
     use novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder;
     use novarocks_execution_contract::task_execution::descriptor::{
@@ -458,6 +458,7 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                driver_time_slice: DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1 << 20,
                 exchange_max_transmit_batched_bytes: 1 << 20,
                 operator_buffer_chunks: 1,

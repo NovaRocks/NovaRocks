@@ -25,7 +25,6 @@
 use crate::runtime::task::io::ResultPresentation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
 
@@ -681,9 +680,10 @@ fn prepare_compiled_task_in(
         };
         let scan_bindings =
             materialize_compiled_scan_bindings(program, &submission.scans, instance)?;
+        let output_policy = novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+        let work_pages = crate::exec::pipeline::driver_step::WorkPages::new(output_policy);
         prepare_compiled_program_with_sink_materializer(
             Arc::clone(program),
-            Duration::from_millis(50),
             |actual_root_dop, authors| {
                 materialize_compiled_sink_for_pipeline(
                     program,
@@ -694,6 +694,7 @@ fn prepare_compiled_task_in(
                     context.edge_gates.clone(),
                     actual_root_dop,
                     &runtime_state,
+                    work_pages,
                     authors,
                 )
             },
@@ -703,7 +704,7 @@ fn prepare_compiled_task_in(
             Some((instance_task_key.high(), instance_task_key.low())),
             context.profiler.clone(),
             pipeline_dop,
-            novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+            output_policy,
             Arc::clone(&runtime_state),
             Arc::clone(&context.event_sink),
             schema_preparation,

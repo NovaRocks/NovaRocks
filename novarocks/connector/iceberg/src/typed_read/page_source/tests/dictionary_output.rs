@@ -26,11 +26,11 @@ fn the_same_iceberg_view_scan_preserves_a_proven_dictionary_or_ordinary_view() {
     for keep_dictionary in [false, true] {
         let runtime = tokio_runtime();
         let dir = tempfile::tempdir().unwrap();
-        let budget = ConnectorPollBudget::new();
+        let (mut host, turn) = connector_test_turn();
         let mut stream = open_view_scan(
             &dir.path().join("real-file.parquet"),
             runtime.handle(),
-            &budget,
+            &turn,
             keep_dictionary,
         );
         let mut previous: Option<ArrayRef> = None;
@@ -38,7 +38,7 @@ fn the_same_iceberg_view_scan_preserves_a_proven_dictionary_or_ordinary_view() {
             .into_iter()
             .enumerate()
         {
-            budget.refill(64);
+            begin_test_turn(&mut host);
             let page = runtime.block_on(stream.next()).unwrap().unwrap();
             let (rows, columns) = page.into_columns().unwrap();
             assert_eq!(rows, 4);
@@ -77,49 +77,50 @@ fn the_same_iceberg_view_scan_preserves_a_proven_dictionary_or_ordinary_view() {
             ),
             (4, 1 << 20, 4, 4)
         );
-        budget.refill(64);
+        begin_test_turn(&mut host);
         assert!(runtime.block_on(stream.next()).is_none());
         runtime.block_on(stream.close()).unwrap();
     }
 }
 
 #[test]
-fn decoder_budget_exhaustion_is_local_to_the_polling_source() {
+fn decoder_cooperation_is_local_to_the_polling_source() {
     use crate::typed_read::reader_test_fixture::open_view_scan;
     use std::task::Poll;
 
     let runtime = tokio_runtime();
     let dir = tempfile::tempdir().unwrap();
-    let first_budget = ConnectorPollBudget::new();
-    let second_budget = ConnectorPollBudget::new();
+    let (mut first_host, first_turn) = connector_test_turn();
+    let (second_host, second_turn) = connector_test_turn();
     let mut first = open_view_scan(
         &dir.path().join("first.parquet"),
         runtime.handle(),
-        &first_budget,
+        &first_turn,
         false,
     );
     let mut second = open_view_scan(
         &dir.path().join("second.parquet"),
         runtime.handle(),
-        &second_budget,
+        &second_turn,
         false,
     );
-    second_budget.refill(64);
+    first_host.begin(Instant::now());
+    let first_observation = first_host.observation();
+    let second_observation = second_host.observation();
     runtime.block_on(async {
         std::future::poll_fn(|cx| {
             assert!(first.poll_next_unpin(cx).is_pending());
-            if first_budget.exhaustions() == 0 {
+            if first_observation.yields() == 0 {
                 Poll::Pending
             } else {
                 Poll::Ready(())
             }
         })
         .await;
-        assert_eq!(first_budget.exhaustions(), 1);
-        assert_eq!(second_budget.remaining(), 64);
+        assert_eq!(first_observation.yields(), 1);
         assert_eq!(second.next().await.unwrap().unwrap().position_count(), 4);
-        assert_eq!(second_budget.exhaustions(), 0);
-        assert_eq!(first_budget.remaining(), 0);
+        assert_eq!(second_observation.yields(), 0);
+        assert_eq!(first_observation.yields(), 1);
         first.close().await.unwrap();
         second.close().await.unwrap();
     });
@@ -275,7 +276,7 @@ fn ordinary_provider_preserves_only_proven_full_dictionaries() {
         (&plain_table, &plain_split, labels.as_slice(), false),
     ] {
         let relation = IcebergRuntimeRelation::Table(table.clone());
-        let budget = ConnectorPollBudget::new();
+        let (mut host, turn) = connector_test_turn();
         let mut stream = provider
             .create_page_stream(
                 &session,
@@ -285,13 +286,13 @@ fn ordinary_provider_preserves_only_proven_full_dictionaries() {
                 1,
                 &columns,
                 &filter,
-                &budget,
+                &turn,
             )
             .unwrap();
         runtime.block_on(async {
             let mut offset = 0;
             loop {
-                budget.refill(64);
+                begin_test_turn(&mut host);
                 let Some(page) = stream.next().await else {
                     break;
                 };

@@ -99,6 +99,8 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         preparation_limits: novarocks_worker::TaskPreparationLimits::default(),
         execution_runtime_config: ExecutionRuntimeConfig {
             driver_threads: 1,
+            driver_time_slice:
+                novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1,
             exchange_max_transmit_batched_bytes: 1,
             operator_buffer_chunks: 1,

@@ -276,7 +276,6 @@ impl OperatorFactory for PositionShardFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error)),
             factory: None,
             output: None,
-            input: None,
             collecting: None,
             draining: None,
             current: None,
@@ -294,7 +293,6 @@ struct PositionShard {
     control: RuntimeKernelControl,
     factory: Option<Arc<dyn InputConstructionFactory>>,
     output: Option<ChunkSchemaRef>,
-    input: Option<(Chunk, usize)>,
     collecting: Option<FileAccumulator>,
     draining: Option<IntoIter<FilePath, FilePositions, StateAllocator>>,
     current: Option<FileDrain>,
@@ -308,17 +306,12 @@ impl PositionShard {
     }
 
     fn clear(&mut self) {
-        self.input = None;
         self.collecting = None;
         self.current = None;
         self.draining = None;
     }
 
-    fn collect(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        let (chunk, mut row) = self
-            .input
-            .take()
-            .ok_or_else(|| invalid("Missing position input cursor"))?;
+    fn collect(&mut self, chunk: Chunk, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let [files, positions, specs, partitions] = chunk.columns() else {
             return Err(invalid("Position contribution width differs"));
         };
@@ -338,7 +331,6 @@ impl PositionShard {
             .as_any()
             .downcast_ref::<StructArray>()
             .ok_or_else(|| invalid("Position contribution partition is not a struct"))?;
-        let start = row;
         let factory = self
             .factory
             .as_deref()
@@ -347,7 +339,7 @@ impl PositionShard {
             .collecting
             .as_mut()
             .ok_or_else(|| invalid("Position contribution arrived after EOS"))?;
-        while row < chunk.len() && ctx.work().try_consume(1) {
+        for row in 0..chunk.len() {
             ctx.checkpoint()?;
             if files.is_null(row)
                 || positions.is_null(row)
@@ -367,15 +359,12 @@ impl PositionShard {
                 |stored| partition_matches(factory, &chunk, stored, partitions, row),
                 || copy_partition(factory, &chunk, partitions, row, ctx),
             )?;
-            row += 1;
         }
-        let committed = (row - start) as u64;
-        if row < chunk.len() {
-            self.input = Some((chunk, row));
-            Ok(StepResult::new(None, NextStep::Yield, committed))
-        } else {
-            Ok(StepResult::new(None, NextStep::NeedInput, committed))
-        }
+        Ok(StepResult::new(
+            None,
+            NextStep::NeedInput,
+            chunk.len() as u64,
+        ))
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -403,9 +392,6 @@ impl PositionShard {
     }
 
     fn emit(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         ctx.checkpoint()?;
         if self.current.is_none() {
             let next = self.draining.as_mut().and_then(Iterator::next);
@@ -561,19 +547,11 @@ impl TransformKernel for PositionShard {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        if self.input.is_some() {
-            return Err(invalid("Position shard still owns a previous input"));
-        }
-        self.input = Some((input.into_uncovered_chunk()?, 0));
-        self.collect(ctx)
+        self.collect(input.into_uncovered_chunk()?, ctx)
     }
 
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        if self.input.is_some() {
-            self.collect(ctx)
-        } else {
-            self.emit(ctx)
-        }
+        self.emit(ctx)
     }
 
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {

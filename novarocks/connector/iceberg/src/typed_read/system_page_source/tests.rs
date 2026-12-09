@@ -38,7 +38,7 @@ use crate::iceberg::spec::{
 };
 use crate::typed_read::system_table::{IcebergSystemTableReferenceParams, TrinoManifestFileParams};
 use crate::typed_read::test_spawners::{GatedFileIoSpawner, route_reads_through};
-use crate::typed_read::test_streams::DrivenStream;
+use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_test_turn};
 
 use super::*;
 use crate::typed_read::system_table::SystemRelationSplit;
@@ -947,21 +947,17 @@ fn single_backend_pages(
     reference: &IcebergSystemTableReference,
     columns: &[IcebergColumnHandle],
 ) -> Result<Vec<Vec<ArrayRef>>, ConnectorError> {
-    let budget = ConnectorPollBudget::new();
     if reference.system_table_type() == IcebergSystemTableType::Entries {
         let mut pages = Vec::new();
         for split in manifest_splits(runtime, provider, reference)? {
+            let (host, turn) = connector_test_turn();
             let stream = provider.create_page_stream(
                 &split.scan,
                 &super::super::IcebergReadSplit::SystemManifest(split.split.clone()),
                 &canonical_columns(&split.scan, columns),
-                &budget,
+                &turn,
             )?;
-            pages.extend(drain_driven(DrivenStream::new(
-                runtime,
-                stream,
-                budget.clone(),
-            ))?);
+            pages.extend(drain_driven(DrivenStream::new(runtime, stream, host))?);
         }
         // Preserve the pre-existing relation-wide value assertions after
         // independently reading every manifest through the unit channel.
@@ -983,9 +979,10 @@ fn single_backend_pages(
         reference.clone(),
     )?);
     let scan = SystemTableScan::empty_for_test(reference.clone());
+    let (host, turn) = connector_test_turn();
     let stream =
-        provider.create_page_stream(&scan, &split, &canonical_columns(&scan, columns), &budget)?;
-    drain_driven(DrivenStream::new(runtime, stream, budget))
+        provider.create_page_stream(&scan, &split, &canonical_columns(&scan, columns), &turn)?;
+    drain_driven(DrivenStream::new(runtime, stream, host))
 }
 
 struct TestManifestSplit {
@@ -1052,14 +1049,14 @@ fn files_pages(
     split: &TestManifestSplit,
     columns: &[IcebergColumnHandle],
 ) -> Result<Vec<Vec<ArrayRef>>, ConnectorError> {
-    let budget = ConnectorPollBudget::new();
+    let (host, turn) = connector_test_turn();
     let stream = provider.create_page_stream(
         &split.scan,
         &super::super::IcebergReadSplit::SystemManifest(split.split.clone()),
         &canonical_columns(&split.scan, columns),
-        &budget,
+        &turn,
     )?;
-    drain_driven(DrivenStream::new(runtime, stream, budget))
+    drain_driven(DrivenStream::new(runtime, stream, host))
 }
 
 fn all_columns(schema: &SchemaRef) -> Vec<IcebergColumnHandle> {
@@ -1280,11 +1277,11 @@ fn one_snapshot_page_transfers_actual_arrow_bytes_and_refunds_on_release() {
             .iter()
             .map(|&ordinal| scan.columns()[ordinal].clone())
             .collect::<Vec<_>>();
-        let budget = ConnectorPollBudget::new();
+        let (host, turn) = connector_test_turn();
         let stream = provider
-            .create_page_stream(&scan, &split, &requested, &budget)
+            .create_page_stream(&scan, &split, &requested, &turn)
             .unwrap();
-        let mut driven = DrivenStream::new(&runtime, stream, budget);
+        let mut driven = DrivenStream::new(&runtime, stream, host);
 
         let page = driven.next_page().unwrap().expect("single snapshot page");
         let (rows, columns, custody) = page.into_output_parts();
@@ -1385,13 +1382,13 @@ fn manifests_reads_only_metadata_and_v2_or_v3_list_with_all_six_counts() {
         let task_operations =
             route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
         let provider = provider(&binding, &context);
-        let budget = ConnectorPollBudget::new();
+        let (host, turn) = connector_test_turn();
         let stream = provider
-            .create_page_stream(&scan, &split, scan.columns(), &budget)
+            .create_page_stream(&scan, &split, scan.columns(), &turn)
             .unwrap();
         assert_eq!(spawner.started(), 0);
         spawner.release(64);
-        let pages = drain_driven(DrivenStream::new(&runtime, stream, budget)).unwrap();
+        let pages = drain_driven(DrivenStream::new(&runtime, stream, host)).unwrap();
         assert_eq!(
             spawner.started(),
             4,
@@ -1460,8 +1457,8 @@ fn manifests_with_no_snapshot_reads_metadata_only_and_v1_refuses_before_io() {
         let task_operations =
             route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
         let provider = provider(&binding, &context);
-        let budget = ConnectorPollBudget::new();
-        let result = provider.create_page_stream(&scan, &split, scan.columns(), &budget);
+        let (host, turn) = connector_test_turn();
+        let result = provider.create_page_stream(&scan, &split, scan.columns(), &turn);
         assert_eq!(spawner.started(), 0);
         if version == FormatVersion::V1 {
             let error = result.err().expect("BE refuses a frozen v1 Manifests scan");
@@ -1471,7 +1468,7 @@ fn manifests_with_no_snapshot_reads_metadata_only_and_v1_refuses_before_io() {
             spawner.release(64);
             let stream = result.unwrap();
             assert!(
-                drain_driven(DrivenStream::new(&runtime, stream, budget))
+                drain_driven(DrivenStream::new(&runtime, stream, host))
                     .unwrap()
                     .is_empty()
             );
@@ -1553,7 +1550,7 @@ fn system_work_units_refuse_foreign_scan_references_before_reading() {
             &SystemTableScan::empty_for_test(foreign),
             &split,
             &[],
-            &ConnectorPollBudget::new(),
+            &connector_test_turn().1,
         )
         .err()
         .unwrap();
@@ -1572,7 +1569,7 @@ fn system_work_units_refuse_foreign_scan_references_before_reading() {
             &SystemTableScan::empty_for_test(original),
             &split,
             &[],
-            &ConnectorPollBudget::new(),
+            &connector_test_turn().1,
         )
         .err()
         .unwrap();
@@ -2589,11 +2586,11 @@ fn assert_manifest_stream_preserves_failure(
             history,
         )
         .unwrap();
-        let budget = ConnectorPollBudget::new();
+        let (host, turn) = connector_test_turn();
         let stream = provider(binding, context)
-            .create_manifest_page_stream(&scan, split, columns, &budget)
+            .create_manifest_page_stream(&scan, split, columns, &turn)
             .expect("manifest page stream");
-        let mut stream = DrivenStream::new(runtime, stream, budget);
+        let mut stream = DrivenStream::new(runtime, stream, host);
         let actual = match stream.next_page() {
             Err(error) => error,
             Ok(_) => panic!("manifest failure must precede any page"),
@@ -2716,7 +2713,7 @@ fn files_manifest_corrupt_avro_preserves_facts_and_adds_only_history_hint() {
 }
 
 #[test]
-fn every_single_backend_stream_emits_what_its_page_source_emits() {
+fn every_single_backend_stream_cooperates_and_emits_its_pages() {
     let (runtime, binding, context) = runtime_and_binding();
     let dir = tempfile::tempdir().expect("tempdir");
     let warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
@@ -2736,10 +2733,10 @@ fn every_single_backend_stream_emits_what_its_page_source_emits() {
         let schema = system_relation_schema(relation, warehouse.metadata.current_schema(), &specs)
             .expect("schema");
         let columns = all_columns(&schema);
-        // One unit for the whole relation, so every later unit of work
-        // yields its turn first and the yields count the units spent.
-        let budget = ConnectorPollBudget::new();
-        budget.refill(1);
+        // The expired host turn makes every page's original cooperation
+        // point yield once, including the first page.
+        let (mut host, turn) = connector_test_turn();
+        host.begin(Instant::now());
         let mut stream = provider
             .create_page_stream(
                 &SystemTableScan::from_metadata(reference.clone(), &warehouse.metadata).unwrap(),
@@ -2750,7 +2747,7 @@ fn every_single_backend_stream_emits_what_its_page_source_emits() {
                     &SystemTableScan::empty_for_test(reference.clone()),
                     &columns,
                 ),
-                &budget,
+                &turn,
             )
             .expect("page stream");
         let streamed = drain_stream(&runtime, &mut stream);
@@ -2759,8 +2756,8 @@ fn every_single_backend_stream_emits_what_its_page_source_emits() {
             .expect("closing a drained stream");
 
         assert!(!streamed.is_empty(), "{relation:?} has rows");
-        let spent = streamed.len() as u64;
-        assert_eq!(budget.exhaustions(), spent - 1, "{relation:?}");
+        let pages = streamed.len() as u64;
+        assert_eq!(host.observation().yields(), pages, "{relation:?}");
     }
 }
 
@@ -2778,13 +2775,13 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
     let spawner = GatedFileIoSpawner::closed(runtime.handle().clone());
     let task_operations =
         route_reads_through(&mut context, spawner.clone(), runtime.handle().clone());
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     let mut stream = provider(&binding, &context)
-        .create_manifest_page_stream(&split.scan, &split, &columns, &budget)
+        .create_manifest_page_stream(&split.scan, &split, &columns, &turn)
         .expect("page stream");
     assert_eq!(spawner.started(), 0, "creating the stream reads nothing");
     spawner.release(64);
-    budget.refill(1024);
+    begin_test_turn(&mut host);
     let streamed = drain_stream(&runtime, &mut stream);
     assert_eq!(spawner.started(), 1, "one read of the split's manifest");
     assert_eq!(streamed, expected);
@@ -2799,12 +2796,7 @@ fn a_files_split_stream_reads_nothing_until_polled_then_reads_its_one_manifest()
         .find(|column| column.base_column_identity().name() == "file_path")
         .unwrap();
     let mut narrow = provider
-        .create_manifest_page_stream(
-            &split.scan,
-            &split,
-            std::slice::from_ref(file_path),
-            &budget,
-        )
+        .create_manifest_page_stream(&split.scan, &split, std::slice::from_ref(file_path), &turn)
         .unwrap();
     let first = runtime.block_on(narrow.next()).unwrap().unwrap();
     assert_eq!(first.position_count(), 1);
@@ -2834,16 +2826,16 @@ fn zero_column_manifest_streams_count_exactly_their_visible_rows() {
         let splits = manifest_splits(&runtime, &provider, &reference).unwrap();
         assert_eq!(splits.len(), expected.len());
         for (split, expected) in splits.into_iter().zip(expected) {
-            let budget = ConnectorPollBudget::new();
+            let (host, turn) = connector_test_turn();
             let stream = provider
                 .create_page_stream(
                     &split.scan,
                     &super::super::IcebergReadSplit::SystemManifest(split.split),
                     &[],
-                    &budget,
+                    &turn,
                 )
                 .unwrap();
-            let mut stream = DrivenStream::new(&runtime, stream, budget);
+            let mut stream = DrivenStream::new(&runtime, stream, host);
             let mut positions = 0;
             while let Some(page) = stream.next_page().unwrap() {
                 assert_eq!(page.channel_count(), 0);
@@ -2855,4 +2847,87 @@ fn zero_column_manifest_streams_count_exactly_their_visible_rows() {
             stream.close().unwrap();
         }
     }
+}
+
+#[test]
+fn files_entry_cooperation_counts_filtered_entries_and_preserves_original_cancellation() {
+    use std::task::{Context, Poll, Waker};
+
+    let (runtime, binding, context) = runtime_and_binding();
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
+    let (split, columns) = first_manifest_split(&runtime, &binding, &context, &warehouse);
+    let original = runtime
+        .block_on(FrozenMetadataReader::new(&binding, &context).load_manifest(split.manifest()))
+        .unwrap();
+    let fixture = Manifest::new(
+        original.metadata().clone(),
+        (0..6)
+            .map(|ordinal| {
+                let mut entry = original.entries()[0].as_ref().clone();
+                entry.status = if ordinal < 4 {
+                    ManifestStatus::Deleted
+                } else {
+                    ManifestStatus::Added
+                };
+                entry
+            })
+            .collect(),
+    );
+    let source = |context: FileReadContext, turn: ConnectorTurn| {
+        entry_pages::EntryPages::new(
+            FilesSplitRelation::of(&split.scan, &split, &columns).unwrap(),
+            fixture.clone(),
+            context,
+            turn,
+            NonZeroUsize::new(2).unwrap(),
+            0,
+            None,
+        )
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    let canceled_context = FileReadContext {
+        cancellation: context.cancellation.child(),
+        ..context.clone()
+    };
+    let (mut host, turn) = connector_test_turn();
+    host.begin(Instant::now());
+    let mut canceled = source(canceled_context.clone(), turn);
+    // One cooperation before scanning, then one after two filtered entries.
+    assert!(canceled.poll_next_page(&mut cx).is_pending());
+    assert!(canceled.poll_next_page(&mut cx).is_pending());
+    assert_eq!(host.observation().yields(), 2);
+    assert_eq!(canceled.metrics().completed_positions, 0);
+    assert!(!canceled.is_exhausted());
+
+    canceled_context.cancellation.cancel();
+    let original_error =
+        crate::file_reader::map_file_error(canceled_context.check_active().unwrap_err());
+    let Poll::Ready(Err(error)) = canceled.poll_next_page(&mut cx) else {
+        panic!("canceling the original input must stop the next entry");
+    };
+    assert_eq!(error.kind(), original_error.kind());
+    assert_eq!(error.message(), original_error.message());
+    assert_eq!(canceled.metrics().completed_positions, 0);
+    assert_eq!(host.observation().yields(), 2);
+
+    let (mut host, turn) = connector_test_turn();
+    host.begin(Instant::now());
+    let mut resumed = source(context, turn);
+    for _ in 0..3 {
+        assert!(resumed.poll_next_page(&mut cx).is_pending());
+    }
+    let Poll::Ready(Ok(Some(page))) = resumed.poll_next_page(&mut cx) else {
+        panic!("the admitted original page must follow both filtered ranges");
+    };
+    assert_eq!(host.observation().yields(), 3);
+    assert_eq!(page.position_count(), 2);
+    let (_, arrays) = page.into_columns().unwrap();
+    let pos = split.scan.source_schema().index_of("pos").unwrap();
+    assert_eq!(long_column(&arrays, pos), [Some(4), Some(5)]);
+    assert!(matches!(
+        resumed.poll_next_page(&mut cx),
+        Poll::Ready(Ok(None))
+    ));
+    assert!(resumed.is_exhausted());
 }

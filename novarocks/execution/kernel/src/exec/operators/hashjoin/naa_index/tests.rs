@@ -27,20 +27,28 @@ use super::super::{
     },
 };
 use super::*;
+use crate::exec::pipeline::driver_step::{DriverTurn, WorkPages};
 use arrow::{
     array::{ArrayRef, Int32Array},
     datatypes::DataType,
 };
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_type_contract::FunctionValueType;
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{
     collections::BTreeSet,
-    num::{NonZeroU64, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
 };
 
 type Row = Vec<Option<i32>>;
-fn turn(units: u32) -> TurnWork {
-    TurnWork::new(NonZeroU64::MIN, units)
+fn turn(rows: u32) -> DriverTurn {
+    DriverTurn::with_pages(
+        NonZeroU64::MIN,
+        WorkPages::new(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(rows).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        }),
+    )
 }
 fn arrays(rows: &[Row], width: usize) -> Vec<ArrayRef> {
     (0..width)
@@ -53,6 +61,27 @@ fn arrays(rows: &[Row], width: usize) -> Vec<ArrayRef> {
 }
 fn build(
     rows: &[Row],
+    scope: usize,
+    types: &[FunctionValueType],
+    policies: &[NullPolicy],
+    eligibility: bool,
+    linear: bool,
+    work: &BulkWork<'_>,
+) -> (Arc<FinalizedBuild>, Vec<usize>) {
+    let midpoint = rows.len() / 2;
+    build_in_runs(
+        &[&rows[..midpoint], &rows[midpoint..]],
+        scope,
+        types,
+        policies,
+        eligibility,
+        linear,
+        work,
+    )
+}
+
+fn build_in_runs(
+    runs: &[&[Row]],
     scope: usize,
     types: &[FunctionValueType],
     policies: &[NullPolicy],
@@ -100,7 +129,7 @@ fn build(
         domains,
         FinalizeOptions {
             participants: JoinParticipants {
-                inputs: 2,
+                inputs: runs.len(),
                 finalizers: NonZeroUsize::new(3).unwrap(),
                 probes: 2,
                 tails: 0,
@@ -112,14 +141,10 @@ fn build(
         work,
     )
     .unwrap();
-    let midpoint = rows.len() / 2;
-    for (slot, rows) in [&rows[..midpoint], &rows[midpoint..]]
-        .into_iter()
-        .enumerate()
-    {
+    for (slot, rows) in runs.iter().copied().enumerate() {
         let mut writer = InputRunWriter::new(
             &frame.domains,
-            B3RunId::from_input_slot(slot, 2).unwrap(),
+            B3RunId::from_input_slot(slot, runs.len()).unwrap(),
             false,
             work,
         )
@@ -271,18 +296,21 @@ fn candidates(
     mut cursor: NaaCandidates,
     work: &BulkWork<'_>,
 ) -> Vec<BuildRowId> {
-    match cursor.next(store, &mut turn(0), work).unwrap() {
+    match cursor
+        .next(store, &mut StepWork::default(), 0, work)
+        .unwrap()
+    {
         NaaCandidateStep::Finished => return Vec::new(),
-        NaaCandidateStep::Yielded => {}
+        NaaCandidateStep::PagePending => {}
         NaaCandidateStep::Row(_) => panic!("zero work cannot advance a physical candidate"),
     }
     let mut rows = Vec::new();
     loop {
-        let mut allowance = turn(7);
+        let mut visits = StepWork::default();
         loop {
-            match cursor.next(store, &mut allowance, work).unwrap() {
+            match cursor.next(store, &mut visits, 7, work).unwrap() {
                 NaaCandidateStep::Row(row) => rows.push(row),
-                NaaCandidateStep::Yielded => break,
+                NaaCandidateStep::PagePending => break,
                 NaaCandidateStep::Finished => return rows,
             }
         }
@@ -515,6 +543,60 @@ fn signed_linear_modes_use_membership_and_group_summaries_without_duplicate_scan
     }
 }
 #[test]
+fn global_null_cursor_spends_one_visit_per_empty_run_and_resumes() {
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let types = vec![FunctionValueType::new(DataType::Int32, true); 2];
+    let null_rows = [vec![None, Some(1)]];
+    let (data, group) = build_in_runs(
+        &[&[], &[], &[], &null_rows],
+        0,
+        &types,
+        &[NullPolicy::Unmatchable; 2],
+        false,
+        false,
+        &work,
+    );
+    let store = NaaCandidateStore::new(&data, 0..2, false).unwrap();
+    let page = probe(&store, &[vec![Some(7), Some(1)]], &types, &group, &work);
+    let NaaRowStart::Candidates(mut cursor) = store.start(&page, 0).unwrap() else {
+        panic!("expected a cursor for the original unscoped NULL directory");
+    };
+    for next_run in 1..=3 {
+        let mut visits = StepWork::default();
+        assert_eq!(
+            cursor.next(&store, &mut visits, 1, &work).unwrap(),
+            NaaCandidateStep::PagePending
+        );
+        assert_eq!(visits.remaining(1), 0);
+        assert!(matches!(
+            cursor.remainder,
+            RowDomain::GlobalNulls { run, page: 0, row: 0 } if run == next_run
+        ));
+    }
+
+    let mut visits = StepWork::default();
+    let NaaCandidateStep::Row(row) = cursor.next(&store, &mut visits, 1, &work).unwrap() else {
+        panic!("the last run contains the only NULL candidate");
+    };
+    assert_eq!(row.index(), 0);
+    assert_eq!(visits.remaining(1), 0);
+    // Moving past the last NULL page and past the last run each costs a visit.
+    assert_eq!(
+        cursor
+            .next(&store, &mut StepWork::default(), 1, &work)
+            .unwrap(),
+        NaaCandidateStep::PagePending
+    );
+    let mut final_visit = StepWork::default();
+    assert_eq!(
+        cursor.next(&store, &mut final_visit, 1, &work).unwrap(),
+        NaaCandidateStep::Finished
+    );
+    assert_eq!(final_visit.remaining(1), 0);
+}
+
+#[test]
 fn empty_physical_domain_keeps_null_probes_and_no_eligibility_pairs() {
     let (owner, tracker) = fixture();
     let work = work(owner.as_ref(), &tracker, &Control);
@@ -535,7 +617,9 @@ fn empty_physical_domain_keeps_null_probes_and_no_eligibility_pairs() {
             panic!("general empty domain");
         };
         assert_eq!(
-            cursor.next(&store, &mut turn(7), &work).unwrap(),
+            cursor
+                .next(&store, &mut StepWork::default(), 7, &work)
+                .unwrap(),
             NaaCandidateStep::Finished
         );
     }

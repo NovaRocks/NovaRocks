@@ -111,7 +111,7 @@ fn stopped_work_does_not_replace_assignment_directory_backing() {
 }
 
 type ExpectedPages = Vec<(CapturedPageId, Vec<(usize, Option<i64>)>)>;
-fn input(purpose: IndexPurpose, ports: &DirectWork<'_>) -> (CompleteInput, ExpectedPages) {
+fn capture_inputs(ports: &DirectWork<'_>) -> (BulkDomain, Vec<SealedCapture>, ExpectedPages) {
     let spec = KeySpec::new(
         &[FunctionValueType::new(DataType::Int64, false)],
         &[NullPolicy::Equal],
@@ -166,6 +166,16 @@ fn input(purpose: IndexPurpose, ports: &DirectWork<'_>) -> (CompleteInput, Expec
         }
         captures.push(writer.seal(&capture).unwrap());
     }
+    (domain, captures, expected)
+}
+fn input(purpose: IndexPurpose, ports: &DirectWork<'_>) -> (CompleteInput, ExpectedPages) {
+    let (domain, captures, expected) = capture_inputs(ports);
+    let capture = CaptureWork {
+        owner: ports.owner,
+        allocator: ports.allocator.clone(),
+        host: Arc::clone(&ports.host),
+        control: ports.control,
+    };
     let complete = CompleteInput::from_captures(
         BulkInput::new(&domain, captures, &capture).unwrap(),
         purpose,
@@ -218,6 +228,127 @@ fn claim_phase(graph: &BulkBuildGraph, phase: Phase, ports: &DirectWork<'_>) -> 
         let mut completed = finish(task, ports);
         graph.complete(&mut completed, ports).unwrap();
     }
+}
+
+fn prepare_in_one_row_pages(
+    preparation: &mut BulkBuildPreparation,
+    ports: &DirectWork<'_>,
+    pages: WorkPages,
+) -> (BulkBuildGraph, usize) {
+    let mut step = StepWork::default();
+    assert_eq!(step.take(pages.rows(), 1), 1);
+    assert!(
+        preparation
+            .advance(pages, &mut step, ports)
+            .unwrap()
+            .is_none()
+    );
+    let mut visits = 0;
+    for _ in 0..256 {
+        let mut step = StepWork::default();
+        let graph = preparation.advance(pages, &mut step, ports).unwrap();
+        visits += step.visits();
+        assert!(step.visits() <= 1);
+        if let Some(graph) = graph {
+            return (graph, visits);
+        }
+        assert_eq!(step.visits(), 1);
+    }
+    panic!("every nonterminal preparation page must advance original directory work")
+}
+
+fn one_row_pages() -> WorkPages {
+    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    WorkPages::new(ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    })
+}
+
+#[test]
+fn direct_preparation_pages_reverse_capture_arrival_into_original_assignment_order() {
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (domain, mut captures, expected) = capture_inputs(&ports);
+    captures.reverse();
+    let workers = NonZeroUsize::new(2).unwrap();
+    let mut preparation = BulkBuildPreparation::new(
+        &domain,
+        (captures, ports.owner.storage_lifetime()),
+        IndexPurpose::KeyIds,
+        workers,
+        workers,
+        &ports,
+    )
+    .unwrap();
+    let (graph, visits) = prepare_in_one_row_pages(&mut preparation, &ports, one_row_pages());
+    assert_eq!(
+        visits, 13,
+        "two receipt slots, two receipts, two merges, one swap, two direct slots, two shard facts, and two assignment headers"
+    );
+    assert_eq!(graph.phase().unwrap(), Phase::Init);
+    while let Claim::Step(task) = graph.claim(&ports).unwrap() {
+        let mut completion = finish(task, &ports);
+        graph.complete(&mut completion, &ports).unwrap();
+    }
+    let ready = graph
+        .take_ready(&ports)
+        .unwrap()
+        .expect("every direct task and assignment completed");
+    let mut seen = Vec::new();
+    for assignment in ready.assignments() {
+        let old = expected
+            .iter()
+            .find(|(id, _)| *id == assignment.page())
+            .unwrap();
+        for relative in 0..assignment.matches().len() {
+            assert_eq!(
+                assignment.row(relative).unwrap(),
+                old.1[assignment.start() + relative].0
+            );
+        }
+        if seen.last() != Some(&assignment.page()) {
+            seen.push(assignment.page());
+        }
+    }
+    assert_eq!(seen, expected.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+}
+
+#[test]
+fn preparation_cancel_keeps_the_original_failure_after_a_paid_page() {
+    let (owner, tracker) = fixture();
+    let control = Stopped(AtomicBool::new(false));
+    let ports = work(owner.as_ref(), &tracker, &control);
+    let (domain, captures, _) = capture_inputs(&ports);
+    let workers = NonZeroUsize::MIN;
+    let mut prep = BulkBuildPreparation::new(
+        &domain,
+        (captures, ports.owner.storage_lifetime()),
+        IndexPurpose::KeyIds,
+        workers,
+        workers,
+        &ports,
+    )
+    .unwrap();
+    let mut step = StepWork::default();
+    assert!(
+        prep.advance(one_row_pages(), &mut step, &ports)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(step.visits(), 1);
+    control.0.store(true, Ordering::Release);
+    let failure = error(prep.advance(one_row_pages(), &mut StepWork::default(), &ports));
+    assert!(matches!(
+        failure.cause(),
+        crate::runtime::task::ExecutionFailureCause::Kernel(KernelFailure::DeadlineExceeded)
+    ));
+    control.0.store(false, Ordering::Release);
+    assert!(
+        error(prep.advance(one_row_pages(), &mut StepWork::default(), &ports))
+            .same_occurrence(&failure)
+    );
+    assert!(error(domain.check_failure()).same_occurrence(&failure));
 }
 
 #[test]
@@ -621,7 +752,8 @@ fn lazy_input_ranges_observe_original_control_while_skipping_empty_runs() {
     .unwrap();
     let domain = BulkDomain::new(&spec, ports.owner, ports.control).unwrap();
     let mut captures = Vec::new();
-    for _ in 0..513 {
+    const EMPTY_RUNS: usize = 513;
+    for _ in 0..EMPTY_RUNS {
         captures.push(
             domain
                 .begin_capture(&capture)
@@ -630,6 +762,27 @@ fn lazy_input_ranges_observe_original_control_while_skipping_empty_runs() {
                 .unwrap(),
         );
     }
+    let mut writer = domain.begin_capture(&capture).unwrap();
+    let array: ArrayRef = Arc::new(Int64Array::from(vec![7]));
+    let readable = ReachableRows::all(1)
+        .materialize_observed(
+            &mut |layout| ports.owner.request(layout).map_err(ExecutionFailure::from),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    let last_page = writer
+        .push_evaluated(
+            EvaluatedPage {
+                arrays: &[array],
+                bindings: &[FunctionValueType::new(DataType::Int64, false)],
+                readable: &readable,
+                occurrences: &[0],
+            },
+            &mut ValueConversionContext::default(),
+            &capture,
+        )
+        .unwrap();
+    captures.push(writer.seal(&capture).unwrap());
     let input = CompleteInput::from_captures(
         BulkInput::new(&domain, captures, &capture).unwrap(),
         IndexPurpose::KeyIds,
@@ -640,18 +793,52 @@ fn lazy_input_ranges_observe_original_control_while_skipping_empty_runs() {
     let cause = invariant(ValueViolation::Bounds);
     let mut ranges = InputRanges::new();
     assert_eq!(
-        error(ranges.next(input.runs(), &|| {
-            checks.set(checks.get() + 1);
-            if checks.get() == 2 {
-                Err(cause.clone())
-            } else {
-                Ok(())
-            }
-        })),
+        error(
+            ranges.next(input.runs(), &mut StepWork::default(), usize::MAX, &|| {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    Err(cause.clone())
+                } else {
+                    Ok(())
+                }
+            })
+        ),
         cause
     );
     assert_eq!(checks.get(), 2);
     assert_eq!(ranges.run, 256);
+
+    let mut ranges = InputRanges::new();
+    let mut step = StepWork::default();
+    assert_eq!(step.take(1, 1), 1);
+    assert!(matches!(
+        ranges.next(input.runs(), &mut step, 1, &|| Ok(())).unwrap(),
+        ClaimAttempt::PagePending
+    ));
+    assert_eq!(ranges.run, 0);
+    for expected in 1..=EMPTY_RUNS {
+        let mut step = StepWork::default();
+        assert!(matches!(
+            ranges.next(input.runs(), &mut step, 1, &|| Ok(())).unwrap(),
+            ClaimAttempt::PagePending
+        ));
+        assert_eq!(ranges.run, expected);
+        assert_eq!(step.visits(), 1);
+    }
+    let mut step = StepWork::default();
+    let ClaimAttempt::Selected(range) =
+        ranges.next(input.runs(), &mut step, 1, &|| Ok(())).unwrap()
+    else {
+        panic!("a one-row page reaches the original nonempty input");
+    };
+    assert_eq!((range.page, range.occurrences), (last_page, 0..1));
+    assert_eq!(step.visits(), 1);
+    assert!(matches!(
+        ranges
+            .next(input.runs(), &mut StepWork::default(), 1, &|| Ok(()))
+            .unwrap(),
+        ClaimAttempt::NoCandidate
+    ));
 }
 
 #[path = "bulk_build_hash_tests.rs"]

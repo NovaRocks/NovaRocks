@@ -1134,7 +1134,6 @@ fn try_run_in(
     let state = Arc::new(Arc::unwrap_or_clone(state).with_test_query_memory());
     let running = prepare_compiled_program_pipeline_execution_with_profiler(
         Arc::clone(program),
-        Duration::from_millis(10),
         sink,
         bindings,
         scans,

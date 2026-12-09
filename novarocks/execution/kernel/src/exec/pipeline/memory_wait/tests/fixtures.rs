@@ -18,7 +18,7 @@
 use crate::exec::pipeline::{
     driver::PipelineDriver,
     driver_step::DriverStep,
-    operator::{BlockedReason, Operator, OperatorLifecycle},
+    operator::{BlockedReason, DriverBlockDeadline, Operator, OperatorLifecycle},
     operator_factory::OperatorFactory,
     shape::{Source, SourceKernel, SourceStart},
     step::{NextStep, StepResult, WaitFact, WaitReason},
@@ -120,11 +120,18 @@ pub(super) fn memory_driver(
     PipelineDriver::new(id, ops, profile.cloned(), profiles, state, Some(task_key))
 }
 
-pub(super) fn is_memory_blocked(driver: &mut PipelineDriver) {
+pub(super) fn memory_park(
+    driver: &mut PipelineDriver,
+) -> (Arc<Observable>, u64, Option<DriverBlockDeadline>) {
     assert_eq!(
         driver.process(TURN),
         crate::exec::pipeline::driver::DriverState::Blocked(BlockedReason::Memory)
     );
+    let wait = driver
+        .blocked_observable_snapshot()
+        .expect("a memory park has an original wait frontier");
+    assert_eq!(wait.0.generation(), wait.1);
+    wait
 }
 
 pub(super) fn wait_until(mut predicate: impl FnMut() -> bool) {

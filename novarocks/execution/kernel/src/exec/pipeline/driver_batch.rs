@@ -19,6 +19,7 @@
 //! This is cold start/rejection ownership, not a driver-step scheduling layer.
 
 use super::*;
+use crate::runtime::dispatch_metrics::ReadyEnqueueCause;
 use crate::runtime::execution_services::run_with_memory_observation;
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::ExecutionReason;
@@ -493,8 +494,7 @@ impl DriverBatch {
                 };
                 let mut runner = ManuallyDrop::into_inner(*runner);
                 runner.driver_live_guard = Some(LiveDriverGuard::acquire(shared));
-                runner.mark_queued();
-                queue.push_back(runner);
+                ExecutorShared::push_ready(queue, runner, ReadyEnqueueCause::FirstDispatch);
             }
             if slot.empty() && !slot.attachment.unknown {
                 *entry = None;

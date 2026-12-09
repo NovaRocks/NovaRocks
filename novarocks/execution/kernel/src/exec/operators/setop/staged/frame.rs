@@ -23,12 +23,11 @@ use crate::{
     exec::{
         chunk::{ChunkConstructionFailure, ChunkSchema},
         hash_table::key_index::{
-            BulkBuildGraph, BulkDomain, BulkInput, BulkWork, CaptureWork, CompleteInput,
-            IndexPurpose, KeySpec, SealedCapture,
+            BulkBuildGraph, BulkDomain, BulkWork, CaptureWork, KeySpec, SealedCapture,
         },
         operators::local_exchanger::LocalExchanger,
         shared_stage::{
-            build_collection::{BeginClaim, BuildCollection},
+            build_collection::{BeginObligation, BuildCollection},
             funded_shared, funded_vec,
             key_bitmap::{KeyBitmap, KeyBitmapInit},
             stage_completion::{
@@ -129,6 +128,7 @@ impl SetOpDeclaration {
 pub(super) struct BitmapPhase {
     keys: Arc<KeySpace>,
     pub(super) init: Arc<KeyBitmapInit>,
+    _storage: ValueTypeStorageLifetime,
 }
 
 #[derive(Clone)]
@@ -165,7 +165,11 @@ impl SetOpFrame {
         }
     }
 
-    pub(super) fn claim_tail(&self, work: &BulkWork<'_>) -> ExecutionResult<TailClaim<Artifact>> {
+    pub(super) fn claim_tail(
+        &self,
+        range_rows: NonZeroUsize,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<TailClaim<Artifact>> {
         match self.completion.tail_status()? {
             TailStatus::Pending => return Ok(TailClaim::Pending),
             TailStatus::Unavailable => return Ok(TailClaim::Unavailable),
@@ -177,7 +181,7 @@ impl SetOpFrame {
             .get_or_init(|| {
                 TailRanges::new(
                     self.completion.clone(),
-                    super::tail::TAIL_WORK_ROWS,
+                    range_rows,
                     work.owner,
                     work.control,
                 )
@@ -222,94 +226,64 @@ impl SetOpFrame {
         first
     }
 
-    pub(super) fn begin_keys(
+    pub(super) fn install_keys(
         &self,
+        graph: BulkBuildGraph,
+        obligation: &mut BeginObligation<SealedCapture, Artifact>,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<bool> {
-        let (mut inputs, mut obligation) =
-            match self.inputs.claim_begin(work.owner, work.control)? {
-                BeginClaim::Claimed {
-                    inputs,
-                    begin_obligation,
-                } => (inputs, begin_obligation),
-                BeginClaim::Pending | BeginClaim::InProgress => return Ok(false),
-                BeginClaim::Unavailable => {
-                    if self.completion.remaining_demand()? == RemainingDemand::Released {
-                        return Ok(false);
-                    }
-                    return Err(contract(
-                        "set operation build withdrew while demand remains",
-                    ));
-                }
-            };
-        let result: ExecutionResult<_> = (|| {
-            let mut captures = funded_vec(work.owner, inputs.as_slice().len())?;
-            while let Some(capture) = inputs.pop() {
-                work.control.checkpoint(0)?;
-                captures.push(capture);
+        let mut phase = self.phase()?;
+        match &*phase {
+            Phase::Collecting if self.completion.remaining_demand()? == RemainingDemand::Needed => {
+                let graph = funded_shared(work.owner, graph)?;
+                self.inputs.complete_begin_with_work(obligation, account)?;
+                *phase = Phase::Keys {
+                    graph,
+                    workers_remaining: self.completion.participants().finalizers.get(),
+                };
+                Ok(true)
             }
-            let capture_ports = capture_work(work);
-            let input = BulkInput::new(&self.domain, captures, &capture_ports)?;
-            let input = CompleteInput::from_captures(input, IndexPurpose::KeyIds, &capture_ports)?;
-            let graph = BulkBuildGraph::begin(
-                input,
-                self.completion.participants().finalizers,
-                NonZeroUsize::MIN,
-                work,
-            )?;
-            let graph = funded_shared(work.owner, graph)?;
-            let mut phase = self.phase()?;
-            match &*phase {
-                Phase::Collecting => {
-                    *phase = Phase::Keys {
-                        graph,
-                        workers_remaining: self.completion.participants().finalizers.get(),
-                    };
-                    self.inputs
-                        .complete_begin_with_work(&mut obligation, account)?;
-                    Ok(true)
-                }
-                Phase::Retired | Phase::Retiring => {
-                    drop(phase);
-                    cancel_keys(&graph)?;
-                    obligation.withdraw_after_demand_released()?;
-                    Ok(false)
-                }
-                Phase::Failed(cause) => Err(graph.fail(cause.clone())),
-                _ => Err(contract(
-                    "set operation build lost its installation position",
-                )),
+            Phase::Collecting | Phase::Retired | Phase::Retiring => {
+                drop(phase);
+                cancel_keys(&graph)?;
+                Ok(false)
             }
-        })();
-        result.map_err(|cause| obligation.fail(cause))
+            Phase::Failed(cause) => {
+                let cause = cause.clone();
+                drop(phase);
+                Err(graph.fail(cause))
+            }
+            _ => Err(contract(
+                "set operation build lost its installation position",
+            )),
+        }
     }
 
     /// Settle one installed F after it returned all leases and released its
-    /// graph handle. The final worker can then release captured inputs before
-    /// constructing the bitmap domain.
+    /// graph handle. The final F gets the only key space to prepare for Bitmap.
     pub(super) fn finish_keys(
         &self,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
-    ) -> ExecutionResult<bool> {
+    ) -> ExecutionResult<Option<Arc<KeySpace>>> {
         let mut phase = self.phase()?;
         let Phase::Keys {
             workers_remaining, ..
         } = &mut *phase
         else {
-            return Ok(false);
+            return Ok(None);
         };
         *workers_remaining = workers_remaining
             .checked_sub(1)
             .ok_or_else(|| contract("set operation K worker settled twice"))?;
         if *workers_remaining != 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let Phase::Keys { graph, .. } = std::mem::replace(&mut *phase, Phase::WaitingForKeyWorkers)
         else {
             unreachable!("owned K phase");
         };
+        drop(phase);
         let graph = Arc::try_unwrap(graph)
             .map_err(|_| contract("set operation still holds a settled K worker handle"))?;
         let ready = graph
@@ -318,21 +292,54 @@ impl SetOpFrame {
         let (view, assignments) = ready.into_parts();
         drop(assignments);
         drop(graph);
-        let keys = funded_shared(work.owner, KeySpace::new(view, work)?)?;
-        let init = KeyBitmapInit::new(
-            self.membership.len(keys.len())?,
-            self.completion.participants().finalizers,
-            self.completion.observable(),
-            work.owner,
-            work.control,
-            contract,
-        )?;
-        let bitmap = funded_shared(work.owner, BitmapPhase { keys, init })?;
-        crate::exec::pipeline::driver_step::check_work(account)?;
-        *phase = Phase::Bitmap(bitmap);
-        drop(phase);
-        self.completion.finalized_step();
-        Ok(true)
+        KeySpace::prepare(view, work).map(Some)
+    }
+
+    pub(super) fn bitmap_rows(&self, keys: &KeySpace) -> ExecutionResult<usize> {
+        self.membership.len(keys.len())
+    }
+
+    pub(super) fn install_bitmap(
+        &self,
+        keys: Arc<KeySpace>,
+        init: Arc<KeyBitmapInit>,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<bool> {
+        let mut phase = self.phase()?;
+        match &*phase {
+            Phase::WaitingForKeyWorkers
+                if self.completion.remaining_demand()? == RemainingDemand::Needed =>
+            {
+                let bitmap = funded_shared(
+                    work.owner,
+                    BitmapPhase {
+                        keys,
+                        init,
+                        _storage: work.owner.storage_lifetime(),
+                    },
+                )?;
+                crate::exec::pipeline::driver_step::check_work(account)?;
+                *phase = Phase::Bitmap(bitmap);
+                drop(phase);
+                self.completion.finalized_step();
+                Ok(true)
+            }
+            Phase::WaitingForKeyWorkers | Phase::Retiring | Phase::Retired => {
+                drop(phase);
+                init.retire()?;
+                Ok(false)
+            }
+            Phase::Failed(cause) => {
+                let cause = cause.clone();
+                drop(phase);
+                init.fail(cause.clone());
+                Err(cause)
+            }
+            _ => Err(contract(
+                "set operation bitmap lost its installation position",
+            )),
+        }
     }
 
     pub(super) fn publish(

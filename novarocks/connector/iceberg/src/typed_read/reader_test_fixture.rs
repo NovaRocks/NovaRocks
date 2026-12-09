@@ -31,7 +31,7 @@ use novarocks_fs::{
     TokioRefreshExecutor,
 };
 use novarocks_spi::connector::read_stack::{
-    CompleteAllDynamicFilter, ConnectorPollBudget, OwnedConnectorPageStream, SchemaTableName,
+    CompleteAllDynamicFilter, ConnectorTurn, OwnedConnectorPageStream, SchemaTableName,
     SplitWeight, TupleDomain,
 };
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
@@ -56,13 +56,13 @@ pub const SECOND_VALUE: &str = "another dictionary value in the second column ch
 pub fn open_view_scan(
     path: &Path,
     runtime: &tokio::runtime::Handle,
-    budget: &ConnectorPollBudget,
+    turn: &ConnectorTurn,
     preserve_dictionary: bool,
 ) -> OwnedConnectorPageStream {
     open_view_scan_with_batch_size(
         path,
         runtime,
-        budget,
+        turn,
         preserve_dictionary,
         NonZeroUsize::new(4).unwrap(),
     )
@@ -71,7 +71,7 @@ pub fn open_view_scan(
 pub fn open_view_scan_with_batch_size(
     path: &Path,
     runtime: &tokio::runtime::Handle,
-    budget: &ConnectorPollBudget,
+    turn: &ConnectorTurn,
     preserve_dictionary: bool,
     max_read_rows: NonZeroUsize,
 ) -> OwnedConnectorPageStream {
@@ -156,7 +156,7 @@ pub fn open_view_scan_with_batch_size(
             pending_preparation_control: None,
             output_projection: None,
         },
-        budget,
+        turn,
     )
     .unwrap()
 }

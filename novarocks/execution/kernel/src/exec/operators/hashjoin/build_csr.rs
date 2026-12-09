@@ -28,6 +28,7 @@ use crate::{
     exec::{
         hash_table::key_index::{BulkAssignments, BulkKey, BulkMatch, BulkWork, IndexView},
         phased_work::{PhasedRangeWork, RangeObligation},
+        pipeline::driver_step::WorkPages,
     },
     runtime::{
         observable::Observable,
@@ -184,7 +185,6 @@ pub(crate) struct CsrObligation {
 pub(crate) enum CsrProgress {
     Done,
     Progressed,
-    Yielded,
     Retired,
 }
 
@@ -512,13 +512,17 @@ impl CsrObligation {
     }
     pub(crate) fn advance(
         &mut self,
-        quota: usize,
+        pages: WorkPages,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<CsrProgress> {
-        let result = self.advance_inner(quota, work);
+        let result = self.advance_inner(pages, work);
         result.map_err(|cause| self.owner.fail(cause))
     }
-    fn advance_inner(&mut self, quota: usize, work: &BulkWork<'_>) -> ExecutionResult<CsrProgress> {
+    fn advance_inner(
+        &mut self,
+        pages: WorkPages,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<CsrProgress> {
         self.owner.ranges.validate(&self.obligation)?;
         work.control.checkpoint(0)?;
         if self.obligation.is_settled() {
@@ -527,14 +531,11 @@ impl CsrObligation {
         if matches!(&*self.owner.state()?, State::Retired) {
             return Ok(CsrProgress::Retired);
         }
-        if quota == 0 {
-            return Ok(CsrProgress::Yielded);
-        }
         let layout = &self.owner.layout;
         if self.stage == CsrStage::Prefix {
             let end = self
                 .cursor
-                .saturating_add(quota)
+                .saturating_add(pages.words::<AtomicUsize>().get())
                 .min(self.obligation.range().end);
             while self.cursor < end {
                 work.control.checkpoint(1)?;
@@ -561,7 +562,10 @@ impl CsrObligation {
             .source
             .assignments
             .range(self.obligation.range().start)?;
-        let end = self.cursor.saturating_add(quota).min(chunk.matches().len());
+        let end = self
+            .cursor
+            .saturating_add(pages.rows())
+            .min(chunk.matches().len());
         while self.cursor < end {
             work.control.checkpoint(1)?;
             match chunk.matches()[self.cursor] {

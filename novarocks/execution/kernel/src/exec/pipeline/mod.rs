@@ -59,6 +59,3 @@ pub mod writer_failure;
 
 #[cfg(test)]
 pub(crate) mod test_driver;
-
-#[cfg(test)]
-mod step_contract_tests;

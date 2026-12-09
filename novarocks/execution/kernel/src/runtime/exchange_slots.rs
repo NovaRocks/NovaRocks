@@ -358,6 +358,7 @@ struct Window {
     funded_bytes: u64,
     queued_bytes: u64,
     granting: bool,
+    refill_continuation: Option<RefillContinuation>,
     waiting_for_work: Option<(ExchangeStreamIdentity, GrantWait)>,
     closed: bool,
     refused: Option<crate::runtime::task::ExecutionFailure>,
@@ -424,6 +425,31 @@ impl WindowPolicy {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RefillContinuation {
+    Retry(ExchangeStreamIdentity, ExchangeUnitRange),
+    Recheck,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RefillCaller {
+    Service,
+    DataClaim,
+    DataContinuation,
+}
+
+impl RefillCaller {
+    fn ends_data_step(self) -> bool {
+        !matches!(self, Self::Service)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RefillProgress {
+    Continue,
+    EndDataStep,
+}
+
 struct Candidate {
     stream: ExchangeStreamIdentity,
     ranges: Vec<ExchangeUnitRange>,
@@ -436,7 +462,12 @@ impl Window {
         self.funded_bytes + self.queued_bytes
     }
 
-    fn candidate(&mut self, cap: u64, policy: &WindowPolicy) -> Option<Candidate> {
+    fn candidate(
+        &mut self,
+        cap: u64,
+        policy: &WindowPolicy,
+        continuation: Option<RefillContinuation>,
+    ) -> Option<Candidate> {
         let occupied_bytes = self.occupied_bytes();
         let available = cap.saturating_sub(occupied_bytes);
         let necessary = policy.floor_eligible(occupied_bytes);
@@ -445,9 +476,19 @@ impl Window {
             .values()
             .filter(|stream| stream.head().is_some())
             .count() as u64;
-        let stream = self
-            .retained_head
-            .filter(|stream| self.streams[stream].head().is_some())
+        let retry = match continuation {
+            Some(RefillContinuation::Retry(stream, range))
+                if self.streams[&stream].head() == Some(range) =>
+            {
+                Some(stream)
+            }
+            _ => None,
+        };
+        let stream = retry
+            .or_else(|| {
+                self.retained_head
+                    .filter(|stream| self.streams[stream].head().is_some())
+            })
             .or_else(|| {
                 self.streams
                     .iter()
@@ -941,30 +982,60 @@ impl ExchangeSlotInstance {
     }
 
     fn refill(&self) -> Result<(), ExchangeFailure> {
+        self.refill_for(RefillCaller::Service).map(|_| ())
+    }
+
+    fn refill_for(&self, caller: RefillCaller) -> Result<RefillProgress, ExchangeFailure> {
         self.refill_with(
+            caller,
             |range| self.funding(range),
             |capacity| self.prepare_records(capacity),
         )
     }
 
+    fn finish_data_refill(
+        &self,
+        mut state: std::sync::MutexGuard<'_, Window>,
+        continuation: Option<RefillContinuation>,
+    ) -> RefillProgress {
+        state.refill_continuation = continuation;
+        state.granting = false;
+        drop(state);
+        if continuation.is_some() {
+            self.instance.observable.defer_notify().arm();
+        }
+        RefillProgress::EndDataStep
+    }
+
     fn refill_with(
         &self,
+        caller: RefillCaller,
         mut fund: impl FnMut(
             ExchangeUnitRange,
         ) -> Result<Option<AlignedWireFunding>, ExchangeFundingUnavailable>,
         mut prepare_records: impl FnMut(usize) -> Result<VecDeque<Unit>, ExchangeFailure>,
-    ) -> Result<(), ExchangeFailure> {
-        {
+    ) -> Result<RefillProgress, ExchangeFailure> {
+        let mut continuation = {
             let mut state = self.state();
             if state.closed
                 || state.granting
                 || state.refused.is_some()
                 || state.waiting_for_work.is_some()
+                || match caller {
+                    RefillCaller::DataContinuation => state.refill_continuation.is_none(),
+                    RefillCaller::DataClaim => state.refill_continuation.is_some(),
+                    RefillCaller::Service => false,
+                }
             {
-                return Ok(());
+                return Ok(RefillProgress::Continue);
             }
             state.granting = true;
-        }
+            if caller == RefillCaller::DataContinuation {
+                state.refill_continuation.take()
+            } else {
+                None
+            }
+        };
         loop {
             let candidate = {
                 let mut state = self.state();
@@ -972,7 +1043,11 @@ impl ExchangeSlotInstance {
                 let candidate = if state.closed || state.refused.is_some() {
                     None
                 } else {
-                    state.candidate(self.core.window_bytes, &self.instance.policy)
+                    state.candidate(
+                        self.core.window_bytes,
+                        &self.instance.policy,
+                        continuation.take(),
+                    )
                 };
                 if state.retained_head.is_some() && state.retained_head != reserved {
                     self.core.reserved_heads.fetch_add(1, Ordering::Relaxed);
@@ -983,7 +1058,7 @@ impl ExchangeSlotInstance {
                 candidate
             };
             let Some(candidate) = candidate else {
-                return Ok(());
+                return Ok(RefillProgress::Continue);
             };
             let mut granted = VecDeque::new();
             let mut error = None;
@@ -997,7 +1072,7 @@ impl ExchangeSlotInstance {
                     }
                     Err(failure) => {
                         self.core.work_refused.fetch_add(1, Ordering::Relaxed);
-                        error = Some(failure);
+                        error = Some((range, failure));
                         break;
                     }
                 }
@@ -1007,20 +1082,36 @@ impl ExchangeSlotInstance {
                 || state.refused.is_some()
                 || state.streams[&candidate.stream].head().is_none()
             {
+                // A stopped sender can annul the refusal, but the consumer
+                // still closes the step before funding another range.
+                if caller.ends_data_step() && error.is_some() {
+                    drop(state);
+                    drop(granted);
+                    let state = self.state();
+                    let continuation = (!state.closed && state.refused.is_none())
+                        .then_some(RefillContinuation::Recheck);
+                    return Ok(self.finish_data_refill(state, continuation));
+                }
                 drop(state);
                 drop(granted);
                 continue;
             }
             if granted.is_empty() {
                 // A concurrent claim or Stop could not start a second refill.
-                // Recheck after it freed the window before handling this refusal.
-                if state.occupied_bytes() < candidate.occupied_bytes {
+                // The consumer keeps the original range for its next data step.
+                let (range, error) = error.expect("a nonempty candidate was refused");
+                let freed_window = state.occupied_bytes() < candidate.occupied_bytes;
+                if caller.ends_data_step() && (!candidate.necessary || freed_window) {
+                    let continuation =
+                        freed_window.then_some(RefillContinuation::Retry(candidate.stream, range));
+                    return Ok(self.finish_data_refill(state, continuation));
+                }
+                if freed_window {
                     drop(state);
                     continue;
                 }
                 state.granting = false;
                 if candidate.necessary {
-                    let error = error.expect("necessary candidate has at least one range");
                     if let Some(wait) = GrantWait::from_unavailable(&error) {
                         state.waiting_for_work = Some((candidate.stream, wait));
                         let watch = || {
@@ -1038,13 +1129,17 @@ impl ExchangeSlotInstance {
                                 watch();
                             }
                         }
-                        return Ok(());
+                        return Ok(if caller.ends_data_step() {
+                            RefillProgress::EndDataStep
+                        } else {
+                            RefillProgress::Continue
+                        });
                     }
                     let failure = ExchangeFailure::from(error).into_execution();
                     state.refused = Some(failure.clone());
                     return Err(ExchangeFailure::Execution(failure));
                 }
-                return Ok(());
+                return Ok(RefillProgress::Continue);
             }
             let flow = &state.streams[&candidate.stream];
             let records = flow.units.len();
@@ -1074,6 +1169,15 @@ impl ExchangeSlotInstance {
                 || state.refused.is_some()
                 || state.streams[&candidate.stream].head().is_none()
             {
+                if caller.ends_data_step() && (error.is_some() || prepared.is_err()) {
+                    drop(state);
+                    drop(prepared);
+                    drop(granted);
+                    let state = self.state();
+                    let continuation = (!state.closed && state.refused.is_none())
+                        .then_some(RefillContinuation::Recheck);
+                    return Ok(self.finish_data_refill(state, continuation));
+                }
                 drop(state);
                 drop(prepared);
                 drop(granted);
@@ -1083,9 +1187,24 @@ impl ExchangeSlotInstance {
                 Ok(replacement) => replacement,
                 Err(failure) => {
                     self.core.work_refused.fetch_add(1, Ordering::Relaxed);
-                    if state.occupied_bytes() < candidate.occupied_bytes
-                        || state.streams[&candidate.stream].units.len() < records
-                    {
+                    let released_records = state.occupied_bytes() < candidate.occupied_bytes
+                        || state.streams[&candidate.stream].units.len() < records;
+                    if caller.ends_data_step() && (!candidate.necessary || released_records) {
+                        drop(state);
+                        drop(granted);
+                        let state = self.state();
+                        let continuation = if state.closed || state.refused.is_some() {
+                            None
+                        } else if let Some(range) = state.streams[&candidate.stream].head() {
+                            let released = state.occupied_bytes() < candidate.occupied_bytes
+                                || state.streams[&candidate.stream].units.len() < records;
+                            released.then_some(RefillContinuation::Retry(candidate.stream, range))
+                        } else {
+                            Some(RefillContinuation::Recheck)
+                        };
+                        return Ok(self.finish_data_refill(state, continuation));
+                    }
+                    if released_records {
                         drop(state);
                         drop(granted);
                         continue;
@@ -1096,9 +1215,10 @@ impl ExchangeSlotInstance {
                         state.refused = Some(failure.clone());
                         return Err(ExchangeFailure::Execution(failure));
                     }
-                    return Ok(());
+                    return Ok(RefillProgress::Continue);
                 }
             };
+            let freed_window = state.occupied_bytes() < candidate.occupied_bytes;
             let flow = state
                 .streams
                 .get_mut(&candidate.stream)
@@ -1135,6 +1255,19 @@ impl ExchangeSlotInstance {
             self.core
                 .credit_publications
                 .fetch_add(1, Ordering::Relaxed);
+            if caller.ends_data_step()
+                && let Some((range, _)) = error
+            {
+                if freed_window {
+                    state.refill_continuation =
+                        Some(RefillContinuation::Retry(candidate.stream, range));
+                }
+                state.granting = false;
+                drop(state);
+                drop(replacement);
+                self.publish(candidate.stream, facts);
+                return Ok(RefillProgress::EndDataStep);
+            }
             drop(state);
             drop(replacement);
             self.publish(candidate.stream, facts);
@@ -1317,6 +1450,31 @@ impl ExchangeSlotInstance {
         consumer: u64,
         source: Option<ExchangeSource>,
     ) -> Result<Option<ClaimedUnit>, ExchangeFailure> {
+        self.claim_with(consumer, source, RefillCaller::Service)
+            .map(|(unit, _)| unit)
+    }
+
+    pub(super) fn claim_for_data_step(
+        &self,
+        consumer: u64,
+        source: Option<ExchangeSource>,
+        first_poll: bool,
+    ) -> Result<(Option<ClaimedUnit>, bool), ExchangeFailure> {
+        if first_poll
+            && self.refill_for(RefillCaller::DataContinuation)? == RefillProgress::EndDataStep
+        {
+            return Ok((None, true));
+        }
+        self.claim_with(consumer, source, RefillCaller::DataClaim)
+            .map(|(unit, progress)| (unit, progress == RefillProgress::EndDataStep))
+    }
+
+    fn claim_with(
+        &self,
+        consumer: u64,
+        source: Option<ExchangeSource>,
+        caller: RefillCaller,
+    ) -> Result<(Option<ClaimedUnit>, RefillProgress), ExchangeFailure> {
         let mut state = self.state();
         if let Some(failure) = &state.refused {
             return Err(ExchangeFailure::Execution(failure.clone()));
@@ -1324,7 +1482,7 @@ impl ExchangeSlotInstance {
         let Some((stream, index)) =
             state.choose_ready(consumer, self.instance.policy.order, source)
         else {
-            return Ok(None);
+            return Ok((None, RefillProgress::Continue));
         };
         let unit = &mut state
             .streams
@@ -1342,15 +1500,17 @@ impl ExchangeSlotInstance {
         state.last_claim = Some(stream);
         state.refresh_stream(stream);
         drop(state);
-        if let Err(failure) = self.refill() {
+        let progress = self.refill_for(caller).inspect_err(|_| {
             self.instance.observable.defer_notify().arm();
-            return Err(failure);
-        }
-        Ok(Some(ClaimedUnit {
-            stream,
-            sequence: range.sequence,
-            payload,
-        }))
+        })?;
+        Ok((
+            Some(ClaimedUnit {
+                stream,
+                sequence: range.sequence,
+                payload,
+            }),
+            progress,
+        ))
     }
 
     pub(super) fn publish_handoffs(
@@ -1481,6 +1641,7 @@ impl ExchangeSlotInstance {
             return;
         }
         state.closed = true;
+        state.refill_continuation = None;
         state.waiting_for_work = None;
         let mut retired = Vec::new();
         let mut changed = Vec::new();

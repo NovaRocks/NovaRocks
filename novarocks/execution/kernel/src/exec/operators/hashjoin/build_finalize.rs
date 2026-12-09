@@ -19,10 +19,12 @@
 //! collection; F advances the real K/CSR/bitmap phases before data publication.
 
 use super::{
-    build_collection::{BeginClaim, BuildCollection},
-    build_pages::{BuildInputReceipt, BuildRows, CapturesForGraphs, ProjectionKind},
+    build_collection::{BeginObligation, BeginStart, BuildCollection},
+    build_pages::{
+        BuildInputReceipt, BuildRows, BuildRowsPreparation, CapturesForGraphs, ProjectionKind,
+    },
     build_projection::{
-        IndexedBuild, ProjectionBuild, ProjectionCapture, ProjectionStep, ProjectionWorker,
+        IndexedBuild, ProjectionBuild, ProjectionPreparation, ProjectionStep, ProjectionWorker,
         ProjectionWorkers,
     },
     build_state::{NaaValueMode, ProjectionDomains, build_contract},
@@ -31,13 +33,16 @@ use super::{
         new_join_completion,
     },
 };
+#[cfg(test)]
+use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
         hash_table::key_index::{BulkWork, IndexPurpose},
         operators::local_exchanger::LocalExchanger,
-        pipeline::driver_step::{TurnWork, run_work},
+        pipeline::driver_step::{StepWork, WorkPages, run_work},
         shared_stage::key_bitmap::{
             BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmap, KeyBitmapInit,
+            KeyBitmapPreparation,
         },
     },
     runtime::{
@@ -167,6 +172,262 @@ impl ActiveBuild {
         }
     }
 }
+struct PendingProjection {
+    preparation: ProjectionPreparation,
+    slot: Option<ProjectionSlot>,
+}
+
+impl PendingProjection {
+    fn advance(
+        &mut self,
+        rows: &Arc<BuildRows>,
+        frame: &JoinBuildFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<bool> {
+        if self.slot.is_none() {
+            self.slot = self
+                .preparation
+                .advance(
+                    rows,
+                    ProjectionWorkers {
+                        positions: frame.completion.participants().finalizers,
+                        live_slots: frame.live_slots,
+                        changed: frame.completion.observable(),
+                    },
+                    pages,
+                    step,
+                    work,
+                )?
+                .map(ProjectionSlot::new);
+        }
+        Ok(self.slot.is_some())
+    }
+
+    fn finish(self) -> ExecutionResult<ProjectionSlot> {
+        self.slot
+            .ok_or_else(|| build_contract("join projection preparation did not finish"))
+    }
+
+    fn retire(&self) -> ExecutionResult<()> {
+        if let Some(slot) = &self.slot {
+            slot.build.retire()?;
+        }
+        Ok(())
+    }
+}
+
+struct BuildPreparation {
+    rows: Arc<BuildRows>,
+    main: Option<PendingProjection>,
+    group: Option<PendingProjection>,
+    value_mode: Option<NaaValueMode>,
+    bitmap: Option<KeyBitmapPreparation>,
+}
+
+impl BuildPreparation {
+    fn new(
+        frame: &JoinBuildFrame,
+        rows: Arc<BuildRows>,
+        captures: CapturesForGraphs,
+    ) -> ExecutionResult<Self> {
+        let make = |capture, domain, purpose, projection| PendingProjection {
+            preparation: ProjectionPreparation::new(capture, domain, purpose, projection),
+            slot: None,
+        };
+        let (main, group, value_mode) = match (&frame.domains, captures) {
+            (ProjectionDomains::PayloadOnly, CapturesForGraphs::PayloadOnly) => (None, None, None),
+            (
+                ProjectionDomains::Ordinary {
+                    keys: domain,
+                    purpose,
+                },
+                CapturesForGraphs::Ordinary { keys },
+            ) => (
+                Some(make(keys, domain, *purpose, ProjectionKind::Ordinary)),
+                None,
+                None,
+            ),
+            (
+                ProjectionDomains::Naa {
+                    value_mode,
+                    group: group_domain,
+                    full: full_domain,
+                    full_purpose,
+                    ..
+                },
+                CapturesForGraphs::Naa { group, full },
+            ) => {
+                let group = match (group, group_domain) {
+                    (Some(capture), Some(domain)) => Some(make(
+                        capture,
+                        domain,
+                        IndexPurpose::KeyIds,
+                        ProjectionKind::Group,
+                    )),
+                    (None, None) => None,
+                    _ => {
+                        return Err(build_contract(
+                            "join scope capture differs from its frozen domain",
+                        ));
+                    }
+                };
+                (
+                    Some(make(full, full_domain, *full_purpose, ProjectionKind::Full)),
+                    group,
+                    Some(*value_mode),
+                )
+            }
+            _ => {
+                return Err(build_contract(
+                    "join capture kind differs from its frozen domains",
+                ));
+            }
+        };
+        Ok(Self {
+            rows,
+            main,
+            group,
+            value_mode,
+            bitmap: None,
+        })
+    }
+
+    fn advance(
+        &mut self,
+        frame: &JoinBuildFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<bool> {
+        for slot in [&mut self.group, &mut self.main].into_iter().flatten() {
+            if !slot.advance(&self.rows, frame, pages, step, work)? {
+                return Ok(false);
+            }
+        }
+        if frame.match_bits {
+            if self.bitmap.is_none() {
+                self.bitmap = Some(KeyBitmapPreparation::new(
+                    self.rows.len(),
+                    frame.completion.participants().finalizers,
+                    work.owner,
+                    work.control,
+                )?);
+            }
+            return self
+                .bitmap
+                .as_mut()
+                .expect("original join bitmap preparation")
+                .advance(step, pages.rows(), work.control);
+        }
+        Ok(true)
+    }
+
+    fn finish(
+        self,
+        frame: &JoinBuildFrame,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Arc<ActiveBuild>> {
+        let projections = match (self.main, self.value_mode) {
+            (None, None) => Projections::PayloadOnly,
+            (Some(main), None) => Projections::Ordinary(main.finish()?),
+            (Some(full), Some(value_mode)) => Projections::Naa {
+                value_mode,
+                group: self.group.map(PendingProjection::finish).transpose()?,
+                full: full.finish()?,
+            },
+            (None, Some(_)) => {
+                return Err(build_contract(
+                    "join NAA preparation lost its full projection",
+                ));
+            }
+        };
+        let bitmap = self
+            .bitmap
+            .map(|bitmap| {
+                bitmap.finish(
+                    frame.completion.observable(),
+                    work.owner,
+                    work.control,
+                    build_contract,
+                )
+            })
+            .transpose()?;
+        funded_shared(
+            work.owner,
+            ActiveBuild {
+                rows: self.rows,
+                projections,
+                bitmap,
+                ready_bitmap: OnceLock::new(),
+                _storage: work.owner.storage_lifetime(),
+            },
+        )
+    }
+
+    fn retire(&self) -> ExecutionResult<()> {
+        for slot in [&self.group, &self.main].into_iter().flatten() {
+            slot.retire()?;
+        }
+        Ok(())
+    }
+}
+
+struct JoinBuildPreparation {
+    rows: Option<BuildRowsPreparation>,
+    build: Option<BuildPreparation>,
+    obligation: BeginObligation<BuildInputReceipt, FinalizedBuild>,
+}
+
+impl JoinBuildPreparation {
+    fn advance(
+        &mut self,
+        frame: &JoinBuildFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Option<Arc<ActiveBuild>>> {
+        if let Some(rows) = self.rows.as_mut() {
+            if !rows.advance(
+                &frame.domains,
+                || self.obligation.take_input(),
+                pages.rows(),
+                step,
+                work,
+            )? {
+                return Ok(None);
+            }
+            let (rows, captures) = self
+                .rows
+                .take()
+                .expect("prepared join rows")
+                .finish(&frame.domains, work)?;
+            self.build = Some(BuildPreparation::new(frame, rows, captures)?);
+        }
+        let build = self
+            .build
+            .as_mut()
+            .ok_or_else(|| build_contract("join preparation lost its build graph"))?;
+        if !build.advance(frame, pages, step, work)? {
+            return Ok(None);
+        }
+        self.build
+            .take()
+            .expect("prepared join graph")
+            .finish(frame, work)
+            .map(Some)
+    }
+
+    fn withdraw(&mut self) -> ExecutionResult<()> {
+        if let Some(build) = self.build.take() {
+            build.retire()?;
+        }
+        self.rows = None;
+        self.obligation.withdraw_after_demand_released()
+    }
+}
+
 enum State {
     Collecting,
     Installing(Arc<ActiveBuild>),
@@ -197,10 +458,10 @@ pub(crate) enum FinalizeStep {
     Finished,
     Progressed,
     Blocked,
-    Yielded,
     Retired,
 }
 pub(crate) struct FinalizeWorker {
+    preparing: Option<JoinBuildPreparation>,
     projections: [Option<ProjectionWorker>; 2],
     bitmap: Option<InitObligation>,
     next: usize,
@@ -353,110 +614,13 @@ impl JoinBuildFrame {
         })();
         result.map_err(|cause| self.fail(cause))
     }
-    fn begin(
+    fn install(
         &self,
-        work: &BulkWork<'_>,
+        active: Arc<ActiveBuild>,
+        begin_obligation: &mut BeginObligation<BuildInputReceipt, FinalizedBuild>,
         account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
-        let BeginClaim::Claimed {
-            inputs,
-            mut begin_obligation,
-        } = self.inputs.claim_begin(work.owner, work.control)?
-        else {
-            return Ok(FinalizeStep::Blocked);
-        };
         let result = (|| {
-            let (rows, captures) = BuildRows::from_inputs(inputs, &self.domains, work)?;
-            let workers = self.completion.participants().finalizers;
-            let projection_workers = || ProjectionWorkers {
-                positions: workers,
-                live_slots: self.live_slots,
-                changed: self.completion.observable(),
-            };
-            let make = |capture, domain, purpose, projection| {
-                ProjectionBuild::begin(
-                    ProjectionCapture {
-                        capture,
-                        domain,
-                        purpose,
-                        rows: Arc::clone(&rows),
-                        projection,
-                    },
-                    projection_workers(),
-                    work,
-                )
-                .map(ProjectionSlot::new)
-            };
-            let projections = match (&self.domains, captures) {
-                (ProjectionDomains::PayloadOnly, CapturesForGraphs::PayloadOnly) => {
-                    Projections::PayloadOnly
-                }
-                (
-                    ProjectionDomains::Ordinary {
-                        keys: domain,
-                        purpose,
-                    },
-                    CapturesForGraphs::Ordinary { keys },
-                ) => Projections::Ordinary(make(keys, domain, *purpose, ProjectionKind::Ordinary)?),
-                (
-                    ProjectionDomains::Naa {
-                        value_mode,
-                        group: group_domain,
-                        full: full_domain,
-                        full_purpose,
-                        ..
-                    },
-                    CapturesForGraphs::Naa { group, full },
-                ) => {
-                    let group = match (group, group_domain) {
-                        (Some(capture), Some(domain)) => Some(make(
-                            capture,
-                            domain,
-                            IndexPurpose::KeyIds,
-                            ProjectionKind::Group,
-                        )?),
-                        (None, None) => None,
-                        _ => {
-                            return Err(build_contract(
-                                "join scope capture differs from its frozen domain",
-                            ));
-                        }
-                    };
-                    Projections::Naa {
-                        value_mode: *value_mode,
-                        group,
-                        full: make(full, full_domain, *full_purpose, ProjectionKind::Full)?,
-                    }
-                }
-                _ => {
-                    return Err(build_contract(
-                        "join capture kind differs from its frozen domains",
-                    ));
-                }
-            };
-            let bitmap = self
-                .match_bits
-                .then(|| {
-                    KeyBitmapInit::new(
-                        rows.len(),
-                        workers,
-                        self.completion.observable(),
-                        work.owner,
-                        work.control,
-                        build_contract,
-                    )
-                })
-                .transpose()?;
-            let active = funded_shared(
-                work.owner,
-                ActiveBuild {
-                    rows,
-                    projections,
-                    bitmap,
-                    ready_bitmap: OnceLock::new(),
-                    _storage: work.owner.storage_lifetime(),
-                },
-            )?;
             {
                 let mut state = self.state()?;
                 match &*state {
@@ -478,7 +642,7 @@ impl JoinBuildFrame {
                 }
             }
             self.inputs
-                .complete_begin_with_work(&mut begin_obligation, account)?;
+                .complete_begin_with_work(begin_obligation, account)?;
             let mut state = self.state()?;
             match &*state {
                 State::Installing(current) if Arc::ptr_eq(current, &active) => {
@@ -582,6 +746,7 @@ impl FinalizeWorker {
 
     pub(crate) fn new() -> Self {
         Self {
+            preparing: None,
             projections: [None, None],
             key_calls: 0,
             key_progress: 0,
@@ -606,6 +771,9 @@ impl FinalizeWorker {
         Ok(())
     }
     fn retired(&mut self, frame: &JoinBuildFrame) -> ExecutionResult<FinalizeStep> {
+        if let Some(mut preparation) = self.preparing.take() {
+            preparation.withdraw()?;
+        }
         let next = frame.retire()?;
         if next == FinalizeStep::Finished {
             self.release_published();
@@ -647,27 +815,64 @@ impl FinalizeWorker {
     pub(crate) fn step(
         &mut self,
         frame: &JoinBuildFrame,
-        turn: &mut TurnWork,
+        turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_with_delivery(frame, turn, work, None)
+        self.step_with_delivery(frame, turn.pages(), &mut StepWork::default(), work, None)
     }
 
     pub(crate) fn step_with_delivery(
         &mut self,
         frame: &JoinBuildFrame,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_inner(frame, turn, work, account)
-            .map_err(|cause| frame.fail(cause))
+        self.step_inner(frame, pages, step, work, account)
+            .map_err(|cause| {
+                let cause = frame.fail(cause);
+                if let Some(mut preparation) = self.preparing.take() {
+                    preparation.obligation.fail(cause.clone());
+                }
+                cause
+            })
+    }
+
+    fn prepare(
+        &mut self,
+        frame: &JoinBuildFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<FinalizeStep> {
+        if self.preparing.is_none() {
+            let BeginStart::Claimed(mut obligation) = frame.inputs.claim_start()? else {
+                return Ok(FinalizeStep::Blocked);
+            };
+            let rows =
+                BuildRowsPreparation::new(obligation.remaining_inputs(), &frame.domains, work)
+                    .map_err(|cause| obligation.fail(cause))?;
+            self.preparing = Some(JoinBuildPreparation {
+                rows: Some(rows),
+                build: None,
+                obligation,
+            });
+        }
+        let preparation = self.preparing.as_mut().expect("original join preparation");
+        let Some(active) = preparation.advance(frame, pages, step, work)? else {
+            return Ok(FinalizeStep::Progressed);
+        };
+        let mut preparation = self.preparing.take().expect("completed join preparation");
+        frame.install(active, &mut preparation.obligation, account)
     }
 
     fn step_inner(
         &mut self,
         frame: &JoinBuildFrame,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
@@ -696,16 +901,10 @@ impl FinalizeWorker {
         if frame.completion.remaining_demand()? == RemainingDemand::Released {
             return self.retired(frame);
         }
-        if turn.remaining() == 0 {
-            return Ok(FinalizeStep::Yielded);
-        }
         let Some(active) = active else {
             let collecting = matches!(&*frame.state()?, State::Collecting);
             if collecting {
-                if !turn.try_consume(1) {
-                    return Ok(FinalizeStep::Yielded);
-                }
-                return frame.begin(work, account);
+                return self.prepare(frame, pages, step, work, account);
             }
             return Ok(FinalizeStep::Blocked);
         };
@@ -722,7 +921,8 @@ impl FinalizeWorker {
                 let worker =
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
-                let result = worker.step_with_delivery(&slot.build, turn, work, account);
+                let before_visits = step.visits();
+                let result = worker.step_with_delivery(&slot.build, pages, step, work, account);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls
@@ -730,9 +930,9 @@ impl FinalizeWorker {
                 self.key_progress = self
                     .key_progress
                     .saturating_add(after.1.saturating_sub(before.1));
-                let step = result?;
+                let outcome = result?;
                 self.next = (lane + 1) % 3;
-                match step {
+                match outcome {
                     ProjectionStep::Finished => {
                         if slot.seal(work)? {
                             frame.completion.finalized_step();
@@ -741,8 +941,12 @@ impl FinalizeWorker {
                         continue;
                     }
                     ProjectionStep::Progressed => return Ok(FinalizeStep::Progressed),
+                    ProjectionStep::Blocked if step.visits() != before_visits => {
+                        // This lane visited its blocked tasks under this call's
+                        // page. Try other lanes on a following call.
+                        return Ok(FinalizeStep::Progressed);
+                    }
                     ProjectionStep::Blocked => continue,
-                    ProjectionStep::Yielded => return Ok(FinalizeStep::Yielded),
                     ProjectionStep::Retired => return self.retired(frame),
                 }
             }
@@ -751,9 +955,6 @@ impl FinalizeWorker {
                     continue;
                 }
                 if self.bitmap.is_none() {
-                    if !turn.try_consume(1) {
-                        return Ok(FinalizeStep::Yielded);
-                    }
                     match init.claim(work.owner, work.control)? {
                         BitmapInitClaim::Range(lease) => self.bitmap = Some(lease),
                         BitmapInitClaim::Pending => continue,
@@ -772,17 +973,13 @@ impl FinalizeWorker {
                         },
                     }
                 }
-                let quota = turn.remaining();
-                if quota == 0 {
-                    return Ok(FinalizeStep::Yielded);
-                }
-                if !turn.try_consume(quota) {
-                    return Err(build_contract(
-                        "join bitmap lost its original turn allowance",
-                    ));
-                }
                 let lease = self.bitmap.as_mut().expect("original bitmap lease");
-                let progress = lease.initialize(quota as usize, work.control)?;
+                let limit = pages.words::<u64>().get();
+                let Some(words) = NonZeroUsize::new(step.remaining(limit)) else {
+                    return Ok(FinalizeStep::Progressed);
+                };
+                let progress = lease.initialize(words, work.control)?;
+                step.take(limit, words.get());
                 self.next = 0;
                 return match progress {
                     InitProgress::Initialized => {
@@ -795,7 +992,6 @@ impl FinalizeWorker {
                         }
                     }
                     InitProgress::Progressed => Ok(FinalizeStep::Progressed),
-                    InitProgress::Yielded => Ok(FinalizeStep::Yielded),
                     InitProgress::Retired => {
                         lease.retire()?;
                         self.bitmap = None;
@@ -804,13 +1000,9 @@ impl FinalizeWorker {
                 };
             }
         }
-        if !turn.try_consume(1) {
-            return Ok(FinalizeStep::Yielded);
-        }
         frame.publish(&active, work, account)
     }
 }
 
 #[cfg(test)]
-#[path = "build_finalize_tests.rs"]
 mod tests;

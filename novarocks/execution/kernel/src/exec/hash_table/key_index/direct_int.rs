@@ -25,6 +25,7 @@ use super::{
     statistics::{IntegerDomain, visit_integer_occurrences},
     vector,
 };
+use crate::exec::pipeline::driver_step::StepWork;
 use crate::{
     exec::{
         hash_table::allocation::AggregateAllocator,
@@ -363,16 +364,29 @@ pub(super) struct Storage {
     null_representative: OnceLock<Option<ArrayRef>>,
     completed_ids: OnceLock<usize>,
     failed: Mutex<Option<ExecutionFailure>>,
+    _shards_storage: ValueTypeStorageLifetime,
     _storage: ValueTypeStorageLifetime,
 }
 impl Storage {
-    /// O(W) headers only. All span-sized initialization belongs to InitCursor.
+    #[cfg(test)]
     pub(super) fn new(
         geometry: DirectGeometry,
         spec: &KeySpec,
         actual_root_nullable_union: Option<bool>,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Arc<Self>> {
+        let mut storage = Self::prepare(geometry, spec, actual_root_nullable_union, work)?;
+        storage.advance_prepare(&mut StepWork::default(), usize::MAX, work)?;
+        storage.publish(work)
+    }
+
+    /// O(W) headers only. All span-sized initialization belongs to InitCursor.
+    pub(super) fn prepare(
+        geometry: DirectGeometry,
+        spec: &KeySpec,
+        actual_root_nullable_union: Option<bool>,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Self> {
         checkpoint(work)?;
         if IntegerKind::from_spec(spec).map(|k| k.width()) != Some(geometry.kind.width()) {
             return Err(invariant(ValueViolation::Layout));
@@ -392,26 +406,40 @@ impl Storage {
                 )
                 .map_err(ExecutionFailure::from)?
         };
-        let mut shards = vector(work.owner, geometry.shards)?;
-        for shard in 0..geometry.shards {
-            checkpoint_at(shard, &|| checkpoint(work))?;
-            shards.push(OnceLock::new());
+        let shards = vector(work.owner, geometry.shards)?;
+        Ok(Self {
+            geometry,
+            spec: spec.clone(),
+            binding,
+            shards,
+            null_present: AtomicBool::new(false),
+            null_id: AtomicUsize::new(0),
+            null_representative: OnceLock::new(),
+            completed_ids: OnceLock::new(),
+            failed: Mutex::new(None),
+            _shards_storage: work.owner.storage_lifetime(),
+            _storage: ValueTypeStorageLifetime::pure(),
+        })
+    }
+
+    pub(super) fn advance_prepare(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<bool> {
+        while self.shards.len() != self.geometry.shards {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            checkpoint(work)?;
+            self.shards.push(OnceLock::new());
         }
-        shared(
-            work.owner,
-            Self {
-                geometry,
-                spec: spec.clone(),
-                binding,
-                shards,
-                null_present: AtomicBool::new(false),
-                null_id: AtomicUsize::new(0),
-                null_representative: OnceLock::new(),
-                completed_ids: OnceLock::new(),
-                failed: Mutex::new(None),
-                _storage: work.owner.storage_lifetime(),
-            },
-        )
+        Ok(true)
+    }
+    pub(super) fn publish(mut self, work: &DirectWork<'_>) -> ExecutionResult<Arc<Self>> {
+        self._storage = work.owner.storage_lifetime();
+        shared(work.owner, self)
     }
     pub(super) fn spec(&self) -> &KeySpec {
         &self.spec

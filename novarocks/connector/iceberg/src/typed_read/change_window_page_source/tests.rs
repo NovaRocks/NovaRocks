@@ -44,7 +44,7 @@ use crate::typed_read::split::{
     IcebergDeleteFile, IcebergDeleteFileContent, IcebergDeleteFileParams, IcebergFileFormat,
     IcebergSplit, IcebergSplitParams,
 };
-use crate::typed_read::test_streams::DrivenStream;
+use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_test_turn};
 
 use super::*;
 
@@ -348,9 +348,9 @@ impl Fixture {
         split: &IcebergChangeSplit,
         columns: &[IcebergColumnHandle],
     ) -> Result<DrivenStream<'_>, ConnectorError> {
-        let budget = ConnectorPollBudget::new();
-        let stream = self.page_stream(handle, split, columns, &budget)?;
-        Ok(DrivenStream::new(&self._runtime, stream, budget))
+        let (host, turn) = connector_test_turn();
+        let stream = self.page_stream(handle, split, columns, &turn)?;
+        Ok(DrivenStream::new(&self._runtime, stream, host))
     }
 
     fn page_stream(
@@ -358,9 +358,9 @@ impl Fixture {
         handle: &IcebergChangeWindowHandle,
         split: &IcebergChangeSplit,
         columns: &[IcebergColumnHandle],
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
-        create_iceberg_change_window_page_stream(self.request(handle, split, columns), budget)
+        create_iceberg_change_window_page_stream(self.request(handle, split, columns), turn)
     }
 
     fn request<'a>(
@@ -463,14 +463,14 @@ fn read_streamed_with<T>(
 ) -> Vec<T> {
     use futures::StreamExt;
 
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     let mut stream = fixture
-        .page_stream(handle, split, columns, &budget)
+        .page_stream(handle, split, columns, &turn)
         .expect("page stream");
     fixture._runtime.block_on(async {
         let mut rows = Vec::new();
         loop {
-            budget.refill(1024);
+            begin_test_turn(&mut host);
             let Some(page) = stream.next().await else {
                 break;
             };
@@ -602,7 +602,7 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
         ),
     ] {
         assert_eq!(relation.read_projection(), purpose);
-        let budget = ConnectorPollBudget::new();
+        let (host, turn) = connector_test_turn();
         let stream = provider
             .create_page_stream(
                 &session,
@@ -612,10 +612,10 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
                 1,
                 &assignments,
                 &filter,
-                &budget,
+                &turn,
             )
             .unwrap();
-        let mut source = DrivenStream::new(&fixture._runtime, stream, budget);
+        let mut source = DrivenStream::new(&fixture._runtime, stream, host);
         let page = source.next_page().unwrap().unwrap();
         let (rows, columns) = page.into_columns().unwrap();
         assert_eq!(rows, cities.len());

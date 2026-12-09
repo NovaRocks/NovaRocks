@@ -165,4 +165,4 @@ fn installed_positions(dop: i32) -> ExecutionResult<NonZeroUsize> {
 
 #[cfg(test)]
 #[path = "set_op/tests.rs"]
-mod tests;
+pub(super) mod tests;

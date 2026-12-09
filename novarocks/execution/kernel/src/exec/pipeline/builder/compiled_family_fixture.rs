@@ -23,6 +23,8 @@
 
 #[path = "compiled_family_fixture/constant_sources.rs"]
 pub(crate) mod constant_sources;
+#[path = "compiled_family_fixture/delivery.rs"]
+pub(crate) mod delivery;
 use constant_sources as cv;
 pub(crate) use constant_sources::FragmentBuilder;
 use std::collections::BTreeMap;
@@ -542,7 +544,6 @@ fn try_run_in(
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     let prepared = prepare_compiled_program_pipeline_execution(
         Arc::clone(program),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         None,

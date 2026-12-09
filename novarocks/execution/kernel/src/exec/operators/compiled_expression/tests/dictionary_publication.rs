@@ -255,7 +255,7 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
     use novarocks_iceberg::typed_read::reader_test_fixture::{
         FIRST_VALUE, SECOND_VALUE, open_view_scan_with_batch_size,
     };
-    use novarocks_spi::connector::read_stack::ConnectorPollBudget;
+    use novarocks_spi::connector::read_stack::ConnectorTurnControl;
 
     let program = adjacent_projects();
     let mut config = AuthorityConfig::new(128 << 20, 128 << 20, 0);
@@ -286,11 +286,11 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
         .enable_all()
         .build()
         .unwrap();
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = ConnectorTurnControl::new();
     let mut reader = open_view_scan_with_batch_size(
         &file.0,
         runtime.handle(),
-        &budget,
+        &turn,
         true,
         NonZeroUsize::new(2).unwrap(),
     );
@@ -304,7 +304,7 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
         .chain([SECOND_VALUE; 4])
         .enumerate()
     {
-        budget.refill(64);
+        host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
         let page = runtime.block_on(reader.next()).unwrap().unwrap();
         let (rows, columns) = page.into_columns().unwrap();
         let slot = ChunkSlotSchema::try_new_typed(
@@ -391,7 +391,7 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
             assert!(weak_intermediate_hold.upgrade().is_none());
         }
     }
-    budget.refill(64);
+    host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
     assert!(runtime.block_on(reader.next()).is_none());
     runtime.block_on(reader.close()).unwrap();
 

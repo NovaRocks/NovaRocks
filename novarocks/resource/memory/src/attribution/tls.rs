@@ -53,6 +53,7 @@ thread_local! { static STATE: Cell<ThreadState> = const { Cell::new(ThreadState:
 thread_local! {
     static RESIZE_SMALL_DELTA: Cell<(RecordRef, i64)> = const { Cell::new((RecordRef::NONE, 0)) };
     static PREPAID_ALLOCATION: Cell<Option<PrepaidAllocation>> = const { Cell::new(None) };
+    static SETTLEMENT_PAGES: Cell<u64> = const { Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
@@ -243,18 +244,33 @@ pub(crate) fn with_work<T>(
     with_work_growth(source, commitment, cleanup, run).map(|(result, _)| result)
 }
 
+pub(crate) fn active_work_net(
+    source: RecordRef,
+    cleanup: bool,
+) -> Result<Option<i128>, crate::WorkPublicationError> {
+    STATE
+        .try_with(|cell| {
+            let current = cell.get().work;
+            (current.source == source && current.cleanup == cleanup).then_some(current.net_bytes)
+        })
+        .map_err(|_| crate::WorkPublicationError::BindingUnavailable)
+}
+
+pub(crate) fn settlement_pages() -> u64 {
+    SETTLEMENT_PAGES.try_with(Cell::get).unwrap_or_default()
+}
+
+pub(crate) fn record_settlement_page() {
+    let _ = SETTLEMENT_PAGES.try_with(|pages| pages.set(pages.get().saturating_add(1)));
+}
+
 pub(crate) fn with_work_growth<T>(
     source: RecordRef,
     commitment: &WorkCommitment,
     cleanup: bool,
     run: impl FnOnce() -> T,
 ) -> Result<(T, crate::ScopeGrowth), crate::WorkPublicationError> {
-    let starting_net = STATE
-        .try_with(|cell| {
-            let current = cell.get().work;
-            (current.source == source && current.cleanup == cleanup).then_some(current.net_bytes)
-        })
-        .map_err(|_| crate::WorkPublicationError::BindingUnavailable)?;
+    let starting_net = active_work_net(source, cleanup)?;
     let _restore = if starting_net.is_none() {
         let previous = replace_work(
             WorkBinding {

@@ -27,7 +27,7 @@ use crate::exec::{
         },
     },
     pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn, WorkPages},
         input::RawInput,
         operator::{ConstructionFailure, InputConstructionFactory, Operator},
         operator_factory::OperatorFactory,
@@ -36,7 +36,8 @@ use crate::exec::{
     },
 };
 use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
-use std::num::NonZeroU64;
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use std::num::{NonZeroU32, NonZeroU64};
 
 fn input(
     program: &LocalProgram,
@@ -102,7 +103,11 @@ fn finalize(sources: &mut [Box<dyn Operator>], runtime: &RuntimeState) {
             if done[i] {
                 continue;
             }
-            let mut turn = TurnWork::new(NonZeroU64::MIN, 13);
+            let pages = WorkPages::new(ScanOutputPolicy {
+                max_rows: NonZeroU32::new(13).unwrap(),
+                soft_target_new_column_bytes: 13 * size_of::<u64>() as u64,
+            });
+            let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
             let step = source
                 .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                 .unwrap();
@@ -243,6 +248,132 @@ fn b3_phased_e2_f2_q4_preserves_compiled_hash_and_nl_multisets() {
         assert!(runtime.error().is_none());
     }
 }
+#[test]
+fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
+    use super::super::family_fixture::delivery::{DeliveryBuffer, RecordingSink};
+    use crate::exec::{
+        operators::{
+            LocalExchangeSourceFactory,
+            local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
+        },
+        pipeline::{
+            OperatorInstance,
+            driver::{DriverState, PipelineDriver, PipelineDriverBindings},
+        },
+    };
+    use crate::runtime::task::io::NoopTaskEventSink;
+    use std::time::Duration;
+
+    const WORK_PAGE_ROWS: u32 = 4;
+    const CANDIDATES: usize = 129;
+    let spec = Spec::hash(JoinKind::Inner, true);
+    // All build rows share the probe hash key. Every original x < y
+    // predicate is false, so neither a key miss nor a short-circuit can
+    // explain the empty result.
+    let probe_rows = [(Some(11), Some(CANDIDATES as i64))];
+    let build_rows = (0..CANDIDATES as i64)
+        .map(|value| (Some(11), Some(value)))
+        .collect::<Vec<Row>>();
+    assert!(oracle(spec, &probe_rows, &build_rows).is_empty());
+    let mut packages = packages(&single_plan(spec, &probe_rows, &build_rows));
+    let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(WORK_PAGE_ROWS).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+
+    for slice in [Duration::ZERO, Duration::from_secs(30)] {
+        let declaration = declaration(
+            &program,
+            JoinParticipants {
+                inputs: 1,
+                finalizers: NonZeroUsize::MIN,
+                probes: 1,
+                tails: 0,
+            },
+        );
+        let runtime = Arc::new(RuntimeState::default().with_test_query_memory());
+        let error = runtime.error_state();
+        let tracker = MemTracker::new_root("time slice hot hash probe");
+        let construction = super::super::aggregate_fixture::runtime_construction_factory(
+            tracker.clone(),
+            error.clone(),
+        );
+        let mut build = CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None)
+            .create(1, 0);
+        let mut finalizers =
+            [
+                CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone())
+                    .create(1, 0),
+            ];
+        bind(build.as_mut(), &runtime, &tracker, &construction);
+        bind(finalizers[0].as_mut(), &runtime, &tracker, &construction);
+        let mut build_driver = TestDriver::new(build.as_mut(), &runtime);
+        build_driver
+            .input_without_output(input(&program, &construction, false, &build_rows))
+            .unwrap();
+        build_driver.signal_eos().unwrap();
+        assert!(matches!(
+            build_driver.advance_to_boundary().unwrap().next,
+            NextStep::Finished,
+        ));
+        finalize(&mut finalizers, &runtime);
+
+        let exchange =
+            LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 128);
+        exchange
+            .accept(None, input(&program, &construction, true, &probe_rows))
+            .unwrap();
+        assert!(exchange.finish_producer());
+        let source = LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0);
+        let output = DeliveryBuffer::default();
+        let sink = RecordingSink::new(output.clone()).create(1, 0);
+        let probe = CompiledJoinProbeProcessorFactory::new(declaration, error.clone()).create(1, 0);
+        let operators = [source, probe, sink]
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, mut operator)| {
+                operator.set_mem_tracker(tracker.clone());
+                operator.set_construction_factory(construction.clone());
+                operator.prepare().unwrap();
+                operator.bind_runtime_state(&runtime).unwrap();
+                OperatorInstance::new(ordinal, operator, None, error.clone())
+            })
+            .collect();
+        let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
+            .with_work_pages(pages)
+            .with_query_memory(runtime.query_memory().cloned());
+        let mut driver =
+            PipelineDriver::from_prepared(0, operators, None, vec![], runtime, None, bindings);
+
+        let mut state = driver.process(slice);
+        if slice.is_zero() {
+            let minimum_probe_pages = CANDIDATES.div_ceil(WORK_PAGE_ROWS as usize);
+            let mut requeues = 0;
+            while state == DriverState::Ready {
+                assert_eq!(output.eof_count(), 0);
+                assert!(output.take_chunks().is_empty());
+                requeues += 1;
+                assert!(requeues <= CANDIDATES + 16, "hot probe made no progress");
+                state = driver.process(slice);
+            }
+            assert!(requeues >= minimum_probe_pages);
+        }
+        // The compiled probe rejects EOS while its candidate cursor is
+        // live. Reaching final EOF proves every page ran before this return.
+        assert_eq!(state, DriverState::Finished, "slice {slice:?}");
+        let delivered = output.take();
+        assert!(delivered.chunks.is_empty());
+        assert_eq!(delivered.eof, 1);
+        drop(driver);
+        let [finalizer] = finalizers;
+        for mut operator in [build, finalizer] {
+            operator.begin_exit().unwrap();
+            operator.close().unwrap();
+        }
+    }
+}
+
 fn empty_build_probe(
     program: &Arc<LocalProgram>,
 ) -> (
@@ -285,8 +416,7 @@ fn empty_build_probe(
     (q, declaration, runtime, construction)
 }
 
-#[test]
-fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
+pub(crate) fn with_open_nested_mark_probe(inspect: impl FnOnce(&mut dyn Operator, &RuntimeState)) {
     let right_rows = vec![(None, Some(20)); 600];
     let mut packages = packages(&single_plan(
         Spec::nested(JoinKind::LeftMark, true),
@@ -303,7 +433,7 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
             tails: 0,
         },
     );
-    let runtime = RuntimeState::default();
+    let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
     let tracker = MemTracker::new_root("left mark cancelled probe");
     let construction = super::super::aggregate_fixture::runtime_construction_factory(
@@ -329,7 +459,11 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
         NextStep::Finished
     ));
     finalize(std::slice::from_mut(&mut finalize_build), &runtime);
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(4).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
     let InputResult::Accepted(admission) = probe.try_push(
@@ -340,15 +474,19 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
     };
     assert!(admission.unwrap().output.is_none());
     assert!(probe.drive(&mut step).unwrap().output.is_none());
+    let page = probe
+        .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
+        .unwrap();
+    assert!(page.output.is_none());
+    assert!(matches!(page.next, NextStep::Runnable));
     assert!(tracker.current() > 0);
-    probe.cancel();
+    inspect(probe.as_mut(), &runtime);
     for mut operator in [probe, build, finalize_build] {
         operator.begin_exit().unwrap();
         operator.close().unwrap();
     }
     drop(construction);
     drop(declaration);
-    assert!(runtime.error().is_none());
     assert_eq!(tracker.current(), 0);
 }
 
@@ -362,7 +500,7 @@ fn b3_b0_control_finishes_without_unadmitted_probe_input_or_upstream_eos() {
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let (mut q, declaration, runtime, _) = empty_build_probe(&program);
     let error = runtime.error_state();
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 0);
+    let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut turn, &mut conversions);
     assert!(matches!(
@@ -398,7 +536,7 @@ fn empty_build_in_drain_fragment_waits_for_probe_eos() {
         );
         let (mut probe, _, runtime, construction) = empty_build_probe(&program);
         let error = runtime.error_state();
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
         assert!(matches!(
@@ -534,7 +672,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
             panic!("strict empty probe must retain demand while build is still open");
         };
         assert!(!wait.is_ready());
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
         assert!(matches!(
@@ -575,7 +713,7 @@ fn b3_b0_retains_receiver_owned_throwing_probe_key_and_original_required_error()
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let (mut q, declaration, runtime, construction) = empty_build_probe(&program);
     let error = runtime.error_state();
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 30);
+    let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut turn, &mut conversions);
     assert!(matches!(
@@ -727,7 +865,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
                 sink.advance_to_boundary().unwrap();
             }
         }
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let pending = tails[0]
             .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
@@ -743,6 +881,14 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         let mut sink = TestDriver::new(sinks[3].as_mut(), &runtime);
         sink.signal_eos().unwrap();
         sink.advance_to_boundary().unwrap();
+        // Allow the retained interval and its result construction to coexist.
+        // The fixture still refuses scratch for a full R3 pair page.
+        let full_page_bytes =
+            WorkPages::ENGINE.rows() * size_of::<crate::exec::operators::hashjoin::JoinPairRow>();
+        let headroom = i64::try_from(full_page_bytes / 4).unwrap();
+        tracker
+            .install_limit_once(tracker.current() + headroom)
+            .unwrap();
         let mut done = [false; 2];
         let mut last_page_checked = false;
         for _ in 0..10_000 {
@@ -750,7 +896,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
                 if done[i] {
                     continue;
                 }
-                let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+                let mut turn = DriverTurn::new(NonZeroU64::MIN);
                 let step = tails[i]
                     .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                     .unwrap();
@@ -761,7 +907,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
                     );
                     if !last_page_checked {
                         let other = 1 - i;
-                        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+                        let mut turn = DriverTurn::new(NonZeroU64::MIN);
                         let before_transfer = tails[other]
                             .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                             .unwrap();
@@ -888,8 +1034,12 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
         NextStep::Finished
     ));
 
-    let drive = |tail: &mut dyn Operator, units, draining| -> StepResult {
-        let mut turn = TurnWork::new(NonZeroU64::MIN, units);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(512).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let drive = |tail: &mut dyn Operator, draining| -> StepResult {
+        let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         tail.drive(
             &mut DriverStep::new(&error, &mut turn, &mut conversions).with_source_drain(draining),
@@ -911,23 +1061,10 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
                 .expect("the original handoff delivered the page"),
         );
     };
-    let first = drive(tails[0].as_mut(), 64, false);
-    deliver(
-        0,
-        first.output.expect("the first driver owns a partial range"),
-    );
-    assert!(matches!(
-        tails[0].source_drain().unwrap(),
-        Some(SourceDrain::Ready)
-    ));
     let generation = ranges_changed.generation();
-    let last = drive(tails[0].as_mut(), 4096, true);
-    deliver(
-        0,
-        last.output
-            .expect("a held range can finish scanning under the gate"),
-    );
-    assert!(matches!(last.next, NextStep::Runnable));
+    let first = drive(tails[0].as_mut(), false);
+    deliver(0, first.output.expect("the first driver owns a range"));
+    assert!(matches!(first.next, NextStep::Runnable));
     assert_eq!(
         ranges_changed.generation(),
         generation,
@@ -937,25 +1074,25 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
         tails[0].source_drain().unwrap(),
         Some(SourceDrain::Settle)
     ));
-    let settled = drive(tails[0].as_mut(), 4096, true);
+    let settled = drive(tails[0].as_mut(), true);
     assert!(settled.output.is_none());
     assert_eq!(ranges_changed.generation(), generation + 1);
     assert!(matches!(
         tails[0].source_drain().unwrap(),
         Some(SourceDrain::Intake)
     ));
-    let gated = drive(tails[0].as_mut(), 4096, true);
+    let gated = drive(tails[0].as_mut(), true);
     assert!(gated.output.is_none());
     assert_eq!(ranges_changed.generation(), generation + 1);
 
-    let sibling = drive(tails[1].as_mut(), 4096, false);
+    let sibling = drive(tails[1].as_mut(), false);
     deliver(
         1,
         sibling
             .output
             .expect("the sibling can claim the next range"),
     );
-    let resumed = drive(tails[0].as_mut(), 4096, false);
+    let resumed = drive(tails[0].as_mut(), false);
     deliver(
         0,
         resumed
@@ -969,7 +1106,7 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
             if *done {
                 continue;
             }
-            let step = drive(tail.as_mut(), 4096, false);
+            let step = drive(tail.as_mut(), false);
             if let Some(page) = step.output {
                 deliver(id, page);
             }

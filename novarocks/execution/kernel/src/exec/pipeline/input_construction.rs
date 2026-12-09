@@ -42,8 +42,9 @@ pub(crate) use runtime::{
     try_task_input_construction_factory, try_task_receiver_input_construction_factory,
 };
 pub use scoped::{
-    InputConstructionOperationModel, InputConstructionProfile, InputConstructionRequestHost,
-    InputConstructionWorkControl, ObservedInputConstructionFactory, OpaqueConstructionBound,
+    ConstructionScratch, InputConstructionOperationModel, InputConstructionProfile,
+    InputConstructionRequestHost, InputConstructionWorkControl, ObservedInputConstructionFactory,
+    OpaqueConstructionBound,
 };
 
 /// Construction failures retain the original caller payload. Source and
@@ -225,6 +226,17 @@ pub trait InputConstructionOwner: Send + Sync {
 
     /// One concrete constructor request, before the allocation it describes.
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure>;
+
+    /// Admit temporary storage before constructing it. Keep the reservation
+    /// until the actual storage drops. Owners without individual refunds keep
+    /// the original request charged for the scope's lifetime.
+    fn reserve_scratch(
+        &self,
+        layout: Layout,
+    ) -> Result<ConstructionScratch<'_>, ConstructionFailure> {
+        self.request(layout)?;
+        Ok(ConstructionScratch::retained_by_owner())
+    }
 
     /// A locked library's operation bound remains opaque; it is never turned
     /// into a fabricated Layout or a unique allocator fact.

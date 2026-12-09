@@ -53,7 +53,7 @@ pub(crate) fn request_complete_operation(
             detail: "complete kernel operation workset exceeds funding width",
         });
     };
-    let maintenance_budget = match binding.authority().maintenance_scan_bound() {
+    let maintenance_budget = match binding.authority().settlement_page(1) {
         Ok(budget) => budget,
         Err(cause) => return KernelMemoryAdmission::Refused(cause),
     };

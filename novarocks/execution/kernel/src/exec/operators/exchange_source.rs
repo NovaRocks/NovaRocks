@@ -462,6 +462,8 @@ impl SourceKernel for ExchangeSourceOperator {
                 .expect("prepared construction factory"),
         );
 
+        let mut end_data_step = false;
+        let mut first_unit_poll = true;
         loop {
             if self.builder.is_full() {
                 return self.flush_candidate(ctx, factory.as_ref());
@@ -543,14 +545,23 @@ impl SourceKernel for ExchangeSourceOperator {
                     .poll_drained_unit_eof(self.binding.expected_senders, &ctx.kernel_control())?
                 {
                     Some(stats) => self.finish_source(stats),
-                    None => Ok(self.wait_for_input(observed_generation)),
+                    // The drain frontier owns its wait. The receiver can
+                    // already have data that becomes eligible when intake opens.
+                    None => Ok(StepResult::new(None, NextStep::Runnable, 0)),
                 };
             }
-            if !ctx.work().try_consume(1) {
-                return Ok(StepResult::new(None, NextStep::Yield, 0));
+            // A refill refusal ends intake for this step. The original Unit
+            // has already been consumed into the builder, or published on a
+            // regular full, zero-row, or denied-allocation boundary.
+            if end_data_step {
+                return Ok(StepResult::new(None, NextStep::Runnable, 0));
+            }
+            let page_rows = ctx.pages().rows();
+            if ctx.step_work().take(page_rows, 1) == 0 {
+                return Ok(StepResult::new(None, NextStep::Runnable, 0));
             }
             let receiver = self.receiver.as_ref().expect("prepared receiver");
-            match receiver.poll_unit(
+            let (poll, refill_ended_step) = receiver.poll_data_step_unit(
                 self.binding.expected_senders,
                 if self.builder.is_empty() {
                     None
@@ -558,7 +569,10 @@ impl SourceKernel for ExchangeSourceOperator {
                     self.position_source
                 },
                 &ctx.kernel_control(),
-            )? {
+                std::mem::replace(&mut first_unit_poll, false),
+            )?;
+            end_data_step = refill_ended_step;
+            match poll {
                 ExchangeUnitPoll::Unit(unit) => {
                     let mut chunk = unit.chunk;
                     if let Some(roster) = &self.position_shards {
@@ -573,6 +587,9 @@ impl SourceKernel for ExchangeSourceOperator {
                     });
                 }
                 ExchangeUnitPoll::Finished(stats) => return self.finish_source(stats),
+                ExchangeUnitPoll::Pending if end_data_step => {
+                    return Ok(StepResult::new(None, NextStep::Runnable, 0));
+                }
                 ExchangeUnitPoll::Pending if !self.builder.is_empty() => {
                     return self.flush_candidate(ctx, factory.as_ref());
                 }

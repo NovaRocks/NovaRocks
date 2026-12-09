@@ -26,7 +26,6 @@ use crate::exec::pipeline::test_driver::TestDriver;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
 use arrow::datatypes::DataType;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
@@ -1017,6 +1016,21 @@ pub(super) fn sorted(mut rows: Rows) -> Rows {
     rows
 }
 
+pub(super) fn sliced_probe_program() -> (Arc<LocalProgram>, Rows) {
+    let spec = Spec::hash(JoinKind::Inner, false);
+    let mut probe = (0..5)
+        .map(|value| (Some(11), Some(value)))
+        .collect::<Vec<Row>>();
+    probe.extend([(Some(12), Some(100)), (None, Some(101))]);
+    let mut build = (10..27)
+        .map(|value| (Some(11), Some(value)))
+        .collect::<Vec<Row>>();
+    build.push((None, Some(27)));
+    let mut packages = packages(&single_plan(spec, &probe, &build));
+    let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
+    (program, sorted(oracle(spec, &probe, &build)))
+}
+
 fn try_run_single(spec: Spec, left: &[Row], right: &[Row]) -> Result<Rows, String> {
     let mut packages = packages(&single_plan(spec, left, right));
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
@@ -1507,7 +1521,6 @@ fn key_and_residual_row_errors_are_required_errors_of_their_own_roots() {
         let output = ResultSinkBuffer::new();
         let prepared = prepare_compiled_program_pipeline_execution(
             Arc::clone(&program),
-            Duration::from_millis(10),
             Box::new(ResultSinkFactory::new(output.clone())),
             ExchangeBindings::default(),
             None,
@@ -2150,13 +2163,13 @@ fn compiled_hash_build_prepare_missing_owner_preserves_input_and_first_cause() {
     ));
     assert_eq!(build.prepare().unwrap_err(), first);
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::InputResult,
     };
     let state = RuntimeState::default();
     let control = state.error_state();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
     let original = input.columns()[0].clone();
@@ -2183,7 +2196,7 @@ fn compiled_hash_build_prepare_missing_owner_preserves_input_and_first_cause() {
 #[test]
 fn compiled_nested_loop_step_waits_before_preparation_and_drains_after_eos() {
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::{AdmissionNext, InputResult, NextStep},
     };
@@ -2205,7 +2218,7 @@ fn compiled_nested_loop_step_waits_before_preparation_and_drains_after_eos() {
     }
     drop(factory);
     let original = input.columns()[0].clone();
-    let mut turn = TurnWork::new(NonZeroU64::new(1).unwrap(), 0);
+    let mut turn = DriverTurn::new(NonZeroU64::new(1).unwrap());
     let step = probe.as_mut();
     {
         let mut value_conversions =
@@ -2252,14 +2265,8 @@ fn compiled_nested_loop_step_waits_before_preparation_and_drains_after_eos() {
         ));
         let applied = step.drive(&mut ctx).unwrap();
         assert!(applied.output.is_none());
-        assert!(matches!(applied.next, NextStep::Runnable | NextStep::Yield));
+        assert!(matches!(applied.next, NextStep::Runnable));
         step.finish(&mut ctx).unwrap();
-        let allocated = tracker.allocated();
-        assert!(matches!(
-            step.drive(&mut ctx).unwrap().next,
-            NextStep::Yield
-        ));
-        assert_eq!(tracker.allocated(), allocated);
     }
     // Drain through the original receiver under real driver turns. The oracle
     // fixes all admitted rows, independently of the kernel's working page size.
@@ -2285,22 +2292,27 @@ fn compiled_nested_loop_step_waits_before_preparation_and_drains_after_eos() {
     assert_eq!(tracker.current(), 0);
 }
 
-#[test]
-fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_cursor() {
+pub(crate) fn with_hash_probe(
+    probe_rows: &[(Option<i64>, Option<i64>)],
+    build_rows: &[(Option<i64>, Option<i64>)],
+    inspect: impl FnOnce(
+        &mut dyn crate::exec::pipeline::operator::Operator,
+        &RuntimeState,
+        &Arc<crate::runtime::mem_tracker::MemTracker>,
+        Vec<Vec<Option<i64>>>,
+    ) -> Vec<crate::exec::chunk::Chunk>,
+) {
     use crate::exec::chunk::{Chunk, ChunkSchema};
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::{AdmissionNext, InputResult, NextStep},
     };
     use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroU64;
-    let rows = (0..129)
-        .map(|value| (Some(1), Some(value)))
-        .collect::<Vec<Row>>();
     let spec = Spec::hash(JoinKind::Inner, false);
     let (program, mut probe, mut build, mut finalize, input, error) =
-        step_join_operators(spec, &rows, &rows);
+        step_join_operators(spec, probe_rows, build_rows);
     let right = program
         .graph()
         .nodes()
@@ -2329,7 +2341,6 @@ fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_curs
         None,
         Arc::clone(&error),
     );
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
     let factory =
         super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error.clone());
     for operator in [&mut probe, &mut build, &mut finalize] {
@@ -2340,7 +2351,7 @@ fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_curs
         operator.activate(&runtime).unwrap();
     }
     drop(factory);
-    let mut turn = TurnWork::new(NonZeroU64::new(1).unwrap(), 0);
+    let mut turn = DriverTurn::new(NonZeroU64::new(1).unwrap());
     let step = probe.as_mut();
     {
         let mut value_conversions =
@@ -2380,32 +2391,21 @@ fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_curs
         ));
         let applied = step.drive(&mut ctx).unwrap();
         assert!(applied.output.is_none());
-        assert!(matches!(applied.next, NextStep::Runnable | NextStep::Yield));
-        step.finish(&mut ctx).unwrap();
-        let allocated = tracker.allocated();
-        assert!(matches!(
-            step.drive(&mut ctx).unwrap().next,
-            NextStep::Yield
-        ));
-        assert_eq!(tracker.allocated(), allocated);
+        assert!(matches!(applied.next, NextStep::Runnable));
     }
-    let mut calls = TestDriver::new(step, &runtime);
-    let output = calls.collect_until_finished().unwrap();
-    assert!(
-        output.len() > 1,
-        "duplicate occurrences must survive multiple transferred pages"
+    let output = inspect(
+        step,
+        &runtime,
+        &tracker,
+        sorted(oracle(spec, probe_rows, build_rows)),
     );
-    assert_eq!(
-        sorted(int64_rows(&output)),
-        sorted(oracle(spec, &rows, &rows))
-    );
-    assert!(calls.advance_to_boundary().unwrap().output.is_none());
-    drop(calls);
     drop(probe);
     drop(build);
     drop(finalize);
     drop(program);
-    assert!(tracker.current() > 0);
+    if !output.is_empty() {
+        assert!(tracker.current() > 0);
+    }
     drop(output);
     assert_eq!(tracker.current(), 0);
 }
@@ -2420,7 +2420,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
         },
     };
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         operator_factory::OperatorFactory,
         step::{NextStep, WaitReason},
     };
@@ -2483,7 +2483,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     }
     let frame = declaration.prepared().unwrap();
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 9);
+    let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let before = operators[0]
         .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
         .unwrap();
@@ -2515,13 +2515,12 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     // is a component fixture; this does not qualify the original Values plan.
     frame_fixture_inputs(&frame, &program, &construction, &tracker, &error).unwrap();
     assert_ne!(frame.completion.observable().generation(), observed);
-    let mut empty = TurnWork::new(NonZeroU64::MIN, 0);
     assert!(matches!(
         operators[0]
-            .drive(&mut DriverStep::new(&error, &mut empty, &mut conversions))
+            .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
             .unwrap()
             .next,
-        NextStep::Yield
+        NextStep::Runnable
     ));
     assert!(frame.completion.published().unwrap().is_none());
     let mut finished = [false; 3];
@@ -2530,7 +2529,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
             if finished[id] {
                 continue;
             }
-            let mut turn = TurnWork::new(NonZeroU64::MIN, 9);
+            let mut turn = DriverTurn::new(NonZeroU64::MIN);
             let step = operator
                 .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                 .unwrap();
@@ -2638,7 +2637,7 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
         },
     };
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         operator_factory::OperatorFactory,
         shape::ControlStep,
         step::NextStep,
@@ -2692,7 +2691,7 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
             frame_fixture_inputs(&frame, &program, &construction, &tracker, &error).unwrap();
             let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
             for _ in 0..3 {
-                let mut turn = TurnWork::new(NonZeroU64::MIN, 2);
+                let mut turn = DriverTurn::new(NonZeroU64::MIN);
                 operator
                     .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                     .unwrap();
@@ -2717,7 +2716,7 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
         } else {
             frame.completion.withdraw(0).unwrap();
             frame.completion.withdraw(1).unwrap();
-            let mut turn = TurnWork::new(NonZeroU64::MIN, 0);
+            let mut turn = DriverTurn::new(NonZeroU64::MIN);
             let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut context = DriverStep::new(&error, &mut turn, &mut conversions);
             assert!(matches!(
@@ -2749,7 +2748,7 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
         },
     };
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         operator_factory::OperatorFactory,
         step::NextStep,
     };
@@ -2867,7 +2866,7 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
                     if finished[id] {
                         continue;
                     }
-                    let mut turn = TurnWork::new(NonZeroU64::MIN, 11);
+                    let mut turn = DriverTurn::new(NonZeroU64::MIN);
                     let step = source
                         .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                         .unwrap();
@@ -3181,6 +3180,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
 
 #[path = "compiled_phased_join_tests.rs"]
 mod phased;
+pub(crate) use phased::with_open_nested_mark_probe;
 
 #[derive(Clone, Copy)]
 enum NaaEligibilityFixture {
@@ -3491,7 +3491,6 @@ fn b3_naa_required_eligibility_error_keeps_sparse_original_pair_row_after_earlie
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let prepared = prepare_compiled_program_pipeline_execution(
         program.clone(),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(ResultSinkBuffer::new())),
         ExchangeBindings::default(),
         None,
@@ -3607,7 +3606,6 @@ fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
     let tracker = crate::runtime::mem_tracker::MemTracker::new_root("left mark required pair");
     let prepared = prepare_compiled_program_pipeline_execution(
         program,
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         None,

@@ -246,9 +246,9 @@ fn source_candidate_for_mode(
     state: &RuntimeState,
     drain: bool,
 ) -> StepResult {
-    use crate::exec::pipeline::driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork};
+    use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
     let control = state.error_state();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     source
         .as_mut()
         .drive(
@@ -922,6 +922,216 @@ fn exchange_source_coalesces_ready_units_and_flushes_before_waiting_for_input() 
         assert_input_consumed(&fixture, &binding, &[source_task_key]);
         binding.receiver_port.cancel(receiver_key(key));
     }
+}
+
+#[test]
+fn exchange_source_keeps_a_partial_prefix_across_one_row_work_pages() {
+    use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn, WorkPages};
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    let key = exchange::ExchangeKey {
+        task_key_hi: 92_172,
+        task_key_lo: 1,
+        node_id: 33,
+    };
+    let fixture = Fixture::new();
+    let binding = ExchangeBinding {
+        key,
+        expected_senders: 1,
+        receiver_port: fixture.port.clone(),
+    };
+    let sender = UniqueId::new(92_170, 1);
+    register_int32_receiver_with_order(
+        &binding,
+        &fixture,
+        &[sender],
+        ExchangeInputOrder::OrderedPerStream,
+    );
+    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone());
+    let (mut source, _) = factory.create_source(0);
+    let state = fixture.state(receiver_key(key).task_key);
+    source.prepare().unwrap();
+    source.bind_runtime_state(&state).unwrap();
+    let mut offset = 0;
+    for (sequence, rows) in [(1, vec![10]), (2, vec![20]), (3, vec![])] {
+        offset = deliver_fixture_item(
+            &fixture,
+            &binding,
+            sender,
+            0,
+            (sequence, offset),
+            Some(int32_chunk(rows)),
+            false,
+        );
+    }
+    deliver_fixture_item(&fixture, &binding, sender, 0, (4, offset), None, true);
+
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+    let control = state.error_state();
+    let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+    let mut drive = || {
+        let mut ctx = DriverStep::new(&control, &mut turn, &mut conversions);
+        let step = source.drive(&mut ctx).unwrap();
+        assert!(ctx.step_work().visits() <= 1);
+        step
+    };
+    for _ in 0..2 {
+        let step = drive();
+        assert!(matches!(step.next, NextStep::Runnable));
+        assert!(step.output.is_none());
+        assert!(step.exchange_handoff.is_none());
+    }
+    let mut prefix = drive();
+    assert_eq!(int32_values(prefix.output.as_ref().unwrap()), vec![10, 20]);
+    prefix.exchange_handoff.take().unwrap().publish().unwrap();
+    let mut zero = drive();
+    assert!(matches!(zero.next, NextStep::Runnable));
+    assert!(zero.output.is_none());
+    zero.exchange_handoff.take().unwrap().publish().unwrap();
+    assert!(matches!(drive().next, NextStep::Finished));
+    assert_input_consumed(&fixture, &binding, &[sender]);
+    binding.receiver_port.cancel(receiver_key(key));
+}
+
+#[test]
+fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
+    use crate::exec::{
+        operators::family_fixture::delivery::{DeliveryBuffer, RecordingSink},
+        pipeline::{
+            OperatorInstance,
+            driver::{DriverState, PipelineDriverBindings},
+            driver_step::WorkPages,
+        },
+    };
+    use crate::runtime::task::io::NoopTaskEventSink;
+    use std::num::NonZeroU32;
+
+    let key = exchange::ExchangeKey {
+        task_key_hi: 92_173,
+        task_key_lo: 1,
+        node_id: 33,
+    };
+    let receiver = receiver_key(key);
+    let fixture = Fixture::new();
+    let binding = ExchangeBinding {
+        key,
+        expected_senders: 1,
+        receiver_port: fixture.port.clone(),
+    };
+    let sender = UniqueId::new(92_173, 2);
+    register_int32_receiver_with_order(
+        &binding,
+        &fixture,
+        &[sender],
+        ExchangeInputOrder::OrderedPerStream,
+    );
+    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone())
+        .with_output_policy(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(4).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        });
+    let (source, _) = factory.create_source(0);
+    let output = DeliveryBuffer::default();
+    let sink = RecordingSink::new(output.clone()).create(1, 0);
+    let state = fixture.state(receiver.task_key);
+    let operators = [source, sink]
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, mut operator)| {
+            operator.prepare().unwrap();
+            operator.bind_runtime_state(&state).unwrap();
+            OperatorInstance::new(ordinal, operator, None, state.error_state())
+        })
+        .collect();
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink)).with_work_pages(pages);
+    let mut driver =
+        PipelineDriver::from_prepared(0, operators, None, Vec::new(), state, None, bindings);
+
+    let mut offset = 0;
+    for (sequence, rows) in [(1, vec![10]), (2, vec![20]), (3, vec![])] {
+        offset = deliver_fixture_item(
+            &fixture,
+            &binding,
+            sender,
+            0,
+            (sequence, offset),
+            Some(int32_chunk(rows)),
+            false,
+        );
+    }
+    deliver_fixture_item(&fixture, &binding, sender, 0, (4, offset), None, true);
+    assert_eq!(
+        binding
+            .receiver_port
+            .snapshot(receiver)
+            .unwrap()
+            .queued_units,
+        3
+    );
+
+    // The first two slices claim data Units. The third claims the zero-row
+    // boundary and puts the combined batch on the driver's edge for the next push.
+    for queued_units in [2, 1, 0] {
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        assert_eq!(
+            binding
+                .receiver_port
+                .snapshot(receiver)
+                .unwrap()
+                .queued_units,
+            queued_units
+        );
+        assert!(output.take_chunks().is_empty());
+        assert_eq!(output.eof_count(), 0);
+    }
+
+    // The edge push admits the raw batch. The sink prepares and consumes it
+    // on its own step in the following slice.
+    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    assert!(output.take_chunks().is_empty());
+    assert_eq!(output.eof_count(), 0);
+
+    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    let batches = output.take_chunks();
+    assert_eq!(
+        batches.iter().map(int32_values).collect::<Vec<_>>(),
+        [vec![10, 20]]
+    );
+    assert_eq!(output.eof_count(), 0);
+
+    let mut final_state = DriverState::Ready;
+    for _ in 0..8 {
+        final_state = driver.process(Duration::ZERO);
+        assert!(output.take_chunks().is_empty());
+        if final_state != DriverState::Ready {
+            break;
+        }
+    }
+    assert_eq!(final_state, DriverState::Finished);
+    assert_eq!(output.eof_count(), 1);
+    let stream = fixture.stream(sender, receiver.task_key, receiver.node_id, 0);
+    let facts = binding
+        .receiver_port
+        .stream_close_facts(receiver, &[stream])
+        .unwrap();
+    assert_eq!(
+        facts,
+        [novarocks_execution_contract::ExchangeStreamClose {
+            stream,
+            disposition: novarocks_execution_contract::ExchangeCloseDisposition::Consumed {
+                final_sequence: ExchangeUnitSequence::try_new(4).unwrap(),
+            },
+        }]
+    );
+    binding.receiver_port.cancel(receiver);
 }
 
 #[test]

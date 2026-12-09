@@ -6,7 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-supersedes: [ADR-0014, ADR-0222]
-partially-superseded-by: [ADR-0284]
+partially-superseded-by: [ADR-0284, ADR-0313]
+partially-superseded-by-scope:
+  ADR-0313: "Driver cooperation in the background table and rule 5."
 date: 2026-11-20
 provenance:
   - "discussion: 2026-11-20 independent Parquet reader sizing, complete output prefixes and source custody"
@@ -18,12 +20,12 @@ related:
 code-anchors:
   - "novarocks-server/library/src/provider_manifest.rs (IcebergSessionProperties)"
   - "novarocks/connector/iceberg/src/typed_boundary.rs (freeze_read_execution)"
-  - "novarocks/frontend-application/src/query_execution/provider_read_facts.rs (finish_read_from_opened)"
+  - "novarocks/server/frontend/src/query_execution/provider_read_facts.rs (finish_read_from_opened)"
   - "novarocks/fs/src/read.rs (ReaderSizing)"
   - "novarocks/spi/src/connector/read_stack/scan_policy.rs (ENGINE_OUTPUT_POLICY)"
   - "novarocks/value-arrays/src/measure/mod.rs (PrefixPlanner::plan_prefix)"
   - "novarocks/connector/iceberg/src/typed_read/output.rs (OutputCursor)"
-  - "novarocks/execution/src/connector/page_adapter.rs (SourcePageConverter)"
+  - "novarocks/execution/kernel/src/connector/page_adapter.rs (SourcePageConverter)"
 ---
 
 ## 问题

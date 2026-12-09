@@ -277,7 +277,7 @@ pub mod test_support {
                 novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
             >],
             _: &std::sync::Arc<novarocks_spi::connector::read_stack::ConnectorReadDynamicFilter>,
-            _: &novarocks_spi::connector::read_stack::ConnectorPollBudget,
+            _: &novarocks_spi::connector::read_stack::ConnectorTurn,
         ) -> Result<
             novarocks_spi::connector::read_stack::OwnedConnectorPageStream,
             novarocks_spi::connector::ConnectorError,
@@ -376,7 +376,7 @@ pub mod test_support {
                 novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
             >],
             _: &std::sync::Arc<novarocks_spi::connector::read_stack::ConnectorReadDynamicFilter>,
-            _: &novarocks_spi::connector::read_stack::ConnectorPollBudget,
+            _: &novarocks_spi::connector::read_stack::ConnectorTurn,
         ) -> Result<
             novarocks_spi::connector::read_stack::OwnedConnectorPageStream,
             novarocks_spi::connector::ConnectorError,
@@ -561,10 +561,10 @@ mod tests {
     use novarocks_proto_codec::connector_read::ConnectorReadDecoder;
     use novarocks_proto_codec::connector_read::ConnectorTableScanSource;
     use novarocks_spi::connector::read_stack::{
-        ConnectorPageStream, ConnectorPollBudget, ConnectorPreparationControl,
-        ConnectorPreparationProgress, ConnectorPreparationStart, ConnectorPreparedPageSource,
-        ConnectorReadDynamicFilter, ConnectorReadPageSourceProvider, ConnectorSourceOperations,
-        OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
+        ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress,
+        ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadDynamicFilter,
+        ConnectorReadPageSourceProvider, ConnectorSourceOperations, ConnectorTurn,
+        ConnectorTurnControl, OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
     };
     use novarocks_spi::connector::{
         ConnectorError, ConnectorErrorKind, ConnectorStopOwner, ConnectorStopView,
@@ -759,7 +759,7 @@ mod tests {
         fn promote(
             self: Box<Self>,
             _dynamic_filter: &Arc<ConnectorReadDynamicFilter>,
-            _budget: &ConnectorPollBudget,
+            _turn: &ConnectorTurn,
         ) -> Result<OwnedConnectorPageStream, ConnectorError> {
             self.provider
                 .record(format!("promote:{}", self.sequence_id));
@@ -780,7 +780,7 @@ mod tests {
                 novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
             >],
             _dynamic_filter: &Arc<ConnectorReadDynamicFilter>,
-            _budget: &ConnectorPollBudget,
+            _turn: &ConnectorTurn,
         ) -> Result<OwnedConnectorPageStream, ConnectorError> {
             self.record(format!("open:{scheduled_split_sequence_id}"));
             Ok(self.page_stream(scheduled_split_sequence_id))
@@ -999,7 +999,7 @@ mod tests {
         script: Mutex<std::collections::VecDeque<Vec<Option<SourcePage>>>>,
         opens: AtomicUsize,
         closes: Arc<AtomicUsize>,
-        budgets: Mutex<Vec<ConnectorPollBudget>>,
+        turns: Mutex<Vec<ConnectorTurn>>,
         filter_columns: Mutex<Option<usize>>,
         close_error: Mutex<Option<ConnectorError>>,
     }
@@ -1010,7 +1010,7 @@ mod tests {
                 script: Mutex::new(script.into()),
                 opens: AtomicUsize::new(0),
                 closes: Arc::new(AtomicUsize::new(0)),
-                budgets: Mutex::new(Vec::new()),
+                turns: Mutex::new(Vec::new()),
                 filter_columns: Mutex::new(None),
                 close_error: Mutex::new(None),
             })
@@ -1028,10 +1028,10 @@ mod tests {
                 novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
             >],
             dynamic_filter: &Arc<ConnectorReadDynamicFilter>,
-            budget: &ConnectorPollBudget,
+            turn: &ConnectorTurn,
         ) -> Result<OwnedConnectorPageStream, ConnectorError> {
             self.opens.fetch_add(1, Ordering::AcqRel);
-            self.budgets.lock().expect("budgets").push(budget.clone());
+            self.turns.lock().expect("turns").push(turn.clone());
             *self.filter_columns.lock().expect("filter") =
                 Some(dynamic_filter.columns_covered().len());
             let pages = self
@@ -1111,10 +1111,10 @@ mod tests {
             this.stream.as_mut().poll_next(cx)
         }
     }
-    fn claim(op: &Arc<dyn ScanOp>, budget: &ConnectorPollBudget) -> ObservedTestOutput {
+    fn claim(op: &Arc<dyn ScanOp>, turn: &ConnectorTurn) -> ObservedTestOutput {
         let mut stream = op
             .stream_source()
-            .claim(budget.clone(), None, actual_stream_test_factory())
+            .claim(turn.clone(), None, actual_stream_test_factory())
             .expect("claim the scan's stream");
         let failures = Arc::new(TestSourceReports::default());
         let observation = stream
@@ -1154,11 +1154,11 @@ mod tests {
         })
     }
 
-    /// Polls as a driver does, one refilled turn per poll, until the stream
-    /// yields an item or ends.
+    /// Begins a fresh host turn per poll until the ready fixture returns
+    /// an item or ends.
     fn next_item(
         stream: &mut ObservedTestOutput,
-        budget: &ConnectorPollBudget,
+        host: &mut ConnectorTurnControl,
     ) -> Option<
         novarocks_execution::runtime::task::ExecutionResult<
             novarocks_execution::exec::chunk::Chunk,
@@ -1166,7 +1166,7 @@ mod tests {
     > {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         for _ in 0..1_000 {
-            budget.refill(64);
+            host.begin(Instant::now() + Duration::from_secs(3600));
             if let std::task::Poll::Ready(item) = stream.as_mut().poll_next(&mut cx) {
                 return item;
             }
@@ -1174,9 +1174,9 @@ mod tests {
         panic!("the stream made no progress on ready input");
     }
 
-    fn drain_values(stream: &mut ObservedTestOutput, budget: &ConnectorPollBudget) -> Vec<i64> {
+    fn drain_values(stream: &mut ObservedTestOutput, host: &mut ConnectorTurnControl) -> Vec<i64> {
         let mut values = Vec::new();
-        while let Some(chunk) = next_item(stream, budget) {
+        while let Some(chunk) = next_item(stream, host) {
             values.extend(chunk_values(&chunk.expect("chunk")));
         }
         values
@@ -1271,9 +1271,10 @@ mod tests {
                 request(ConnectorStopOwner::new().view()),
             );
             let op = bind(&source);
-            let budget = ConnectorPollBudget::new();
-            let mut stream = claim(&op, &budget);
-            let values = drain_values(&mut stream, &budget);
+            let (mut host, turn) = ConnectorTurnControl::new();
+            host.begin(Instant::now() + Duration::from_secs(3600));
+            let mut stream = claim(&op, &turn);
+            let values = drain_values(&mut stream, &mut host);
             if with_unit {
                 assert_eq!(values, vec![2, 3]);
             } else {
@@ -1296,9 +1297,10 @@ mod tests {
             request(ConnectorStopOwner::new().view()),
         );
         let op = bind(&source);
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
-        assert_eq!(combined, drain_values(&mut stream, &budget));
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
+        assert_eq!(combined, drain_values(&mut stream, &mut host));
         close_now(stream);
         assert_eq!(single.opens.load(Ordering::Acquire), 1);
         assert_eq!(single.closes.load(Ordering::Acquire), 1);
@@ -1314,13 +1316,14 @@ mod tests {
             request(ConnectorStopOwner::new().view()),
         );
         let op = bind(&source);
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
 
         let wake = Arc::new(CountingWake::default());
         let waker = std::task::Waker::from(Arc::clone(&wake));
         let mut cx = std::task::Context::from_waker(&waker);
-        budget.refill(64);
+        host.begin(Instant::now() + Duration::from_secs(3600));
         assert!(
             stream.as_mut().poll_next(&mut cx).is_pending(),
             "no split yet is not end of stream"
@@ -1333,7 +1336,7 @@ mod tests {
             wake.0.load(Ordering::Acquire) >= 1,
             "the arriving split wakes the driver"
         );
-        assert_eq!(drain_values(&mut stream, &budget), vec![1, 2, 3]);
+        assert_eq!(drain_values(&mut stream, &mut host), vec![1, 2, 3]);
         assert_eq!(provider.opens.load(Ordering::Acquire), 1);
         assert_eq!(provider.closes.load(Ordering::Acquire), 1);
         close_now(stream);
@@ -1356,9 +1359,10 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, vec![scheduled_split(1), scheduled_split(2)], true)
             .expect("two splits");
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
-        assert_eq!(drain_values(&mut stream, &budget), vec![1, 2, 3]);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
+        assert_eq!(drain_values(&mut stream, &mut host), vec![1, 2, 3]);
         assert_eq!(provider.opens.load(Ordering::Acquire), 2);
         assert_eq!(
             provider.closes.load(Ordering::Acquire),
@@ -1366,10 +1370,19 @@ mod tests {
             "each split's stream is closed once, when it ends"
         );
         assert!(queues.queue(NODE).is_exhausted());
-        // Every split's stream spends the scan's own turn budget.
-        budget.refill(5);
-        for handed in provider.budgets.lock().expect("budgets").iter() {
-            assert_eq!(handed.remaining(), 5);
+        // Every provider clone observes the driver's expiry through the
+        // same counter, including streams already closed by the Worker.
+        host.begin(Instant::now());
+        let observation = host.observation();
+        let before = observation.yields();
+        let turns = provider.turns.lock().expect("turns");
+        assert_eq!(turns.len(), 2);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        for (index, handed) in turns.iter().enumerate() {
+            let mut point = handed.cooperate();
+            assert!(Pin::new(&mut point).poll(&mut cx).is_pending());
+            assert_eq!(observation.yields(), before + index as u64 + 1);
+            assert!(Pin::new(&mut point).poll(&mut cx).is_ready());
         }
         close_now(stream);
     }
@@ -1388,21 +1401,22 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, (1..=100).map(scheduled_split).collect(), true)
             .expect("a hundred empty splits");
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
 
         let wake = Arc::new(CountingWake::default());
         let waker = std::task::Waker::from(Arc::clone(&wake));
         let mut cx = std::task::Context::from_waker(&waker);
-        budget.refill(64);
+        host.begin(Instant::now());
         assert!(
             stream.as_mut().poll_next(&mut cx).is_pending(),
-            "a turn switches through at most its budget of splits"
+            "an expired turn cooperates before opening the next split"
         );
-        assert_eq!(budget.exhaustions(), 1);
+        assert_eq!(host.observation().yields(), 1);
         assert_eq!(wake.0.load(Ordering::Acquire), 1, "the yield wakes itself");
-        assert_eq!(provider.opens.load(Ordering::Acquire), 65);
-        assert!(drain_values(&mut stream, &budget).is_empty());
+        assert_eq!(provider.opens.load(Ordering::Acquire), 1);
+        assert!(drain_values(&mut stream, &mut host).is_empty());
         assert_eq!(provider.opens.load(Ordering::Acquire), 100);
         assert_eq!(provider.closes.load(Ordering::Acquire), 100);
         close_now(stream);
@@ -1422,10 +1436,11 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, (1..=4).map(scheduled_split).collect(), true)
             .expect("four splits and the terminal marker");
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
 
-        let first = next_item(&mut stream, &budget)
+        let first = next_item(&mut stream, &mut host)
             .expect("current split")
             .expect("chunk");
         assert_eq!(chunk_values(&first), vec![1]);
@@ -1438,7 +1453,7 @@ mod tests {
         );
 
         let mut values = vec![1];
-        values.extend(drain_values(&mut stream, &budget));
+        values.extend(drain_values(&mut stream, &mut host));
         assert_eq!(values, vec![1, 11, 2, 3, 4]);
         let promoted: Vec<_> = provider
             .events()
@@ -1464,18 +1479,19 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, (1..=3).map(scheduled_split).collect(), true)
             .expect("three splits");
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
         let mut values = Vec::new();
         for _ in 0..3 {
             values.extend(chunk_values(
-                &next_item(&mut stream, &budget)
+                &next_item(&mut stream, &mut host)
                     .expect("an earlier split's chunk")
                     .expect("chunk"),
             ));
         }
         assert_eq!(values, vec![1, 11, 2]);
-        let error = next_item(&mut stream, &budget)
+        let error = next_item(&mut stream, &mut host)
             .expect("the saved failure")
             .expect_err("split 3 fails");
         assert!(error.to_string().contains("sequence 3"), "{error}");
@@ -1485,7 +1501,7 @@ mod tests {
                 .contains("scripted future preparation failure"),
             "{error}"
         );
-        assert!(next_item(&mut stream, &budget).is_none());
+        assert!(next_item(&mut stream, &mut host).is_none());
         close_now(stream);
     }
 
@@ -1503,9 +1519,10 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, (1..=3).map(scheduled_split).collect(), true)
             .expect("three splits");
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
-        assert_eq!(drain_values(&mut stream, &budget), vec![1, 11, 2, 3]);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
+        assert_eq!(drain_values(&mut stream, &mut host), vec![1, 11, 2, 3]);
         let events = provider.events();
         assert_eq!(
             events
@@ -1537,9 +1554,10 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, vec![scheduled_split(1)], false)
             .expect("one split");
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
-        next_item(&mut stream, &budget)
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
+        next_item(&mut stream, &mut host)
             .expect("first page")
             .expect("chunk");
 
@@ -1566,8 +1584,9 @@ mod tests {
             request_with_source(&operations),
         );
         let op = bind(&source);
-        let budget = ConnectorPollBudget::new();
-        let stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let stream = claim(&op, &turn);
         // An operation the scan admitted and that is still running.
         let running = operations.admit(Arc::new(|| {})).expect("admitted");
 
@@ -1627,10 +1646,11 @@ mod tests {
             .expect("one split");
         op.terminate().expect("terminate");
 
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
         assert!(
-            next_item(&mut stream, &budget).is_none(),
+            next_item(&mut stream, &mut host).is_none(),
             "a terminated scan delivers nothing"
         );
         assert_eq!(provider.opens.load(Ordering::Acquire), 0);
@@ -1655,9 +1675,10 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, vec![scheduled_split(1)], true)
             .expect("one split");
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
-        assert!(drain_values(&mut stream, &budget).is_empty());
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
+        assert!(drain_values(&mut stream, &mut host).is_empty());
         assert_eq!(*provider.filter_columns.lock().expect("filter"), Some(1));
         close_now(stream);
     }
@@ -1687,11 +1708,12 @@ mod tests {
             .queue(NODE)
             .offer_splits(NODE, vec![scheduled_split(1), scheduled_split(2)], true)
             .unwrap();
-        let budget = ConnectorPollBudget::new();
-        let mut stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
         let reports = stream.failures.clone();
         assert_eq!(
-            drain_values(&mut stream, &budget),
+            drain_values(&mut stream, &mut host),
             vec![1, 2],
             "cleanup does not cancel required sibling reads"
         );
@@ -1728,11 +1750,12 @@ mod tests {
             request(ConnectorStopOwner::new().view()),
         );
         let op = bind(&source);
-        let budget = ConnectorPollBudget::new();
-        let stream = claim(&op, &budget);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let stream = claim(&op, &turn);
         let refused = op
             .stream_source()
-            .claim(budget.clone(), None, actual_stream_test_factory());
+            .claim(turn.clone(), None, actual_stream_test_factory());
         assert!(
             refused.is_err(),
             "a second claim is refused, never a second reader"

@@ -16,15 +16,21 @@
 // under the License.
 
 use super::{
-    OperatorPorts, SetOpDeclaration, contract,
+    OperatorPorts, SetOpDeclaration,
+    artifact::{Artifact, KeySpace},
+    contract,
     frame::{Phase, SetOpFrame, is_cancellation},
     installed_dop, installed_slot, wait,
 };
+#[cfg(test)]
+use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
-        hash_table::key_index::BulkWork,
+        hash_table::key_index::{
+            BulkBuildGraph, BulkBuildPreparation, BulkWork, IndexPurpose, SealedCapture,
+        },
         pipeline::{
-            driver_step::{DriverStep, TurnWork},
+            driver_step::{DriverStep, StepWork, WorkPages},
             operator::{
                 ExitFailure, ExitObservation, FinishWatch, InputConstructionFactory, Operator,
                 OperatorLifecycle,
@@ -34,7 +40,11 @@ use crate::{
             step::{NextStep, StepResult},
         },
         shared_stage::{
-            key_bitmap::{BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress},
+            build_collection::{BeginObligation, BeginStart},
+            funded_vec,
+            key_bitmap::{
+                BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmapPreparation,
+            },
             key_build_worker::{KeyBuildWorker, KeyWorkerStep},
             stage_completion::RemainingDemand,
         },
@@ -48,7 +58,8 @@ use crate::{
     },
 };
 use novarocks_memory::Account;
-use std::sync::Arc;
+use novarocks_type_contract::ValueTypeStorageLifetime;
+use std::{num::NonZeroUsize, sync::Arc};
 
 pub(crate) struct SetOpFinalizeFactory {
     name: String,
@@ -119,11 +130,22 @@ impl FinalizeSource {
         if let Some(cause) = self.ports.error.error() {
             prep.frame.fail(cause);
         }
-        if prep.frame.completion.check().is_err() || prep.frame.completion.published()?.is_some() {
-            self.worker = None;
-            return Ok(true);
+        match prep.frame.completion.published() {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                self.worker = None;
+                return Ok(true);
+            }
+            Err(cause) => {
+                worker.fail_preparation(&prep.frame, cause);
+                self.worker = None;
+                return Ok(true);
+            }
         }
-        if !worker.retire(&prep.frame)? {
+        if !worker
+            .retire(&prep.frame)
+            .map_err(|cause| worker.fail_preparation(&prep.frame, cause))?
+        {
             return Ok(false);
         }
         self.worker = None;
@@ -243,8 +265,13 @@ impl SourceKernel for FinalizeSource {
                 .as_mut()
                 .ok_or_else(|| contract("set operation finalizer has no original worker"))?;
             let account = ctx.delivery_account();
-            let (next, keys) =
-                worker.step_with_delivery(&prepared.frame, ctx.work(), &work, account)?;
+            let (next, keys) = worker.step_with_delivery(
+                &prepared.frame,
+                ctx.pages(),
+                ctx.step_work(),
+                &work,
+                account,
+            )?;
             if let (Some(count), Some(counter)) = (keys, &self.key_count) {
                 counter.set(i64::try_from(count).unwrap_or(i64::MAX));
             }
@@ -257,17 +284,86 @@ impl SourceKernel for FinalizeSource {
     }
 }
 
+struct PrepareKeys {
+    captures: Option<(Vec<SealedCapture>, ValueTypeStorageLifetime)>,
+    graph: Option<BulkBuildPreparation>,
+    obligation: BeginObligation<SealedCapture, Artifact>,
+}
+
+impl PrepareKeys {
+    fn new(
+        mut obligation: BeginObligation<SealedCapture, Artifact>,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Self> {
+        let captures = funded_vec(work.owner, obligation.remaining_inputs())
+            .map_err(|cause| obligation.fail(cause))?;
+        Ok(Self {
+            captures: Some((captures, work.owner.storage_lifetime())),
+            graph: None,
+            obligation,
+        })
+    }
+
+    fn advance(
+        &mut self,
+        frame: &SetOpFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Option<BulkBuildGraph>> {
+        if let Some((captures, _)) = self.captures.as_mut() {
+            while self.obligation.remaining_inputs() > 0 {
+                if step.take(pages.rows(), 1) == 0 {
+                    return Ok(None);
+                }
+                work.control.checkpoint(0)?;
+                captures.push(
+                    self.obligation
+                        .take_input()?
+                        .ok_or_else(|| contract("set operation begin lost a sealed input"))?,
+                );
+            }
+            if step.remaining(pages.rows()) == 0 {
+                return Ok(None);
+            }
+            self.graph = Some(BulkBuildPreparation::new(
+                &frame.domain,
+                self.captures
+                    .take()
+                    .expect("original SetOp capture directory"),
+                IndexPurpose::KeyIds,
+                frame.completion.participants().finalizers,
+                NonZeroUsize::MIN,
+                work,
+            )?);
+        }
+        self.graph
+            .as_mut()
+            .expect("original set operation graph preparation")
+            .advance(pages, step, work)
+    }
+}
+
+struct PrepareBitmap {
+    keys: Arc<KeySpace>,
+    directory: Option<KeyBitmapPreparation>,
+}
+
 pub(super) struct FinalizeWorker {
+    key_preparation: Option<PrepareKeys>,
     keys: KeyBuildWorker,
     keys_finished: bool,
+    bitmap_preparation: Option<PrepareBitmap>,
     bitmap: Option<InitObligation>,
 }
 
 impl FinalizeWorker {
     pub(super) fn new(work: &BulkWork<'_>) -> Self {
         Self {
+            key_preparation: None,
             keys: KeyBuildWorker::new(work, contract),
             keys_finished: false,
+            bitmap_preparation: None,
             bitmap: None,
         }
     }
@@ -286,6 +382,11 @@ impl FinalizeWorker {
         if !frame.retire()? {
             return Ok(false);
         }
+        if let Some(preparation) = self.key_preparation.as_mut() {
+            preparation.obligation.withdraw_after_demand_released()?;
+            self.key_preparation = None;
+        }
+        self.bitmap_preparation = None;
         if let Some(mut obligation) = self.bitmap.take() {
             obligation.retire()?;
         }
@@ -293,35 +394,59 @@ impl FinalizeWorker {
         Ok(true)
     }
 
+    fn fail_preparation(
+        &mut self,
+        frame: &SetOpFrame,
+        cause: ExecutionFailure,
+    ) -> ExecutionFailure {
+        if self.key_preparation.is_none() && self.bitmap_preparation.is_none() {
+            return cause;
+        }
+        let first = frame
+            .completion
+            .check()
+            .err()
+            .unwrap_or_else(|| frame.completion.fail(cause));
+        self.bitmap_preparation = None;
+        match self.key_preparation.take() {
+            Some(mut preparation) => preparation.obligation.fail(first),
+            None => first,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn step(
         &mut self,
         frame: &SetOpFrame,
-        turn: &mut TurnWork,
+        turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
-        self.step_with_delivery(frame, turn, work, None)
+        self.step_with_delivery(frame, turn.pages(), &mut StepWork::default(), work, None)
     }
 
-    fn step_with_delivery(
+    pub(super) fn step_with_delivery(
         &mut self,
         frame: &SetOpFrame,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
         let observable = frame.completion.observable();
         let generation = observable.generation();
-        let result = self.step_active(frame, turn, work, account);
+        let result = self.step_active(frame, pages, step, work, account);
         match result {
             Err(cause)
                 if is_cancellation(&cause)
                     && matches!(
-                        frame.observe(self.keys_finished)?,
-                        Phase::Retiring | Phase::Retired
+                        frame.observe(self.keys_finished),
+                        Ok(Phase::Retiring | Phase::Retired)
                     ) =>
             {
-                let next = if self.retire(frame)? {
+                let retired = self
+                    .retire(frame)
+                    .map_err(|cause| self.fail_preparation(frame, cause))?;
+                let next = if retired {
                     NextStep::Finished
                 } else {
                     wait(observable, generation)
@@ -330,14 +455,107 @@ impl FinalizeWorker {
             }
             Ok((None, count)) => Ok((wait(observable, generation), count)),
             Ok((Some(next), count)) => Ok((next, count)),
-            Err(cause) => Err(cause),
+            Err(cause) => Err(self.fail_preparation(frame, cause)),
+        }
+    }
+
+    fn begin_keys(
+        &mut self,
+        frame: &SetOpFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<Option<NextStep>> {
+        if self.key_preparation.is_none() {
+            match frame.inputs.claim_start()? {
+                BeginStart::Claimed(obligation) => {
+                    self.key_preparation = Some(PrepareKeys::new(obligation, work)?);
+                }
+                BeginStart::Pending | BeginStart::InProgress => return Ok(None),
+                BeginStart::Unavailable => {
+                    if frame.completion.remaining_demand()? == RemainingDemand::Released {
+                        return Ok(self.retire(frame)?.then_some(NextStep::Finished));
+                    }
+                    return Err(contract(
+                        "set operation build withdrew while demand remains",
+                    ));
+                }
+            }
+        }
+        let preparation = self
+            .key_preparation
+            .as_mut()
+            .expect("the winning finalizer owns preparation");
+        let Some(graph) = preparation.advance(frame, pages, step, work)? else {
+            return Ok(Some(NextStep::Runnable));
+        };
+        if frame.install_keys(graph, &mut preparation.obligation, work, account)? {
+            self.key_preparation = None;
+            Ok(Some(NextStep::Runnable))
+        } else {
+            Ok(self.retire(frame)?.then_some(NextStep::Finished))
+        }
+    }
+
+    fn prepare_bitmap(
+        &mut self,
+        frame: &SetOpFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<Option<NextStep>> {
+        let Some(preparation) = self.bitmap_preparation.as_mut() else {
+            return Ok(None);
+        };
+        let keys = Arc::get_mut(&mut preparation.keys)
+            .ok_or_else(|| contract("set operation key space escaped before bitmap preparation"))?;
+        let limit = pages.rows();
+        if !keys.advance(step, limit, work)? {
+            return Ok(Some(NextStep::Runnable));
+        }
+        if preparation.directory.is_none() {
+            if step.remaining(limit) == 0 {
+                return Ok(Some(NextStep::Runnable));
+            }
+            preparation.directory = Some(KeyBitmapPreparation::new(
+                frame.bitmap_rows(keys)?,
+                frame.completion.participants().finalizers,
+                work.owner,
+                work.control,
+            )?);
+        }
+        if !preparation
+            .directory
+            .as_mut()
+            .expect("the original bitmap directory")
+            .advance(step, limit, work.control)?
+        {
+            return Ok(Some(NextStep::Runnable));
+        }
+        let PrepareBitmap { keys, directory } = self
+            .bitmap_preparation
+            .take()
+            .expect("the last original key worker owns preparation");
+        let init = directory.expect("the prepared bitmap directory").finish(
+            frame.completion.observable(),
+            work.owner,
+            work.control,
+            contract,
+        )?;
+        if frame.install_bitmap(keys, init, work, account)? {
+            Ok(Some(NextStep::Runnable))
+        } else {
+            Ok(self.retire(frame)?.then_some(NextStep::Finished))
         }
     }
 
     fn step_active(
         &mut self,
         frame: &SetOpFrame,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<(Option<NextStep>, Option<usize>)> {
@@ -351,40 +569,32 @@ impl FinalizeWorker {
                 Ok((self.retire(frame)?.then_some(NextStep::Finished), None))
             }
             Phase::Failed(cause) => Err(cause),
-            Phase::Collecting => {
-                if !turn.try_consume(1) {
-                    return Ok((Some(NextStep::Yield), None));
-                }
-                Ok((
-                    frame
-                        .begin_keys(work, account)?
-                        .then_some(NextStep::Runnable),
-                    None,
-                ))
-            }
-            Phase::WaitingForKeyWorkers => Ok((None, None)),
+            Phase::Collecting => Ok((self.begin_keys(frame, pages, step, work, account)?, None)),
+            Phase::WaitingForKeyWorkers => Ok((
+                self.prepare_bitmap(frame, pages, step, work, account)?,
+                None,
+            )),
             Phase::Keys { graph, .. } => {
                 let next = match self
                     .keys
-                    .step_with_delivery(&graph, &changed, turn, work, account)?
+                    .step_with_delivery(&graph, &changed, pages, step, work, account)?
                 {
                     KeyWorkerStep::Finished => {
                         drop(graph);
                         self.keys_finished = true;
-                        frame
-                            .finish_keys(work, account)?
-                            .then_some(NextStep::Runnable)
+                        self.bitmap_preparation =
+                            frame.finish_keys(work)?.map(|keys| PrepareBitmap {
+                                keys,
+                                directory: None,
+                            });
+                        self.prepare_bitmap(frame, pages, step, work, account)?
                     }
                     KeyWorkerStep::Progressed => Some(NextStep::Runnable),
                     KeyWorkerStep::Blocked => None,
-                    KeyWorkerStep::Yielded => Some(NextStep::Yield),
                 };
                 Ok((next, None))
             }
             Phase::Bitmap(bitmap) => {
-                if !turn.try_consume(1) {
-                    return Ok((Some(NextStep::Yield), None));
-                }
                 if self.bitmap.is_none() {
                     match bitmap.init.claim(work.owner, work.control)? {
                         BitmapInitClaim::Range(lease) => self.bitmap = Some(lease),
@@ -402,20 +612,17 @@ impl FinalizeWorker {
                         }
                     }
                 }
-                let allowance = turn.remaining();
-                if allowance == 0 {
-                    return Ok((Some(NextStep::Yield), None));
-                }
-                if !turn.try_consume(allowance) {
-                    return Err(contract(
-                        "set operation bitmap lost its installed turn work",
-                    ));
-                }
                 let lease = self
                     .bitmap
                     .as_mut()
                     .expect("original bitmap init obligation");
-                let next = match lease.initialize(allowance as usize, work.control)? {
+                let limit = pages.words::<u64>().get();
+                let Some(words) = NonZeroUsize::new(step.remaining(limit)) else {
+                    return Ok((Some(NextStep::Runnable), None));
+                };
+                let progress = lease.initialize(words, work.control)?;
+                step.take(limit, words.get());
+                let next = match progress {
                     InitProgress::Initialized => {
                         lease.settle()?;
                         self.bitmap = None;
@@ -427,7 +634,6 @@ impl FinalizeWorker {
                         NextStep::Runnable
                     }
                     InitProgress::Progressed => NextStep::Runnable,
-                    InitProgress::Yielded => NextStep::Yield,
                 };
                 Ok((Some(next), None))
             }

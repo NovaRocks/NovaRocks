@@ -23,15 +23,14 @@ use super::*;
 use arrow::array::StringArray;
 
 type BytePages = Vec<(CapturedPageId, Vec<(usize, Option<String>)>)>;
-fn bytes_input(
-    purpose: IndexPurpose,
+fn byte_capture(
     nulls: NullPolicy,
     zero_hash: bool,
     pages: usize,
     page_rows: usize,
     all_null: bool,
     ports: &DirectWork<'_>,
-) -> (CompleteInput, BytePages) {
+) -> (BulkDomain, SealedCapture, BytePages) {
     let spec = KeySpec::new(
         &[FunctionValueType::new(DataType::Utf8, true)],
         &[nulls],
@@ -94,7 +93,26 @@ fn bytes_input(
                 .collect(),
         ));
     }
-    let captured = writer.seal(&capture).unwrap();
+    (domain, writer.seal(&capture).unwrap(), expected)
+}
+
+fn bytes_input(
+    purpose: IndexPurpose,
+    nulls: NullPolicy,
+    zero_hash: bool,
+    pages: usize,
+    page_rows: usize,
+    all_null: bool,
+    ports: &DirectWork<'_>,
+) -> (CompleteInput, BytePages) {
+    let (domain, captured, expected) =
+        byte_capture(nulls, zero_hash, pages, page_rows, all_null, ports);
+    let capture = CaptureWork {
+        owner: ports.owner,
+        allocator: ports.allocator.clone(),
+        host: Arc::clone(&ports.host),
+        control: ports.control,
+    };
     let complete = CompleteInput::from_captures(
         BulkInput::new(&domain, vec![captured], &capture).unwrap(),
         purpose,
@@ -191,6 +209,159 @@ fn drive(
         pending = next;
     }
     panic!("the dependency-aware test schedule must make progress");
+}
+
+#[test]
+fn hash_preparation_pages_layout_workspaces_and_frontier_before_routes_can_claim() {
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (domain, capture, expected) = byte_capture(NullPolicy::Equal, true, 2, 32, false, &ports);
+    let workers = NonZeroUsize::new(4).unwrap();
+    let live_slots = NonZeroUsize::new(2).unwrap();
+    let mut preparation = BulkBuildPreparation::new(
+        &domain,
+        (vec![capture], ports.owner.storage_lifetime()),
+        IndexPurpose::KeyIds,
+        workers,
+        live_slots,
+        &ports,
+    )
+    .unwrap();
+    let (graph, visits) = prepare_in_one_row_pages(&mut preparation, &ports, one_row_pages());
+    assert_eq!(
+        visits, 28,
+        "three receipt operations, four partition entries, twelve workspace and slot entries, eight frontier entries, and one assignment header"
+    );
+    assert_eq!(graph.phase().unwrap(), Phase::HashRoute);
+    let (ready, _, _) = drive(&graph, &ports, None);
+    let assigned = ready
+        .unwrap()
+        .assignments()
+        .map(|chunk| chunk.matches().len())
+        .sum::<usize>();
+    assert_eq!(
+        assigned,
+        expected.iter().map(|(_, rows)| rows.len()).sum::<usize>()
+    );
+}
+
+#[test]
+fn a_one_visit_route_reserves_then_advances_the_same_original_slot() {
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (input, _) = bytes_input(
+        IndexPurpose::KeyIds,
+        NullPolicy::Equal,
+        true,
+        2,
+        2,
+        false,
+        &ports,
+    );
+    let graph = BulkBuildGraph::begin(
+        input,
+        NonZeroUsize::new(2).unwrap(),
+        NonZeroUsize::MIN,
+        &ports,
+    )
+    .unwrap();
+    let mut first = task(&graph, &ports);
+    let mut second = task(&graph, &ports);
+    let route_state = |task: &BulkBuildStep| match &task.body {
+        Some(Body::Hash(Some(hash::HashBody::Route {
+            cursor,
+            reserved_slot,
+            ..
+        }))) => (*reserved_slot, cursor.position()),
+        _ => panic!("the original route body is still live"),
+    };
+    assert_eq!(route_state(&first), (None, 0));
+    assert_eq!(first.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&first), (Some(0), 0));
+    assert_eq!(second.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&second), (Some(1), 0));
+    assert_eq!(first.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&first), (None, 1));
+    assert_eq!(route_state(&second), (Some(1), 0));
+    assert_eq!(first.advance(1, &ports).unwrap(), StepAdvance::Progressed);
+    assert_eq!(route_state(&first), (Some(0), 1));
+
+    let stopped = graph.fail(KernelFailure::Cancelled.into());
+    assert!(error(second.advance(1, &ports)).same_occurrence(&stopped));
+    drop(first);
+    drop(second);
+    assert!(error(graph.take_ready(&ports)).same_occurrence(&stopped));
+}
+
+#[test]
+fn hash_materialization_charges_each_skipped_partition_to_the_shared_page() {
+    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use std::num::NonZeroU32;
+
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (input, expected) = bytes_input(
+        IndexPurpose::KeyIds,
+        NullPolicy::Equal,
+        true,
+        1,
+        6,
+        false,
+        &ports,
+    );
+    let partitions = NonZeroUsize::new(8).unwrap();
+    let graph = BulkBuildGraph::begin(input, partitions, NonZeroUsize::MIN, &ports).unwrap();
+    let (_, _, materializing) = drive(&graph, &ports, Some(Phase::HashMaterialize));
+    let materializing = materializing.unwrap_or_else(|| task(&graph, &ports));
+    assert_eq!(materializing.phase(), Phase::HashMaterialize);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut step = StepWork::default();
+    assert_eq!(step.take(pages.rows(), 1), 1);
+    assert!(
+        graph
+            .claim_with_delivery(&ports, None, pages, &mut step)
+            .unwrap()
+            .is_none()
+    );
+
+    // Hash zero puts one original chunk in partition zero. Its boundary and
+    // the following seven empty partitions each take a whole one-row step.
+    for _ in 0..partitions.get() {
+        let mut step = StepWork::default();
+        assert!(
+            graph
+                .claim_with_delivery(&ports, None, pages, &mut step)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(step.visits(), 1);
+        assert_eq!(graph.phase().unwrap(), Phase::HashMaterialize);
+    }
+    let mut step = StepWork::default();
+    assert!(matches!(
+        graph
+            .claim_with_delivery(&ports, None, pages, &mut step)
+            .unwrap(),
+        Some(Claim::Pending)
+    ));
+    assert_eq!(step.visits(), 0);
+    assert!(graph.take_ready(&ports).unwrap().is_none());
+
+    let mut complete = finish(materializing, &ports);
+    graph.complete(&mut complete, &ports).unwrap();
+    let (ready, _, _) = drive(&graph, &ports, None);
+    let ready = ready.unwrap();
+    let occurrences = ready
+        .assignments()
+        .map(|assignment| assignment.matches().len())
+        .sum::<usize>();
+    assert_eq!(
+        occurrences,
+        expected.iter().map(|(_, rows)| rows.len()).sum::<usize>()
+    );
 }
 
 #[test]

@@ -253,7 +253,7 @@ fn change_router_required_branch_withdrawal_is_an_error_even_before_the_first_ba
     let mut operator = factory.create(1, 0);
     prepare(operator.as_mut(), &state);
     let errors = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 1);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     assert!(
         operator

@@ -23,7 +23,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use arrow::array::ListArray;
 use arrow::datatypes::{DataType, Field, Int64Type};
@@ -769,7 +768,6 @@ fn try_run_single(
     let sink = Box::new(ResultSinkFactory::new(output.clone()));
     let prepared = prepare_compiled_program_with_sink_materializer(
         Arc::clone(program),
-        Duration::from_millis(10),
         |_, authors| {
             authors
                 .seal()
@@ -782,7 +780,10 @@ fn try_run_single(
         None,
         None,
         dop,
-        std::num::NonZeroU32::new(batch_size).expect("positive fixture batch size"),
+        novarocks_spi::connector::ScanOutputPolicy {
+            max_rows: std::num::NonZeroU32::new(batch_size).expect("positive fixture batch size"),
+            ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+        },
         state,
         Arc::new(NoopTaskEventSink),
         None,
@@ -843,6 +844,18 @@ fn rows() -> Vec<Row> {
         (3, vec![Some(vec![])]),
         (4, vec![Some(vec![Some(40), None])]),
     ]
+}
+
+pub(super) fn sliced_unnest_program() -> (Arc<LocalProgram>, Vec<Vec<Option<i64>>>) {
+    let rows = [(
+        71,
+        vec![Some((0..13).map(|i| (i != 5).then_some(i)).collect())],
+    )];
+    let spec = Spec::unnest(false);
+    (
+        single_program(&rows, &spec, false).expect("compile a wide UNNEST row"),
+        oracle(&rows, &spec),
+    )
 }
 
 #[test]
@@ -1273,7 +1286,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
     drop(program);
     assert!(weak.upgrade().is_none());
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::{InputResult, NextStep},
     };
@@ -1282,7 +1295,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
     operator.bind_runtime_state(&state).unwrap();
     let duplicate = input.clone();
     let original = duplicate.columns()[0].clone();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
     let step = operator.as_mut();

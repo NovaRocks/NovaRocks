@@ -18,18 +18,22 @@
 //! Immutable per-E page directories. Coordinates identify data within the
 //! original artifact; they grant neither resource nor task authority.
 
+#[cfg(test)]
+use super::build_collection::CollectedInputs;
 use super::{
-    build_collection::CollectedInputs,
     build_state::{ProjectionDomains, build_contract},
     join_completion::{arithmetic, funded_shared, funded_vec},
 };
+#[cfg(test)]
+use crate::exec::hash_table::key_index::{BulkInput, CompleteInput};
 use crate::{
     exec::{
         chunk::{ChunkBatchProjection, ChunkSlotSchema},
         hash_table::key_index::{
-            BulkDomain, BulkInput, BulkWork, CaptureWork, CapturedPageId, CompleteInput,
-            IndexPurpose, KeyInput, KeySpec, PreparedKeyBatch, SealedCapture,
+            BulkBuildPreparation, BulkDomain, BulkWork, CaptureWork, CapturedPageId, IndexPurpose,
+            KeyInput, KeySpec, PreparedKeyBatch, SealedCapture,
         },
+        pipeline::driver_step::StepWork,
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
@@ -328,13 +332,8 @@ struct ProjectionRunMap {
 }
 impl ProjectionRunMap {
     fn new(inputs: usize, work: &BulkWork<'_>) -> ExecutionResult<Self> {
-        let mut by_k_run = funded_vec(work.owner, inputs)?;
-        for i in 0..inputs {
-            checkpoint(i, work)?;
-            by_k_run.push(None);
-        }
         Ok(Self {
-            by_k_run,
+            by_k_run: funded_vec(work.owner, inputs)?,
             _storage: work.owner.storage_lifetime(),
         })
     }
@@ -375,6 +374,26 @@ pub(crate) struct CapturedInputRun {
     _storage: ValueTypeStorageLifetime,
 }
 impl CapturedInputRun {
+    pub(crate) fn prepare(
+        self,
+        domain: &BulkDomain,
+        purpose: IndexPurpose,
+        workers: std::num::NonZeroUsize,
+        live_slots: std::num::NonZeroUsize,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<BulkBuildPreparation> {
+        let Self { captures, _storage } = self;
+        BulkBuildPreparation::new(
+            domain,
+            (captures, _storage),
+            purpose,
+            workers,
+            live_slots,
+            work,
+        )
+    }
+
+    #[cfg(test)]
     /// Consume the funded temporary directory while its actual creator is
     /// still held. No bare funded Vec escapes into another construction scope.
     pub(crate) fn into_complete(
@@ -395,157 +414,257 @@ impl CapturedInputRun {
         result
     }
 }
-impl BuildRows {
-    /// Only O(E) metadata is moved/visited. Each E already maintained all of
-    /// its page prefixes and validated each captured page's original identity.
-    pub(crate) fn from_inputs(
-        mut inputs: CollectedInputs<BuildInputReceipt>,
+/// Build-row metadata is private to the winning finalizer until every original
+/// slot, receipt and row prefix has been visited.
+pub(crate) struct BuildRowsPreparation {
+    count: usize,
+    runs: Vec<Option<RunEntry>>,
+    ordinary: Option<ProjectionRunMap>,
+    group: Option<ProjectionRunMap>,
+    full: Option<ProjectionRunMap>,
+    keys: Vec<SealedCapture>,
+    group_captures: Option<Vec<SealedCapture>>,
+    full_captures: Vec<SealedCapture>,
+    moved: usize,
+    next_prefix: usize,
+    rows: usize,
+    ordinary_nulls: Option<usize>,
+    storage: ValueTypeStorageLifetime,
+}
+
+impl BuildRowsPreparation {
+    pub(crate) fn new(
+        count: usize,
         domains: &ProjectionDomains,
         work: &BulkWork<'_>,
-    ) -> ExecutionResult<(Arc<Self>, CapturesForGraphs)> {
+    ) -> ExecutionResult<Self> {
         check(work)?;
-        let count = inputs.as_slice().len();
-        let mut runs = funded_vec(work.owner, count)?;
-        for i in 0..count {
-            checkpoint(i, work)?;
-            runs.push(None);
-        }
-        let mut ordinary = matches!(domains, ProjectionDomains::Ordinary { .. })
+        let runs = funded_vec(work.owner, count)?;
+        let ordinary = matches!(domains, ProjectionDomains::Ordinary { .. })
             .then(|| ProjectionRunMap::new(count, work))
             .transpose()?;
-        let mut group = match domains {
+        let group = match domains {
             ProjectionDomains::Naa { group: Some(_), .. } => {
                 Some(ProjectionRunMap::new(count, work)?)
             }
             _ => None,
         };
-        let mut full = matches!(domains, ProjectionDomains::Naa { .. })
+        let full = matches!(domains, ProjectionDomains::Naa { .. })
             .then(|| ProjectionRunMap::new(count, work))
             .transpose()?;
-        let mut keys = funded_vec(work.owner, if ordinary.is_some() { count } else { 0 })?;
-        let mut group_captures = group
+        let keys = funded_vec(work.owner, if ordinary.is_some() { count } else { 0 })?;
+        let group_captures = group
             .as_ref()
             .map(|_| funded_vec(work.owner, count))
             .transpose()?;
-        let mut full_captures = funded_vec(work.owner, if full.is_some() { count } else { 0 })?;
-        let mut moved = 0;
-        let mut ordinary_nulls = matches!(domains, ProjectionDomains::Naa { .. }).then_some(0usize);
-        while let Some(receipt) = inputs.pop() {
-            checkpoint(moved, work)?;
-            moved += 1;
-            let BuildInputReceipt {
-                run,
-                captures,
-                pages,
-            } = receipt;
-            if run.index() != count - moved || run != pages.run {
-                return Err(build_contract("join receipt and page run differ"));
+        let full_captures = funded_vec(work.owner, if full.is_some() { count } else { 0 })?;
+
+        Ok(Self {
+            count,
+            runs,
+            ordinary,
+            group,
+            full,
+            keys,
+            group_captures,
+            full_captures,
+            moved: 0,
+            next_prefix: 0,
+            rows: 0,
+            ordinary_nulls: matches!(domains, ProjectionDomains::Naa { .. }).then_some(0),
+            storage: work.owner.storage_lifetime(),
+        })
+    }
+
+    pub(crate) fn advance(
+        &mut self,
+        domains: &ProjectionDomains,
+        mut next_input: impl FnMut() -> ExecutionResult<Option<BuildInputReceipt>>,
+        limit: usize,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<bool> {
+        while self.runs.len() < self.count {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
             }
-            if let Some(total) = &mut ordinary_nulls {
-                let count = pages
-                    .ordinary_nulls
-                    .ok_or_else(|| build_contract("NAA E receipt has no original NULL count"))?;
-                *total = total.checked_add(count).ok_or_else(arithmetic)?;
+            check(work)?;
+            self.runs.push(None);
+            for map in [&mut self.ordinary, &mut self.group, &mut self.full]
+                .into_iter()
+                .flatten()
+            {
+                map.by_k_run.push(None);
             }
-            let slot = runs
-                .get_mut(run.0)
-                .ok_or_else(|| build_contract("join receipt has a foreign E slot"))?;
-            if slot.is_some() {
-                return Err(build_contract("join input run arrived twice"));
-            }
-            match (domains, captures, pages.summary) {
-                (
-                    ProjectionDomains::PayloadOnly,
-                    InputCaptures::PayloadOnly,
-                    ProjectionRunSummary::PayloadOnly,
-                ) => {}
-                (
-                    ProjectionDomains::Ordinary { .. },
-                    InputCaptures::Ordinary(capture),
-                    ProjectionRunSummary::Ordinary(observed),
-                ) => {
-                    if capture.input_rows() != pages.rows {
-                        return Err(build_contract(
-                            "join physical rows differ from sealed key capture",
-                        ));
-                    }
-                    ordinary
-                        .as_mut()
-                        .expect("ordinary map")
-                        .insert(observed, run)?;
-                    keys.push(capture);
-                }
-                (
-                    ProjectionDomains::Naa {
-                        group: expected, ..
-                    },
-                    InputCaptures::Naa {
-                        group: captured,
-                        full: capture,
-                    },
-                    ProjectionRunSummary::Naa {
-                        group: observed_group,
-                        full: observed_full,
-                    },
-                ) => {
-                    if expected.is_some() != captured.is_some()
-                        || capture.input_rows() != pages.rows
-                    {
-                        return Err(build_contract(
-                            "join NAA capture topology or physical rows differ",
-                        ));
-                    }
-                    if let Some(captured) = captured {
-                        if captured.input_rows() != pages.rows {
-                            return Err(build_contract(
-                                "join group physical rows differ from full capture",
-                            ));
-                        }
-                        group
-                            .as_mut()
-                            .expect("group map")
-                            .insert(observed_group, run)?;
-                        group_captures
-                            .as_mut()
-                            .expect("group directory")
-                            .push(captured);
-                    } else if observed_group.is_some() {
-                        return Err(build_contract(
-                            "join has a group page without a group domain",
-                        ));
-                    }
-                    full.as_mut()
-                        .expect("full map")
-                        .insert(observed_full, run)?;
-                    full_captures.push(capture);
-                }
-                _ => {
-                    return Err(build_contract(
-                        "join input projection kind changed before begin",
-                    ));
-                }
-            }
-            *slot = Some(RunEntry {
-                run: pages,
-                start: 0,
-                end: 0,
-            });
         }
-        if moved != count {
-            return Err(build_contract("join input directory is incomplete"));
+        while self.moved < self.count {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            check(work)?;
+            let receipt = next_input()?
+                .ok_or_else(|| build_contract("join input directory is incomplete"))?;
+            self.moved += 1;
+            self.install_receipt(receipt, domains)?;
         }
-        let mut rows = 0usize;
-        for (i, slot) in runs.iter_mut().enumerate() {
-            checkpoint(i, work)?;
-            let entry = slot
+        while self.next_prefix < self.count {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            check(work)?;
+            let entry = self.runs[self.next_prefix]
                 .as_mut()
                 .ok_or_else(|| build_contract("join input slot is missing"))?;
-            entry.start = rows;
-            rows = rows.checked_add(entry.run.rows).ok_or_else(arithmetic)?;
-            entry.end = rows;
+            entry.start = self.rows;
+            self.rows = self
+                .rows
+                .checked_add(entry.run.rows)
+                .ok_or_else(arithmetic)?;
+            entry.end = self.rows;
+            self.next_prefix += 1;
+        }
+        Ok(true)
+    }
+
+    fn install_receipt(
+        &mut self,
+        receipt: BuildInputReceipt,
+        domains: &ProjectionDomains,
+    ) -> ExecutionResult<()> {
+        let Self {
+            count,
+            runs,
+            ordinary,
+            group,
+            full,
+            keys,
+            group_captures,
+            full_captures,
+            moved,
+            ordinary_nulls,
+            ..
+        } = self;
+        let BuildInputReceipt {
+            run,
+            captures,
+            pages,
+        } = receipt;
+        if run.index() != *count - *moved || run != pages.run {
+            return Err(build_contract("join receipt and page run differ"));
+        }
+        if let Some(total) = ordinary_nulls {
+            let count = pages
+                .ordinary_nulls
+                .ok_or_else(|| build_contract("NAA E receipt has no original NULL count"))?;
+            *total = total.checked_add(count).ok_or_else(arithmetic)?;
+        }
+        let slot = runs
+            .get_mut(run.0)
+            .ok_or_else(|| build_contract("join receipt has a foreign E slot"))?;
+        if slot.is_some() {
+            return Err(build_contract("join input run arrived twice"));
+        }
+        match (domains, captures, pages.summary) {
+            (
+                ProjectionDomains::PayloadOnly,
+                InputCaptures::PayloadOnly,
+                ProjectionRunSummary::PayloadOnly,
+            ) => {}
+            (
+                ProjectionDomains::Ordinary { .. },
+                InputCaptures::Ordinary(capture),
+                ProjectionRunSummary::Ordinary(observed),
+            ) => {
+                if capture.input_rows() != pages.rows {
+                    return Err(build_contract(
+                        "join physical rows differ from sealed key capture",
+                    ));
+                }
+                ordinary
+                    .as_mut()
+                    .expect("ordinary map")
+                    .insert(observed, run)?;
+                keys.push(capture);
+            }
+            (
+                ProjectionDomains::Naa {
+                    group: expected, ..
+                },
+                InputCaptures::Naa {
+                    group: captured,
+                    full: capture,
+                },
+                ProjectionRunSummary::Naa {
+                    group: observed_group,
+                    full: observed_full,
+                },
+            ) => {
+                if expected.is_some() != captured.is_some() || capture.input_rows() != pages.rows {
+                    return Err(build_contract(
+                        "join NAA capture topology or physical rows differ",
+                    ));
+                }
+                if let Some(captured) = captured {
+                    if captured.input_rows() != pages.rows {
+                        return Err(build_contract(
+                            "join group physical rows differ from full capture",
+                        ));
+                    }
+                    group
+                        .as_mut()
+                        .expect("group map")
+                        .insert(observed_group, run)?;
+                    group_captures
+                        .as_mut()
+                        .expect("group directory")
+                        .push(captured);
+                } else if observed_group.is_some() {
+                    return Err(build_contract(
+                        "join has a group page without a group domain",
+                    ));
+                }
+                full.as_mut()
+                    .expect("full map")
+                    .insert(observed_full, run)?;
+                full_captures.push(capture);
+            }
+            _ => {
+                return Err(build_contract(
+                    "join input projection kind changed before begin",
+                ));
+            }
+        }
+        *slot = Some(RunEntry {
+            run: pages,
+            start: 0,
+            end: 0,
+        });
+
+        Ok(())
+    }
+
+    pub(crate) fn finish(
+        self,
+        domains: &ProjectionDomains,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<(Arc<BuildRows>, CapturesForGraphs)> {
+        if self.next_prefix != self.count {
+            return Err(build_contract("join input preparation has not finished"));
         }
         check(work)?;
-        let storage = work.owner.storage_lifetime();
+        let Self {
+            runs,
+            ordinary,
+            group,
+            full,
+            keys,
+            group_captures,
+            full_captures,
+            rows,
+            ordinary_nulls,
+            storage,
+            ..
+        } = self;
         let captures = match domains {
             ProjectionDomains::PayloadOnly => CapturesForGraphs::PayloadOnly,
             ProjectionDomains::Ordinary { .. } => CapturesForGraphs::Ordinary {
@@ -567,7 +686,7 @@ impl BuildRows {
         };
         let rows = funded_shared(
             work.owner,
-            Self {
+            BuildRows {
                 runs,
                 rows,
                 ordinary_nulls,
@@ -579,6 +698,25 @@ impl BuildRows {
             },
         )?;
         Ok((rows, captures))
+    }
+}
+
+impl BuildRows {
+    #[cfg(test)]
+    pub(crate) fn from_inputs(
+        mut inputs: CollectedInputs<BuildInputReceipt>,
+        domains: &ProjectionDomains,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<(Arc<Self>, CapturesForGraphs)> {
+        let mut preparation = BuildRowsPreparation::new(inputs.as_slice().len(), domains, work)?;
+        assert!(preparation.advance(
+            domains,
+            || Ok(inputs.pop()),
+            usize::MAX,
+            &mut StepWork::default(),
+            work
+        )?);
+        preparation.finish(domains, work)
     }
     pub(crate) fn len(&self) -> usize {
         self.rows

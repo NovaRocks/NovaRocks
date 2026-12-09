@@ -20,8 +20,8 @@
 //! arbitrary caller's declared input. No payload store or task graph lives here.
 
 use super::{
-    KeyInput, KeySpec, LocalHashBatch, LocalHashPolicy, PreparedKeyBatch, checkpoint_at,
-    hash_batch, invariant, reserve_push, shared,
+    KeyInput, KeySpec, LocalHashBatch, LocalHashPolicy, PreparedKeyBatch, hash_batch, invariant,
+    reserve_push, shared,
     sizing::{SizingDomain, SizingDomainKind, SizingPayload, SizingSketch},
     statistics::BuildRangeStats,
     vector,
@@ -29,7 +29,10 @@ use super::{
 use crate::{
     exec::{
         hash_table::allocation::AggregateAllocator,
-        pipeline::operator::{ConstructionFailure, InputConstructionOwner},
+        pipeline::{
+            driver_step::StepWork,
+            operator::{ConstructionFailure, InputConstructionOwner},
+        },
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
@@ -540,68 +543,23 @@ pub(crate) struct BulkInput {
     _storage: ValueTypeStorageLifetime,
 }
 impl BulkInput {
+    #[cfg(test)]
     pub(crate) fn new(
         domain: &BulkDomain,
         captures: Vec<SealedCapture>,
         work: &CaptureWork<'_>,
     ) -> ExecutionResult<Self> {
         let result = (|| {
-            let issued = domain.close_claims()?;
-            Self::assemble(domain, captures, issued, work)
+            BulkInputAssembly::new(domain, (captures, work.owner.storage_lifetime()), work)?
+                .advance(&mut StepWork::default(), usize::MAX, work)
+                .map(|input| input.expect("the synchronous constructor has a full page"))
         })();
         if let Err(cause) = &result {
             domain.latch(cause.clone());
         }
         result
     }
-    fn assemble(
-        domain: &BulkDomain,
-        captures: Vec<SealedCapture>,
-        issued: usize,
-        work: &CaptureWork<'_>,
-    ) -> ExecutionResult<Self> {
-        let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
-        checkpoint()?;
-        if captures.len() != issued {
-            return Err(invariant(ValueViolation::RowTransaction));
-        }
-        let mut output = vector(work.owner, issued)?;
-        for run in 0..issued {
-            checkpoint_at(run, &checkpoint)?;
-            output.push(None);
-        }
-        for (index, capture) in captures.into_iter().enumerate() {
-            checkpoint_at(index, &checkpoint)?;
-            if !domain.same_instance(&capture.directory.domain)
-                || !domain.spec().same_instance(capture.counts.spec())
-                || !domain
-                    .sizing_domain()
-                    .same_instance(capture.sizing.domain())
-            {
-                return Err(invariant(ValueViolation::Layout));
-            }
-            let run = capture.directory.run;
-            if run.0 >= issued {
-                return Err(invariant(ValueViolation::Bounds));
-            }
-            let slot = output
-                .get_mut(run.0)
-                .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-            if slot.is_some() {
-                return Err(invariant(ValueViolation::RowTransaction));
-            }
-            // Only E privately minted run coordinates are indexed here. No
-            // page descriptor, row, key or saved hash is visited at assembly.
-            *slot = Some(capture);
-        }
-        checkpoint()?;
-        Ok(Self {
-            captures: output,
-            sealed_runs: issued,
-            domain: domain.clone(),
-            _storage: work.owner.storage_lifetime(),
-        })
-    }
+
     pub(super) fn domain(&self) -> &BulkDomain {
         &self.domain
     }
@@ -626,6 +584,86 @@ impl BulkInput {
         self.captures.pop().flatten()
     }
 }
+/// Moves each original sealed receipt into its minted ordinal.
+pub(super) struct BulkInputAssembly {
+    captures: std::vec::IntoIter<SealedCapture>,
+    slots: Vec<Option<SealedCapture>>,
+    issued: usize,
+    domain: BulkDomain,
+    storage: ValueTypeStorageLifetime,
+    _capture_storage: ValueTypeStorageLifetime,
+}
+
+impl BulkInputAssembly {
+    pub(super) fn new(
+        domain: &BulkDomain,
+        captures: (Vec<SealedCapture>, ValueTypeStorageLifetime),
+        work: &CaptureWork<'_>,
+    ) -> ExecutionResult<Self> {
+        let issued = domain.close_claims()?;
+        work.control.checkpoint(0)?;
+        if captures.0.len() != issued {
+            return Err(invariant(ValueViolation::RowTransaction));
+        }
+        let slots = vector(work.owner, issued)?;
+        Ok(Self {
+            captures: captures.0.into_iter(),
+            slots,
+            issued,
+            domain: domain.clone(),
+            storage: work.owner.storage_lifetime(),
+            _capture_storage: captures.1,
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        work: &CaptureWork<'_>,
+    ) -> ExecutionResult<Option<BulkInput>> {
+        while self.slots.len() != self.issued {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
+            work.control.checkpoint(0)?;
+            self.slots.push(None);
+        }
+        while !self.captures.as_slice().is_empty() {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
+            work.control.checkpoint(0)?;
+            let capture = self.captures.next().expect("remaining original capture");
+            let domain = &self.domain;
+            if !domain.same_instance(&capture.directory.domain)
+                || !domain.spec().same_instance(capture.counts.spec())
+                || !domain
+                    .sizing_domain()
+                    .same_instance(capture.sizing.domain())
+            {
+                return Err(invariant(ValueViolation::Layout));
+            }
+            let slot = self
+                .slots
+                .get_mut(capture.directory.run.0)
+                .ok_or_else(|| invariant(ValueViolation::Bounds))?;
+            if slot.is_some() {
+                return Err(invariant(ValueViolation::RowTransaction));
+            }
+            // Only E privately minted run coordinates are indexed here.
+            *slot = Some(capture);
+        }
+        work.control.checkpoint(0)?;
+        Ok(Some(BulkInput {
+            captures: std::mem::take(&mut self.slots),
+            sealed_runs: self.issued,
+            domain: self.domain.clone(),
+            _storage: self.storage.clone(),
+        }))
+    }
+}
+
 fn arithmetic() -> ExecutionFailure {
     ConstructionFailure::from(
         novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,

@@ -316,9 +316,9 @@ mod tests {
         source: &mut Box<dyn crate::exec::pipeline::operator::Operator>,
         rt: &RuntimeState,
     ) -> crate::exec::pipeline::step::StepResult {
-        use crate::exec::pipeline::driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork};
+        use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         source
             .as_mut()
             .drive(&mut DriverStep::new(
@@ -349,13 +349,13 @@ mod tests {
         chunk: Chunk,
     ) {
         use crate::exec::pipeline::{
-            driver_step::{DriverStep, TurnWork},
+            driver_step::{DriverStep, DriverTurn},
             input::RawInput,
             step::InputResult,
         };
         sink.bind_runtime_state(rt).expect("install queue binding");
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -374,11 +374,11 @@ mod tests {
         rt: &RuntimeState,
     ) {
         use crate::exec::pipeline::{
-            driver_step::{DriverStep, TurnWork},
+            driver_step::{DriverStep, DriverTurn},
             step::NextStep,
         };
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -391,9 +391,9 @@ mod tests {
         sink: &mut Box<dyn crate::exec::pipeline::operator::Operator>,
         rt: &RuntimeState,
     ) {
-        use crate::exec::pipeline::driver_step::{DriverStep, TurnWork};
+        use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         sink.as_mut()
             .poll_control(&mut DriverStep::new(
                 &control,
@@ -408,13 +408,13 @@ mod tests {
         chunk: Chunk,
     ) {
         use crate::exec::pipeline::{
-            driver_step::{DriverStep, TurnWork},
+            driver_step::{DriverStep, DriverTurn},
             input::RawInput,
             step::InputResult,
         };
         let original = chunk.columns()[0].clone();
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         match sink.as_mut().try_push(
             &mut DriverStep::new(
                 &control,
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn full_queue_defers_the_same_raw_input_until_capacity_changes() {
         use crate::exec::pipeline::{
-            driver_step::{DriverStep, TurnWork},
+            driver_step::{DriverStep, DriverTurn},
             input::RawInput,
             step::{AdmissionNext, InputResult, NextStep},
         };
@@ -461,7 +461,7 @@ mod tests {
         let original = chunk.columns()[0].clone();
         let bytes = tracker.current();
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);

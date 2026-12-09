@@ -25,10 +25,14 @@ use super::{
     csr_slots::{SlotsObligation, SlotsProgress},
     join_completion::funded_shared,
 };
+#[cfg(test)]
+use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
-        hash_table::key_index::{BulkBuildGraph, BulkDomain, BulkWork, IndexPurpose, IndexView},
-        pipeline::driver_step::TurnWork,
+        hash_table::key_index::{
+            BulkBuildGraph, BulkBuildPreparation, BulkDomain, BulkWork, IndexPurpose, IndexView,
+        },
+        pipeline::driver_step::{StepWork, WorkPages},
         shared_stage::key_build_worker::{KeyBuildWorker, KeyWorkerStep},
     },
     runtime::{
@@ -63,18 +67,69 @@ enum Phase {
     Retired,
     Failed(ExecutionFailure),
 }
-pub(crate) struct ProjectionCapture<'a> {
-    pub(crate) capture: CapturedInputRun,
-    pub(crate) domain: &'a BulkDomain,
-    pub(crate) purpose: IndexPurpose,
-    pub(crate) rows: Arc<BuildRows>,
-    pub(crate) projection: ProjectionKind,
+pub(super) struct ProjectionWorkers {
+    pub(super) positions: NonZeroUsize,
+    pub(super) live_slots: NonZeroUsize,
+    pub(super) changed: Arc<Observable>,
 }
-pub(crate) struct ProjectionWorkers {
-    pub(crate) positions: NonZeroUsize,
-    pub(crate) live_slots: NonZeroUsize,
-    pub(crate) changed: Arc<Observable>,
+
+pub(super) struct ProjectionPreparation {
+    input: Option<(CapturedInputRun, BulkDomain, IndexPurpose)>,
+    graph: Option<BulkBuildPreparation>,
+    projection: ProjectionKind,
 }
+
+impl ProjectionPreparation {
+    pub(super) fn new(
+        capture: CapturedInputRun,
+        domain: &BulkDomain,
+        purpose: IndexPurpose,
+        projection: ProjectionKind,
+    ) -> Self {
+        Self {
+            input: Some((capture, domain.clone(), purpose)),
+            graph: None,
+            projection,
+        }
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        rows: &Arc<BuildRows>,
+        workers: ProjectionWorkers,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Option<Arc<ProjectionBuild>>> {
+        if let Some((capture, domain, purpose)) = self.input.take() {
+            self.graph = Some(capture.prepare(
+                &domain,
+                purpose,
+                workers.positions,
+                workers.live_slots,
+                work,
+            )?);
+        }
+        let preparation = self
+            .graph
+            .as_mut()
+            .ok_or_else(|| build_contract("join projection preparation was consumed"))?;
+        let Some(graph) = preparation.advance(pages, step, work)? else {
+            return Ok(None);
+        };
+        self.graph = None;
+        ProjectionBuild::from_graph(
+            graph,
+            Arc::clone(rows),
+            self.projection,
+            workers.positions,
+            workers.changed,
+            work,
+        )
+        .map(Some)
+    }
+}
+
 pub(crate) struct ProjectionBuild {
     phase: Mutex<Phase>,
     rows: Arc<BuildRows>,
@@ -88,7 +143,6 @@ pub(crate) enum ProjectionStep {
     Finished,
     Progressed,
     Blocked,
-    Yielded,
     Retired,
 }
 pub(crate) struct ProjectionWorker {
@@ -100,33 +154,6 @@ enum CsrWork {
     Range(CsrObligation),
 }
 impl ProjectionBuild {
-    /// Caller is the original sole begin-lease author. All input runs must
-    /// already be sealed; construction below does not declare E completion.
-    pub(crate) fn begin(
-        input: ProjectionCapture<'_>,
-        workers: ProjectionWorkers,
-        work: &BulkWork<'_>,
-    ) -> ExecutionResult<Arc<Self>> {
-        let ProjectionCapture {
-            capture,
-            domain,
-            purpose,
-            rows,
-            projection,
-        } = input;
-        let ProjectionWorkers {
-            positions,
-            live_slots,
-            changed,
-        } = workers;
-        let graph = BulkBuildGraph::begin(
-            capture.into_complete(domain, purpose, work)?,
-            positions,
-            live_slots,
-            work,
-        )?;
-        Self::from_graph(graph, rows, projection, positions, changed, work)
-    }
     fn from_graph(
         graph: BulkBuildGraph,
         rows: Arc<BuildRows>,
@@ -384,20 +411,21 @@ impl ProjectionWorker {
     pub(crate) fn step(
         &mut self,
         build: &ProjectionBuild,
-        turn: &mut TurnWork,
+        turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<ProjectionStep> {
-        self.step_with_delivery(build, turn, work, None)
+        self.step_with_delivery(build, turn.pages(), &mut StepWork::default(), work, None)
     }
 
     pub(crate) fn step_with_delivery(
         &mut self,
         build: &ProjectionBuild,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<ProjectionStep> {
-        let result = self.step_inner(build, turn, work, account);
+        let result = self.step_inner(build, pages, step, work, account);
         if let Err(cause) = &result
             && matches!(
                 cause.cause(),
@@ -423,7 +451,8 @@ impl ProjectionWorker {
     fn step_inner(
         &mut self,
         build: &ProjectionBuild,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<ProjectionStep> {
@@ -435,11 +464,7 @@ impl ProjectionWorker {
                 Phase::Csr { build, .. } => (None, Some(Arc::clone(build))),
                 Phase::Ready(_) => return Ok(ProjectionStep::Finished),
                 Phase::Transition | Phase::Retiring => {
-                    return Ok(if turn.remaining() == 0 {
-                        ProjectionStep::Yielded
-                    } else {
-                        ProjectionStep::Blocked
-                    });
+                    return Ok(ProjectionStep::Blocked);
                 }
                 Phase::Failed(cause) => return Err(cause.clone()),
                 Phase::Retired => {
@@ -458,21 +483,18 @@ impl ProjectionWorker {
             return match self.keys.step_with_delivery(
                 &graph,
                 &build.changed,
-                turn,
+                pages,
+                step,
                 work,
                 account,
             )? {
                 KeyWorkerStep::Finished => build.keys_ready(&graph, work),
                 KeyWorkerStep::Progressed => Ok(ProjectionStep::Progressed),
                 KeyWorkerStep::Blocked => Ok(ProjectionStep::Blocked),
-                KeyWorkerStep::Yielded => Ok(ProjectionStep::Yielded),
             };
         }
         let csr = csr.expect("original phase has K or CSR work");
         if self.csr.is_none() {
-            if !turn.try_consume(1) {
-                return Ok(ProjectionStep::Yielded);
-            }
             match csr.claim(work)? {
                 CsrClaim::Initialize(lease) => self.csr = Some(CsrWork::Initialize(lease)),
                 CsrClaim::Work(lease) => self.csr = Some(CsrWork::Range(lease)),
@@ -482,17 +504,8 @@ impl ProjectionWorker {
                 CsrClaim::Retired => return Ok(ProjectionStep::Retired),
             }
         }
-        let quota = turn.remaining();
-        if quota == 0 {
-            return Ok(ProjectionStep::Yielded);
-        }
-        if !turn.try_consume(quota) {
-            return Err(build_contract(
-                "join projection lost its original turn allowance",
-            ));
-        }
         match self.csr.as_mut().expect("retained original CSR lease") {
-            CsrWork::Initialize(lease) => match lease.initialize(quota as usize, work.control)? {
+            CsrWork::Initialize(lease) => match lease.initialize(pages, work.control)? {
                 SlotsProgress::Initialized => {
                     let settled = lease.settle()?;
                     self.csr = None;
@@ -503,14 +516,13 @@ impl ProjectionWorker {
                     })
                 }
                 SlotsProgress::Progressed => Ok(ProjectionStep::Progressed),
-                SlotsProgress::Yielded => Ok(ProjectionStep::Yielded),
                 SlotsProgress::Retired => {
                     lease.retire()?;
                     self.csr = None;
                     Ok(ProjectionStep::Retired)
                 }
             },
-            CsrWork::Range(lease) => match lease.advance(quota as usize, work)? {
+            CsrWork::Range(lease) => match lease.advance(pages, work)? {
                 CsrProgress::Done => {
                     let settled = lease.settle()?;
                     self.csr = None;
@@ -521,7 +533,6 @@ impl ProjectionWorker {
                     })
                 }
                 CsrProgress::Progressed => Ok(ProjectionStep::Progressed),
-                CsrProgress::Yielded => Ok(ProjectionStep::Yielded),
                 CsrProgress::Retired => {
                     lease.retire()?;
                     self.csr = None;
@@ -533,5 +544,4 @@ impl ProjectionWorker {
 }
 
 #[cfg(test)]
-#[path = "build_projection_tests.rs"]
 mod tests;

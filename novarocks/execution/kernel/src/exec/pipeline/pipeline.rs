@@ -32,6 +32,7 @@ use crate::runtime::task::ExecutionResult;
 use std::sync::Arc;
 
 use super::driver::{PipelineDriver, PipelineDriverBindings};
+use super::driver_step::WorkPages;
 use super::instance::OperatorInstance;
 use super::operator::input_construction::{
     ConstructionFailure, InputConstructionProfile, try_task_input_construction_factory,
@@ -61,6 +62,7 @@ pub struct Pipeline {
     id: i32,
     op_factories: Vec<Box<dyn OperatorFactory>>,
     dop: i32,
+    work_pages: WorkPages,
 }
 
 impl Pipeline {
@@ -69,7 +71,13 @@ impl Pipeline {
             id,
             op_factories,
             dop: dop.max(1),
+            work_pages: WorkPages::ENGINE,
         }
+    }
+
+    pub(crate) fn with_work_pages(mut self, pages: WorkPages) -> Self {
+        self.work_pages = pages;
+        self
     }
 
     pub fn id(&self) -> i32 {
@@ -224,6 +232,7 @@ impl Pipeline {
                 std::sync::Arc::clone(ctx.runtime_state()),
                 ctx.task_key(),
                 PipelineDriverBindings::new(ctx.event_sink())
+                    .with_work_pages(self.work_pages)
                     .with_query_memory(ctx.runtime_state().query_memory().cloned())
                     .with_task_input_pipeline(self.op_factories[source_idx].counts_task_input()),
             ));

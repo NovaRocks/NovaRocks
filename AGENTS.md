@@ -453,11 +453,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
   `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Work 的资金等待。
-  原申请退出 Work 后按同一记录访问预算继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
-  driver 只在有效闸门与普通净增长同时成立后拦新摄取，源头仍推进已开始的读取、原范围和已确认的 EOF。
+  原申请在步界退出 Work，按 Memory 界定的页继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
+  driver 在步界读原 Work 的关闭状态和段净增长，有效闸门与正增长同时成立后在本轮拦新摄取。
+  源头仍推进已开始的读取、原范围和已确认的 EOF。同线程对同一 Work 的嵌套普通入口沿用外层活动。
   `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放、结清和排空的验证入口。
   生产强制保持关闭。压力证据、真实同域扩额和集群仲裁分别在各自接入阶段验证。
-  见 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
+  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
@@ -527,10 +528,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Scheduling and observable event mechanisms.
 
 - `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
-  Driver-owned scan source: the scan pipeline's one driver polls the
-  connector page stream directly, refills its per-turn poll budget, and
-  observes the stream's close as pending finish. No scan thread pool or scan
-  chunk queue exists; see ADR-0159.
+  一个 scan Driver 直接 poll 同一条 Connector 流，每步最多消费一个输入块。
+  宿主按轮次提供不透明的 `ConnectorTurn`，close 观察原 owner 的实际退出。
+  Driver 在有可执行的下一步时按时间片让出，真实等待保留原事件与代次。
+  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 
 ### 4.6 Exchange and Runtime
 
@@ -1505,13 +1506,13 @@ the guide differ.
   恢复须待上游支持 Arrow 60 与 zstd 0.14，并满足 ADR-0138，见 ADR-0204。
   StarRocks is retired and must not be restored through a local-binding config
   or runtime fallback.
-- **Connector scan execution**: inspect
-  `novarocks/spi/src/connector/read_stack/page_stream.rs` (the page stream
-  contract and poll budget), `novarocks/worker/src/typed_connector_runtime/stream.rs`
-  (split claims, successor window and per-split streams as one stream) and
-  `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`. Keep one
-  stream per scan driver, the fan-out inside the builder's scan branch, and
-  close as observation of physical exit; see ADR-0159.
+- **Connector scan execution**：从
+  `novarocks/spi/src/connector/read_stack/page_stream.rs` 查看流契约和 `ConnectorTurn`。
+  `novarocks/worker/src/typed_connector_runtime/stream.rs` 在同一流内管理 split 领取、
+  后继预备及退出。 `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
+  使用宿主观察区分协作与外部等待。每个 scan Driver poll 一条流，fan-out 由 builder
+  在 scan 分支内装配，原 close 观察真正退出。
+  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 - **FE/BE interface behavior**: inspect `novarocks/server/coordinator/src/**`,
   `novarocks/query/statements/src/**`, `novarocks/worker/src/**`,
   `novarocks/native-adapter/src/**`, and the neutral contracts under `novarocks/spi/**`

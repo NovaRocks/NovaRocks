@@ -105,7 +105,7 @@ impl From<FundingRequestFailure> for crate::runtime::task::ExecutionFailure {
 
 #[derive(Clone)]
 pub enum FundingRequestStatus {
-    /// The original host should enqueue another turn.
+    /// The original host can run another settlement page.
     Continue,
     /// Subscribe to all notifications, then recheck all sampled generations.
     Waiting {
@@ -383,7 +383,7 @@ impl<O: FundingOperation> Request<O> {
         };
         // Keep one visit available for the bounded post-install check of
         // a newly discovered constraint. The attempt spends only what it uses.
-        let reserve = usize::from(budget.remaining() > 1);
+        let reserve = usize::from(!only_first && budget.remaining() > 1);
         let attempt = budget.with_reserved(reserve, |admission| {
             state
                 .operation

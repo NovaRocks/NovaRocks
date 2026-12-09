@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A real Driver turn lends one allowance across operators and nested calls.
+//! The driver lends one page per call and preserves data at slice boundaries.
 
-use super::{
+use crate::exec::pipeline::{
     driver::{DriverState, PipelineDriver},
-    driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep},
+    driver_step::{DriverStep, WorkPages},
     input::{AcceptedInput, InputPreparationFailure, PreparedInput, RawInput},
     operator::{InputEncodingPolicy, Operator, OperatorLifecycle},
     shape::{
@@ -60,7 +60,7 @@ struct ReceiverCounts {
 struct Observation {
     site: &'static str,
     generation: u64,
-    remaining: u32,
+    remaining: usize,
 }
 #[derive(Default)]
 struct Observed {
@@ -73,11 +73,11 @@ struct Observed {
     source_array: Mutex<Option<Weak<dyn Array>>>,
 }
 fn observe(ctx: &mut DriverStep<'_>, observed: &Observed, site: &'static str) {
-    let work = ctx.work();
+    let rows = ctx.pages().rows();
     observed.trace.lock().unwrap().push(Observation {
         site,
-        generation: work.generation().get(),
-        remaining: work.remaining(),
+        generation: ctx.turn_generation().get(),
+        remaining: ctx.step_work().remaining(rows),
     });
 }
 
@@ -137,10 +137,9 @@ impl SourceKernel for OneBatch {
             .values
             .as_ref()
             .expect("the finished source must not be repolled");
-        // Charge only the actual production call, once for each source value.
-        if !ctx.work().try_consume(u32::try_from(values.len()).unwrap()) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
+        // This fixture fits the original source batch in one call's page.
+        let rows = ctx.pages().rows();
+        assert_eq!(ctx.step_work().take(rows, values.len()), values.len());
         observe(ctx, &self.observed, "source.after");
         let values = self.values.take().unwrap();
         let rows = values.len() as u64;
@@ -184,15 +183,16 @@ impl TransformKernel for NestedPass {
         self.observed.receivers[0]
             .apply
             .fetch_add(1, Ordering::SeqCst);
+        let rows = ctx.pages().rows();
         observe(ctx, &self.observed, "first.before");
         {
             let mut outer = ctx.operator_step(1, PipelineOperation::Push);
-            assert!(outer.work().try_consume(1));
+            assert_eq!(outer.step_work().take(rows, 1), 1);
             observe(&mut outer, &self.observed, "outer.after");
             {
                 let mut inner = outer.operator_step(1, PipelineOperation::Preparation);
                 observe(&mut inner, &self.observed, "inner.before");
-                assert!(inner.work().try_consume(1));
+                assert_eq!(inner.step_work().take(rows, 1), 1);
                 observe(&mut inner, &self.observed, "inner.after");
             }
             observe(&mut outer, &self.observed, "outer.reborrow_returned");
@@ -232,10 +232,9 @@ impl DeferredPass {
         site: &'static str,
     ) -> ExecutionResult<StepResult> {
         observe(ctx, &self.observed, site);
+        let rows = ctx.pages().rows();
         let mut nested = ctx.operator_step(2, PipelineOperation::Pull);
-        if !nested.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
+        assert_eq!(nested.step_work().take(rows, 1), 1);
         observe(&mut nested, &self.observed, "second.completed");
         let chunk = self
             .input
@@ -266,13 +265,14 @@ impl TransformKernel for DeferredPass {
             "accept once before resuming the original work"
         );
         self.input = Some(input);
-        self.advance(ctx, "second.first_turn")
+        observe(ctx, &self.observed, "second.accepted");
+        Ok(StepResult::new(None, NextStep::Runnable, 0))
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.observed.receivers[1]
             .drive
             .fetch_add(1, Ordering::SeqCst);
-        self.advance(ctx, "second.next_turn")
+        self.advance(ctx, "second.resumed")
     }
     fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.observed.receivers[1]
@@ -334,10 +334,9 @@ impl Drop for Collect {
 }
 
 #[test]
-fn actual_driver_turn_shares_allowance_across_operators_and_nested_reborrows_without_repreparing() {
-    let expected = (0..DEFAULT_TURN_WORK_UNITS - 2)
-        .map(|i| i as i32 * 3 + 7)
-        .collect::<Vec<_>>();
+fn actual_driver_resumes_each_owned_step_without_repreparing_or_splitting_the_batch() {
+    let expected = vec![7, 10, 13, 16, 19, 22];
+    let rows = WorkPages::ENGINE.rows();
     let observed = Arc::new(Observed::default());
     let preparation = |index| IdentityPreparation {
         index,
@@ -371,7 +370,15 @@ fn actual_driver_turn_shares_allowance_across_operators_and_nested_reborrows_wit
     let state = Arc::new(RuntimeState::default());
     let mut driver = PipelineDriver::new(71, operators, None, vec![], state.clone(), None);
 
-    assert_eq!(driver.process(Duration::from_secs(1)), DriverState::Ready);
+    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    assert_eq!(observed.source_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(observed.receivers[0].apply.load(Ordering::SeqCst), 0);
+    for _ in 0..16 {
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        if observed.receivers[1].apply.load(Ordering::SeqCst) != 0 {
+            break;
+        }
+    }
     assert!(state.error().is_none());
     assert!(observed.output.lock().unwrap().is_empty());
     assert_eq!(observed.source_calls.load(Ordering::SeqCst), 1);
@@ -393,31 +400,44 @@ fn actual_driver_turn_shares_allowance_across_operators_and_nested_reborrows_wit
             .upgrade()
             .is_some()
     );
-    let generation = observed.trace.lock().unwrap()[0].generation;
-    let expected_first = [
-        ("source.before", DEFAULT_TURN_WORK_UNITS),
-        ("source.after", 2),
-        ("first.before", 2),
-        ("outer.after", 1),
-        ("inner.before", 1),
-        ("inner.after", 0),
-        ("outer.reborrow_returned", 0),
-        ("first.after", 0),
-        ("second.first_turn", 0),
-    ]
-    .into_iter()
-    .map(|(site, remaining)| Observation {
-        site,
-        generation,
-        remaining,
-    })
-    .collect::<Vec<_>>();
-    assert_eq!(*observed.trace.lock().unwrap(), expected_first);
+    let accepted_generation = {
+        let trace = observed.trace.lock().unwrap();
+        let measured = trace
+            .iter()
+            .map(|record| (record.site, record.remaining))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            measured,
+            [
+                ("source.before", rows),
+                ("source.after", rows - expected.len()),
+                ("first.before", rows),
+                ("outer.after", rows - 1),
+                ("inner.before", rows - 1),
+                ("inner.after", rows - 2),
+                ("outer.reborrow_returned", rows - 2),
+                ("first.after", rows - 2),
+                ("second.accepted", rows),
+            ]
+        );
+        let source = trace[0].generation;
+        assert_eq!(trace[1].generation, source);
+        let first = trace[2].generation;
+        assert!(source < first);
+        assert!(trace[2..8].iter().all(|entry| entry.generation == first));
+        let second = trace[8].generation;
+        assert!(first < second);
+        second
+    };
 
-    assert_eq!(
-        driver.process(Duration::from_secs(1)),
-        DriverState::Finished
-    );
+    let mut result = DriverState::Ready;
+    for _ in 0..16 {
+        result = driver.process(Duration::ZERO);
+        if !matches!(result, DriverState::Ready) {
+            break;
+        }
+    }
+    assert_eq!(result, DriverState::Finished);
     assert!(state.error().is_none());
     assert_eq!(*observed.output.lock().unwrap(), expected);
     assert_eq!(observed.source_calls.load(Ordering::SeqCst), 1);
@@ -440,18 +460,20 @@ fn actual_driver_turn_shares_allowance_across_operators_and_nested_reborrows_wit
             .is_none()
     );
     let trace = observed.trace.lock().unwrap();
+    let resumed_generation = trace[9].generation;
+    assert!(resumed_generation > accepted_generation);
     assert_eq!(
-        &trace[expected_first.len()..],
+        &trace[9..],
         &[
             Observation {
-                site: "second.next_turn",
-                generation: generation + 1,
-                remaining: DEFAULT_TURN_WORK_UNITS
+                site: "second.resumed",
+                generation: resumed_generation,
+                remaining: rows,
             },
             Observation {
                 site: "second.completed",
-                generation: generation + 1,
-                remaining: DEFAULT_TURN_WORK_UNITS - 1
+                generation: resumed_generation,
+                remaining: rows - 1,
             },
         ]
     );

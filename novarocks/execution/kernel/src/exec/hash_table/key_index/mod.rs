@@ -50,6 +50,7 @@ pub use table::{ContentKeyIndexSizing, estimate_content_key_index};
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub(crate) use bulk::CompleteInput;
 #[expect(
     unused_imports,
@@ -68,15 +69,16 @@ pub(crate) use bulk_build::BulkReady;
 )]
 pub(crate) use bulk_build::Completion as BulkCompletion;
 pub(crate) use bulk_build::{
-    BulkAssignments, BulkBuildGraph, BulkBuildStep, Claim as BulkClaim, StepAdvance,
+    BulkAssignments, BulkBuildGraph, BulkBuildPreparation, BulkBuildStep, Claim as BulkClaim,
+    StepAdvance,
 };
 pub(crate) use bulk_read::BulkPresenceBatch;
 pub(crate) use bulk_read::BulkProbeBatch;
 pub(crate) use bulk_read::{BulkKey, BulkMatch, IndexView};
+#[cfg(test)]
+pub(crate) use capture::BulkInput;
 pub(crate) use capture::CapturedPageId;
-pub(crate) use capture::{
-    BulkDomain, BulkInput, CaptureBuilder, CaptureWork, EvaluatedPage, SealedCapture,
-};
+pub(crate) use capture::{BulkDomain, CaptureBuilder, CaptureWork, EvaluatedPage, SealedCapture};
 pub(crate) use direct_int::DirectWork as BulkWork;
 pub(crate) use export::ExportedKeys;
 #[cfg(test)]

@@ -685,6 +685,8 @@ pub(crate) enum ExecutionReason {
     #[cfg(test)]
     MvAggregateStateInconsistent = 672,
     SortKeyNumberValue = 673,
+    DriverNoProgressObligation = 674,
+    DriverControlPageWithoutProgress = 675,
 }
 impl ExecutionReason {
     pub(crate) const fn code(self) -> NonZeroU16 {

@@ -358,6 +358,179 @@ fn required_and_optional_credit_use_the_same_original_work_balance() {
 }
 
 #[test]
+fn a_data_refill_publishes_the_funded_prefix_and_stops_at_the_first_refusal() {
+    let f = Fixture::new(128, ExchangeInputOrder::OrderedPerStream);
+    f.backlog(f.a, 1, 0, 3, &[3]);
+    f.deliver(f.a, 1, 0, 3);
+    let demand = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: 23,
+        head_wire_bytes: 5,
+        following_wire_lengths: vec![7, 11],
+    };
+    f.owner
+        .state()
+        .streams
+        .get_mut(&f.b)
+        .unwrap()
+        .register(&demand, 1024 * 1024)
+        .unwrap();
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let pending = authority.maintain(0);
+    let mut attempts = Vec::new();
+    let progress = f
+        .owner
+        .refill_with(
+            RefillCaller::DataClaim,
+            |range| {
+                attempts.push(range.sequence);
+                if range.sequence == sequence(1) {
+                    Ok(None)
+                } else {
+                    Err(ExchangeFundingUnavailable::SettlementPending(
+                        pending.clone(),
+                    ))
+                }
+            },
+            |capacity| f.owner.prepare_records(capacity),
+        )
+        .unwrap();
+    assert!(progress == RefillProgress::EndDataStep);
+    assert_eq!(attempts, [sequence(1), sequence(2)]);
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 5);
+    assert_eq!(f.snapshot().credit_publications, 2);
+    assert_eq!(f.snapshot().work_refused, 1);
+}
+
+#[test]
+fn a_refused_required_grant_yields_when_its_sender_stops_during_funding() {
+    let f = Fixture::new(128, ExchangeInputOrder::OrderedPerStream);
+    let (stopped, live) = if f.a < f.b { (f.a, f.b) } else { (f.b, f.a) };
+    let demand = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: 7,
+        head_wire_bytes: 7,
+        following_wire_lengths: Vec::new(),
+    };
+    for stream in [stopped, live] {
+        f.owner
+            .state()
+            .streams
+            .get_mut(&stream)
+            .unwrap()
+            .register(&demand, 1024 * 1024)
+            .unwrap();
+    }
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let pending = authority.maintain(0);
+    let mut attempts = 0;
+    let progress = f
+        .owner
+        .refill_with(
+            RefillCaller::DataClaim,
+            |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    f.owner.stop_sender(stopped).unwrap();
+                    Err(ExchangeFundingUnavailable::SettlementPending(
+                        pending.clone(),
+                    ))
+                } else {
+                    Ok(None)
+                }
+            },
+            |capacity| f.owner.prepare_records(capacity),
+        )
+        .unwrap();
+    assert!(progress == RefillProgress::EndDataStep);
+    assert_eq!(attempts, 1);
+    assert_eq!(f.owner.facts(stopped).unwrap().credit_end_offset, 0);
+    assert_eq!(f.owner.facts(live).unwrap().credit_end_offset, 0);
+    assert!(f.owner.state().waiting_for_work.is_none());
+    assert!(matches!(
+        f.owner.state().refill_continuation,
+        Some(RefillContinuation::Recheck)
+    ));
+
+    let (unit, ended_step) = f.owner.claim_for_data_step(1, None, false).unwrap();
+    assert!(unit.is_none() && !ended_step);
+    assert_eq!(f.owner.facts(live).unwrap().credit_end_offset, 0);
+    let (unit, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
+    assert!(unit.is_none() && !ended_step);
+    assert_eq!(f.owner.facts(live).unwrap().credit_end_offset, 7);
+    assert!(f.owner.state().refill_continuation.is_none());
+    assert_eq!(f.snapshot().floor_grants, 1);
+    assert_eq!(f.snapshot().credit_publications, 1);
+}
+
+#[test]
+fn a_required_grant_waits_for_supervised_coverage_and_publishes_only_once() {
+    use novarocks_memory::ExternalRef;
+    use std::num::NonZeroU64;
+
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
+        .unwrap();
+    let f = Fixture::with_work(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        1,
+        Some((authority.clone(), work)),
+    );
+    let demand = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: 7,
+        head_wire_bytes: 7,
+        following_wire_lengths: Vec::new(),
+    };
+    f.owner
+        .state()
+        .streams
+        .get_mut(&f.a)
+        .unwrap()
+        .register(&demand, 1024 * 1024)
+        .unwrap();
+    let pending = authority.maintain(0);
+    let mut attempts = 0;
+    let progress = f
+        .owner
+        .refill_with(
+            RefillCaller::DataClaim,
+            |_| {
+                attempts += 1;
+                Err(ExchangeFundingUnavailable::SettlementPending(
+                    pending.clone(),
+                ))
+            },
+            |_| panic!("record storage follows funded credit"),
+        )
+        .unwrap();
+    assert!(progress == RefillProgress::EndDataStep);
+    assert_eq!(attempts, 1);
+    assert!(matches!(f.owner.state().waiting_for_work, Some((stream, _)) if stream == f.a));
+    for first_poll in [true, false] {
+        let (unit, _) = f.owner.claim_for_data_step(1, None, first_poll).unwrap();
+        assert!(unit.is_none());
+    }
+    f.registry.poll_waiting_refunds(&pending);
+    assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 0);
+    assert_eq!(f.snapshot().work_refused, 1);
+
+    let covered = authority.maintain(authority.settlement_page(1).unwrap());
+    f.registry.poll_waiting_refunds(&covered);
+    f.registry.poll_waiting_refunds(&covered);
+    assert!(f.owner.state().waiting_for_work.is_none());
+    assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 7);
+    assert_eq!(f.snapshot().credit_publications, 1);
+    assert_eq!(f.snapshot().floor_grants, 1);
+    assert_eq!(f.snapshot().work_refused, 1);
+}
+
+#[test]
 fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
     use novarocks_memory::ExternalRef;
     use std::num::NonZeroU64;
@@ -404,6 +577,7 @@ fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
     let mut funding_attempts = 0;
     f.owner
         .refill_with(
+            RefillCaller::Service,
             |range| {
                 let result = f.owner.funding(range);
                 funding_attempts += 1;
@@ -425,6 +599,190 @@ fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
         .unwrap();
     assert_eq!(funding_attempts, 2);
     assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, UNIT);
+    assert_eq!(f.snapshot().floor_grants, 2);
+}
+
+#[test]
+fn the_last_claim_defers_the_original_optional_range_to_the_next_data_step() {
+    use novarocks_memory::ExternalRef;
+    use std::num::NonZeroU64;
+
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let account = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
+        .unwrap();
+    let f = Fixture::with_work(
+        96 * 1024,
+        ExchangeInputOrder::OrderedPerStream,
+        1,
+        Some((Arc::clone(&authority), account.clone())),
+    );
+    let held = Fixture::with_work(
+        96 * 1024,
+        ExchangeInputOrder::OrderedPerStream,
+        2,
+        Some((authority, account)),
+    );
+    const UNIT: u64 = 40 * 1024;
+    assert_eq!(
+        held.backlog(held.a, 1, 0, UNIT, &[UNIT]).credit_end_offset,
+        UNIT
+    );
+    assert_eq!(f.backlog(f.a, 1, 0, 3, &[3]).credit_end_offset, 3);
+    f.deliver(f.a, 1, 0, 3);
+    f.end(f.a, 2, 3);
+    let demand = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: UNIT,
+        head_wire_bytes: UNIT,
+        following_wire_lengths: Vec::new(),
+    };
+    let range = ExchangeUnitRange {
+        sequence: sequence(1),
+        start_offset: 0,
+        wire_bytes: UNIT,
+    };
+    f.owner
+        .state()
+        .streams
+        .get_mut(&f.b)
+        .unwrap()
+        .register(&demand, 1024 * 1024)
+        .unwrap();
+    let mut attempts = Vec::new();
+    let mut after_release = None;
+    let first_step = f
+        .owner
+        .refill_with(
+            RefillCaller::DataClaim,
+            |candidate| {
+                attempts.push(candidate);
+                let result = f.owner.funding(candidate);
+                assert!(
+                    matches!(result, Err(ExchangeFundingUnavailable::Refused(_))),
+                    "{result:?}"
+                );
+                let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
+                let claimed = claimed.expect("the racing consumer claims the last ready Unit");
+                assert!(!ended_step);
+                assert_eq!(claimed.stream, f.a);
+                assert_eq!(claimed.sequence, sequence(1));
+                f.owner.publish_handoffs(1, &[(f.a, sequence(1))]).unwrap();
+                drop(claimed);
+                held.owner.stop_sender(held.a).unwrap();
+                after_release = Some(f.owner.instance.observable.generation());
+                result
+            },
+            |capacity| f.owner.prepare_records(capacity),
+        )
+        .unwrap();
+    assert!(first_step == RefillProgress::EndDataStep);
+    assert_eq!(attempts, vec![range]);
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 0);
+    assert_eq!(f.owner.status(1), (0, 1, false, false));
+    assert!(matches!(
+        f.owner.state().refill_continuation,
+        Some(RefillContinuation::Retry(stream, saved)) if stream == f.b && saved == range
+    ));
+    assert_ne!(
+        Some(f.owner.instance.observable.generation()),
+        after_release,
+        "the receiver publishes its retained grant continuation"
+    );
+
+    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, false).unwrap();
+    assert!(claimed.is_none());
+    assert!(!ended_step);
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 0);
+
+    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
+    assert!(!ended_step);
+    assert!(
+        claimed.is_none(),
+        "the next step retries even with an empty ready queue"
+    );
+    assert!(f.owner.state().refill_continuation.is_none());
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, UNIT);
+    assert_eq!(f.snapshot().floor_grants, 2);
+    assert_eq!(f.snapshot().credit_publications, 2);
+    f.deliver(f.b, 1, 0, UNIT);
+    f.end(f.b, 2, UNIT);
+    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
+    let claimed = claimed.expect("the exact previously refused range is delivered");
+    assert!(!ended_step);
+    assert_eq!((claimed.stream, claimed.sequence), (f.b, range.sequence));
+    assert!(
+        f.owner.complete().is_err(),
+        "the claim alone cannot complete the End prefix"
+    );
+    f.owner
+        .publish_handoffs(1, &[(f.b, range.sequence)])
+        .unwrap();
+    drop(claimed);
+    f.owner.complete().unwrap();
+    assert_eq!(f.owner.status(1), (0, 2, false, false));
+}
+
+#[test]
+fn a_required_grant_defers_record_allocation_retry_after_a_handoff() {
+    let f = Fixture::new(16, ExchangeInputOrder::OrderedPerStream);
+    f.backlog(f.a, 1, 0, 3, &[3]);
+    f.deliver(f.a, 1, 0, 3);
+    let claimed = f.owner.claim(1, None).unwrap().unwrap();
+    assert_eq!((claimed.stream, claimed.sequence), (f.a, sequence(1)));
+    let demand = ExchangeBacklog {
+        next_sequence: sequence(2),
+        start_offset: 3,
+        pending_wire_bytes: 5,
+        head_wire_bytes: 5,
+        following_wire_lengths: Vec::new(),
+    };
+    {
+        let mut state = f.owner.state();
+        assert_eq!(state.occupied_bytes(), 0);
+        let flow = state.streams.get_mut(&f.a).unwrap();
+        flow.units.shrink_to_fit();
+        assert_eq!(flow.units.capacity(), 1);
+        flow.register(&demand, 1024 * 1024).unwrap();
+    }
+    let range = ExchangeUnitRange {
+        sequence: sequence(2),
+        start_offset: 3,
+        wire_bytes: 5,
+    };
+    let mut attempts = Vec::new();
+    let progress = f
+        .owner
+        .refill_with(
+            RefillCaller::DataClaim,
+            |candidate| {
+                attempts.push(candidate);
+                Ok(None)
+            },
+            |_| {
+                f.owner.publish_handoffs(1, &[(f.a, sequence(1))]).unwrap();
+                Err(
+                    ExchangeSlotError::Receipt(ExchangeReceiptError::RecordStorageAllocation {
+                        bytes: 1,
+                    })
+                    .into(),
+                )
+            },
+        )
+        .unwrap();
+    drop(claimed);
+    assert!(progress == RefillProgress::EndDataStep);
+    assert_eq!(attempts, [range]);
+    assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 3);
+    assert!(matches!(
+        f.owner.state().refill_continuation,
+        Some(RefillContinuation::Retry(stream, saved)) if stream == f.a && saved == range
+    ));
+
+    let (unit, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
+    assert!(unit.is_none() && !ended_step);
+    assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 8);
     assert_eq!(f.snapshot().floor_grants, 2);
 }
 
@@ -451,6 +809,7 @@ fn the_last_claim_retries_a_concurrent_optional_record_storage_refusal() {
     let mut record_attempts = 0;
     f.owner
         .refill_with(
+            RefillCaller::Service,
             |range| f.owner.funding(range),
             |capacity| {
                 record_attempts += 1;

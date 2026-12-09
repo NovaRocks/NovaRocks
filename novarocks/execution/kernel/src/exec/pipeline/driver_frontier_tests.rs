@@ -26,25 +26,25 @@ use crate::exec::pipeline::{
 use std::sync::atomic::AtomicUsize;
 
 #[derive(Clone, Copy)]
-enum Role {
+pub(super) enum Role {
     Source,
     Receiver,
     Pass,
     Gate,
 }
-struct Probe {
+pub(super) struct Probe {
     role: Role,
     event: Arc<Observable>,
-    ready: Arc<AtomicBool>,
-    next: NextStep,
+    pub(super) ready: Arc<AtomicBool>,
+    pub(super) next: NextStep,
     input: Option<AcceptedInput>,
     page: Option<Chunk>,
-    calls: Arc<AtomicUsize>,
-    accepts: Arc<AtomicUsize>,
+    pub(super) calls: Arc<AtomicUsize>,
+    pub(super) accepts: Arc<AtomicUsize>,
     deadline: Option<DriverBlockDeadline>,
 }
 impl Probe {
-    fn new(role: Role, event: Arc<Observable>) -> Self {
+    pub(super) fn new(role: Role, event: Arc<Observable>) -> Self {
         Self {
             role,
             event,
@@ -73,7 +73,7 @@ impl Probe {
             deadline: self.deadline,
         }
     }
-    fn already_waiting(mut self) -> Self {
+    pub(super) fn already_waiting(mut self) -> Self {
         self.next = NextStep::Wait(self.wait());
         self.page = None;
         self
@@ -144,7 +144,7 @@ impl StepOperator for Probe {
         Ok(())
     }
 }
-fn driver(operators: Vec<Box<dyn Operator>>) -> PipelineDriver {
+pub(super) fn driver(operators: Vec<Box<dyn Operator>>) -> PipelineDriver {
     PipelineDriver::new(
         1,
         operators,
@@ -154,10 +154,10 @@ fn driver(operators: Vec<Box<dyn Operator>>) -> PipelineDriver {
         None,
     )
 }
-fn sink() -> Box<dyn Operator> {
+pub(super) fn sink() -> Box<dyn Operator> {
     crate::exec::operators::NoopSinkFactory::new().create(1, 0)
 }
-fn blocked(
+pub(super) fn blocked(
     driver: &mut PipelineDriver,
     reason: BlockedReason,
 ) -> (Arc<Observable>, u64, Option<DriverBlockDeadline>) {

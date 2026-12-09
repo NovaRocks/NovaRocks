@@ -26,7 +26,7 @@ use novarocks_memory::{
 };
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 pub use request::{
@@ -209,6 +209,7 @@ pub struct NodeMemory {
     availability: VersionSignal,
     activity: VersionSignal,
     gate: Mutex<MemoryGate>,
+    blocks_intake: AtomicBool,
     constraints: Mutex<ConstraintDirectory>,
     waits: Mutex<Waits>,
     next_identity: AtomicU64,
@@ -224,6 +225,7 @@ impl NodeMemory {
             availability,
             activity,
             gate: Mutex::new(MemoryGate::default()),
+            blocks_intake: AtomicBool::new(false),
             constraints: Mutex::new(ConstraintDirectory::default()),
             waits: Mutex::new(BTreeMap::new()),
             next_identity: AtomicU64::new(0),
@@ -235,12 +237,22 @@ impl NodeMemory {
         *self.gate.lock().expect("memory gate lock")
     }
 
+    pub(crate) fn blocks_intake(&self) -> bool {
+        self.blocks_intake.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn funding_authority(&self) -> &MemoryAuthority {
+        &self.authority
+    }
+
     fn update_gate(&self, update: impl FnOnce(&mut MemoryGate)) {
         let wake = {
             let mut gate = self.gate.lock().expect("memory gate lock");
             let previous = *gate;
             update(&mut gate);
-            previous.blocks_intake() && !gate.blocks_intake()
+            let blocks_intake = gate.blocks_intake();
+            self.blocks_intake.store(blocks_intake, Ordering::Release);
+            previous.blocks_intake() && !blocks_intake
                 || previous.enforcement_enabled && !gate.enforcement_enabled
         };
         if wake {

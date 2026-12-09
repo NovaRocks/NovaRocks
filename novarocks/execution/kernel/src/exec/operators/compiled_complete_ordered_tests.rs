@@ -385,7 +385,6 @@ fn run_complete_typed(
     let effects = Arc::new(Effects::default());
     let prepared = prepare_compiled_program_pipeline_execution_with_profiler(
         f.program.clone(),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         scans,
@@ -652,6 +651,10 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     );
     let effects = Arc::new(Effects::default());
     let mut operator = factory.create(1, 0);
+    let (mut connector_host, turn) =
+        novarocks_spi::connector::read_stack::ConnectorTurnControl::new();
+    connector_host.begin(std::time::Instant::now() + std::time::Duration::from_secs(30));
+    operator.bind_connector_turn(turn, connector_host.observation());
     operator.set_mem_tracker(tracker.clone());
     operator.set_construction_factory(creation.clone());
     operator.set_task_event_sink(effects.clone());

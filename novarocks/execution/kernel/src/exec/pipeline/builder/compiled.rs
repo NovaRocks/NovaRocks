@@ -537,7 +537,7 @@ pub(crate) fn build_compiled_pipeline_graph(
         None,
         1,
         0,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        WorkPages::ENGINE,
     )
     .map(|(graph, _preparation)| graph)
 }
@@ -561,7 +561,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     task_tracker: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
     local_exchange_bytes_per_driver: usize,
     local_exchange_max_rows: i64,
-    output_batch_rows: std::num::NonZeroU32,
+    work_pages: WorkPages,
 ) -> ExecutionResult<(
     PipelineGraph,
     crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
@@ -598,7 +598,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
         operator_buffer_chunks: 1,
         local_exchange_buffer_mem_limit_per_driver: local_exchange_bytes_per_driver,
         local_exchange_max_buffered_rows: local_exchange_max_rows,
-        output_batch_rows,
+        work_pages,
     };
     let mut build = build_node(program, graph.root(), &mut ctx, &error, ordered)?;
     // Statistics owns its specific original bounded materializer. Other root
@@ -630,7 +630,14 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     let root_id = build.pipeline.id;
     let mut pipelines = vec![build.pipeline];
     pipelines.append(&mut build.extra_pipelines);
-    Ok((PipelineGraph { pipelines, root_id }, ctx.summary_authors))
+    Ok((
+        PipelineGraph {
+            pipelines,
+            root_id,
+            work_pages: ctx.work_pages,
+        },
+        ctx.summary_authors,
+    ))
 }
 
 /// Keeps the compiler's physical diagnostic sources through driver creation.
@@ -846,7 +853,7 @@ fn build_recursive_node(
                     Arc::clone(program),
                     id,
                     Arc::clone(error),
-                    ctx.output_batch_rows,
+                    ctx.work_pages.output_rows(),
                 )?,
             ));
             Ok(build)
@@ -1117,10 +1124,7 @@ fn build_recursive_node(
             };
             let source = ExchangeSourceFactory::new_compiled(node_id, binding)
                 .with_position_shards(position_shards)
-                .with_output_policy(novarocks_spi::connector::ScanOutputPolicy {
-                    max_rows: ctx.output_batch_rows,
-                    ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
-                });
+                .with_output_policy(ctx.work_pages.output_policy());
             #[cfg(novarocks_dev_controls)]
             let source = {
                 // receiver_node_id already checked that this node has a
@@ -1202,7 +1206,7 @@ fn build_recursive_node(
                 Arc::clone(program),
                 id,
                 Arc::clone(error),
-                ctx.output_batch_rows,
+                ctx.work_pages.output_rows(),
             )?;
             let build = build_node(program, *input, ctx, error, ordered)?;
             let mut build = gather_to_one(build, ctx, node_id);
@@ -1478,7 +1482,7 @@ fn build_recursive_node(
                 Arc::clone(program),
                 id,
                 Arc::clone(error),
-                ctx.output_batch_rows,
+                ctx.work_pages.output_rows(),
             )?;
             let mut build = build_node(program, *input, ctx, error, ordered)?;
             build.pipeline.factories.push(Box::new(factory));
@@ -2026,7 +2030,7 @@ mod aggregate_tests;
 
 #[cfg(test)]
 #[path = "compiled_join_tests.rs"]
-mod join_tests;
+pub(super) mod join_tests;
 
 #[cfg(test)]
 #[path = "compiled_runtime_filter_tests.rs"]

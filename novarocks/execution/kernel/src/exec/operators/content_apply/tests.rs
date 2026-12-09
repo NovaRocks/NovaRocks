@@ -24,6 +24,7 @@ use crate::{
             EvaluatedPage, IndexPurpose,
         },
         pipeline::{
+            driver_step::{DriverTurn, WorkPages},
             operator::{
                 InputConstructionOwner, input_construction::try_runtime_input_construction_factory,
             },
@@ -40,7 +41,8 @@ use arrow::{
     datatypes::Schema,
 };
 use novarocks_functions::KernelEvaluationControl;
-use std::num::NonZeroU64;
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use std::num::{NonZeroU32, NonZeroU64};
 
 struct Control;
 
@@ -54,7 +56,7 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
+pub(super) fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
     let tracker = MemTracker::new_root("content apply original test tracker");
     let factory = try_runtime_input_construction_factory(
         representation_construction_profile().unwrap(),
@@ -67,7 +69,10 @@ fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
     (factory.begin_typed_construction(&schema).unwrap(), tracker)
 }
 
-fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: Arc<MemTracker>) -> BulkWork<'a> {
+pub(super) fn ports<'a>(
+    owner: &'a dyn InputConstructionOwner,
+    tracker: Arc<MemTracker>,
+) -> BulkWork<'a> {
     BulkWork {
         owner,
         allocator: AggregateAllocator::new(tracker.clone()),
@@ -76,8 +81,24 @@ fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: Arc<MemTracker>) ->
     }
 }
 
-fn next_turn(units: u32) -> TurnWork {
-    TurnWork::new(NonZeroU64::new(1).unwrap(), units)
+pub(super) fn work_pages(rows: u32) -> WorkPages {
+    WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(rows).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    })
+}
+
+pub(super) fn with_content_page<T>(
+    pages: WorkPages,
+    used: usize,
+    conversions: &mut ValueConversionContext,
+    run: impl FnOnce(&mut DriverStep<'_>) -> T,
+) -> T {
+    let control = RuntimeErrorState::default();
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+    let mut ctx = DriverStep::new(&control, &mut turn, conversions);
+    assert_eq!(ctx.step_work().take(pages.rows(), used), used);
+    run(&mut ctx)
 }
 
 fn build_index(arrays: &[ArrayRef], events: Vec<i8>, work: &BulkWork<'_>) -> ContentApplyIndex {
@@ -142,7 +163,22 @@ fn build_index(arrays: &[ArrayRef], events: Vec<i8>, work: &BulkWork<'_>) -> Con
     }
     let ready = graph.take_ready(work).unwrap().unwrap();
     let mut finalizer = WeightFinalizer::new(ready, sealed_weights, work).unwrap();
-    while !finalizer.advance(&mut next_turn(2), work).unwrap() {}
+    let mut conversions = ValueConversionContext::default();
+    loop {
+        let finished = with_content_page(work_pages(2), 1, &mut conversions, |ctx| {
+            let finished = finalizer.advance(ctx, work).unwrap();
+            let visits = ctx.step_work().visits();
+            if finished {
+                assert!(visits <= 2);
+            } else {
+                assert_eq!(visits, 2);
+            }
+            finished
+        });
+        if finished {
+            break;
+        }
+    }
     finalizer.finish(work).unwrap()
 }
 
@@ -222,18 +258,13 @@ fn net_weights_drive_distinct_location_selection_and_tail_counts() {
     let mut inserted = Vec::new();
     let mut conversions = ValueConversionContext::default();
     let page_rows = NonZeroUsize::new(1).unwrap();
+    let pages = work_pages(2);
     while tail.counts().is_none() {
-        if let Some(page) = tail
-            .next_page(
-                &index,
-                page_rows,
-                &mut next_turn(1),
-                &mut conversions,
-                &work,
-                || Ok(false),
-            )
-            .unwrap()
-        {
+        let page = with_content_page(pages, 1, &mut conversions, |ctx| {
+            tail.next_page(&index, page_rows, ctx, &work, || Ok(false))
+                .unwrap()
+        });
+        if let Some(page) = page {
             let values = page.arrays()[0]
                 .as_any()
                 .downcast_ref::<Int64Array>()
@@ -256,21 +287,55 @@ fn net_weights_drive_distinct_location_selection_and_tail_counts() {
 }
 
 #[test]
+fn tail_bounds_zero_weight_visits_in_output_and_verification() {
+    let (owner, tracker) = work_owner();
+    let work = ports(owner.as_ref(), tracker);
+    let index = build_index(
+        &[Arc::new(Int64Array::from(vec![10, 10, 20, 20, 30, 30]))],
+        vec![1, -1, 1, -1, 1, -1],
+        &work,
+    );
+    assert_eq!(index.len(), 3);
+    let keys = 0..index.len();
+    let mut output = ContentApplyTail::new(keys.clone(), &index).unwrap();
+    let mut prefix = ContentApplyTail::new(keys, &index).unwrap();
+    let mut conversions = ValueConversionContext::default();
+    let output_rows = NonZeroUsize::new(3).unwrap();
+    let pages = work_pages(1);
+    for next in 1..=3 {
+        for (already_used, expected) in [(1, next - 1), (0, next)] {
+            with_content_page(pages, already_used, &mut conversions, |ctx| {
+                let page = output
+                    .next_page(&index, output_rows, ctx, &work, || {
+                        panic!("zero insertion weight cannot produce an output candidate")
+                    })
+                    .unwrap();
+                assert!(page.is_none());
+                assert_eq!(output.next, expected);
+            });
+            with_content_page(pages, already_used, &mut conversions, |ctx| {
+                prefix.verify_next(&index, ctx, &work).unwrap();
+                assert_eq!(prefix.next, expected);
+            });
+        }
+        assert_eq!(output.counts().is_some(), next == 3);
+        assert_eq!(prefix.counts().is_some(), next == 3);
+    }
+    assert_eq!(output.counts(), prefix.counts());
+}
+
+#[test]
 fn read_only_prefix_survives_later_visible_weight_cancellation() {
     let (owner, tracker) = work_owner();
     let work = ports(owner.as_ref(), tracker);
     let value = |rows| Arc::new(Int64Array::from(rows)) as ArrayRef;
     let compare = |index: &ContentApplyIndex| {
         let mut proof = ContentApplyTail::new(0..index.len(), index).unwrap();
+        let mut conversions = ValueConversionContext::default();
         while proof.counts().is_none() {
-            proof
-                .verify_next(
-                    index,
-                    &mut next_turn(1),
-                    &mut ValueConversionContext::default(),
-                    &work,
-                )
-                .unwrap();
+            with_content_page(work_pages(1), 0, &mut conversions, |ctx| {
+                proof.verify_next(index, ctx, &work).unwrap();
+            });
         }
         proof.counts().unwrap()
     };

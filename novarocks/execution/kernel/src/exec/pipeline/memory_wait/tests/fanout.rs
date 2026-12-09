@@ -342,11 +342,8 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
         state.clone(),
         Some(key),
     );
-    super::fixtures::is_memory_blocked(&mut driver);
-    assert_eq!(
-        driver.blocked_observable_snapshot().unwrap().2,
-        Some(deadline)
-    );
+    let (_, _, recheck) = super::fixtures::memory_park(&mut driver);
+    assert_eq!(recheck, Some(deadline));
     let schedule = driver.schedule_state();
     let completion = DriverGroupCompletion::new(1, state.error_state());
     let context = Arc::new(TaskContext::new(

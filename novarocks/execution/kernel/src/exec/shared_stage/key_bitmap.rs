@@ -20,6 +20,7 @@
 //! Readiness is the original phase barrier, never an Observable notification.
 
 use super::{ContractFailure, arithmetic, funded_shared, funded_vec};
+use crate::exec::pipeline::driver_step::StepWork;
 use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
@@ -175,7 +176,6 @@ pub(crate) enum BitmapFreeze {
 pub(crate) enum InitProgress {
     Initialized,
     Progressed,
-    Yielded,
     Retired,
 }
 /// Only the original phase can issue this opaque lease. Its pending Arc never
@@ -186,21 +186,61 @@ pub(crate) struct InitObligation {
     obligation: Option<RangeObligation<ExecutionFailure, ValueTypeStorageLifetime>>,
     words: Range<usize>,
 }
-impl KeyBitmapInit {
+pub(crate) struct KeyBitmapPreparation {
+    rows: usize,
+    count: usize,
+    segments: Vec<OnceLock<Arc<Segment>>>,
+    storage: ValueTypeStorageLifetime,
+}
+impl KeyBitmapPreparation {
     pub(crate) fn new(
         rows: usize,
         workers: NonZeroUsize,
+        owner: &dyn InputConstructionOwner,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<Self> {
+        control.checkpoint(0)?;
+        let count = words_for_rows(rows)?.min(workers.get());
+        Ok(Self {
+            rows,
+            count,
+            segments: funded_vec(owner, count)?,
+            storage: owner.storage_lifetime(),
+        })
+    }
+
+    pub(crate) fn advance(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<bool> {
+        while self.segments.len() < self.count {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            control.checkpoint(1)?;
+            self.segments.push(OnceLock::new());
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn finish(
+        self,
         changed: Arc<Observable>,
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
         contract: ContractFailure,
-    ) -> ExecutionResult<Arc<Self>> {
+    ) -> ExecutionResult<Arc<KeyBitmapInit>> {
         control.checkpoint(0)?;
-        let count = words_for_rows(rows)?.min(workers.get());
-        let mut segments = funded_vec(owner, count)?;
-        for _ in 0..count {
-            control.checkpoint(1)?;
-            segments.push(OnceLock::new());
+        let Self {
+            rows,
+            count,
+            segments,
+            storage,
+        } = self;
+        if segments.len() != count {
+            return Err(contract("bitmap directory preparation is incomplete"));
         }
         let ranges = funded_shared(
             owner,
@@ -214,7 +254,7 @@ impl KeyBitmapInit {
         ranges.begin(count, NonZeroUsize::MIN)?;
         funded_shared(
             owner,
-            Self {
+            KeyBitmapInit {
                 state: Mutex::new(State {
                     phase: Phase::Initializing,
                     segments: Some(segments),
@@ -223,10 +263,27 @@ impl KeyBitmapInit {
                 changed,
                 rows,
                 contract,
-                _storage: owner.storage_lifetime(),
+                _storage: storage,
             },
         )
     }
+}
+
+impl KeyBitmapInit {
+    #[cfg(test)]
+    pub(crate) fn new(
+        rows: usize,
+        workers: NonZeroUsize,
+        changed: Arc<Observable>,
+        owner: &dyn InputConstructionOwner,
+        control: &dyn KernelEvaluationControl,
+        contract: ContractFailure,
+    ) -> ExecutionResult<Arc<Self>> {
+        let mut preparation = KeyBitmapPreparation::new(rows, workers, owner, control)?;
+        assert!(preparation.advance(&mut StepWork::default(), usize::MAX, control)?);
+        preparation.finish(changed, owner, control, contract)
+    }
+
     fn state(&self) -> ExecutionResult<MutexGuard<'_, State>> {
         self.state.lock().map_err(|poisoned| {
             drop(poisoned.into_inner());
@@ -371,7 +428,7 @@ impl InitObligation {
     }
     pub(crate) fn initialize(
         &mut self,
-        quota: usize,
+        page_words: NonZeroUsize,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<InitProgress> {
         let notify = self.owner.changed.defer_notify();
@@ -416,10 +473,7 @@ impl InitObligation {
             if segment.words.len() == target {
                 return Ok(InitProgress::Initialized);
             }
-            if quota == 0 {
-                return Ok(InitProgress::Yielded);
-            }
-            let count = quota.min(target - segment.words.len());
+            let count = page_words.get().min(target - segment.words.len());
             let end = segment
                 .words
                 .len()
@@ -427,7 +481,7 @@ impl InitObligation {
                 .ok_or_else(|| self.owner.ranges.latch(arithmetic()))?;
             // This uniquely owned Vec is already reserved for its entire
             // physical segment. Push cannot grow allocation; each turn adds
-            // only its original quota. No global write lock or raw address.
+            // at most one work page. No global write lock or raw address.
             while segment.words.len() < end {
                 control
                     .checkpoint(1)

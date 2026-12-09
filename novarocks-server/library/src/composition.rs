@@ -601,7 +601,8 @@ fn worker_process_memory_observation(
             (
                 crate::memory_observation::attribution_snapshot()
                     .with_observation_metadata_bytes(memory_authority.observation_metadata_bytes())
-                    .with_work_memory(memory_authority.work_memory_sample()),
+                    .with_work_memory(memory_authority.work_memory_sample())
+                    .with_settlement(memory_authority.settlement_snapshot()),
                 crate::memory_observation::sample_physical(),
             )
         }),
@@ -1070,6 +1071,8 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
     let runtime = &config.runtime;
     ExecutionRuntimeConfig {
         driver_threads: runtime.actual_exec_threads(),
+        driver_time_slice:
+            novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
         exchange_send_buffer_bytes: runtime.exchange_send_buffer_bytes,
         exchange_max_transmit_batched_bytes: runtime.exchange_max_transmit_batched_bytes.max(1),
         operator_buffer_chunks: runtime.operator_buffer_chunks.max(1),

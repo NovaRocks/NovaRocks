@@ -47,7 +47,6 @@ use crate::{
 // bounded. Neither this geometry nor the turn budget limits admitted data.
 const SEGMENT_BATCHES: usize = 32;
 const INITIAL_DIRECTORY_CAPACITY: usize = 4;
-const CLEANUP_TURN_UNITS: usize = 16;
 const WITHDRAWN: usize = usize::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +93,7 @@ pub(crate) struct RetainedLaneSnapshot {
 }
 
 pub(crate) struct RetainedLane {
+    cleanup_rows: std::num::NonZeroUsize,
     state: Mutex<LaneState>,
     events: Arc<Observable>,
     demand_events: Arc<Observable>,
@@ -299,8 +299,12 @@ impl LaneState {
 impl RetainedLane {
     /// Called within the producer's Work before any driver
     /// can publish a batch or claim a cursor.
-    pub(crate) fn new(reader_count: usize) -> ExecutionResult<Arc<Self>> {
+    pub(crate) fn new(
+        reader_count: usize,
+        cleanup_rows: std::num::NonZeroUsize,
+    ) -> ExecutionResult<Arc<Self>> {
         Ok(Arc::new(Self {
+            cleanup_rows,
             state: Mutex::new(LaneState {
                 cursors: Cursors::new(reader_count)?,
                 segments: VecDeque::new(),
@@ -570,7 +574,9 @@ impl RetainedLane {
 
         let mut removed_batches = 0;
         let mut released_metadata = false;
-        for _ in 0..CLEANUP_TURN_UNITS {
+        // Count detached items, including independent metadata and batches
+        // whose payload has no logical bytes.
+        for _ in 0..self.cleanup_rows.get() {
             let item = self
                 .state
                 .lock()

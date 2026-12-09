@@ -22,7 +22,8 @@ use super::contract;
 use crate::{
     exec::{
         hash_table::key_index::{BulkKey, BulkWork, IndexView},
-        shared_stage::{funded_vec, key_bitmap::KeyBitmap},
+        pipeline::driver_step::StepWork,
+        shared_stage::{funded_shared, funded_vec, key_bitmap::KeyBitmap},
     },
     runtime::task::ExecutionResult,
 };
@@ -38,21 +39,36 @@ pub(super) struct KeySpace {
 }
 
 impl KeySpace {
-    pub(super) fn new(view: Arc<IndexView>, work: &BulkWork<'_>) -> ExecutionResult<Self> {
-        let mut ends = funded_vec(work.owner, view.partition_count())?;
-        let mut end = 0usize;
-        for partition in 0..view.partition_count() {
+    pub(super) fn prepare(view: Arc<IndexView>, work: &BulkWork<'_>) -> ExecutionResult<Arc<Self>> {
+        let ends = funded_vec(work.owner, view.partition_count())?;
+        funded_shared(
+            work.owner,
+            Self {
+                view,
+                ends,
+                _storage: work.owner.storage_lifetime(),
+            },
+        )
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<bool> {
+        while self.ends.len() < self.view.partition_count() {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
             work.control.checkpoint(0)?;
-            end = end
-                .checked_add(view.key_count(partition)?)
+            let end = self
+                .len()
+                .checked_add(self.view.key_count(self.ends.len())?)
                 .ok_or_else(|| contract("set operation key space overflow"))?;
-            ends.push(end);
+            self.ends.push(end);
         }
-        Ok(Self {
-            view,
-            ends,
-            _storage: work.owner.storage_lifetime(),
-        })
+        Ok(true)
     }
 
     pub(super) fn len(&self) -> usize {
