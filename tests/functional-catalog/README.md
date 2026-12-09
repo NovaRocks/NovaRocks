@@ -2066,8 +2066,11 @@ Compatibility with Trino clients and independent Trino oracles
 **System primary**
 
 - `system-scenario:trino-interop/encoding-conformance`
+- `system-scenario:trino-interop/iceberg-view-roundtrip`
 - `system-scenario:trino-interop/jdbc-probe`
+- `system-scenario:trino-interop/mysql-client-refusal`
 - `system-scenario:trino-interop/official-cli`
+- `system-scenario:trino-interop/python-dbapi`
 
 ### `trino.protocol`
 
