@@ -4130,7 +4130,7 @@ pub(crate) mod tests {
         let inbound_capabilities = TaskInboundCapabilities::new();
         RpcTaskExecutionHost::new(
             Arc::new(compiled_package_host::interpreter()),
-            RpcQueryContextRuntime::new(Arc::clone(&facts.memory_authority)),
+            RpcQueryContextRuntime::new_fixture(Arc::clone(&facts.memory_authority)),
             facts,
             Arc::clone(&inbound_capabilities),
             novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -10797,7 +10797,7 @@ pub(crate) mod tests {
             let inbound_capabilities = TaskInboundCapabilities::new();
             RpcTaskExecutionHost::new(
                 Arc::new(interpreter()),
-                RpcQueryContextRuntime::new(Arc::clone(&facts.0.memory_authority)),
+                RpcQueryContextRuntime::new_fixture(Arc::clone(&facts.0.memory_authority)),
                 facts,
                 Arc::clone(&inbound_capabilities),
                 novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -11343,7 +11343,7 @@ pub(crate) mod tests {
             let inbound_capabilities = TaskInboundCapabilities::new();
             RpcTaskExecutionHost::new(
                 Arc::new(interpreter()),
-                RpcQueryContextRuntime::new(Arc::clone(&facts.stub.memory_authority)),
+                RpcQueryContextRuntime::new_fixture(Arc::clone(&facts.stub.memory_authority)),
                 facts,
                 Arc::clone(&inbound_capabilities),
                 novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(

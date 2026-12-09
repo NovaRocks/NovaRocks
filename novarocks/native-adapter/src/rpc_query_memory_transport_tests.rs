@@ -41,7 +41,7 @@ fn admission(
 #[test]
 fn mem_a1_v2_none_creates_real_account_without_local_policy_or_grant() {
     let authority = authority(32);
-    let runtime = RpcQueryContextRuntime::new(authority.clone());
+    let runtime = RpcQueryContextRuntime::new_fixture(authority.clone());
     let before = authority.root().committed_bytes();
     let context = runtime
         .establish_query_resources(execution(1), None)
@@ -62,7 +62,7 @@ fn mem_a1_v2_none_creates_real_account_without_local_policy_or_grant() {
 #[test]
 fn mem_a1_v2_none_real_metadata_refusal_keeps_typed_cause_and_full_legacy_text() {
     let authority = authority(1);
-    let runtime = RpcQueryContextRuntime::new(authority.clone());
+    let runtime = RpcQueryContextRuntime::new_fixture(authority.clone());
     let before = authority.root().committed_bytes();
     let error = runtime
         .establish_query_resources(execution(1), None)
@@ -92,7 +92,7 @@ fn mem_a1_v2_none_real_metadata_refusal_keeps_typed_cause_and_full_legacy_text()
 #[test]
 fn mem_a1_installed_account_is_carried_without_erasing_policy_or_granting_work() {
     let authority = authority(32);
-    let runtime = RpcQueryContextRuntime::new(authority);
+    let runtime = RpcQueryContextRuntime::new_fixture(authority);
     let context = runtime
         .establish_query_resources(execution(1), Some(8192))
         .unwrap();
@@ -123,7 +123,7 @@ fn mem_a1_installed_account_is_carried_without_erasing_policy_or_granting_work()
 #[test]
 fn mem_a1_owner_creation_keeps_actual_typed_metadata_cause_and_legacy_text() {
     let authority = authority(1);
-    let runtime = RpcQueryContextRuntime::new(authority.clone());
+    let runtime = RpcQueryContextRuntime::new_fixture(authority.clone());
     let error = runtime
         .establish_query_resources(execution(1), None)
         .err()
@@ -150,7 +150,7 @@ fn mem_a1_owner_creation_keeps_actual_typed_metadata_cause_and_legacy_text() {
 #[test]
 fn mem_a1_backend_binder_checks_actual_owner_attempt_and_authority() {
     let authority = authority(32);
-    let runtime = RpcQueryContextRuntime::new(authority.clone());
+    let runtime = RpcQueryContextRuntime::new_fixture(authority.clone());
     let context = runtime
         .establish_query_resources(execution(1), Some(8192))
         .unwrap();
@@ -175,7 +175,7 @@ fn mem_a1_backend_binder_checks_actual_owner_attempt_and_authority() {
 }
 #[test]
 fn mem_a1_v2_none_then_some_then_none_keeps_the_real_context_owner_and_policy() {
-    let runtime = RpcQueryContextRuntime::new(authority(32));
+    let runtime = RpcQueryContextRuntime::new_fixture(authority(32));
     let context = runtime
         .establish_query_resources(execution(1), None)
         .unwrap();
@@ -216,7 +216,7 @@ fn mem_a1_v2_none_then_some_then_none_keeps_the_real_context_owner_and_policy() 
 #[test]
 fn mem_a1_v2_owner_release_waits_for_actual_task_and_account_retirement() {
     let authority = authority(32);
-    let runtime = RpcQueryContextRuntime::new(authority.clone());
+    let runtime = RpcQueryContextRuntime::new_fixture(authority.clone());
     let before = authority.root().committed_bytes();
     let context = runtime
         .establish_query_resources(execution(1), None)
@@ -256,7 +256,7 @@ fn mem_a1_v2_owner_release_waits_for_actual_task_and_account_retirement() {
 #[test]
 fn mem_a1_v2_owner_release_is_not_funded_domain_teardown_evidence() {
     let authority = authority(32);
-    let runtime = RpcQueryContextRuntime::new(authority.clone());
+    let runtime = RpcQueryContextRuntime::new_fixture(authority.clone());
     let context = runtime
         .establish_query_resources(execution(1), None)
         .unwrap();
@@ -280,7 +280,7 @@ fn mem_a1_v2_owner_release_is_not_funded_domain_teardown_evidence() {
 #[test]
 fn fragment_query_early_type_binding_and_later_admission_consume_same_account() {
     let authority = authority(32);
-    let runtime = RpcQueryContextRuntime::new(authority.clone());
+    let runtime = RpcQueryContextRuntime::new_fixture(authority.clone());
     let context = runtime
         .establish_query_resources(execution(37), None)
         .unwrap();
@@ -320,7 +320,7 @@ fn fragment_query_early_type_binding_and_later_admission_consume_same_account() 
 }
 #[test]
 fn fragment_query_refused_early_type_memory_does_not_create_a_task_guard() {
-    let runtime = RpcQueryContextRuntime::new(authority(32));
+    let runtime = RpcQueryContextRuntime::new_fixture(authority(32));
     let context = runtime
         .establish_query_resources(execution(38), Some(1024))
         .unwrap();
@@ -351,7 +351,7 @@ fn query_memory_keeps_the_optional_node_request_separate_from_the_work_limit() {
         node_query_bytes: Some(96 << 20),
     };
     for (administrator, expected_limit) in [(64 << 20, 64 << 20), (128 << 20, 96 << 20)] {
-        let runtime = RpcQueryContextRuntime::new(authority(32))
+        let runtime = RpcQueryContextRuntime::new_fixture(authority(32))
             .with_query_work_limit(NonZeroU64::new(250 << 20))
             .with_node_query_limit(NonZeroU64::new(administrator));
         let context = runtime
@@ -394,7 +394,7 @@ fn query_memory_zero_rejects_actual_growth_and_an_unprotected_mode_rejects_the_r
         node_query_bytes: Some(0),
     };
     let memory = authority(32);
-    let runtime = RpcQueryContextRuntime::new(memory.clone())
+    let runtime = RpcQueryContextRuntime::new_fixture(memory.clone())
         .with_query_work_limit(NonZeroU64::new(64 << 20));
     assert!(matches!(
         runtime.establish_query_resources(execution(40), request),

@@ -208,7 +208,7 @@ pub fn observe_original_native_preparation(
         .work_limit_bytes()
         .and_then(NonZeroU64::new)
         .unwrap();
-    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(authority)
+    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new_fixture(authority)
         .with_query_work_limit(Some(work_limit));
     let context = Arc::new(
         ParticipationResources::try_new(

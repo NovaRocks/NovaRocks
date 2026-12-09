@@ -31,7 +31,7 @@ fn mem_a1_v2_actual_none_metadata_refusal_uses_existing_task_resource_category()
     let mut config = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);
     config.max_accounts = 1;
     let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-    let runtime = RpcQueryContextRuntime::new(authority);
+    let runtime = RpcQueryContextRuntime::new_fixture(authority);
     let execution =
         QueryExecutionId::new(QueryId::new(97401, 97402), AttemptId::new(1).unwrap()).unwrap();
     let identity = TaskIdentity::new(

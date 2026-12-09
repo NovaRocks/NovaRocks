@@ -105,13 +105,10 @@ pub struct WorkerServerConfig {
     pub node_version: NodeVersion,
     /// Process-wide immutable engine function metadata and implementations.
     pub function_set: Arc<SealedExecutionFunctionSet>,
-    /// The one memory capacity authority this OS process was given.
-    ///
-    /// The backend receives a handle, never the right to install a second
-    /// authority: a capacity bound belongs to the process, and a role that
-    /// could mint its own would be governing a budget nobody else can see.
+    /// Process allocation observation used by service lanes.
     pub memory_authority: Arc<MemoryAuthority>,
-    pub local_memory: Option<Arc<LocalMemoryManager>>,
+    /// The Worker pool and its QueryId registry.
+    pub local_memory: Arc<LocalMemoryManager>,
     pub rpc_transport: WorkerRpcTransport,
     pub announce: WorkerAnnounceConfig,
     /// Server-validated hierarchy for retained query results.
@@ -436,7 +433,7 @@ struct BackendExecutionRuntimeInput {
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
     memory_authority: Arc<MemoryAuthority>,
-    local_memory: Option<Arc<LocalMemoryManager>>,
+    local_memory: Arc<LocalMemoryManager>,
 }
 
 impl BackendExecutionRuntimeInput {
@@ -444,23 +441,19 @@ impl BackendExecutionRuntimeInput {
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
         memory_authority: Arc<MemoryAuthority>,
+        local_memory: Arc<LocalMemoryManager>,
     ) -> Self {
         Self {
             config,
             exchange_flow_limits: ExchangeFlowLimits::default(),
             function_set,
             memory_authority,
-            local_memory: None,
+            local_memory,
         }
     }
 
     fn with_exchange_flow_limits(mut self, limits: ExchangeFlowLimits) -> Self {
         self.exchange_flow_limits = limits;
-        self
-    }
-
-    fn with_local_memory(mut self, memory: Option<Arc<LocalMemoryManager>>) -> Self {
-        self.local_memory = memory;
         self
     }
 }
@@ -506,27 +499,21 @@ fn compose_worker_application_services(
             WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error)
         })?,
     );
-    let memory_pump = if let Some(manager) = &local_memory {
-        let pool = manager.pool_handle().ok_or_else(|| {
+    let pool = local_memory.pool_handle().ok_or_else(|| {
+        WorkerApplicationError::new(
+            WorkerApplicationErrorKind::Configuration,
+            "Worker memory manager requires a local pool",
+        )
+    })?;
+    let memory_pump = execution_runtime
+        .node_memory()
+        .attach_pool(pool)
+        .map_err(|error| {
             WorkerApplicationError::new(
                 WorkerApplicationErrorKind::Configuration,
-                "Worker memory manager requires a local pool",
+                format!("attach Worker memory pool notification: {error}"),
             )
         })?;
-        Some(
-            execution_runtime
-                .node_memory()
-                .attach_pool(pool)
-                .map_err(|error| {
-                    WorkerApplicationError::new(
-                        WorkerApplicationErrorKind::Configuration,
-                        format!("attach Worker memory pool notification: {error}"),
-                    )
-                })?,
-        )
-    } else {
-        None
-    };
     let exchange_receiver_port: Arc<dyn ExchangeReceiverPort> = Arc::new(
         ExecutionRuntimeExchangeReceiverPort::new(Arc::clone(&execution_runtime)),
     );
@@ -594,12 +581,10 @@ fn compose_worker_application_services(
     // One task protocol owner per process, on this process's own identity and
     // its monotonic clock, routed to the real execution owners.
     let runtime_filter_factory = WorkerRuntimeFilterParticipantFactory::new(data_runtime.clone());
-    let queries =
-        crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::clone(&memory_authority));
-    let queries = match local_memory {
-        Some(manager) => queries.with_local_memory_manager(manager),
-        None => queries,
-    };
+    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(
+        Arc::clone(&memory_authority),
+        local_memory,
+    );
     #[cfg(novarocks_dev_controls)]
     let queries = match test_session {
         Some(session) => queries.with_test_controls(Some(session.rpc_controls.clone())),
@@ -792,7 +777,7 @@ fn compose_worker_application_services(
         catalog_manifest,
         worker_process_id,
         execution_runtime,
-        memory_pump,
+        memory_pump: Some(memory_pump),
         root_producer_pool,
         exchange_receiver_port,
         worker_node,
@@ -1184,9 +1169,9 @@ impl WorkerApplicationHost {
                 execution_runtime_config,
                 function_set,
                 memory_authority,
+                local_memory,
             )
-            .with_exchange_flow_limits(exchange_flow_limits)
-            .with_local_memory(local_memory),
+            .with_exchange_flow_limits(exchange_flow_limits),
             result_retained_limits,
             result_retained_budget,
             root_producer_limits,
@@ -1853,7 +1838,7 @@ mod tests {
             test_session: None,
             memory_authority: novarocks_native_adapter::worker_test_support::test_memory_authority(
             ),
-            local_memory: None,
+            local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
             bind_host: "127.0.0.1".to_string(),
             grpc_port,
             control_grpc_port,
@@ -1996,6 +1981,7 @@ mod tests {
                 execution_runtime_config(),
                 test_execution_function_set(),
                 Arc::clone(&memory_authority),
+                novarocks_native_adapter::worker_test_support::test_local_memory(),
             )
             .with_exchange_flow_limits(exchange_flow_limits),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
@@ -2660,6 +2646,7 @@ mod tests {
                 execution_runtime_config(),
                 metadata,
                 Arc::clone(&memory_authority),
+                novarocks_native_adapter::worker_test_support::test_local_memory(),
             ),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
                 .expect("valid test result retained-byte limits"),

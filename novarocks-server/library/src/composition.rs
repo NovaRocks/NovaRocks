@@ -509,7 +509,7 @@ pub(crate) fn compose_worker_server_config(
         node_version,
         function_set,
         memory_authority: std::sync::Arc::clone(&memory_authority),
-        local_memory: Some(std::sync::Arc::clone(&local_memory)),
+        local_memory: std::sync::Arc::clone(&local_memory),
         rpc_transport: backend_rpc_transport(worker_trust.transport()),
         rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
         announce,

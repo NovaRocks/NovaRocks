@@ -122,6 +122,14 @@ pub fn test_memory_authority() -> Arc<MemoryAuthority> {
     )
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
+pub fn test_local_memory() -> Arc<novarocks_memory::LocalMemoryManager> {
+    Arc::new(
+        novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 16 << 20, 16 << 20)
+            .expect("the test pool must be valid"),
+    )
+}
+
 /// A process-owned timer observation for fixtures that do not install a query runtime.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_scan_stream_host() -> novarocks_worker::ScanStreamHost {
