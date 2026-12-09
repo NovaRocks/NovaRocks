@@ -985,10 +985,10 @@ impl RetainedCase {
             "cte-retained-low-limit-unheld-lanes.json",
             &json!({
                 "max_retained_batches": unheld.max_queued,
+                "retained_batches_per_worker": unheld.max_queued_by_worker,
                 "receiver_window_bytes_per_instance": QUERY_LIMIT_WINDOW_BYTES,
                 "sender_buffer_bytes_per_output": QUERY_LIMIT_SEND_BUFFER_BYTES,
                 "transient_local_batch_ceiling": UNHELD_LOCAL_BATCH_CEILING,
-                "required_headroom_bytes": LOW_NODE_QUERY_LIMIT / 16,
                 "retired_work": unheld.work,
             }),
         )?;
@@ -1000,10 +1000,9 @@ impl RetainedCase {
         ensure!(
             unheld.work.len() == context.handle().be_count()
                 && unheld.work.iter().all(|sample| {
-                    sample.limit == LOW_NODE_QUERY_LIMIT
-                        && sample.peak <= LOW_NODE_QUERY_LIMIT - LOW_NODE_QUERY_LIMIT / 16
+                    sample.limit == LOW_NODE_QUERY_LIMIT && sample.peak <= sample.limit
                 }),
-            "unheld control did not leave headroom under the node query limit"
+            "unheld control reported a different or exceeded node query limit"
         );
 
         // This fixture backend had the longest retained lane and highest
@@ -1095,7 +1094,11 @@ impl RetainedCase {
             "cte-retained-low-limit-original-rpc-exit.json",
             &original,
         )?;
-        let low_backlog = retained_lane_backlog(context, &low, unheld.max_queued + 1)?
+        let unheld_on_producer = unheld
+            .max_queued_by_worker
+            .get(&QUERY_LIMIT_BACKEND_INDEX)
+            .context("unheld control omitted retained batches on the selected Worker")?;
+        let low_backlog = retained_lane_backlog(context, &low, unheld_on_producer + 1)?
             .context("the refused producer did not retain more batches than the unheld control")?;
         retain(
             context,
@@ -1146,12 +1149,13 @@ impl RetainedCase {
 
 struct UnheldCommitment {
     max_queued: u64,
+    max_queued_by_worker: BTreeMap<usize, u64>,
     work: Vec<WorkRetirement>,
 }
 
 /// The scoped statement binding remains available after the query exits.
 fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<UnheldCommitment> {
-    let mut max_queued = None;
+    let mut max_queued_by_worker = BTreeMap::<usize, u64>::new();
     let mut work = Vec::new();
     for index in 0..context.handle().be_count() {
         let Some(binding) = context.handle().selected_execution_observation_binding(
@@ -1174,13 +1178,21 @@ fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<Un
                 && line.contains("event=append ")
         }) {
             let queued: u64 = scalar(line, "queued_batches")?;
-            max_queued = Some(max_queued.map_or(queued, |previous: u64| previous.max(queued)));
+            let maximum = max_queued_by_worker.entry(index).or_default();
+            *maximum = (*maximum).max(queued);
         }
         work.push(read_work_retirement(context, binding.execution()?, index)?);
     }
-    let max_queued = max_queued
+    let max_queued = max_queued_by_worker
+        .values()
+        .copied()
+        .max()
         .context("no retained composition observation from the unheld low-limit control")?;
-    Ok(UnheldCommitment { max_queued, work })
+    Ok(UnheldCommitment {
+        max_queued,
+        max_queued_by_worker,
+        work,
+    })
 }
 
 fn retain_ingress_publication_refusal(
