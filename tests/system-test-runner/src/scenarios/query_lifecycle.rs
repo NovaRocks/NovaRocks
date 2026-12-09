@@ -3,6 +3,7 @@ use super::trino_protocol::{observation, require_error};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use crate::scenarios::task_evidence;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
@@ -10,7 +11,6 @@ use novarocks_cluster_harness::{
     QueryLifecycleStructuredSnapshot, TestClusterOwner,
     rpc_fault_proxy::{ProxyDirection, ProxyMode},
 };
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::mpsc;
@@ -19,15 +19,17 @@ use std::time::{Duration, Instant};
 
 use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
+mod coordinator_crash;
 mod distributed_limit;
-mod fe_crash;
 mod limit_zero;
+mod task_protocol_fences;
+mod worker_partition;
 
 const REQUIRED_BACKENDS: usize = 3;
 const IO_TIMEOUT_CAP: Duration = Duration::from_secs(10);
 const RESOURCE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const BASELINE_QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v";
-/// The query the three identity-fence cases below issue.
+/// A slow distributed read used by Task protocol and query lifecycle witnesses.
 ///
 /// Unlike the coordinator-local baseline it has to place real tasks on a
 /// backend, because every one of these faults is claimed on an operation about
@@ -65,224 +67,18 @@ fn fault_statement(sql: &str, fault: &'static str) -> StatementSpec {
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(DistributedBaseline::default()),
-        Box::new(fe_crash::CoordinatorCrash::slow_read()),
-        Box::new(fe_crash::CoordinatorCrash::retained_build()),
+        Box::new(coordinator_crash::CoordinatorCrash::slow_read()),
+        Box::new(coordinator_crash::CoordinatorCrash::retained_build()),
         Box::new(ClientAbandonment),
         Box::new(QueryTimeout),
         Box::new(NoEffectReadAfterBackendExit::default()),
-        Box::new(LiveBackendPartition::default()),
+        Box::new(worker_partition::LiveWorkerPartition::default()),
         Box::new(limit_zero::LimitZeroUnknownSender::default()),
         Box::new(distributed_limit::DistributedLimitStages::default()),
-        Box::new(Nid2CreateRejected::default()),
-        Box::new(Nid2CreateReceiptForeignTask::default()),
-        Box::new(Nid2ForeignStatusProcess::default()),
+        Box::new(task_protocol_fences::CreateRejectedAfterApply::default()),
+        Box::new(task_protocol_fences::ForeignCreateReceipt::default()),
+        Box::new(task_protocol_fences::ForeignStatusProcess::default()),
     ]
-}
-
-/// A live process that becomes unreachable is not a process exit.
-///
-/// The target is selected from the task protocol's own CreateTask marker, so
-/// the partition always applies to a backend the old attempt really uses.
-/// Pausing its advertised RPC endpoint must revoke it for *future*
-/// admission without replacing its process identity. The old read is kept
-/// unread and must remain nonterminal until its path is restored; a new read
-/// then proves the revoked backend cannot contaminate a fresh attempt.
-#[derive(Default)]
-struct LiveBackendPartition {
-    intent: SqlIntentOwner,
-}
-
-impl Scenario for LiveBackendPartition {
-    fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("worker.membership")
-    }
-
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
-    }
-
-    fn name(&self) -> &'static str {
-        "query-lifecycle/live-backend-partition"
-    }
-
-    fn launch_config(
-        &self,
-        _scenario_root: &std::path::Path,
-    ) -> Result<crate::scenario::ScenarioLaunchConfig> {
-        Ok(crate::scenario::ScenarioLaunchConfig {
-            fault_proxies: CrossProcessRpcFaultProxyConfig {
-                backend_retained_byte_limits: (0..REQUIRED_BACKENDS)
-                    .map(|index| (index, 64 * 1024))
-                    .collect::<BTreeMap<_, _>>(),
-            },
-            ..Default::default()
-        })
-    }
-
-    fn test_session_plan(
-        &self,
-        _launch: &ScenarioLaunchConfig,
-        _root: &Path,
-        cluster_size: usize,
-        deadline: Instant,
-    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![
-                observed_statement(NID2_FENCE_QUERY),
-                observed_statement(BASELINE_QUERY),
-            ],
-            &[],
-            cluster_size,
-            deadline,
-        )?))
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        require_three_backends(context)?;
-        let baseline = resource_snapshot(context)?;
-        let create_counts = (0..context.handle().be_count())
-            .map(|index| {
-                context.handle().be_log_count(
-                    index,
-                    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
-
-        use super::paimon::scan_statement_actor::combine;
-
-        let deadline = context.deadline();
-        let selected = self.intent.take(0)?;
-        let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-        let pending = session.submit(NID2_FENCE_QUERY)?;
-        let cancel = pending.cancel_handle();
-        let (pending, old_observation) =
-            selected.arm_pending(context, pending, NID2_FENCE_QUERY)?;
-        let partition = thread::scope(|scope| -> Result<_> {
-            let (done_tx, done) = mpsc::sync_channel(1);
-            let worker = scope.spawn(move || -> Result<()> {
-                match done_tx.send(session.run_pending(pending)) {
-                    Ok(()) => Ok(()),
-                    Err(mpsc::SendError(Err(error))) => Err(error.into()),
-                    Err(mpsc::SendError(Ok(_))) => bail!("old read result receiver closed"),
-                }
-            });
-            let mut paused = None;
-            let phase = (|| -> Result<_> {
-                await_resource_activity(context, &baseline)?;
-                let target = await_fresh_task_create(context, &create_counts)?;
-                let process_before = context.process_ids().backends[target];
-                let proxy = context.handle().rpc_fault_proxy(target)?;
-                await_proxy_connection(context, &proxy, target)?;
-                let proxy = paused.insert(proxy);
-                proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Paused);
-                proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Paused);
-                context.action(format!(
-                    "paused both directions for admitted live BE[{target}]"
-                ));
-                await_backend_revoked_for_future_admission(context, target, process_before)?;
-                assert_partition_read_pending(&done, target)?;
-
-                let mut independent =
-                    SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-                let terminal = run_observed_baseline(
-                    context,
-                    &mut independent,
-                    &self.intent.take(1)?,
-                    "post-partition independent",
-                )?;
-                let participants = task_evidence::assert_query_completed_across_boundary(
-                    context,
-                    &terminal,
-                    "post-partition independent read",
-                )?;
-                ensure!(
-                    !participants.contains(&target),
-                    "fresh read used revoked BE[{target}]: {participants:?}"
-                );
-                assert_partition_read_pending(&done, target)?;
-                context.action(format!(
-                    "independent query used {participants:?} while original query stayed pending and BE[{target}] was revoked"
-                ));
-                Ok((target, process_before))
-            })();
-            if let Some(proxy) = paused {
-                proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Forward);
-                proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Forward);
-                context.action("restored both RPC transport directions");
-            }
-            let primary = phase.and_then(|(target, process_before)| {
-                let result = done
-                    .recv_timeout(context.remaining("await restored old read")?)
-                    .context("old read did not finish after RPC transport restoration")??;
-                ensure!(
-                    result.columns.len() == 1
-                        && result.columns[0].name == "v"
-                        && result.columns[0].type_signature.raw_type == "boolean"
-                        && result.columns[0].type_signature.arguments.is_empty()
-                        && result.rows
-                            == [
-                                vec![TrinoValue::Boolean(true)],
-                                vec![TrinoValue::Boolean(true)]
-                            ],
-                    "restored old read returned unexpected result: {result:?}"
-                );
-                Ok((target, process_before))
-            });
-            let cancelled = if primary.is_err() {
-                cancel.delete(deadline).map_err(anyhow::Error::from)
-            } else {
-                Ok(())
-            };
-            let joined = worker
-                .join()
-                .map_err(|_| anyhow::anyhow!("old live-partition read actor panicked"))
-                .and_then(|result| result);
-            combine(primary, combine(cancelled, joined))
-        });
-        let terminal = partition.and_then(|(target, process_before)| {
-            let terminal = context
-                .handle()
-                .await_query_lifecycle_statement_observation(&old_observation, true, deadline)?;
-            ensure!(
-                terminal.attempt_id == 1,
-                "restored old read unexpectedly replaced its attempt: {}",
-                terminal.attempt_id
-            );
-            ensure!(
-                context.process_ids().backends[target] == process_before,
-                "BE[{target}] process identity changed during a live transport partition"
-            );
-            context.action(format!(
-                "restored old attempt completed without replacing BE[{target}] process identity"
-            ));
-            Ok(())
-        });
-        let drained = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&old_observation, deadline);
-        let convergence = await_resource_convergence(context, &baseline);
-        combine(terminal, combine(drained, convergence))
-    }
-}
-
-fn assert_partition_read_pending(
-    done: &mpsc::Receiver<std::result::Result<StatementResult, StatementFailure>>,
-    target: usize,
-) -> Result<()> {
-    match done.try_recv() {
-        Err(mpsc::TryRecvError::Empty) => Ok(()),
-        Ok(outcome) => {
-            bail!("old read became terminal while BE[{target}] remained partitioned: {outcome:?}")
-        }
-        Err(mpsc::TryRecvError::Disconnected) => {
-            bail!("old read actor disconnected while BE[{target}] remained partitioned")
-        }
-    }
 }
 
 fn ordinary_coordinator_has_test_controls(records: &serde_json::Value) -> Result<bool> {
@@ -500,16 +296,16 @@ impl Scenario for DistributedBaseline {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Task protocol attribution for the original SQL",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "query-lifecycle/distributed-baseline"
+        "task-lifecycle/distributed-baseline"
     }
 
     fn test_session_plan(
@@ -570,16 +366,16 @@ impl Scenario for ClientAbandonment {
         ScenarioFeatures::primary("query.cancel")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "original Trino continuation and resource convergence after abandonment",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "query-lifecycle/client-abandonment"
+        "query-cancel/client-abandonment"
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -690,16 +486,16 @@ impl Scenario for QueryTimeout {
         ScenarioFeatures::primary("query.timeout")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "original SQL deadline and resource convergence",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "query-lifecycle/query-timeout"
+        "query-timeout/statement-deadline"
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -812,16 +608,16 @@ impl Scenario for NoEffectReadAfterBackendExit {
         ScenarioFeatures::primary("query.recovery")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original Task Create observation and worker exit recovery identity",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "query-lifecycle/no-effect-read-after-backend-exit"
+        "query-recovery/no-effect-read-after-worker-exit"
     }
 
     fn test_session_plan(
@@ -996,438 +792,6 @@ impl Scenario for NoEffectReadAfterBackendExit {
     }
 }
 
-/// One NID-2 identity fence, expressed as the wire value a backend misstates
-/// and the coordinator refusal that must follow.
-struct Nid2Fence {
-    /// The runner-owned fault kind, armed by name through the cluster harness.
-    fault: &'static str,
-    /// The marker that fault prints, token-scoped to one arming.
-    marker: &'static str,
-    /// What the misstated value was, for the accepted-action line.
-    subject: &'static str,
-    /// An exact typed preparation failure expected for this statement, if set.
-    expected_failure_fact: Option<FailureFact>,
-    /// Substrings the client-visible error must carry.
-    ///
-    /// Both halves matter. The canonical public code and safe detail must
-    /// agree with the expected projection. A token-scoped backend marker and,
-    /// where set, the exact statement failure additionally bind the fence.
-    /// A bare `expect_err` would have been satisfied by any
-    /// failure at all, including one the fault did not cause.
-    error_fragments: &'static [&'static str],
-}
-
-/// A refused `CreateTask` answer for a task that really was admitted.
-///
-/// # Why the subject moved, and why it had to
-///
-/// This case was `nid-2-stage-conflict`. Its fault claimed the retired
-/// protocol's `StageFragments` handler and rewrote a staged participant's
-/// outcome to a stage conflict; no production query reached that handler on
-/// the task path, so the fault was armed, nothing consumed it, the query
-/// succeeded, and the case waited out its whole budget for a marker with no
-/// emitter. The handler, and the `stage-conflict-after-apply` fault kind with
-/// it, have since been deleted.
-///
-/// It was then `nid-2-create-conflict`, which forged the task protocol's
-/// content-conflict verdict. A create replay is now decided by the exact task
-/// identity and its lifecycle, never by comparing bodies, so that verdict no
-/// longer exists and a forged one would assert a dead outcome.
-///
-/// The fence itself did not move far. `CreateTask` is the task protocol's
-/// single per-task admission point, and `InvalidStateOrRequest` is still the
-/// refusal a first creation receives when the backend rejects its body, so the
-/// fault answers an admitted create with that verdict. The coordinator half is
-/// `RemoteTask::on_create_ack` reporting `CreateSettlement::FailedClosed` and
-/// `QueryTaskExecution::acknowledge_task` turning it into
-/// `TaskExecutionError::OperationFailed`
-/// (`novarocks/server/coordinator/src/task_execution/execution.rs`).
-///
-/// What is preserved verbatim is the "after apply" half, which is the whole
-/// reason this case can fail: the task is admitted and running on that backend,
-/// so a coordinator that retried the refusal or ignored it would find working
-/// state behind the lie and the statement would return rows.
-#[derive(Default)]
-struct Nid2CreateRejected {
-    intent: SqlIntentOwner,
-}
-
-impl Scenario for Nid2CreateRejected {
-    fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("task.lifecycle")
-    }
-
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
-    }
-
-    fn name(&self) -> &'static str {
-        "query-lifecycle/nid-2-create-rejected"
-    }
-
-    fn test_session_plan(
-        &self,
-        _launch: &ScenarioLaunchConfig,
-        _root: &Path,
-        cluster_size: usize,
-        deadline: Instant,
-    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![fault_statement(
-                NID2_FENCE_QUERY,
-                "create-task-rejected-after-apply",
-            )],
-            &[],
-            cluster_size,
-            deadline,
-        )?))
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_nid2_fence(
-            context,
-            &self.intent.take(0)?,
-            &Nid2Fence {
-                fault: "create-task-rejected-after-apply",
-                marker: novarocks_failpoint::observation_marker::TASK_CREATE_REJECTED_AFTER_APPLY,
-                subject: "a CreateTask rejection answered after the task was admitted",
-                expected_failure_fact: None,
-                error_fragments: &[
-                    "[query.execution.invariant]",
-                    "runner-owned CreateTask rejection",
-                ],
-            },
-        )
-    }
-}
-
-/// A `CreateTask` acknowledgement that names a task the coordinator never asked
-/// about.
-///
-/// # Why the digest this replaces has no counterpart
-///
-/// This case was `nid-2-start-digest-conflict`. Its fault flipped a bit of the
-/// stage digest carried by the retired protocol's `StartPreparedQuery`, and
-/// the fence it met was that protocol's backend registry refusing a start
-/// whose digest was not the one it had staged. Both the operation and the
-/// `start-digest-corrupt` fault kind have since been deleted.
-///
-/// That fence does not exist on the task protocol, and no substitute was
-/// invented for it. There is no second operation that commits an already
-/// staged plan --- a descriptor travels once, on `CreateTask` --- and a
-/// create's static plan is interpreted only by the backend that wins that
-/// identity's creation, so no field of a first delivery can be corrupted into
-/// disagreeing with a plan the receiver already holds. A replay of an existing
-/// identity is answered from that task's lifecycle and its body is never read,
-/// so there is no content comparison left to corrupt either.
-///
-/// What survives as a distinct fence is the identity half. `TaskIdentity` is
-/// indivisible, and an answer that names another task is refused rather than
-/// adopted --- by `decode_create_task_ack` against the request's own identity
-/// (`novarocks/proto-codec/src/task_execution/operation.rs`) and again by
-/// `TaskIdentity::verify_matches` in `RemoteTask::on_create_ack`. So the
-/// forgery is the acknowledgement's task id, and the direction of the
-/// substitution flips with it: the corrupted value is now in the answer rather
-/// than in the request, because a `CreateTask` request is a validated neutral
-/// value whose identity and context are checked against each other at
-/// construction and therefore cannot be built inconsistent.
-///
-/// A coordinator that adopted the foreign receipt would mark this attempt's task
-/// created and the statement would return rows, so the refusal is what the case
-/// rests on.
-#[derive(Default)]
-struct Nid2CreateReceiptForeignTask {
-    intent: SqlIntentOwner,
-}
-
-impl Scenario for Nid2CreateReceiptForeignTask {
-    fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("task.lifecycle")
-    }
-
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
-    }
-
-    fn name(&self) -> &'static str {
-        "query-lifecycle/nid-2-create-receipt-foreign-task"
-    }
-
-    fn test_session_plan(
-        &self,
-        _launch: &ScenarioLaunchConfig,
-        _root: &Path,
-        cluster_size: usize,
-        deadline: Instant,
-    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![fault_statement(
-                NID2_FENCE_QUERY,
-                "create-task-receipt-foreign-task",
-            )],
-            &[],
-            cluster_size,
-            deadline,
-        )?))
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_nid2_fence(
-            context,
-            &self.intent.take(0)?,
-            &Nid2Fence {
-                fault: "create-task-receipt-foreign-task",
-                marker: novarocks_failpoint::observation_marker::TASK_CREATE_RECEIPT_FOREIGN_TASK,
-                subject: "a CreateTask acknowledgement naming a task the request never addressed",
-                // A foreign Accepted receipt is refused by the coordinator
-                // decoder, not a Worker InvalidStateOrRequest verdict. Keep
-                // the exact original protocol invariant on attempt 1.
-                expected_failure_fact: Some(FailureFact::new(
-                    FailureClass::Invariant,
-                    FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(9).unwrap()),
-                )),
-                error_fragments: &[
-                    "[query.execution.invariant]",
-                    "coordinator task protocol could not continue",
-                ],
-            },
-        )
-    }
-}
-
-/// A delivered task status event that names a foreign backend process.
-///
-/// # Why the subject moved, and why the verdict changed with it
-///
-/// This case was `nid-2-post-init-foreign-ref`. Its fault replaced the
-/// participant reference of a fragment observation published on the retired
-/// control stream, and the coordinator dropped that observation before it could
-/// reach mutable telemetry state --- so the old case asserted that the
-/// statement *succeeded* while the forged reference was refused. That stream,
-/// and the `observation-foreign-participant` fault kind with it, have since
-/// been deleted.
-///
-/// The surviving observation channel is `SubscribeTaskStatus`. It names no
-/// participant of its own, so the forgeable fact is the backend process inside
-/// the event's `TaskIdentity`, and the fence is `observe_event`
-/// (`novarocks/server/coordinator/src/rpc/task_transport.rs`) comparing it against the
-/// subscription's own query context.
-///
-/// The verdict is genuinely different, and this case now asserts the new one
-/// rather than the old one: `SubscriptionState::ProcessMismatch` is fatal by
-/// design, and `TaskRound::turn` reads it through `settled_fatally` and fails
-/// the attempt with `TaskExecutionError::ParticipantUnobservable` naming the
-/// backend. Asserting the old success would now be asserting the opposite of
-/// what the protocol does.
-///
-/// The "never reached mutable state" half is still proved, just not from a
-/// cluster: `observe_event` returns before `intake.publish`, and
-/// `a_status_event_from_another_process_is_fatal` in that module asserts the
-/// intake stayed empty. What only a cluster can show is that the fence fires at
-/// all on a real subscription --- which is this case.
-#[derive(Default)]
-struct Nid2ForeignStatusProcess {
-    intent: SqlIntentOwner,
-}
-
-impl Scenario for Nid2ForeignStatusProcess {
-    fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("task.lifecycle")
-    }
-
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_lifecycle",
-            self.name(),
-            self.is_explicit_stage(),
-        )
-    }
-
-    fn name(&self) -> &'static str {
-        "query-lifecycle/nid-2-foreign-status-process"
-    }
-
-    fn test_session_plan(
-        &self,
-        _launch: &ScenarioLaunchConfig,
-        _root: &Path,
-        cluster_size: usize,
-        deadline: Instant,
-    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![fault_statement(
-                NID2_FENCE_QUERY,
-                "task-status-foreign-process",
-            )],
-            &[],
-            cluster_size,
-            deadline,
-        )?))
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        run_nid2_fence(
-            context,
-            &self.intent.take(0)?,
-            &Nid2Fence {
-                fault: "task-status-foreign-process",
-                marker: novarocks_failpoint::observation_marker::TASK_STATUS_FOREIGN_PROCESS,
-                subject: "a task status event naming a backend process other than its own",
-                // QueryFailureReason::PreparationProtocol is the SEP-1
-                // projection of a fatal non-transport participant violation.
-                expected_failure_fact: Some(FailureFact::new(
-                    FailureClass::Invariant,
-                    FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(9).unwrap()),
-                )),
-                error_fragments: &[
-                    "[query.execution.invariant]",
-                    "coordinator task protocol could not continue",
-                ],
-            },
-        )
-    }
-}
-
-/// Drives one identity fence: arm, run, prove the refusal, disarm, converge.
-///
-/// The arming is cleared on every path, including a failed assertion, and that
-/// is not tidiness. An arm the coordinator has already bound to this attempt is
-/// harmless -- its trigger names a dead execution identity and can never match
-/// again -- but a case that fails before its statement is scheduled leaves
-/// three *unbound* arms behind, and the scheduler binds whatever it finds to
-/// the next attempt it plans. That would perturb an unrelated scenario, and the
-/// failure would be attributed to it.
-fn run_nid2_fence(
-    context: &mut ScenarioContext,
-    selected: &SelectedStatement,
-    fence: &Nid2Fence,
-) -> Result<()> {
-    require_three_backends(context)?;
-    let baseline = resource_snapshot(context)?;
-    use super::paimon::scan_statement_actor::combine;
-
-    let deadline = context.deadline();
-    let actor = TrinoClient::new(
-        context.trino_port(),
-        context.sql_user(),
-        deadline,
-        &context.scenario_root().join("nid2-http"),
-    )?;
-    let post = actor.submit(NID2_FENCE_QUERY)?;
-    let mut live = post.next_uri()?;
-    let mut observation = None;
-    let observed = (|| -> Result<_> {
-        let submitted = post.assert_success()?;
-        let id = submitted["id"]
-            .as_str()
-            .context("POST omitted query identity")?;
-        ensure!(live.is_some(), "POST omitted first continuation");
-        let armed = observation.insert(selected.arm_client_query(context, id, NID2_FENCE_QUERY)?);
-        let tokens = vec![selected.token.clone(); REQUIRED_BACKENDS];
-        context.action(format!(
-            "armed NID-2 {} across every Backend participant with tokens {tokens:?}",
-            fence.fault
-        ));
-
-        let error = loop {
-            let page = actor.get(live.as_deref().context("missing NID-2 continuation")?)?;
-            let value = page.json()?;
-            ensure!(
-                value["id"] == id,
-                "NID-2 continuation changed query identity"
-            );
-            live = page.next_uri()?;
-            if live.is_none() {
-                let error =
-                    require_error(&page, (65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR"))?;
-                ensure!(
-                    error["stats"]["state"] == "FAILED",
-                    "NID-2 terminal state changed"
-                );
-                break error["error"]["message"]
-                    .as_str()
-                    .context("NID-2 refusal omitted its message")?
-                    .to_owned();
-            }
-            page.assert_success()?;
-            ensure!(
-                value.get("data").is_none(),
-                "NID-2 exposed rows before its refusal"
-            );
-        };
-        let backend = observe_nid2_fence(context, fence, &tokens, armed, &error)?;
-        Ok((backend, error))
-    })();
-    let cancelled = cancel_live_trino_query(&actor, live.as_deref());
-    let cleared = context
-        .handle()
-        .clear_query_lifecycle_faults()
-        .with_context(|| format!("clear {} tokens", fence.fault));
-    let drained = if let Some(observation) = observation {
-        context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&observation, deadline)
-            .context("drain NID-2 statement observation")
-    } else {
-        Ok(())
-    };
-    let (backend, error) = combine(observed, combine(cancelled, combine(cleared, drained)))?;
-    await_resource_convergence(context, &baseline)?;
-    context.action(format!(
-        "BE[{backend}] published {} and the coordinator fenced {}: {error}",
-        fence.marker, fence.subject
-    ));
-    Ok(())
-}
-
-/// Correlate the public refusal with the original task fence observation.
-fn observe_nid2_fence(
-    context: &mut ScenarioContext,
-    fence: &Nid2Fence,
-    tokens: &[String],
-    observation: &novarocks_cluster_harness::QueryLifecycleStatementObservation,
-    error: &str,
-) -> Result<usize> {
-    for fragment in fence.error_fragments {
-        ensure!(
-            error.contains(fragment),
-            "{} rejected the public query without naming its fence: expected {fragment:?} in {error}",
-            fence.fault
-        );
-    }
-    // Read after the refusal, and polled rather than sampled once. The marker
-    // is printed before the answer that carries the forgery is sent, so it is
-    // always already produced by now -- but backend output reaches the harness
-    // through an asynchronous pump, so a single read can be a few milliseconds
-    // early. The previous form read once and accepted any nonzero count, which
-    // could be satisfied by an earlier scenario's marker in the same log.
-    let backend = await_token_scoped_marker(context, fence.marker, tokens)?;
-    if let Some(expected) = fence.expected_failure_fact {
-        let deadline = context.deadline();
-        let terminal = context
-            .handle()
-            .await_query_lifecycle_statement_observation(observation, false, deadline)
-            .context("read exact NID-2 statement failure")?;
-        ensure!(
-            terminal.attempt_id == 1
-                && terminal.failure_fact == Some(expected)
-                && terminal.failure_site
-                    == Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Coordinator),
-            "{} must retain the original attempt's exact preparation failure {expected:?}, got {terminal:?}",
-            fence.fault,
-        );
-    }
-    Ok(backend)
-}
-
 /// Waits until some backend logged `marker` carrying one of `tokens`.
 ///
 /// The marker name and the token have to come from the same line, so the
@@ -1499,57 +863,6 @@ pub(super) fn await_backend_exit(context: &mut ScenarioContext, target: usize) -
             return Ok(());
         }
         let remaining = context.remaining(&format!("observe BE[{target}] process exit"))?;
-        thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
-    }
-}
-
-fn await_proxy_connection(
-    context: &ScenarioContext,
-    proxy: &novarocks_cluster_harness::rpc_fault_proxy::RpcFaultProxyControl,
-    target: usize,
-) -> Result<()> {
-    loop {
-        if proxy.active_connections() > 0 {
-            return Ok(());
-        }
-        let remaining = context.remaining(&format!(
-            "observe a live RPC connection through BE[{target}] proxy"
-        ))?;
-        thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
-    }
-}
-
-fn await_backend_revoked_for_future_admission(
-    context: &mut ScenarioContext,
-    target: usize,
-    expected_pid: u32,
-) -> Result<()> {
-    let advertised_port = context.handle().rpc_be_endpoint(target)?.port();
-    loop {
-        let snapshot = resource_snapshot(context)?;
-        let backend = snapshot
-            .backends
-            .get(target)
-            .with_context(|| format!("resource snapshot omitted BE[{target}]"))?;
-        ensure!(
-            backend.process_running,
-            "BE[{target}] exited while its RPC endpoint was partitioned"
-        );
-        ensure!(
-            context.process_ids().backends[target] == expected_pid,
-            "BE[{target}] process identity changed while awaiting transport revocation"
-        );
-        let still_eligible = context
-            .handle()
-            .coordinator_worker_topology()?
-            .iter()
-            .any(|row| row.grpc_port == Some(advertised_port) && row.is_eligible_live());
-        if !still_eligible {
-            return Ok(());
-        }
-        let remaining = context.remaining(&format!(
-            "observe FE revoke partitioned BE[{target}] from future admission"
-        ))?;
         thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
     }
 }

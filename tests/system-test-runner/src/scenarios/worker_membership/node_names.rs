@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::scenario::ScenarioObservation;
 use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -29,6 +30,8 @@ use crate::scenario::{
 pub(super) struct NodeNames {
     pub(super) coordinator_conflict: bool,
 }
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const MATCHING: &str = "shared-installation";
 
@@ -49,7 +52,11 @@ impl Scenario for NodeNames {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("worker_membership", self.name(), false)
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "process identities, installation name conflict and replacement recovery",
+            ))
     }
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -153,7 +160,7 @@ impl Scenario for NodeNames {
                 );
             }
         }
-        ensure!(context.handle().launched_worker_topology()?.len() == 3);
+        ensure!(context.handle().launched_worker_topology()?.len() == REQUIRED_BACKENDS);
         context.handle().begin_be_drain(0)?;
         context.handle().wait_be_exit_until(0, deadline)?;
         context

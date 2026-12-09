@@ -10,6 +10,8 @@ use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::role_startup::RoleRendezvous;
 use crate::scenarios::rpc::{
     HEARTBEAT_PATH, authorization_header, only_successful_receipt, raw_acquire_admission_ticket,
@@ -58,7 +60,14 @@ impl Scenario for WorkerDrainShutdown {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        crate::scenarios::declarations::for_member("worker_membership", self.name(), true)
+        ScenarioDeclaration::member(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original SQL and worker drain with the private catalog",
+            ))
     }
 
     fn launch_config_with_fixture_run(

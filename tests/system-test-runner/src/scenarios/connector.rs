@@ -4,8 +4,19 @@ mod storage_control_plan;
 #[path = "connector_control_plan.rs"]
 pub(super) mod connector_control_plan;
 
+use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST, PROVIDER_FIXTURE};
+use crate::scenario::{ScenarioFixture, ScenarioObservation};
 pub(super) use connector_control_plan::with_cleanup;
+use connector_control_plan::{
+    FAILURE, GRPC, HOLD, LIFECYCLE, MATERIAL, READER, Recipe, Spec, count_sql, held_sql,
+    materialized_inserts, sum_sql, summary_sql,
+};
 
+fn observe_reader(sql: String) -> Spec {
+    Spec::observed(sql, &[READER])
+}
+
+use super::declarations::SHARED_MINIO_PUBLICATION_OVERRIDE;
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use super::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
@@ -162,14 +173,14 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(PredicatePageIndexPruning),
         Box::new(StaticPageIndexDefaults::default()),
         Box::new(TypedReadData::default()),
-        Box::new(Uea5dMultiSplitDop::default()),
+        Box::new(MultiSplitDop::default()),
     ]
 }
 
 /// A D00 correctness receipt for real Iceberg splits at two requested driver
 /// widths. It does not time queries or stand in for performance evidence.
 #[derive(Default)]
-struct Uea5dMultiSplitDop {
+struct MultiSplitDop {
     controls: connector_control_plan::Owner,
 }
 
@@ -180,21 +191,39 @@ struct Uea5dDopObservation {
     backend_markers: Vec<Vec<String>>,
 }
 
-impl Scenario for Uea5dMultiSplitDop {
+impl MultiSplitDop {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(
+            (0..2)
+                .map(|_| {
+                    Spec::observed(
+                        summary_sql("uea5d_dop_catalog", "uea5d_dop_db", "uea5d_dop_data"),
+                        &[READER, GRPC],
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Scenario for MultiSplitDop {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("scan.parallelism")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader and Task protocol for each DOP statement",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "connector/uea5d-multi-split-dop"
+        "scan/multi-split-dop"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -216,15 +245,8 @@ impl Scenario for Uea5dMultiSplitDop {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -344,17 +366,28 @@ struct TypedReadData {
     controls: connector_control_plan::Owner,
 }
 
+impl TypedReadData {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(vec![Spec::observed(
+            count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
+            &[READER, GRPC],
+        )])
+    }
+}
+
 impl Scenario for TypedReadData {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("iceberg.read")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader and Task protocol for the typed Iceberg read",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -376,15 +409,8 @@ impl Scenario for TypedReadData {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -516,17 +542,32 @@ struct DistributedReaderCancel {
     controls: connector_control_plan::Owner,
 }
 
+impl DistributedReaderCancel {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(vec![Spec::observed(
+            held_sql(
+                "connector_cancel_catalog",
+                "connector_cancel_db",
+                "connector_cancel_data",
+            ),
+            &[READER, GRPC],
+        )])
+    }
+}
+
 impl Scenario for DistributedReaderCancel {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("query.cancel")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader and Task protocol for the canceled read",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -548,15 +589,8 @@ impl Scenario for DistributedReaderCancel {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -653,17 +687,32 @@ struct DistributedReaderKillConnection {
     controls: connector_control_plan::Owner,
 }
 
+impl DistributedReaderKillConnection {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(vec![Spec::observed(
+            held_sql(
+                "connector_kill_connection_catalog",
+                "connector_kill_connection_db",
+                "connector_kill_connection_data",
+            ),
+            &[READER, GRPC],
+        )])
+    }
+}
+
 impl Scenario for DistributedReaderKillConnection {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("query.cancel")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader and Task protocol before client disconnect",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -685,15 +734,8 @@ impl Scenario for DistributedReaderKillConnection {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -792,17 +834,45 @@ struct CatalogReadyLifecycle {
     controls: connector_control_plan::Owner,
 }
 
+impl CatalogReadyLifecycle {
+    fn control_recipe() -> Recipe {
+        let catalog = "catalog_ready_lifecycle";
+        let database = "catalog_ready_db";
+        let table = "catalog_ready_data";
+        Recipe::statements(vec![
+            Spec::observed(
+                held_sql(catalog, database, table),
+                &[READER, GRPC, MATERIAL, LIFECYCLE, HOLD],
+            ),
+            Spec::observed(count_sql(catalog, database, table), &[])
+                .on_backend(1, READER)
+                .on_backend(1, LIFECYCLE)
+                .on_backend(1, FAILURE),
+            Spec::observed(count_sql(catalog, database, table), &[]).on_backend(1, MATERIAL),
+            Spec::observed(
+                held_sql(catalog, database, table),
+                &[READER, GRPC, MATERIAL, LIFECYCLE, HOLD],
+            ),
+            Spec::observed(count_sql(catalog, database, table), &[MATERIAL, LIFECYCLE]),
+            Spec::observed(count_sql(catalog, database, table), &[MATERIAL])
+                .fault(1, ESTABLISH_PARTICIPATION_ACK_DROP),
+        ])
+    }
+}
+
 impl Scenario for CatalogReadyLifecycle {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("catalog.lifecycle")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "ordered catalog readiness observations and the selected establish fault",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -820,15 +890,8 @@ impl Scenario for CatalogReadyLifecycle {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -1233,17 +1296,47 @@ struct CatalogReadWriteRuntime {
     controls: connector_control_plan::Owner,
 }
 
+impl CatalogReadWriteRuntime {
+    fn control_recipe() -> Recipe {
+        let (catalog, database, table) = (
+            "catalog_read_write_runtime",
+            "catalog_read_write_db",
+            "catalog_read_write_data",
+        );
+        let mut statements = materialized_inserts(
+            catalog,
+            database,
+            table,
+            ["1, 1000", "1001, 2000", "2001, 3000"],
+        );
+        statements.extend([
+            Spec::observed(summary_sql(catalog, database, table), &[READER, MATERIAL]),
+            Spec::observed(
+                format!("INSERT INTO {catalog}.{database}.{table} VALUES ROW(1001)"),
+                &[],
+            )
+            .on_backend(0, MATERIAL)
+            .after_be_restart(0),
+            Spec::observed(summary_sql(catalog, database, table), &[READER, MATERIAL])
+                .after_be_restart(0),
+        ]);
+        Recipe::statements(statements).with_worker_restarts(&[0])
+    }
+}
+
 impl Scenario for CatalogReadWriteRuntime {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("catalog.lifecycle")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "read and write materialization including the replacement worker",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1265,15 +1358,8 @@ impl Scenario for CatalogReadWriteRuntime {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -1398,17 +1484,31 @@ struct VendedRestSystemFixture {
     proxy: VendedRestCatalogFixture,
 }
 
+impl VendedRestReadWritePem {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(vec![observe_reader(summary_sql(
+            "vended_rest_catalog",
+            "vended_rest_db",
+            "vended_rest_data",
+        ))])
+    }
+}
+
 impl Scenario for VendedRestReadWritePem {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("iceberg.rest")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
+            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader for the vended credential read-back",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -1421,6 +1521,10 @@ impl Scenario for VendedRestReadWritePem {
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
         CrossProcessChildEnvironment::default()
+    }
+
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
     }
 
     fn launch_config_with_fixture_run(
@@ -1494,15 +1598,8 @@ impl Scenario for VendedRestReadWritePem {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -1641,11 +1738,12 @@ impl Scenario for VendedRestWriteOutcomePem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
+            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PROVIDER_FIXTURE)
     }
 
     fn name(&self) -> &'static str {
@@ -1658,6 +1756,10 @@ impl Scenario for VendedRestWriteOutcomePem {
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
         CrossProcessChildEnvironment::default()
+    }
+
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
     }
 
     fn launch_config_with_fixture_run(
@@ -1942,11 +2044,12 @@ impl Scenario for VendedRestPostPublishAnswerPem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
+            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PROVIDER_FIXTURE)
     }
 
     fn name(&self) -> &'static str {
@@ -1959,6 +2062,10 @@ impl Scenario for VendedRestPostPublishAnswerPem {
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
         connector_reader_environment()
+    }
+
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
     }
 
     fn launch_config_with_fixture_run(
@@ -2270,11 +2377,15 @@ impl Scenario for VendedRestRefreshPem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
+            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "scoped refresh, write and read statements",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -2287,6 +2398,10 @@ impl Scenario for VendedRestRefreshPem {
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
         CrossProcessChildEnvironment::default()
+    }
+
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
     }
 
     fn launch_config_with_fixture_run(
@@ -2753,11 +2868,15 @@ impl Scenario for VendedCredentialFaultPem {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
+            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "selected vended credential fault phase",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -2776,6 +2895,10 @@ impl Scenario for VendedCredentialFaultPem {
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
         CrossProcessChildEnvironment::default()
+    }
+
+    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
     }
 
     fn launch_config_with_fixture_run(
@@ -3339,17 +3462,42 @@ impl CatalogFeRestartCache {
     const CATALOG: &str = "catalog_fe_restart_cache";
 }
 
+impl CatalogFeRestartCache {
+    fn control_recipe() -> Recipe {
+        let (catalog, database, table) = (
+            "catalog_fe_restart_cache",
+            "catalog_fe_restart_db",
+            "catalog_fe_restart_data",
+        );
+        let mut statements = materialized_inserts(
+            catalog,
+            database,
+            table,
+            ["1, 100000", "100001, 200000", "200001, 300000"],
+        );
+        statements.extend([
+            Spec::observed(count_sql(catalog, database, table), &[READER, MATERIAL]),
+            observe_reader(held_sql(catalog, database, table)),
+            Spec::observed(count_sql(catalog, database, table), &[READER, MATERIAL])
+                .after_fe_restart(),
+        ]);
+        Recipe::statements(statements).with_coordinator_restart()
+    }
+}
+
 impl Scenario for CatalogFeRestartCache {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("catalog.lifecycle")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "catalog reads including the replacement coordinator",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -3383,15 +3531,8 @@ impl Scenario for CatalogFeRestartCache {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -3568,17 +3709,36 @@ const COLLISION_DATABASE: &str = "cache_domain_db";
 const COLLISION_TABLE: &str = "cache_domain_data";
 const COLLISION_WAREHOUSE: &str = "s3://cca-cache-domain-collision/warehouse";
 
+impl StaticCredentialGeneration {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(vec![
+            observe_reader(sum_sql(
+                "cca_static_blue",
+                "static_blue_db",
+                "static_blue_data",
+            )),
+            observe_reader(sum_sql(
+                "cca_static_green",
+                "static_green_db",
+                "static_green_data",
+            )),
+        ])
+    }
+}
+
 impl Scenario for StaticCredentialGeneration {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("object-storage")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader for each credential generation",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -3608,15 +3768,8 @@ impl Scenario for StaticCredentialGeneration {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -3638,17 +3791,36 @@ impl Scenario for StaticCredentialGeneration {
     }
 }
 
+impl AccessDomainCacheIsolation {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(vec![
+            observe_reader(sum_sql(
+                "cca_cache_domain_blue",
+                "cache_domain_db",
+                "cache_domain_data",
+            )),
+            observe_reader(sum_sql(
+                "cca_cache_domain_green",
+                "cache_domain_db",
+                "cache_domain_data",
+            )),
+        ])
+    }
+}
+
 impl Scenario for AccessDomainCacheIsolation {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("object-storage")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader for each cache access domain",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -3678,15 +3850,8 @@ impl Scenario for AccessDomainCacheIsolation {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -4237,7 +4402,14 @@ impl Scenario for StaticPageIndexDefaults {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container("connector", self.name(), true)
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader for each page-index scan",
+            ))
     }
 
     fn launch_config_with_fixture_run(
@@ -4471,11 +4643,10 @@ impl Scenario for PredicatePageIndexPruning {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
     }
 
     fn name(&self) -> &'static str {
@@ -4554,17 +4725,36 @@ impl Scenario for PredicatePageIndexPruning {
     }
 }
 
+impl CatalogVersionDrain {
+    fn control_recipe() -> Recipe {
+        Recipe::statements(vec![
+            observe_reader(held_sql(
+                "connector_generation_catalog",
+                "connector_generation_db",
+                "connector_generation_data",
+            )),
+            observe_reader(count_sql(
+                "connector_generation_catalog",
+                "connector_generation_db",
+                "connector_generation_data",
+            )),
+        ])
+    }
+}
+
 impl Scenario for CatalogVersionDrain {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("catalog.lifecycle")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "connector",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "reader in original and successor catalog generations",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -4597,15 +4787,8 @@ impl Scenario for CatalogVersionDrain {
         cluster_size: usize,
         original_deadline: std::time::Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let (specs, fe_restart, be_restarts) = connector_control_plan::specs(self.name())?;
-        self.controls
-            .freeze(
-                specs,
-                fe_restart,
-                &be_restarts,
-                cluster_size,
-                original_deadline,
-            )
+        Self::control_recipe()
+            .freeze(&self.controls, cluster_size, original_deadline)
             .map(Some)
     }
 
@@ -5033,9 +5216,11 @@ fn static_credential_role_config(
     Ok(launch)
 }
 
+pub(super) const ACCEPTANCE_WORKERS: usize = 3;
+
 pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let count = context.handle().be_count();
-    if count != 3 {
+    if count != ACCEPTANCE_WORKERS {
         bail!(
             "{} requires the acceptance topology 1FE+3BE, received 1FE+{count}BE",
             context.name()

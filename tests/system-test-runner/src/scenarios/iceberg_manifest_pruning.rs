@@ -227,18 +227,44 @@ impl Scenario for IcebergManifestPruning {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_member("iceberg_manifest_pruning", self.name(), true);
-        declaration.reference_inputs = self.reference_inputs().to_vec();
+        use crate::scenario::{
+            ScenarioEnv, ScenarioFixture, ScenarioHeavyReason, ScenarioObservation,
+        };
+        use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+        let mut declaration = ScenarioDeclaration::member(file!())
+            .with_workers(super::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_references(&[ReferenceInput::TrinoImage])
+            .with_environment(super::declarations::DOCKER_ENVIRONMENT)
+            .with_environment(&[
+                ScenarioEnv::optional_value("JAVA_HOME", "JDK used by the independent Iceberg writer"),
+                ScenarioEnv::optional_value("MAVEN_OPTS", "Maven JVM options for the independent writer"),
+            ])
+            .with_heavy(ScenarioHeavyReason {
+                reason: "external-programs",
+                detail: "Requires private Docker REST, object store and Spark, the released Trino 484 image, and a JDK/Maven for the Java Iceberg 1.12.0 writer.",
+            })
+            .with_observation(ScenarioObservation::AfterSetup(
+                "freeze finite split-open phases using the producer's current snapshot and metadata paths",
+            ));
         declaration
-            .env_inputs
-            .extend(["JAVA_HOME", "MAVEN_OPTS"].into_iter().map(|name| {
-                crate::scenario::ScenarioEnvironmentInput {
-                    name,
-                    kind: "value",
-                }
-            }));
-
+            .owned_inputs
+            .extend(super::iceberg_delete_applicability::delete_producer_inputs());
+        declaration.owned_inputs.push(OwnedInput {
+            path: "tests/sql/fixtures/iceberg-delete-applicability/avro.scala".into(),
+            kind: InputKind::Container,
+        });
+        declaration.owned_inputs.extend(
+            [
+                "tests/sql/fixtures/iceberg-manifest-pruning/reference.py",
+                "tests/sql/fixtures/iceberg-manifest-pruning/pom.xml",
+                "tests/sql/fixtures/iceberg-manifest-pruning/ManifestPruningWriter.java",
+            ]
+            .map(|path| OwnedInput {
+                path: path.into(),
+                kind: InputKind::Member,
+            }),
+        );
         declaration
     }
 
@@ -248,10 +274,6 @@ impl Scenario for IcebergManifestPruning {
 
     fn is_explicit_stage(&self) -> bool {
         true
-    }
-
-    fn reference_inputs(&self) -> &'static [ReferenceInput] {
-        &[ReferenceInput::TrinoImage]
     }
 
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
@@ -264,6 +286,10 @@ impl Scenario for IcebergManifestPruning {
             "manifest pruning requires the fault-scenario launch profile"
         );
         Ok(())
+    }
+
+    fn check_static_run_inputs(&self, _: usize, _: &RunBudget) -> Result<()> {
+        reference::check_writer_commands()
     }
 
     fn launch_config_with_fixture_run(
@@ -623,4 +649,57 @@ fn execute_control(
         Err(error) => Err(error.into()),
     };
     actor.settle(context, with_cleanup(result, barrier))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenarios::iceberg_delete_applicability::CATALOG;
+
+    #[test]
+    fn manifest_controls_use_the_current_producer_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let phase = Phase {
+            case: "old".into(),
+            table: "producer.ns.orders".into(),
+            snapshot: 48377,
+            manifest_list: "s3://warehouse/manifest-list.avro".into(),
+            manifests: vec![
+                Manifest {
+                    kind: ManifestKind::Kept,
+                    path: "s3://warehouse/kept.avro".into(),
+                },
+                Manifest {
+                    kind: ManifestKind::Prunable,
+                    path: "s3://warehouse/skip.avro".into(),
+                },
+            ],
+            independent_rows: vec![(1, 1, "kept".into()), (2, 2, "pruned".into())],
+        };
+        let labels = BTreeMap::from([
+            ("s3://warehouse/kept.avro".into(), "kept-label".into()),
+            ("s3://warehouse/skip.avro".into(), "other-label".into()),
+        ]);
+        let historical = Control::new(
+            root.path(),
+            "history",
+            &phase,
+            true,
+            Check::Rows { all: false },
+            &labels,
+        )
+        .unwrap();
+        assert_eq!(
+            historical.sql,
+            format!("SELECT value FROM {CATALOG}.ns.orders FOR VERSION AS OF 48377 WHERE p = 1")
+        );
+        assert_eq!(historical.required, ["kept-label"]);
+        assert_eq!(historical.skipped, ["other-label"]);
+        assert_eq!(historical.expected, ["kept"]);
+        let cancellation =
+            Control::new(root.path(), "cancel", &phase, false, Check::Cancel, &labels).unwrap();
+        let hold = cancellation.hold.unwrap();
+        assert_eq!(hold.object_path, "/warehouse/kept.avro");
+        assert_eq!(hold.object_id, "kept-label");
+    }
 }

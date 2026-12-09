@@ -17,6 +17,7 @@
 
 //! Start and stop one exact role while its final installation step is held.
 
+use crate::scenario::ScenarioObservation;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -61,7 +62,11 @@ impl Scenario for RoleStartupSigterm {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_container("role_directories", self.name(), true)
+        ScenarioDeclaration::member(file!())
+            .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Freeze a role startup observation before each owned role process launches",
+            ))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

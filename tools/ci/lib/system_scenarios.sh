@@ -154,11 +154,13 @@ SELECTION
 
     start="$(ci_epoch)"
     local scenario_materials
-    scenario_materials="$(python3 - "$artifact_dir/$slug" <<'MATERIALS'
+    scenario_materials="$(python3 - "$artifact_dir" "$slug" <<'MATERIALS'
 import json, sys
 from pathlib import Path
-root=Path(sys.argv[1])
+invocation=Path(sys.argv[1])
+root=invocation/sys.argv[2]
 print(json.dumps({
+    "system_invocation": str(invocation/'system-invocation.json'),
     "evidence": str(root/'scenario-evidence.json'),
     "effective_launch_config": str(root/'scenario-effective-launch-config.json'),
     "teardown": str(root/'scenario-teardown.json'),

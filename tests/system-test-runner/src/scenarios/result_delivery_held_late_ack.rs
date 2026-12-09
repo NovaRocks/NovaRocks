@@ -34,6 +34,7 @@ use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, TrinoValue, single_integer};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
 use novarocks_cluster_harness::rpc_root_reply_fault::{
@@ -62,6 +63,7 @@ use tokio::runtime::Runtime;
 #[path = "result_delivery_work_witness.rs"]
 mod work_witness;
 
+const WORKERS: usize = 3;
 const NAME: &str = "result-delivery/held-response-late-ack";
 const SQL: &str = "SELECT rpad('', 1048576, 'x') AS payload FROM TABLE(sequence(1, 1))";
 const HEALTH_SQL: &str = "SELECT SUM(sequential_number) AS total FROM TABLE(sequence(1, 100))";
@@ -108,8 +110,13 @@ impl Scenario for HeldLateAck {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container("result_delivery_held_late_ack", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(WORKERS)
+            .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the original late acknowledgement work witness",
+            ))
     }
     fn name(&self) -> &'static str {
         NAME
@@ -176,7 +183,7 @@ impl Scenario for HeldLateAck {
         let deadline = self.clock()?;
         check(deadline)?;
         ensure!(
-            context.deadline() == deadline && context.handle().be_count() == 3,
+            context.deadline() == deadline && context.handle().be_count() == WORKERS,
             "held scene lost its original 1FE+3BE clock"
         );
         for index in 0..3 {

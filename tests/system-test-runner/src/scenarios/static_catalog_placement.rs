@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::actors::sql::{self, SqlSession, StatementFailure};
+use crate::scenario::ScenarioFixture;
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
@@ -38,7 +40,14 @@ impl Scenario for StaticCatalogPlacement {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_container("connector", self.name(), true)
+        crate::scenario::ScenarioDeclaration::member(file!())
+            .with_workers(CLUSTER_SIZE)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(crate::scenario::ScenarioObservation::DuringExecution(
+                "matches worker catalog identity against the current event snapshot",
+            ))
     }
 
     fn launch_config_with_fixture_run(

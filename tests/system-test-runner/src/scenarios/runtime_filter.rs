@@ -17,6 +17,8 @@
 
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, QueryLifecycleStatementObservation,
@@ -122,12 +124,14 @@ impl Scenario for AcceptedAfterAckDrop {
         ScenarioFeatures::primary("runtime-filter")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "runtime_filter",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "runtime filter acknowledgements scoped to the selected SQL",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -164,12 +168,14 @@ impl Scenario for CancelWithTerminalAckReplay {
         ScenarioFeatures::primary("runtime-filter")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "runtime_filter",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "runtime filter cancellation scoped to the original acknowledgement",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -203,16 +209,18 @@ impl Scenario for Ncp5PartitionedFeedbackPruning {
         ScenarioFeatures::primary("runtime-filter")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "runtime_filter",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "physical pruning feedback for the actual distributed SQL",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "runtime-filter/ncp-5-partitioned-feedback-pruning"
+        "runtime-filter/partitioned-feedback-pruning"
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -230,16 +238,18 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
         ScenarioFeatures::primary("runtime-filter")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "runtime_filter",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "partitioned pruning feedback for the selected statement and finite fault",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "runtime-filter/ncp-5-feedback-contract-digest-corrupt"
+        "runtime-filter/feedback-contract-digest-corrupt"
     }
 
     fn test_session_plan(
@@ -274,16 +284,18 @@ impl Scenario for Ncp5FeedbackUnavailable {
         ScenarioFeatures::primary("runtime-filter")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "runtime_filter",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "missing pruning feedback for the selected statement and finite fault",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "runtime-filter/ncp-5-feedback-unavailable"
+        "runtime-filter/feedback-unavailable"
     }
 
     fn test_session_plan(
@@ -316,16 +328,18 @@ impl Scenario for Nid2ForeignAttemptRejection {
         ScenarioFeatures::primary("runtime-filter")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "runtime_filter",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "runtime filter attempt identity fault scoped to the original SQL",
+            ))
     }
 
     fn name(&self) -> &'static str {
-        "runtime-filter/nid-2-foreign-attempt-rejection"
+        "runtime-filter/foreign-attempt-rejection"
     }
 
     fn test_session_plan(
@@ -362,12 +376,12 @@ impl Scenario for RpcTrustDirectional {
         }
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "runtime_filter",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+        .with_workers(REQUIRED_BACKENDS)
+        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_observation(ScenarioObservation::Prelaunch("original directional Task and Runtime Filter observations under the selected RPC trust fixture"))
     }
 
     fn name(&self) -> &'static str {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::execution_failure::{
     assert_node_query_memory_error, assert_node_query_memory_fact, terminal_json,
 };
@@ -82,8 +84,13 @@ impl Scenario for ReplacementMemory {
         true
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_container("task_creation", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+        .with_workers(REQUIRED_BACKENDS)
+        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_heavy(PRIVATE_REST)
+        .with_observation(ScenarioObservation::Prelaunch("original fixed and peer catalog statements and selected replacement-memory observation"))
     }
 
     fn launch_config_with_fixture_run(

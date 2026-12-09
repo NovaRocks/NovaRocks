@@ -25,6 +25,7 @@ use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue, single_integer};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     RootReplyFaultBounds, RootReplyFaultObservation, RootReplyMutation,
@@ -47,6 +48,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const WORKERS: usize = 3;
 const CAPTURE: Duration = Duration::from_secs(5);
 const CLIENT: Duration = Duration::from_secs(20);
 const LOG_CAP: usize = 2 * 1024 * 1024;
@@ -309,12 +311,13 @@ impl Scenario for RootReplyRefusal {
         ScenarioFeatures::primary("query.result")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "result_delivery_root_reply",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(WORKERS)
+            .with_heavy(super::declarations::EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize task and root reply observation for the selected statement",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -376,7 +379,7 @@ impl Scenario for RootReplyRefusal {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == WORKERS,
             "root reply refusal requires 1FE+3BE"
         );
         let freeze: Freeze = serde_json::from_str(self.case.freeze())?;

@@ -26,6 +26,7 @@ use crate::actors::sql::{
     self, PendingStatement, SqlSession, StatementFailure, StatementResult, TrinoValue,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::process_resources::{
     ProcessResourceMonitor, ProcessResourceSampler,
@@ -99,12 +100,8 @@ impl Scenario for WarehouseAdmission {
         ScenarioFeatures::primary("query.admission")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_concurrency",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
 
     fn name(&self) -> &'static str {
@@ -145,12 +142,12 @@ impl Scenario for TerminalReleasesSlot {
         ScenarioFeatures::primary("query.admission")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_concurrency",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original SQL and terminal dispatch fault for the held permit",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -264,12 +261,12 @@ impl Scenario for RemoteCleanupRetires {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_concurrency",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original SQL and remote cleanup fault for the retiring permit",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -378,12 +375,12 @@ impl Scenario for LateParticipationLeaseExpiry {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_concurrency",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original SQL and lease-expiry fault for the held participation",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -484,12 +481,8 @@ impl Scenario for QueryConcurrency {
         ScenarioFeatures::primary("query.admission")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "query_concurrency",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
     }
 
     fn name(&self) -> &'static str {

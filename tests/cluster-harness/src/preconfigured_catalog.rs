@@ -28,6 +28,13 @@ use novarocks_types::ClusterRole;
 
 use crate::effective_launch_config::sha256_bytes;
 
+pub const PUBLISHED_ROLE_DIRECTORY_ENVS: [&str; 4] = [
+    "NOVAROCKS_COORDINATOR_ETC_DIR",
+    "NOVAROCKS_WORKER_ETC_DIR",
+    "NOVAROCKS_WORKER1_ETC_DIR",
+    "NOVAROCKS_WORKER2_ETC_DIR",
+];
+
 /// Exact role-local inputs owned by one generated READY fixture publication.
 pub struct PublishedRoleCatalogs {
     coordinator: PathBuf,
@@ -47,11 +54,12 @@ impl PublishedRoleCatalogs {
                 .map(PathBuf::from)
                 .with_context(|| format!("missing published {name} fixture directory"))
         };
-        let coordinator = role_input("NOVAROCKS_COORDINATOR_ETC_DIR")?;
+        let [coordinator, worker0, worker1, worker2] = PUBLISHED_ROLE_DIRECTORY_ENVS;
+        let coordinator = role_input(coordinator)?;
         let backends = [
-            role_input("NOVAROCKS_WORKER_ETC_DIR")?,
-            role_input("NOVAROCKS_WORKER1_ETC_DIR")?,
-            role_input("NOVAROCKS_WORKER2_ETC_DIR")?,
+            role_input(worker0)?,
+            role_input(worker1)?,
+            role_input(worker2)?,
         ];
         Self::read(
             env_file,

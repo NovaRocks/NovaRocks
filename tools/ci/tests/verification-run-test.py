@@ -860,6 +860,40 @@ class RunEntry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preparation is no longer current'):
             self.cli('resume')
 
+    def test_compose_and_resume_preserve_v5_and_v6_frozen_system_reports(self):
+        self.prime()
+        self.start_preparation()
+        paused = 'system-scenario:some/paused'
+        report = {
+            'arguments': ['--member', paused],
+            'members': [{'id': paused, 'active': False, 'explicit': True, 'reasons': [],
+                         'input_reasons': [{'path': 'fixture.rs', 'kind': 'member',
+                                            'reason': 'changed native member input'}]}],
+            'paused': [{'id': paused, 'reason': 'paused provider'}],
+            'empty': [], 'batch_requirements': [],
+        }
+        for schema in (5, 6):
+            with self.subTest(schema=schema):
+                frozen = self.freeze([])
+                frozen['schema'] = schema
+                side = dict(report)
+                if schema == 6:
+                    side.update(execution_arguments=[], execution_members=[])
+                frozen['selection']['functional_verification'] = {'system': side}
+                with mock.patch.object(cli, 'freeze', return_value=frozen):
+                    code, original = self.cli('run', '--prepared', self.inputs)
+                self.assertEqual(code, 0)
+                path = self.base / 'verification/runs' / original['run_id'] / 'selection.json'
+                before = path.read_bytes()
+                with (mock.patch.object(run, 'inventory', side_effect=AssertionError('no new inventory')),
+                      mock.patch.object(cli, 'freeze', side_effect=AssertionError('no new selection')),
+                      mock.patch.object(run, 'invoke', side_effect=AssertionError('no active side'))):
+                    for action in ('compose', 'resume'):
+                        code, result = self.cli(action)
+                        self.assertEqual(code, 0)
+                        self.assertEqual(result['status'], 'NO_OBLIGATIONS')
+                        self.assertEqual(path.read_bytes(), before)
+
     def test_invalid_declaration_is_refused_before_preparation(self):
         self.prime()
         invalid = put(self.base / 'invalid.json', {'version': 1, 'features': [], 'inputs': []})

@@ -20,15 +20,18 @@
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::iceberg_delete_applicability::{
-    CATALOG, delete_launch_config, produce_delete_receipt, table_name, with_cleanup,
+    CATALOG, delete_launch_config, delete_producer_inputs, produce_delete_receipt, table_name,
+    with_cleanup,
 };
 use super::mv_uea7::require_preconfigured_catalog;
 use super::provider_mysql_actors::{ActorStatements, ProviderCheck, run_checks};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde::Deserialize;
 use serde_json::json;
 use std::fs;
@@ -81,12 +84,21 @@ impl Scenario for IcebergDeleteWarmConcurrent {
         ScenarioFeatures::primary("iceberg.delete-read")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "iceberg_delete_warm",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::member(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
+            .with_heavy(crate::scenarios::declarations::PRIVATE_REST_SPARK)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Observe connector cache and read behavior for each selected query",
+            ));
+        declaration.owned_inputs.extend(delete_producer_inputs());
+        declaration.owned_inputs.push(OwnedInput {
+            path: "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs".into(),
+            kind: InputKind::Container,
+        });
+        declaration
     }
 
     fn name(&self) -> &'static str {

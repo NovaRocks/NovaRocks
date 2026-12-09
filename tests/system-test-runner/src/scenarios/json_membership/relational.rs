@@ -23,6 +23,8 @@ use super::{
     StatementSpec, TrinoValue, require_result_types,
 };
 use crate::scenario::ScenarioFeatures;
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
+use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::{
     connector::{connector_launch_config, create_catalog, create_warehouse},
     exchange_flow::{self, ExplainedReceiver, explain_with_settings, file_geometry, retain},
@@ -132,15 +134,22 @@ impl Scenario for JsonRelationalKeys {
     }
 
     fn name(&self) -> &'static str {
-        "query-lifecycle/json-relational-keys"
+        "json/relational-keys"
     }
 
     fn is_explicit_stage(&self) -> bool {
         true
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_member("query_lifecycle", self.name(), true)
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(WITNESS_BACKENDS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_heavy(PRIVATE_REST)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "selected JSON relational SQL and exact distributed join observations",
+            ))
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<crate::scenario::ScenarioLaunchConfig> {

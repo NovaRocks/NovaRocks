@@ -21,10 +21,13 @@ use super::trino_protocol::{await_observation, observation, require_error};
 use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use serde_json::json;
 use std::time::{Duration, Instant};
+
+const REQUIRED_BACKENDS: usize = 3;
 
 const CELL_BYTES: usize = 1_048_576;
 const CANCELED: (i64, &str, &str) = (3, "USER_CANCELED", "USER_ERROR");
@@ -51,12 +54,12 @@ impl Scenario for Closing {
         })
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_container(
-            "result_delivery_closing",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "the original Trino response body and its terminal or replay outcome",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -67,7 +70,10 @@ impl Scenario for Closing {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        ensure!(context.handle().be_count() == 3, "closing requires 1FE+3BE");
+        ensure!(
+            context.handle().be_count() == REQUIRED_BACKENDS,
+            "closing requires 1FE+3BE"
+        );
         let epoch = Instant::now();
         await_idle(context, "trino-closing", "before", epoch)?;
         let deadline = Instant::now()

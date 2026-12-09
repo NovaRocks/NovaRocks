@@ -26,12 +26,14 @@ use super::mv_uea7::{
 };
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::CrossProcessConfigOverlay;
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::fixture_run::{RUN_CONTEXT_ENV, RUN_STORAGE_ENV, RunBudget};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -65,7 +67,22 @@ pub(super) struct IcebergDeleteApplicability {
     fixture: Mutex<Option<Fixture>>,
 }
 
-/// Invoke the existing Java producer against the exact private publication.
+const DELETE_PRODUCER: &str = "tests/sql/fixtures/iceberg-delete-applicability/run.sh";
+
+pub(super) fn delete_producer_inputs() -> [OwnedInput; 4] {
+    [
+        DELETE_PRODUCER,
+        "tests/sql/fixtures/iceberg-delete-applicability/generate.scala",
+        "tests/sql/fixtures/iceberg-delete-applicability/corpus.scala",
+        "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py",
+    ]
+    .map(|path| OwnedInput {
+        path: path.into(),
+        kind: InputKind::Container,
+    })
+}
+
+/// Invoke the existing Spark producer against the exact private publication.
 /// On failure, the caller settles the private project before returning.
 pub(super) fn produce_delete_receipt(
     rest: &IsolatedIcebergRestFixture,
@@ -78,7 +95,7 @@ pub(super) fn produce_delete_receipt(
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
-    let program = repo.join("tests/sql/fixtures/iceberg-delete-applicability/run.sh");
+    let program = repo.join(DELETE_PRODUCER);
     let output = root.join(format!("delete-{mode}-input"));
     let env_file = rest.runtime_env_file()?;
     let namespace = format!("uea4g_{}", mode.replace('-', "_"));
@@ -287,12 +304,27 @@ impl Scenario for IcebergDeleteApplicability {
         ScenarioFeatures::primary("iceberg.delete-read")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_member(
-            "iceberg_delete_applicability",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
+            .with_heavy(crate::scenarios::declarations::PRIVATE_REST_SPARK)
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Bind the original delete applicability oracle and connector read observations",
+            ));
+        declaration.owned_inputs.extend(delete_producer_inputs());
+        declaration.owned_inputs.extend([
+            OwnedInput {
+                path: "tests/sql/fixtures/iceberg-delete-applicability/avro.scala".into(),
+                kind: InputKind::Container,
+            },
+            OwnedInput {
+                path: "tests/sql/fixtures/iceberg-delete-applicability/anomalies.scala".into(),
+                kind: InputKind::Member,
+            },
+        ]);
+        declaration
     }
 
     fn name(&self) -> &'static str {

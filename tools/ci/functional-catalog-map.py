@@ -18,10 +18,12 @@
 """Generate the functional catalog and SQL suite map from native declarations."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tomllib
+from urllib.parse import quote
 
 from lib.program_receipt import program_path
 
@@ -69,7 +71,7 @@ def collect_members(features, suites, scenarios):
     members = {feature_id: {group: [] for group in groups} for feature_id in features}
     seen = set()
 
-    def add(side, member_id, declaration, paused_reason):
+    def add(side, member_id, declaration, paused_reason, definition=None):
         if member_id in seen:
             raise ValueError(f'duplicate native member: {member_id}')
         seen.add(member_id)
@@ -81,7 +83,7 @@ def collect_members(features, suites, scenarios):
             for feature_id in ids:
                 if feature_id not in members:
                     raise ValueError(f'unknown feature {feature_id!r} for {member_id}')
-                members[feature_id][f'{side} {group}'].append((member_id, paused_reason))
+                members[feature_id][f'{side} {group}'].append((member_id, paused_reason, definition))
 
     for suite in suites:
         if 'reuse' in suite or 'impact' in suite:
@@ -95,7 +97,8 @@ def collect_members(features, suites, scenarios):
         if {'impact', 'basis', 'initial_state'} & scenario.get('declaration', {}).keys():
             raise ValueError('obsolete System declarations: rebuild the System runner')
         require_owned_inputs(member_id, scenario)
-        add('System', member_id, scenario['features'], scenario.get('paused_reason'))
+        definition = scenario['owned_inputs'][0]['path']
+        add('System', member_id, scenario['features'], scenario.get('paused_reason'), definition)
     unused = sorted(feature_id for feature_id, by_group in members.items() if not any(by_group.values()))
     if unused:
         raise ValueError('features with no SQL or System members: ' + ', '.join(unused))
@@ -167,10 +170,13 @@ def render_functional_catalog(features, members):
         for group, identities in members[feature_id].items():
             if identities:
                 lines.extend([f'**{group}**', ''])
-                for identity, paused_reason in sorted(identities):
+                for identity, paused_reason, definition in sorted(identities):
                     row = f'- `{identity}`'
                     if paused_reason:
                         row += ' (paused: ' + paused_reason.replace('\n', ' ') + ')'
+                    if definition:
+                        path = os.path.relpath(REPO / definition, FUNCTIONAL_README.parent)
+                        row += f' · [definition]({quote(path)})'
                     lines.append(row)
                 lines.append('')
     return '\n'.join(lines).rstrip()

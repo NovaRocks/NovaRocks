@@ -364,163 +364,63 @@ fn add(grants: &mut Vec<DomainGrant>, domain: &str, parameters: serde_json::Valu
     });
 }
 
-pub(super) fn specs(name: &str) -> Result<(Vec<Spec>, bool, Vec<usize>)> {
-    let simple = |catalog, database, table| count_sql(catalog, database, table);
-    let held = |catalog, database, table| held_sql(catalog, database, table);
-    let all_reader = |sql| Spec::observed(sql, &[READER]);
-    let mut fe_restart = false;
-    let mut be_restarts = vec![];
-    let statements = match name {
-        "connector/uea5d-multi-split-dop" => (0..2)
-            .map(|_| {
-                Spec::observed(
-                    summary_sql("uea5d_dop_catalog", "uea5d_dop_db", "uea5d_dop_data"),
-                    &[READER, GRPC],
-                )
-            })
-            .collect(),
-        "connector/iceberg-typed-read-data" => vec![Spec::observed(
-            simple("typed_read_catalog", "typed_read_db", "typed_read_data"),
-            &[READER, GRPC],
-        )],
-        "connector/distributed-reader-cancel" => vec![Spec::observed(
-            held(
-                "connector_cancel_catalog",
-                "connector_cancel_db",
-                "connector_cancel_data",
-            ),
-            &[READER, GRPC],
-        )],
-        "connector/distributed-reader-kill-connection" => vec![Spec::observed(
-            held(
-                "connector_kill_connection_catalog",
-                "connector_kill_connection_db",
-                "connector_kill_connection_data",
-            ),
-            &[READER, GRPC],
-        )],
-        "connector/catalog-version-drain" => vec![
-            all_reader(held(
-                "connector_generation_catalog",
-                "connector_generation_db",
-                "connector_generation_data",
-            )),
-            all_reader(simple(
-                "connector_generation_catalog",
-                "connector_generation_db",
-                "connector_generation_data",
-            )),
-        ],
-        "connector/catalog-ready-lifecycle" => {
-            let catalog = "catalog_ready_lifecycle";
-            let database = "catalog_ready_db";
-            let table = "catalog_ready_data";
-            vec![
-                Spec::observed(
-                    held(catalog, database, table),
-                    &[READER, GRPC, MATERIAL, LIFECYCLE, HOLD],
-                ),
-                Spec::observed(simple(catalog, database, table), &[])
-                    .on_backend(1, READER)
-                    .on_backend(1, LIFECYCLE)
-                    .on_backend(1, FAILURE),
-                Spec::observed(simple(catalog, database, table), &[]).on_backend(1, MATERIAL),
-                Spec::observed(
-                    held(catalog, database, table),
-                    &[READER, GRPC, MATERIAL, LIFECYCLE, HOLD],
-                ),
-                Spec::observed(simple(catalog, database, table), &[MATERIAL, LIFECYCLE]),
-                Spec::observed(simple(catalog, database, table), &[MATERIAL])
-                    .fault(1, super::ESTABLISH_PARTICIPATION_ACK_DROP),
-            ]
-        }
-        "connector/catalog-fe-restart-cache" => {
-            fe_restart = true;
-            let (catalog, database, table) = (
-                "catalog_fe_restart_cache",
-                "catalog_fe_restart_db",
-                "catalog_fe_restart_data",
-            );
-            let mut statements = materialized_inserts(
-                catalog,
-                database,
-                table,
-                ["1, 100000", "100001, 200000", "200001, 300000"],
-            );
-            statements.extend([
-                Spec::observed(simple(catalog, database, table), &[READER, MATERIAL]),
-                all_reader(held(catalog, database, table)),
-                Spec::observed(simple(catalog, database, table), &[READER, MATERIAL])
-                    .after_fe_restart(),
-            ]);
-            statements
-        }
-        "connector/catalog-read-write-runtime" => {
-            be_restarts.push(0);
-            let (catalog, database, table) = (
-                "catalog_read_write_runtime",
-                "catalog_read_write_db",
-                "catalog_read_write_data",
-            );
-            let mut statements = materialized_inserts(
-                catalog,
-                database,
-                table,
-                ["1, 1000", "1001, 2000", "2001, 3000"],
-            );
-            statements.extend([
-                Spec::observed(summary_sql(catalog, database, table), &[READER, MATERIAL]),
-                Spec::observed(
-                    format!("INSERT INTO {catalog}.{database}.{table} VALUES ROW(1001)"),
-                    &[],
-                )
-                .on_backend(0, MATERIAL)
-                .after_be_restart(0),
-                Spec::observed(summary_sql(catalog, database, table), &[READER, MATERIAL])
-                    .after_be_restart(0),
-            ]);
-            statements
-        }
-        "connector/vended-credential-read-write" => vec![all_reader(summary_sql(
-            "vended_rest_catalog",
-            "vended_rest_db",
-            "vended_rest_data",
-        ))],
-        "connector/static-credential-generation" => vec![
-            all_reader(sum_sql(
-                "cca_static_blue",
-                "static_blue_db",
-                "static_blue_data",
-            )),
-            all_reader(sum_sql(
-                "cca_static_green",
-                "static_green_db",
-                "static_green_data",
-            )),
-        ],
-        "connector/access-domain-cache-isolation" => vec![
-            all_reader(sum_sql(
-                "cca_cache_domain_blue",
-                "cache_domain_db",
-                "cache_domain_data",
-            )),
-            all_reader(sum_sql(
-                "cca_cache_domain_green",
-                "cache_domain_db",
-                "cache_domain_data",
-            )),
-        ],
-        _ => bail!("connector scene has no accepted observation declaration: {name}"),
-    };
-    Ok((statements, fe_restart, be_restarts))
+/// Exact statements and optional successors owned by one connector scenario.
+pub(super) struct Recipe {
+    statements: Vec<Spec>,
+    coordinator_restart: bool,
+    worker_restarts: &'static [usize],
 }
-fn materialized_inserts(
+
+impl Recipe {
+    pub(super) fn statements(statements: Vec<Spec>) -> Self {
+        Self {
+            statements,
+            coordinator_restart: false,
+            worker_restarts: &[],
+        }
+    }
+
+    pub(super) fn with_coordinator_restart(mut self) -> Self {
+        self.coordinator_restart = true;
+        self
+    }
+
+    pub(super) fn with_worker_restarts(mut self, workers: &'static [usize]) -> Self {
+        self.worker_restarts = workers;
+        self
+    }
+
+    pub(super) fn freeze(
+        self,
+        owner: &Owner,
+        size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        owner.freeze(
+            self.statements,
+            self.coordinator_restart,
+            self.worker_restarts,
+            size,
+            deadline,
+        )
+    }
+}
+
+pub(super) fn materialized_inserts(
     catalog: &str,
     database: &str,
     table: &str,
     ranges: [&str; 3],
 ) -> Vec<Spec> {
-    ranges.into_iter().map(|range|Spec::observed(format!("INSERT INTO {catalog}.{database}.{table} SELECT sequential_number FROM TABLE(sequence({range}))"),&[MATERIAL])).collect()
+    ranges
+        .into_iter()
+        .map(|range| {
+            Spec::observed(
+                format!("INSERT INTO {catalog}.{database}.{table} SELECT sequential_number FROM TABLE(sequence({range}))"),
+                &[MATERIAL],
+            )
+        })
+        .collect()
 }
 
 pub(super) fn populate_observed_fixture(
@@ -908,26 +808,32 @@ impl Reader {
 mod tests {
     use super::*;
 
-    const SCENES: &[&str] = &[
-        "connector/uea5d-multi-split-dop",
-        "connector/iceberg-typed-read-data",
-        "connector/distributed-reader-cancel",
-        "connector/distributed-reader-kill-connection",
-        "connector/catalog-version-drain",
-        "connector/catalog-ready-lifecycle",
-        "connector/catalog-fe-restart-cache",
-        "connector/catalog-read-write-runtime",
-        "connector/vended-credential-read-write",
-        "connector/static-credential-generation",
-        "connector/access-domain-cache-isolation",
-    ];
+    use super::super::{
+        AccessDomainCacheIsolation, CatalogFeRestartCache, CatalogReadWriteRuntime,
+        CatalogReadyLifecycle, CatalogVersionDrain, DistributedReaderCancel,
+        DistributedReaderKillConnection, MultiSplitDop, StaticCredentialGeneration, TypedReadData,
+        VendedRestReadWritePem,
+    };
+
     #[test]
     fn every_connector_scene_fits_the_declaration_byte_bound() {
-        for &name in SCENES {
+        let recipes = [
+            MultiSplitDop::control_recipe(),
+            TypedReadData::control_recipe(),
+            DistributedReaderCancel::control_recipe(),
+            DistributedReaderKillConnection::control_recipe(),
+            CatalogVersionDrain::control_recipe(),
+            CatalogReadyLifecycle::control_recipe(),
+            CatalogFeRestartCache::control_recipe(),
+            CatalogReadWriteRuntime::control_recipe(),
+            VendedRestReadWritePem::control_recipe(),
+            StaticCredentialGeneration::control_recipe(),
+            AccessDomainCacheIsolation::control_recipe(),
+        ];
+        for recipe in recipes {
             let owner = Owner::default();
-            let (specs, fe, restarts) = specs(name).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
-            let plan = owner.freeze(specs, fe, &restarts, 3, deadline).unwrap();
+            let plan = recipe.freeze(&owner, 3, deadline).unwrap();
             plan.validate_selected_intents(3).unwrap();
             assert_eq!(plan.deadline(), deadline);
         }
@@ -974,7 +880,12 @@ mod tests {
 
     #[test]
     fn ready_lifecycle_has_minimal_phase_permissions_and_independent_injections() {
-        let (specs, fe, restarts) = specs("connector/catalog-ready-lifecycle").unwrap();
+        let recipe = CatalogReadyLifecycle::control_recipe();
+        let Recipe {
+            statements: specs,
+            coordinator_restart: fe,
+            worker_restarts: restarts,
+        } = recipe;
         assert_eq!(specs.len(), 6);
         assert!(!fe && restarts.is_empty());
         assert_eq!(
@@ -1011,7 +922,7 @@ mod tests {
             .freeze(
                 specs,
                 fe,
-                &restarts,
+                restarts,
                 3,
                 Instant::now() + Duration::from_secs(5),
             )
@@ -1074,15 +985,8 @@ mod tests {
     #[test]
     fn identical_sql_phases_receive_distinct_once_tokens() {
         let owner = Owner::default();
-        let (specs, fe, restarts) = specs("connector/uea5d-multi-split-dop").unwrap();
-        let _plan = owner
-            .freeze(
-                specs,
-                fe,
-                &restarts,
-                3,
-                Instant::now() + Duration::from_secs(5),
-            )
+        let _plan = MultiSplitDop::control_recipe()
+            .freeze(&owner, 3, Instant::now() + Duration::from_secs(5))
             .unwrap();
         let first = owner.take(0).unwrap();
         let second = owner.take(1).unwrap();
@@ -1094,13 +998,15 @@ mod tests {
 
     #[test]
     fn replacement_queries_use_reserved_successor_roles() {
-        let (fe_specs, fe, restarts) = specs("connector/catalog-fe-restart-cache").unwrap();
-        assert!(fe && restarts.is_empty());
+        let coordinator = CatalogFeRestartCache::control_recipe();
+        assert!(coordinator.coordinator_restart && coordinator.worker_restarts.is_empty());
+        let fe_specs = coordinator.statements;
         assert_eq!(fe_specs[5].fe_launch, 1);
         assert!(fe_specs[..5].iter().all(|spec| spec.fe_launch == 0));
-        let (be_specs, fe, restarts) = specs("connector/catalog-read-write-runtime").unwrap();
-        assert!(!fe);
-        assert_eq!(restarts, vec![0]);
+        let worker = CatalogReadWriteRuntime::control_recipe();
+        assert!(!worker.coordinator_restart);
+        assert_eq!(worker.worker_restarts, &[0]);
+        let be_specs = worker.statements;
         assert_eq!(be_specs[4].be_launch, [1, 0, 0]);
         assert_eq!(be_specs[5].be_launch, [1, 0, 0]);
         assert!(be_specs[..4].iter().all(|spec| spec.be_launch == [0, 0, 0]));

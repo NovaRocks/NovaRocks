@@ -16,6 +16,7 @@ use super::mv_uea7::{mv_public_error, mv_response_needs_cancel, mv_response_with
 use super::mv_uea7_storage::assert_full_refresh_snapshots;
 use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
@@ -69,12 +70,15 @@ impl Scenario for Documents {
         ScenarioFeatures::primary("mv.storage")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "mv_uea7_documents",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
+            .with_workers(3)
+            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize the selected document publication phase",
+            ))
     }
 
     fn name(&self) -> &'static str {

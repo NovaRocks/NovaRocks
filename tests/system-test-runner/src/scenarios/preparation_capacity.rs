@@ -17,6 +17,7 @@
 
 //! Temporary preparation ownership through the authenticated RPC listener.
 
+use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::fs;
 
@@ -39,6 +40,8 @@ use super::task_creation::{
     receipt_verdict,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
+
+const REQUIRED_BACKENDS: usize = 3;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -71,12 +74,12 @@ impl Scenario for PreparationCapacity {
         ScenarioFeatures::primary("task.preparation")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "preparation_capacity",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "selected Task preparation capacity and original FIFO or byte rendezvous",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -161,7 +164,7 @@ impl Scenario for PreparationCapacity {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == REQUIRED_BACKENDS,
             "preparation evidence requires 1FE+3BE"
         );
         let intent = self.intent.get()?;
@@ -188,12 +191,12 @@ impl Scenario for PreparationInterleaving {
         ScenarioFeatures::primary("task.preparation")
     }
 
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_container(
-            "preparation_capacity",
-            self.name(),
-            self.is_explicit_stage(),
-        )
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "selected same-batch or cross-backend Task preparation rendezvous",
+            ))
     }
 
     fn name(&self) -> &'static str {
@@ -257,7 +260,7 @@ impl Scenario for PreparationInterleaving {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.handle().be_count() == 3,
+            context.handle().be_count() == REQUIRED_BACKENDS,
             "preparation evidence requires 1FE+3BE"
         );
         let intent = self.intent.get()?;
