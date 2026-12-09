@@ -152,6 +152,7 @@ impl Core {
             transport,
             retry: _,
             pumps,
+            require_split_completion,
             initial_lease,
             steady_lease,
         } = plan;
@@ -200,6 +201,11 @@ impl Core {
         let split_source = split_sources.next();
         if split_sources.next().is_some() {
             return Err(schedule("more than one original split profile Source"));
+        }
+        if require_split_completion && split_source.is_none() {
+            return Err(schedule(
+                "required split completion has no original split pump",
+            ));
         }
         let mut dynamic_sources = pumps.iter().filter_map(|(source, kind)| {
             matches!(kind, crate::effect::PumpKind::DynamicFilters).then_some(*source)
@@ -259,6 +265,9 @@ impl Core {
         execution.activate_covered_observation();
         execution.bind_diagnostic_collector(diagnostics);
         execution.bind_split_pump(split_source);
+        if require_split_completion {
+            execution.require_split_completion();
+        }
         execution.bind_dynamic_feedback(dynamic_source);
         let acknowledgements = AckPhase::new(backend_source, mailbox)
             .map_err(|_| schedule("invalid backend acknowledgement mailbox geometry"))?;
@@ -1142,6 +1151,7 @@ mod tests {
                 },
                 retry: Default::default(),
                 pumps: Box::new([]),
+                require_split_completion: false,
                 initial_lease: Duration::from_secs(30),
                 steady_lease: Duration::from_secs(5),
             },

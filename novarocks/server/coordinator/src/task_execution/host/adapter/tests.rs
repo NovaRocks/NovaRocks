@@ -127,6 +127,7 @@ pub(crate) fn start() -> AttemptStart {
             },
             retry: Default::default(),
             pumps: Box::new([]),
+            require_split_completion: false,
             initial_lease: Duration::from_secs(30),
             steady_lease: Duration::from_secs(5),
         },

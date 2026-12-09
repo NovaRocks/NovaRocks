@@ -97,6 +97,9 @@ pub struct FrozenAttemptPlan {
     pub transport: FrozenTransportLimits,
     pub retry: TaskUpdateRetryPolicy,
     pub pumps: Box<[(PayloadRef, crate::effect::PumpKind)]>,
+    /// Successful drain waits for the original split pump when its completion
+    /// is part of the caller's result obligations.
+    pub require_split_completion: bool,
     pub initial_lease: std::time::Duration,
     pub steady_lease: std::time::Duration,
 }

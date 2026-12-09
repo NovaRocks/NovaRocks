@@ -262,6 +262,7 @@ pub(crate) struct AttemptActivationInputs<'a> {
     pub(crate) ids: IdSeed,
     pub(crate) initial_now: MonotonicInstant,
     pub(crate) lifecycle: AttemptLifecyclePolicy,
+    pub(crate) require_split_completion: bool,
     pub(crate) observe_dev_root: bool,
     pub(crate) observe_lifecycle_diagnostics: bool,
 }
@@ -440,6 +441,7 @@ impl AttemptManifestProjection {
                 },
                 retry: policy.retry,
                 pumps,
+                require_split_completion: activation.require_split_completion,
                 initial_lease: policy.initial_lease,
                 steady_lease: policy.steady_lease,
             },

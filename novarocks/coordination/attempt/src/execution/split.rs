@@ -62,6 +62,7 @@ struct Active {
 pub(super) struct SplitDeliveries {
     source: Option<PayloadRef>,
     state: PumpState,
+    require_completion: bool,
     pending: BTreeMap<TaskIdentity, Pending>,
     tasks: BTreeMap<TaskIdentity, SplitDeliveryRef>,
     active: BTreeMap<TaskOperationId, Active>,
@@ -103,6 +104,14 @@ impl SplitDeliveries {
 impl QueryTaskExecution {
     pub(crate) fn bind_split_pump(&mut self, source: Option<PayloadRef>) {
         self.split.source = source;
+    }
+
+    pub(crate) fn require_split_completion(&mut self) {
+        self.split.require_completion = true;
+    }
+
+    pub(super) fn required_split_completion_pending(&self) -> bool {
+        self.split.require_completion && self.split.state != PumpState::Finished
     }
 
     pub(crate) fn split_pump_lifecycle_due(&self, running: bool) -> bool {

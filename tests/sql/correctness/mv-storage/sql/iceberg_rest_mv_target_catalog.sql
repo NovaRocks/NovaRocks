@@ -76,7 +76,7 @@ USE ice_rest_mv.sales_${uuid0};
 DROP MATERIALIZED VIEW analytics_${uuid0}.mv_orders_${uuid0};
 
 -- query 11
--- @expect_error=unknown table
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 SELECT COUNT(*) FROM analytics_${uuid0}.mv_orders_${uuid0};
 
 -- query 12

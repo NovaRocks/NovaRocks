@@ -52,6 +52,13 @@ struct RootWireFixture {
 }
 impl RootWireFixture {
     async fn new(encoded: Option<(bytes::Bytes, u64)>) -> Self {
+        Self::with_root_reply_gate(encoded, false).await
+    }
+
+    async fn with_root_reply_gate(
+        encoded: Option<(bytes::Bytes, u64)>,
+        hold_first_reply: bool,
+    ) -> Self {
         // Reuse the existing real creation codec input and exact original
         // participation. Only the fixed external peer models Task execution.
         let seed = crate::task_execution::creation::tests::original_creation_seed();
@@ -68,6 +75,9 @@ impl RootWireFixture {
             peer.enable_single_root_lifecycle(root, RootOutputKind::CountOnly);
             RootOutputKind::CountOnly
         };
+        if hold_first_reply {
+            peer.defer_single_root_first_reply().unwrap();
+        }
         let original = sink_fixture(peer, backend);
         let admission = AcquireParticipationAdmissionTicket::new(
             TaskOperationId::new_v7(),
@@ -220,6 +230,59 @@ fn reply(
         panic!("the actual installed peer must answer a protocol receipt")
     };
     reply
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_root_read_keeps_its_shared_result_connection() {
+    let fixture = RootWireFixture::with_root_reply_gate(None, true).await;
+    let backend = fixture.root.worker_process_id();
+    let client = crate::rpc::transport::Client::for_backend(
+        fixture.original.loopback.bounded_root_descriptor(backend),
+        fixture.original.runtime.clone(),
+    );
+    let positions = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
+        novarocks_proto_codec::rpc::CoordinatorRpcLane::ResultData,
+    );
+    // Fill the round-robin pool. The read below returns to the first channel
+    // while this alias keeps that original generation alive.
+    let (_, shared) = client
+        .root_result_grpc_with_channel_identity()
+        .await
+        .unwrap();
+    for _ in 1..positions {
+        client
+            .root_result_grpc_with_channel_identity()
+            .await
+            .unwrap();
+    }
+
+    let mut cancelled = Box::pin(fixture.read(Some(1), 0));
+    tokio::select! {
+        result = &mut cancelled => panic!("held root read returned early: {:?}", result.err()),
+        () = async {
+            while !fixture.original.loopback.single_root_first_reply_waiting() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        } => {}
+    }
+    drop(cancelled);
+    assert!(!shared.is_retired());
+
+    // Rotate back to the same slot and check that another caller still
+    // acquires that exact generation.
+    for _ in 1..positions {
+        client
+            .root_result_grpc_with_channel_identity()
+            .await
+            .unwrap();
+    }
+    let (_, reused) = client
+        .root_result_grpc_with_channel_identity()
+        .await
+        .unwrap();
+    assert!(reused.same_generation_for_test(&shared));
+    drop((reused, shared, client));
+    fixture.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
