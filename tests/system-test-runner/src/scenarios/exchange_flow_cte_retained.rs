@@ -954,7 +954,7 @@ impl RetainedCase {
                     && same_build.node == build.node
                     && same_probe.edge == probe.edge
                     && same_probe.node == probe.node,
-                "changing Work limit changed the frozen CTE input topology"
+                "changing the Query limit changed the frozen CTE input topology"
             );
         }
 
@@ -997,14 +997,14 @@ impl RetainedCase {
         ensure!(
             unheld.work.len() == context.handle().be_count()
                 && unheld.work.iter().all(|sample| {
-                    sample.limit > LOW_NODE_QUERY_LIMIT
+                    sample.limit == LOW_NODE_QUERY_LIMIT
                         && sample.peak <= LOW_NODE_QUERY_LIMIT - LOW_NODE_QUERY_LIMIT / 16
                 }),
             "unheld control did not leave headroom under the node query limit"
         );
 
         // This fixture backend had the longest retained lane and highest
-        // Work peak in the sampled held run. Its partitioned join received
+        // Query peak in the sampled held run. Its partitioned join received
         // nonempty probe input from its own producer.
         let backend = context
             .handle()
@@ -1111,8 +1111,8 @@ impl RetainedCase {
             low_backlog.backend,
             "cte-retained-low-limit-work-retired.json",
         )?;
-        // Every Task in this attempt on this BE shares the one Work opened
-        // by its Participation. Retained backing can cause a refusal in a
+        // Every Task in this attempt on this Worker shares the Query limit
+        // and attempt failure slot. Retained backing can cause a refusal in a
         // sibling driver, even when no ingress publication was refused.
         let ingress_witness = retain_ingress_publication_refusal(
             context,

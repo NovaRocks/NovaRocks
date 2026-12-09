@@ -144,6 +144,14 @@ impl Scenario for NodeQueryLimits {
             }
             be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
+        // The pressure scan holds one pipeline thread while evaluating sleep.
+        // The independent query needs an execution thread on the same Worker.
+        launch.config_overlay.set(
+            RoleTarget::Be(0),
+            RoleFile::Sidecar,
+            "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+            "2",
+        );
         Ok(launch)
     }
 
