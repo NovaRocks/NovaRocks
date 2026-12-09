@@ -64,7 +64,7 @@ SELECT k1, v2 FROM orders_edges_mv_${uuid0} ORDER BY k1;
 DROP MATERIALIZED VIEW orders_edges_mv_${uuid0};
 
 -- query 9
--- @expect_error=unknown table
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 SELECT k1, v2 FROM orders_edges_mv_${uuid0} ORDER BY k1;
 
 -- query 10

@@ -575,15 +575,13 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                         root_failure(QueryFailureReason::TransportRefused, site, "root read channel acquisition was refused")
                     }
                 })?;
-            let mut channel_attempt = super::transport::RpcChannelAttempt::new(
-                &client,
-                RpcMethod::FetchRootResult,
-                acquired,
-            );
+            // Cancelling a read only releases its HTTP/2 stream. Other roots
+            // can still hold this multiplexed connection and its peer charge.
             let response = tokio::time::timeout_at(expires_at, async {
                 grpc.ready().await.map_err(|error| {
                     tracing::warn!(task = %root, error = %error, "Root read channel was not ready");
                     if super::transport::is_observed_connection_loss(error.as_ref()) {
+                        client.invalidate_channel_if_current(RpcMethod::FetchRootResult, &acquired);
                         root_failure(
                             QueryFailureReason::BackendLost,
                             ExecutionFailureSite::Backend { process: backend },
@@ -608,7 +606,15 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                 grpc.unary(wire, path, super::root_result_codec::RootResultCodec)
                     .await
                     .map(tonic::Response::into_inner)
-                    .map_err(|status| classify_fetch_root_result_rpc_status(status, root))
+                    .map_err(|status| {
+                        if super::transport::is_observed_connection_loss(&status) {
+                            client.invalidate_channel_if_current(
+                                RpcMethod::FetchRootResult,
+                                &acquired,
+                            );
+                        }
+                        classify_fetch_root_result_rpc_status(status, root)
+                    })
             })
             .await
             .map_err(|_| {
@@ -617,19 +623,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                     site,
                     "root read exceeded its transport window",
                 )
-            })?;
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    // Retire only the channel generation actually used. This is
-                    // cache hygiene, not permission for a replacement attempt.
-                    return Err(error);
-                }
-            };
-            // The original RPC has actually returned. Application refusals
-            // keep this healthy connection; future cancellation/timeouts above
-            // retire only the exact acquired cache generation via its guard.
-            channel_attempt.rpc_completed();
+            })??;
             let response = novarocks_task_codec::root_result::decode_response(
                 response,
                 &request,

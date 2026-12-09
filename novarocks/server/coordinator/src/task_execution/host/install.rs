@@ -204,11 +204,13 @@ impl InstallAttemptHost<'_> {
             next_payload = next_payload.checked_add(1).unwrap();
             reference
         };
-        let split_ref = originals
+        let split_plan = originals
             .split_plan_mut()
             .as_ref()
-            .is_some_and(RoundSplitAssignmentPlan::has_sources)
-            .then(&mut pump_ref);
+            .filter(|plan| plan.has_sources());
+        let require_split_completion =
+            split_plan.is_some_and(RoundSplitAssignmentPlan::requires_completion);
+        let split_ref = split_plan.is_some().then(&mut pump_ref);
         let dynamic_ref = dynamic.is_some().then(pump_ref);
         let pumps = [
             split_ref.map(|reference| (reference, PumpKind::SplitAssignment)),
@@ -241,6 +243,7 @@ impl InstallAttemptHost<'_> {
                 ids,
                 initial_now,
                 lifecycle,
+                require_split_completion,
                 observe_dev_root,
                 observe_lifecycle_diagnostics: observe_lifecycle,
             },

@@ -461,6 +461,10 @@ impl RoundSplitAssignmentPlan {
         !self.sources.is_empty() || !self.deferred.is_empty()
     }
 
+    pub(crate) fn requires_completion(&self) -> bool {
+        self.receipts.is_some()
+    }
+
     /// Everything but the delivery transport.
     ///
     /// The admitted executor binds delivery after the task graph is frozen.

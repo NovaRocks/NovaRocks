@@ -1161,6 +1161,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
                 retain_diagnostics: true,
                 observe_task_summaries: false,
             },
+            require_split_completion: false,
             observe_dev_root: false,
             observe_lifecycle_diagnostics: false,
         },
