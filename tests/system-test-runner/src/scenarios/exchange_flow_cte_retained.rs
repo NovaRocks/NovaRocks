@@ -86,7 +86,7 @@ impl Case {
         }
     }
 
-    fn pause_at_batches(self) -> usize {
+    fn pause_at_batches(self) -> u64 {
         match self {
             Self::Progress => 3,
             Self::QueryLimit => 17,
@@ -662,7 +662,7 @@ fn execution_marker(candidate: &ExchangeFaultCandidate) -> String {
 fn retained_lane_backlog(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
-    case: Case,
+    minimum_batches: u64,
 ) -> Result<Option<RetainedLaneBacklog>> {
     let source = candidate.target.stream().source().task();
     let execution = execution_marker(candidate);
@@ -680,7 +680,7 @@ fn retained_lane_backlog(
         }) {
             if scalar::<u32>(line, "source_stage")? == stage
                 && scalar::<u32>(line, "source_task")? == task
-                && scalar::<usize>(line, "queued_batches")? >= case.pause_at_batches()
+                && scalar::<u64>(line, "queued_batches")? >= minimum_batches
             {
                 return Ok(Some(RetainedLaneBacklog {
                     backend,
@@ -708,7 +708,8 @@ fn await_backlog(
         if !held.released
             && held.active_target_streams > 0
             && original_still_held(&held)
-            && let Some(retained_lane) = retained_lane_backlog(context, candidate, case)?
+            && let Some(retained_lane) =
+                retained_lane_backlog(context, candidate, case.pause_at_batches())?
             && let Some(flow) = flow_snapshots(context)?
             && flow[retained_lane.backend].calls != 0
         {
@@ -1094,8 +1095,8 @@ impl RetainedCase {
             "cte-retained-low-limit-original-rpc-exit.json",
             &original,
         )?;
-        let low_backlog = retained_lane_backlog(context, &low, self.case)?
-            .context("the held producer did not accumulate its required retained backlog")?;
+        let low_backlog = retained_lane_backlog(context, &low, unheld.max_queued + 1)?
+            .context("the refused producer did not retain more batches than the unheld control")?;
         retain(
             context,
             "cte-retained-low-limit-held-backlog.json",
