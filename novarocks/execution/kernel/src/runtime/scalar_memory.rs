@@ -53,6 +53,15 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         &mut self,
     ) -> Result<Option<Arc<dyn ScalarRetentionAllocator>>, ScalarMemoryCallFailure> {
         self.control.checkpoint(0)?;
+        if let Some(scope) = self
+            .control
+            .query_memory()
+            .and_then(QueryMemoryBinding::memory_scope)
+        {
+            return Ok(Some(Arc::new(
+                super::tracked_state_allocator::PooledRetainedScalarAllocator::new(scope.clone()),
+            )));
+        }
         let Some(work) = self
             .control
             .query_memory()

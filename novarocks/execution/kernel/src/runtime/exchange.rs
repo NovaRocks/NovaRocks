@@ -211,6 +211,10 @@ impl Default for ExecutionExchangeRegistry {
 }
 
 impl ExecutionExchangeRegistry {
+    pub fn poll_memory_pool_decrease(&self) {
+        self.unit_slots.poll_pool_refunds();
+    }
+
     pub fn poll_waiting_work_refunds(&self, coverage: Option<&novarocks_memory::CoverageReceipt>) {
         if let Some(coverage) = coverage {
             self.unit_slots.poll_waiting_refunds(coverage);

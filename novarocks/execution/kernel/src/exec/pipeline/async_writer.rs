@@ -492,7 +492,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         runtime_error: Arc<RuntimeErrorState>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
     ) -> ExecutionResult<()> {
-        self.bind_with_delivery(executor, runtime_error, observation, None)
+        self.bind_with_delivery(executor, runtime_error, observation, None, None)
     }
 
     pub(crate) fn bind_with_delivery(
@@ -501,6 +501,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         runtime_error: Arc<RuntimeErrorState>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
         delivery: Option<&novarocks_memory::Account>,
+        memory: Option<&novarocks_memory::MemoryScope>,
     ) -> ExecutionResult<()> {
         if self.join.is_some() {
             return Ok(());
@@ -534,18 +535,11 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         self.runtime_error = Some(runtime_error.clone());
         // Install the original guard before the executor can cancel an unpolled
         // task. Its receiver already owns every accepted queued command.
-        self.join = Some(
-            executor.spawn_with_memory_observation(task, observation, || {
-                let frame = WriterActorFrame::new(
-                    start,
-                    shared,
-                    config,
-                    runtime_error.clone(),
-                    actor_delivery,
-                );
-                supervise_actor(frame)
-            })?,
-        );
+        self.join = Some(executor.spawn_task_actor(task, memory, observation, || {
+            let frame =
+                WriterActorFrame::new(start, shared, config, runtime_error.clone(), actor_delivery);
+            supervise_actor(frame)
+        })?);
         Ok(())
     }
 
@@ -3164,6 +3158,7 @@ pub(crate) mod tests {
                     signal.clone(),
                     None,
                     Some(&work),
+                    None,
                 )
                 .unwrap();
             owner.enqueue(batch(1), layout.size()).unwrap();

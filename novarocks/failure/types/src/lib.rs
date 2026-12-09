@@ -165,6 +165,10 @@ pub mod memory_reason {
 
     pub const NODE_QUERY_LIMIT: FailureReason =
         FailureReason::new(domain::MEMORY, NonZeroU16::new(12).unwrap());
+    pub const EXCEEDED_LOCAL_MEMORY_LIMIT: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(13).unwrap());
+    pub const PREPAID_POOL_FULL: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(14).unwrap());
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

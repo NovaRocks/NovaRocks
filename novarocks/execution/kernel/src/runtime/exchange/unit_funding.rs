@@ -43,6 +43,8 @@ pub(crate) enum ExchangeFundingUnavailable {
     SettlementPending(CoverageReceipt),
     SharedShortage(ShortageReceipt),
     Refused(CapacityError),
+    PoolPending,
+    PooledRefused(ExecutionFailure),
 }
 
 impl std::fmt::Display for ExchangeFundingUnavailable {
@@ -53,6 +55,8 @@ impl std::fmt::Display for ExchangeFundingUnavailable {
             }
             Self::SharedShortage(receipt) => write!(f, "exchange funding shortage: {receipt:?}"),
             Self::Refused(cause) => cause.fmt(f),
+            Self::PoolPending => f.write_str("exchange receive is waiting for memory pool backing"),
+            Self::PooledRefused(cause) => cause.fmt(f),
         }
     }
 }
@@ -60,6 +64,7 @@ impl std::error::Error for ExchangeFundingUnavailable {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Refused(cause) => Some(cause),
+            Self::PooledRefused(cause) => Some(cause),
             _ => None,
         }
     }
@@ -67,10 +72,11 @@ impl std::error::Error for ExchangeFundingUnavailable {
 impl FailureProjection for ExchangeFundingUnavailable {
     fn failure_fact(&self) -> FailureFact {
         match self {
-            Self::SettlementPending(_) => {
+            Self::SettlementPending(_) | Self::PoolPending => {
                 novarocks_functions::KernelFailure::ResourceExhausted.failure_fact()
             }
             Self::SharedShortage(receipt) => ShortageFailureProjection::new(receipt).failure_fact(),
+            Self::PooledRefused(cause) => cause.failure_fact(),
             Self::Refused(cause) => {
                 WorkPublicationFailureProjection::new(&cause.clone().into()).failure_fact()
             }
@@ -85,6 +91,7 @@ impl From<ExchangeFundingUnavailable> for ExchangeFailure {
     fn from(source: ExchangeFundingUnavailable) -> Self {
         match source {
             ExchangeFundingUnavailable::Refused(cause) => capacity_failure(cause),
+            ExchangeFundingUnavailable::PooledRefused(cause) => cause.into(),
             unavailable => {
                 Self::Source(crate::runtime::task::SharedDomainFailure::new(unavailable))
             }
@@ -96,6 +103,19 @@ fn request(
     binding: &QueryMemoryBinding,
     actual_peak: usize,
 ) -> Result<ReadyKernelMemory, ExchangeFundingUnavailable> {
+    if let Some(scope) = binding.memory_scope() {
+        let bytes = u64::try_from(actual_peak).map_err(|_| invalid_wire_size())?;
+        return match kernel_memory::request_pooled_operation(scope, "ExchangeReceive", bytes) {
+            KernelMemoryAdmission::Granted(ready) => Ok(ready),
+            KernelMemoryAdmission::PoolPending => Err(ExchangeFundingUnavailable::PoolPending),
+            KernelMemoryAdmission::PooledRefused(cause) => {
+                Err(ExchangeFundingUnavailable::PooledRefused(
+                    ExecutionFailure::pooled_memory_refusal(scope, cause),
+                ))
+            }
+            _ => unreachable!("a pool admission returns only pool outcomes"),
+        };
+    }
     let prepare = || kernel_memory::request_complete_operation(Some(binding), actual_peak);
     let mut admission = prepare();
     let may_reclaim = match &admission {
@@ -125,6 +145,9 @@ fn request(
         KernelMemoryAdmission::Refused(cause) => Err(ExchangeFundingUnavailable::Refused(cause)),
         KernelMemoryAdmission::MissingQueryMemory => {
             unreachable!("the caller supplies its binding")
+        }
+        KernelMemoryAdmission::PoolPending | KernelMemoryAdmission::PooledRefused(_) => {
+            unreachable!("the legacy admission path has no pool binding")
         }
     }
 }

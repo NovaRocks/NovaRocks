@@ -89,9 +89,8 @@ pub struct CoordinatorManagementConfig {
     pub forwarded: ForwardedPolicy,
     pub management_read_enabled: bool,
     pub http_port: u16,
-    /// The one memory capacity authority this OS process was given, so the
-    /// management surface can report its facts without owning any of them.
-    pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
+    /// The configured bound for this process's memory observations.
+    pub process_bound_bytes: u64,
     /// This process's allocator and physical memory readings for `/metrics`;
     /// `None` exports no process memory series.
     pub process_memory: Option<crate::metrics::CoordinatorProcessMemoryObservation>,
@@ -109,7 +108,6 @@ pub struct CoordinatorServingConfig {
     /// Upper bound for terminal resource cleanup after graceful/deadline drain.
     pub coordinator_cleanup_timeout: Duration,
     pub trino_listener: novarocks_trino_http::TrinoListenerSettings,
-    pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
     #[cfg(novarocks_dev_controls)]
     pub native_trust: Arc<RpcTrust>,
 }
@@ -217,10 +215,7 @@ async fn build_coordinator_role_products(
     host: &mut CoordinatorApplicationHost,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-    client_query_history: Option<(
-        novarocks_query::query_control::ClientQueryHistoryConfig,
-        &novarocks_memory::MemoryAuthority,
-    )>,
+    client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
 ) -> Result<CoordinatorRoleProducts, CoordinatorApplicationError> {
     let catalog_service =
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -236,16 +231,7 @@ async fn build_coordinator_role_products(
     use novarocks_query::query_control::QueryApplicationControl;
     let process = host.coordinator_process_id();
     let query_application_control = Arc::new(match client_query_history {
-        Some((config, memory)) => {
-            use novarocks_memory::{AccountKind, ExternalRef};
-            let account = memory
-                .create_account(AccountKind::Service, ExternalRef::NONE)
-                .map_err(|error| {
-                    tracing::warn!(?error, "Query history service account unavailable")
-                })
-                .ok();
-            QueryApplicationControl::with_client_query_history(process, config, account)
-        }
+        Some(config) => QueryApplicationControl::with_client_query_history(process, config),
         None => QueryApplicationControl::new(process),
     });
     let query_control = novarocks_query::session_control::QueryControlService::new(
@@ -852,7 +838,7 @@ pub fn start_coordinator_management_server(
             identity.clone(),
             #[cfg(novarocks_dev_controls)]
             Some(convergence_reader.clone()),
-            Arc::clone(&config.memory_authority),
+            config.process_bound_bytes,
             Some(host.catalog_activity_observer()),
             access,
             #[cfg(novarocks_dev_controls)]
@@ -995,9 +981,7 @@ pub async fn serve_ready_coordinator_session_factory(
         host,
         mv_storage_observation,
         system_catalog,
-        config
-            .client_query_history
-            .map(|history| (history, config.memory_authority.as_ref())),
+        config.client_query_history,
     )
     .await
     {

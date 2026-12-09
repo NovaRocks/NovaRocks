@@ -40,6 +40,7 @@ mod node_query;
 pub mod observe;
 pub mod policy;
 pub mod protection;
+mod query_pool;
 pub mod snapshot;
 mod sync;
 pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, WorkBackingCredit};
@@ -48,6 +49,7 @@ pub use account::{
     ActiveWorkScope, ScopeGrowth, StepBoundary, WorkCleanupBinding, WorkPublicationError,
 };
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
+pub use domain::pooled::{PooledFundingDomain, PooledFundingError, PooledFundingTurn};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
 pub use error::{
     CapacityError, ConfigError, ConstraintKind, FundingAdmissionError, MetadataRegistryLabel,
@@ -58,6 +60,12 @@ pub use lane::{CoverageGap, FactToken, Lane, LaneShards, ShardSnapshot, ShardsSn
 pub use node_query::NodeQueryMemoryLimit;
 pub use observe::{AllocatorSnapshot, CountingAllocator, CoverageDescriptor};
 pub use policy::{LimitDimension, LimitUnit, PolicyInstallOutcome, PolicyLimit};
+pub use query_pool::{
+    ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, LocalMemoryManager, MemoryConsumer,
+    MemoryConsumerBytes, MemoryLimitStatus, MemoryPool, MemoryScope, MemoryScopeObservation,
+    PoolDecreaseWait, PoolMemorySnapshot, PrepaidMemory, PrepaidMemoryError, QueryContext,
+    QueryMemoryError,
+};
 pub use snapshot::{AccountSnapshot, AuthoritySnapshot};
 
 pub mod settlement;

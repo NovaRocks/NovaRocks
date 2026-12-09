@@ -239,3 +239,52 @@ fn unpolled_cancelled_completed_and_unwinding_destructors_restore_outer() {
     assert_eq!(owner.snapshot().tagged_bytes, 0);
     assert_eq!(binding::pending_bytes(), 0);
 }
+
+#[test]
+fn task_future_flushes_each_poll_and_keeps_original_memory_through_drop() {
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        attribution::future::TaskAttributedFuture,
+    };
+
+    let memory = LocalMemoryManager::for_worker(64 * 1024, 4 * 1024, 32 * 1024).unwrap();
+    let query = memory.open_query(ExternalRef::new(0, 1), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let source = scope.record_ref();
+    let mut future = Box::pin(
+        TaskAttributedFuture::try_new(scope, || {
+            let first = Block::new();
+            assert_eq!(first.source(), source);
+            let mut held = vec![first];
+            std::future::poll_fn(move |_| {
+                let block = Block::new();
+                assert_eq!(block.source(), source);
+                held.push(block);
+                Poll::<()>::Pending
+            })
+        })
+        .unwrap(),
+    );
+    let charged = BYTES as i64 + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES as i64;
+    assert_eq!(query.accounted_bytes(), charged);
+    assert!(poll(future.as_mut()).is_pending());
+    assert_eq!(query.accounted_bytes(), 2 * charged);
+    assert_eq!(binding::pending_bytes(), 0);
+
+    let returned = std::thread::spawn(move || {
+        assert!(poll(future.as_mut()).is_pending());
+        assert_eq!(binding::pending_bytes(), 0);
+        future
+    })
+    .join()
+    .unwrap();
+    assert_eq!(query.accounted_bytes(), 3 * charged);
+    drop(returned);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(memory.pool().unwrap().residual_bytes(), 0);
+}

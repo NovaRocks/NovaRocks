@@ -92,7 +92,7 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
 fi
 
 if [[ "$mode" == --loom || "$mode" == --all ]]; then
-  for model in lane_loom owner_loom ledger_loom; do
+  for model in lane_loom owner_loom ledger_loom query_pool; do
     printf 'Running bounded Loom models: %s\n' "$model"
     RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg loom" \
       cargo test -p novarocks-memory --lib --release --locked --offline \
@@ -124,4 +124,7 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
     rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
       --test "$target" --locked --offline -- --test-threads=1
   done
+  printf 'Running System-backend Miri query memory checks\n'
+  rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
+    --test it --locked --offline query_context -- --test-threads=1
 fi

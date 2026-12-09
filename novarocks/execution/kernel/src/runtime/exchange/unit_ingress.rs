@@ -758,21 +758,18 @@ impl ExchangeReceiverPin {
                 owner.delivery.as_ref(),
             )
         };
-        let decoded = match &owner.delivery {
-            Some(account) => account
-                .run_work_scope(decode)
-                .map_err(publication_failure)
-                .and_then(|result| result),
-            None => decode(),
-        }
-        .and_then(|unit| {
-            if let Some(account) = &owner.delivery {
-                account
-                    .check_work_publication()
-                    .map_err(publication_failure)?;
-            }
-            Ok(unit)
-        });
+        let decoded = owner
+            .slots
+            .in_work(decode)
+            .and_then(|result| result)
+            .and_then(|unit| {
+                if let Some(account) = &owner.delivery {
+                    account
+                        .check_work_publication()
+                        .map_err(publication_failure)?;
+                }
+                Ok(unit)
+            });
         let decode_ns = started.elapsed().as_nanos();
         drop(payload);
         drop(actual_decode);
@@ -804,6 +801,36 @@ impl ExchangeReceiverPin {
                     .control
                     .error()
                     .unwrap_or_else(|| failure.into_execution());
+                #[cfg(novarocks_dev_controls)]
+                if let Some(scope) = owner.slots.memory_scope() {
+                    use novarocks_execution_contract::{
+                        failure::FailureProjection, local_memory::LocalMemoryLimitFacts,
+                    };
+                    let fact = original.failure_fact();
+                    let detail = original.safe_detail_for_fact(fact);
+                    if let Some(limit) = LocalMemoryLimitFacts::from_failure(fact, detail.as_str())
+                    {
+                        self.receiver.observe_unit(
+                            novarocks_failpoint::observation_marker::EXCHANGE_QUERY_MEMORY_REFUSED,
+                            stream,
+                            sequence,
+                            || {
+                                let mut detail = format!(
+                                    " query_generation={} node_query_limit={} allocated={} requested={}",
+                                    scope.query().generation(),
+                                    limit.limit_bytes,
+                                    limit.allocated_bytes,
+                                    limit.delta_bytes,
+                                );
+                                if let Some(growth) = fact.resource().and_then(|facts| facts.required_growth) {
+                                    use std::fmt::Write;
+                                    write!(&mut detail, " required_growth={growth}").expect("format numeric growth");
+                                }
+                                detail
+                            },
+                        );
+                    }
+                }
                 owner.control.set_error(original.clone());
                 self.receiver.observable.defer_notify().arm();
                 return Err(ExchangeFailure::Execution(original));

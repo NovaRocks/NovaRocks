@@ -27,7 +27,8 @@ use novarocks_failure_types::{
     ResourceScope, domain, memory_reason,
 };
 use novarocks_memory::{
-    CapacityError, ConstraintKind, Refusal, ShortageReceipt, WorkPublicationError,
+    CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal, ShortageReceipt,
+    WorkPublicationError,
 };
 use std::num::NonZeroU16;
 
@@ -92,6 +93,90 @@ impl FailureProjection for WorkPublicationFailureProjection<'_> {
                 CapacityFailureProjection::new(error).failure_fact()
             }
             WorkPublicationError::BindingUnavailable => fact(FailureClass::Invariant, 6),
+        }
+    }
+}
+
+/// Resource facts from the first report to exceed a participation's limit.
+#[derive(Debug)]
+pub struct ExceededMemoryLimitFailure(pub ExceededMemoryLimit);
+
+impl std::fmt::Display for ExceededMemoryLimitFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "per-node query memory limit {} bytes exceeded from {} previously allocated bytes (delta {})",
+            self.0.limit_bytes, self.0.allocated_bytes, self.0.delta_bytes
+        )
+    }
+}
+
+impl std::error::Error for ExceededMemoryLimitFailure {}
+
+impl FailureProjection for ExceededMemoryLimitFailure {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(
+            FailureClass::Resource,
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+        )
+        .with_resource(ResourceFacts {
+            request_scope: None,
+            constraint_scope: Some(ResourceScope::Query),
+            dimension: ResourceDimension::Bytes,
+            requested: Some(self.0.delta_bytes),
+            required_growth: None,
+            limit: Some(self.0.limit_bytes),
+            live: None,
+            committed: u64::try_from(self.0.allocated_bytes).ok(),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct PooledFundingFailure(pub novarocks_memory::PooledFundingError);
+
+impl std::fmt::Display for PooledFundingFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for PooledFundingFailure {}
+impl novarocks_failure_types::OuterFailureProjection for PooledFundingFailure {}
+
+impl FailureProjection for PooledFundingFailure {
+    fn failure_fact(&self) -> FailureFact {
+        use novarocks_memory::{PooledFundingError, PrepaidMemoryError, lane::CoverageError};
+        match self.0 {
+            PooledFundingError::Credit(PrepaidMemoryError::QueryLimit {
+                requested,
+                limit,
+                allocated,
+            }) => FailureFact::new(
+                FailureClass::Resource,
+                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+            )
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: Some(ResourceScope::Query),
+                dimension: ResourceDimension::Bytes,
+                requested: Some(requested),
+                required_growth: Some(requested),
+                limit: Some(limit),
+                live: None,
+                committed: u64::try_from(allocated).ok(),
+            }),
+            PooledFundingError::Credit(PrepaidMemoryError::PoolFull) => {
+                FailureFact::new(FailureClass::Resource, memory_reason::PREPAID_POOL_FULL)
+            }
+            PooledFundingError::Coverage(
+                CoverageError::RecordStoreExhausted { .. }
+                | CoverageError::RecordStorageUnavailable,
+            ) => fact(FailureClass::Resource, 5),
+            PooledFundingError::Closed => fact(FailureClass::Control, 4),
+            PooledFundingError::Coverage(_)
+            | PooledFundingError::WriterActive
+            | PooledFundingError::UnfundedBacking { .. } => fact(FailureClass::Invariant, 6),
         }
     }
 }

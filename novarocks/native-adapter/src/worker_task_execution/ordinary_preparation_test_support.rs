@@ -22,7 +22,7 @@ use crate::established_query_options::query_options_fingerprint;
 use crate::worker_task_execution::node_test_support::{factory_from_host, inspect_install};
 use novarocks_execution::runtime::{
     mem_tracker::MemTracker,
-    query_context::QueryContext,
+    participation_resources::ParticipationResources,
     query_memory::QueryMemoryBinding,
     query_options::QueryOptions,
     task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
@@ -42,13 +42,13 @@ use prost::Message;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::Duration;
 
-struct ClosedPreparationFacts(Arc<QueryContext>);
+struct ClosedPreparationFacts(Arc<ParticipationResources>);
 
 impl TaskParticipationFacts for ClosedPreparationFacts {
     fn query_context(
         &self,
         execution: QueryExecutionId,
-    ) -> Result<Arc<QueryContext>, HostRejection> {
+    ) -> Result<Arc<ParticipationResources>, HostRejection> {
         assert_eq!(execution, self.0.execution());
         Ok(self.0.clone())
     }
@@ -211,7 +211,7 @@ pub fn observe_original_native_preparation(
     let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(authority)
         .with_query_work_limit(Some(work_limit));
     let context = Arc::new(
-        QueryContext::try_new(
+        ParticipationResources::try_new(
             binding.execution(),
             MemTracker::new_root("native preparation fixture"),
             binding.clone(),

@@ -32,7 +32,9 @@ use crate::exec::pipeline::{
 };
 use crate::runtime::{
     execution_runtime::test_execution_runtime,
-    node_memory::{FundingRequest, MemoryWaitPhase, NewDomainRequest, SettlementWait},
+    node_memory::{
+        FundingRequest, MemoryWaitOwner, MemoryWaitPhase, NewDomainRequest, SettlementWait,
+    },
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
     task::ExecutionResult,
@@ -209,7 +211,7 @@ fn a_deferred_push_keeps_its_input_while_the_original_sweep_advances_another_edg
         assert_eq!(original_accepted, 1);
         assert_eq!(original_offers, 1);
         assert_eq!(waits.len(), 1);
-        assert_eq!(waits[0].work, work.id());
+        assert_eq!(waits[0].owner, MemoryWaitOwner::Account(work.id()));
         assert!(matches!(waits[0].phase, MemoryWaitPhase::Settling { .. }));
     });
 

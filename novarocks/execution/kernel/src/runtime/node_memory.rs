@@ -21,8 +21,8 @@
 use crate::runtime::observable::Observable;
 use novarocks_execution_contract::ParticipationRef;
 use novarocks_memory::{
-    Account, AccountId, ConstraintVersion, CoverageReceipt, MemoryAuthority, RecordVisitBudget,
-    Refusal, ShortageReceipt,
+    Account, AccountId, ConstraintVersion, CoverageReceipt, ExternalRef, MemoryAuthority,
+    MemoryPool, RecordVisitBudget, Refusal, ShortageReceipt,
 };
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
@@ -43,6 +43,10 @@ pub(crate) use request::DriverFundingRequest;
 mod activity;
 
 mod request;
+
+mod pool;
+use pool::PoolAvailability;
+pub use pool::{PoolMemoryWait, PoolNotificationPump};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MemoryPressure {
@@ -85,6 +89,9 @@ pub enum SettlementWait {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MemoryWaitPhase {
+    Pool {
+        decrease_version: u64,
+    },
     Settling {
         coverage: novarocks_memory::CoverageReceipt,
         refusal: Option<Refusal>,
@@ -110,10 +117,16 @@ pub struct MemoryDrainProgress {
     pub released_ordinary_bytes: u128,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryWaitOwner {
+    Account(AccountId),
+    Query(ExternalRef),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemoryWait {
     pub id: u64,
-    pub work: AccountId,
+    pub owner: MemoryWaitOwner,
     pub holder: MemoryWaitHolder,
     pub requested_growth: Option<u64>,
     pub phase: MemoryWaitPhase,
@@ -207,6 +220,7 @@ struct ConstraintDirectory {
 pub struct NodeMemory {
     authority: Arc<MemoryAuthority>,
     availability: VersionSignal,
+    pool: Mutex<Option<PoolAvailability>>,
     activity: VersionSignal,
     gate: Mutex<MemoryGate>,
     blocks_intake: AtomicBool,
@@ -223,6 +237,7 @@ impl NodeMemory {
         Self {
             authority,
             availability,
+            pool: Mutex::new(None),
             activity,
             gate: Mutex::new(MemoryGate::default()),
             blocks_intake: AtomicBool::new(false),
@@ -273,6 +288,31 @@ impl NodeMemory {
     #[cfg(test)]
     pub(crate) fn set_enforcement(&self, enabled: bool) {
         self.update_gate(|gate| gate.enforcement_enabled = enabled);
+    }
+
+    /// Installs one pool receiver. The role's supervision scope must own and
+    /// observe the returned pump through shutdown.
+    pub fn attach_pool(&self, pool: Arc<MemoryPool>) -> std::io::Result<PoolNotificationPump> {
+        let mut installed = self.pool.lock().expect("node memory pool lock");
+        if installed.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "node memory pool was already installed",
+            ));
+        }
+        let (availability, pump) = PoolAvailability::prepare(pool)?;
+        *installed = Some(availability);
+        Ok(pump)
+    }
+
+    /// Registers the original holder before it checks capacity, so a
+    /// decrease racing either admission or observer installation is visible.
+    pub fn watch_pool_decrease(&self) -> Option<PoolMemoryWait> {
+        self.pool
+            .lock()
+            .expect("node memory pool lock")
+            .as_ref()
+            .map(PoolAvailability::watch)
     }
 
     pub fn watch_availability(&self) -> MemoryNotification {
@@ -489,10 +529,25 @@ impl NodeMemory {
         requested_growth: Option<u64>,
         phase: MemoryWaitPhase,
     ) -> MemoryWaitRegistration {
+        self.register_memory_wait(
+            MemoryWaitOwner::Account(work),
+            holder,
+            requested_growth,
+            phase,
+        )
+    }
+
+    pub(super) fn register_memory_wait(
+        self: &Arc<Self>,
+        owner: MemoryWaitOwner,
+        holder: MemoryWaitHolder,
+        requested_growth: Option<u64>,
+        phase: MemoryWaitPhase,
+    ) -> MemoryWaitRegistration {
         let id = self.allocate_identity();
         let wait = MemoryWait {
             id,
-            work,
+            owner,
             holder,
             requested_growth,
             phase,

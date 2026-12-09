@@ -40,7 +40,6 @@ pub(crate) struct WorkBudget {
 
 pub(crate) struct WorkBudgetConfig {
     pub(crate) limit: NonZeroU64,
-    pub(crate) ordinary_slots: usize,
     pub(crate) quota: Option<Arc<NodeQueryQuota>>,
 }
 
@@ -50,15 +49,10 @@ impl WorkBudget {
         shared: &crate::authority::Shared,
         config: WorkBudgetConfig,
     ) -> Result<Self, CapacityError> {
-        let WorkBudgetConfig {
-            limit,
-            ordinary_slots,
-            quota,
-        } = config;
-        let commitment = WorkCommitmentRef::governed_with_reservations(
+        let WorkBudgetConfig { limit, quota } = config;
+        let commitment = WorkCommitmentRef::governed(
             &shared.work_authority,
             limit.get(),
-            ordinary_slots,
             quota.map(|quota| (id, quota)),
         );
         let (start, end) = shared
@@ -381,7 +375,17 @@ impl From<CapacityError> for WorkPublicationError {
 /// One independent, already-backed original obligation. The caller keeps it
 /// with the physical holder; this receipt cannot obtain shared funding.
 #[must_use]
-pub struct WorkBackingCredit {
+pub struct WorkBackingCredit(BackingCharge);
+
+enum BackingCharge {
+    Legacy(LegacyBackingCredit),
+    Pool {
+        credit: crate::PrepaidMemory,
+        scope: crate::MemoryScope,
+    },
+}
+
+struct LegacyBackingCredit {
     origin: WorkCommitmentRef,
     record_store: RecordStorePin,
     source: RecordRef,
@@ -389,38 +393,78 @@ pub struct WorkBackingCredit {
 }
 
 impl WorkBackingCredit {
-    pub fn bytes(&self) -> u64 {
-        self.bytes
+    /// The window author has already prepared actual backing. This credit
+    /// counts only that backing under the original named memory scope.
+    pub fn for_scope(
+        scope: &crate::MemoryScope,
+        bytes: u64,
+    ) -> Result<Self, crate::PrepaidMemoryError> {
+        let credit = scope.try_prepaid(bytes)?;
+        Ok(Self(BackingCharge::Pool {
+            credit,
+            scope: scope.clone(),
+        }))
     }
 
-    /// Extend an existing original backing grant by the newly admitted
-    /// bytes. The separate backing author has already checked capacity.
+    pub fn bytes(&self) -> u64 {
+        match &self.0 {
+            BackingCharge::Legacy(credit) => credit.bytes,
+            BackingCharge::Pool { credit, .. } => credit.bytes(),
+        }
+    }
+
+    /// Extend the same original backing account's credit.
     pub fn try_grow(&mut self, account: &Account, bytes: u64) -> Result<(), CapacityError> {
+        let BackingCharge::Legacy(credit) = &mut self.0 else {
+            return Err(CapacityError::Invalid {
+                detail: "pool backing credit has no Work account",
+            });
+        };
         let work = account.0.work.as_ref().ok_or(CapacityError::Invalid {
             detail: "account does not own a governed Work decision",
         })?;
-        if !self.origin.same_origin(&work.commitment) {
+        if !credit.origin.same_origin(&work.commitment) {
             return Err(CapacityError::Invalid {
                 detail: "backing credit belongs to a different Work",
             });
         }
-        let total = self
+        let total = credit
             .bytes
             .checked_add(bytes)
             .ok_or(CapacityError::Invalid {
                 detail: "backing credit growth exceeds funding width",
             })?;
-        work.authorize_independent_funding(account, bytes, self.bytes == 0)?;
-        self.bytes = total;
+        work.authorize_independent_funding(account, bytes, credit.bytes == 0)?;
+        credit.bytes = total;
+        Ok(())
+    }
+
+    /// Extend a pool envelope by its newly admitted physical backing.
+    pub fn try_grow_pooled(&mut self, bytes: u64) -> Result<(), crate::PrepaidMemoryError> {
+        let BackingCharge::Pool { credit, scope } = &mut self.0 else {
+            panic!("legacy Work backing credit has no pool scope");
+        };
+        let addition = scope.try_prepaid(bytes)?;
+        credit.merge(addition);
         Ok(())
     }
 
     /// A real reduction returns only the unused part of the original grant.
     pub fn shrink_to(&mut self, bytes: u64) {
+        let current = self.bytes();
         assert!(
-            bytes <= self.bytes,
+            bytes <= current,
             "a backing credit cannot grow during shrink"
         );
+        match &mut self.0 {
+            BackingCharge::Legacy(credit) => credit.shrink_to(bytes),
+            BackingCharge::Pool { credit, .. } => credit.refund(current - bytes),
+        }
+    }
+}
+
+impl LegacyBackingCredit {
+    fn shrink_to(&mut self, bytes: u64) {
         let refund = self.bytes - bytes;
         if refund == 0 {
             return;
@@ -439,7 +483,7 @@ impl WorkBackingCredit {
     }
 }
 
-impl Drop for WorkBackingCredit {
+impl Drop for LegacyBackingCredit {
     fn drop(&mut self) {
         self.shrink_to(0);
     }
@@ -449,7 +493,7 @@ impl std::fmt::Debug for WorkBackingCredit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("WorkBackingCredit")
-            .field("bytes", &self.bytes)
+            .field("bytes", &self.bytes())
             .finish_non_exhaustive()
     }
 }
@@ -492,12 +536,14 @@ impl Account {
             detail: "account does not own a governed Work decision",
         })?;
         work.authorize_independent_funding(self, bytes, true)?;
-        Ok(WorkBackingCredit {
-            origin: work.commitment.clone(),
-            record_store: self.0.shared.record_store.clone(),
-            source: work.ordinary_ref,
-            bytes,
-        })
+        Ok(WorkBackingCredit(BackingCharge::Legacy(
+            LegacyBackingCredit {
+                origin: work.commitment.clone(),
+                record_store: self.0.shared.record_store.clone(),
+                source: work.ordinary_ref,
+                bytes,
+            },
+        )))
     }
 
     pub fn work_limit_bytes(&self) -> Option<u64> {
@@ -546,8 +592,6 @@ impl Account {
     /// Checks the original Work at a safe point or before first visibility.
     pub fn check_work_publication(&self) -> Result<(), CapacityError> {
         let work = self.require_work_budget()?;
-        #[cfg(not(loom))]
-        crate::attribution::tls::return_work_idle(work.ordinary_ref);
         work.check_publication(self)
     }
 

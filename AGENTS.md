@@ -585,30 +585,28 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 4.7 Memory attribution and funding
 
+- `novarocks/resource/memory/src/query_pool/**` owns the Worker pool, QueryId
+  registry, Task scopes, residual transfer and per-attempt first failure.
+  Ordinary allocations report from one 1 MiB thread slot. Drivers bind their
+  original Task per turn. Query futures bind it per poll and actual destruction.
+  Preparation and execution deliver the original failure at their safety points.
 - `novarocks/resource/memory/src/lane/**` owns stable 64 B records, pointer-free 8 B
-  `RecordRef`/`FactToken`, signed allocation count + unique slot pin lifetime,
-  exact reclamation. Identity alone grants no access right.
-- `novarocks/resource/memory/src/membership.rs` owns direct account members used by
-  lifecycle/control traversal; membership is not stored in allocation tails.
-- `novarocks/resource/memory/src/attribution/**` owns the 512 B size band, 8 B tail,
-  destructor-free one-slot TLS (Q=1 MiB), synchronous `Lane::run`,
-  per-poll `AttributedFuture` and R1 `ExplicitOwner` helpers. Observation grants
-  no capacity; publish one fact per actual block, never both manually and through
-  wrapper/helper. R1 zero-sized requests publish no physical fact.
+  `RecordRef`/ `FactToken`, allocation count and slot pin lifetime.
+  `attribution/**` owns the size bands, thread bindings and explicit owner helpers.
+  Scope closure transfers live bytes to residual. Final free uses the exact tail.
+- `FundingDomain` and `WorkBackingCredit` retain the original prepayment and
+  backing owners. Pool decrease signals wake original waiters outside the
+  allocation hook. Root ACK advances the protocol. Outstanding send aliases
+  continue to retain their prepaid bytes until physical exit.
 - `novarocks-server/library/src/memory_observation.rs` installs
-  `AttributingAllocator<Jemalloc>` (System without default features). Process
-  request counts, responsibility, allocator/cgroup/RSS and metadata estimates
-  remain separate. Q×sampled pins excludes in-flight work and is not a physical
-  upper bound. S1 production query/R1 integration remains follow-up work.
-- `stop_producing` does not reclassify executing Work. U=ΣC_query; genuine Work
-  teardown transfers residual responsibility without lowering root C or N by
-  reclassification. Timeout/terminal never substitutes for actual exit.
-- Read ADR-0167 and `docs/guides/development/memory-boundary.md` before changing
-  these contracts. `tools/ci/memory-model-checks.sh` runs local Loom/Miri only;
-  Miri uses Tree Borrows because Stacked Borrows rejects any in-band allocator
-  tail read through the narrowed pointers std Box/Arc pass to `dealloc`. The
-  当前阶段仅维护功能与数据正确性，内存测量载体已退出；保留 Loom/Miri
-  和 unsafe 地址/生命周期要求。smoke 不证明性能或所有生产调用面已接线。
+  `AttributingAllocator<Jemalloc>` (System without default features).
+  Pool balances, attribution facts, allocator/cgroup/RSS and metadata estimates
+  are independent observations. Coordinator exports process observations.
+- See [ADR-0315](docs/adr/ADR-0315-account-worker-memory-by-trino-query-hierarchy.md),
+  [ADR-0167](docs/adr/ADR-0167-size-banded-allocation-attribution.md) and
+  [memory boundary](docs/guides/development/memory-boundary.md). Use
+  `tools/ci/memory-model-checks.sh` for bounded Loom interleavings and Miri
+  Tree Borrows checks of the actual allocation tail and final free.
 
 ### 4.8 Connectors / Catalog Backends / Filesystem
 
@@ -832,6 +830,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `QueryExecutionId`: `novarocks/types/src/identity.rs`
   Immutable query-attempt identity, shared across the process boundary.
+
+- `QueryContext` / `MemoryScope`:
+  `novarocks/resource/memory/src/query_pool/**` aggregates one exact QueryId
+  on one Worker, with Task and named child owners. `InstalledParticipation`
+  holds the current attempt's first-failure slot and RuntimeFilter scope.
 
 - `TaskIdentity` / `ParticipationRef`:
   `novarocks/execution-contract/src/identity.rs`

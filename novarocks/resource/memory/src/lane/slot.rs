@@ -54,6 +54,11 @@ impl SlotCore {
             .unsigned_abs()
             .saturating_add(self.r1_small.unsigned_abs())
     }
+    #[cfg(not(loom))]
+    pub(crate) fn signed_bytes(&self) -> i64 {
+        self.tagged + self.r1_small
+    }
+
     pub const fn bound(&self) -> RecordRef {
         self.bound
     }
@@ -100,10 +105,11 @@ impl SlotCore {
         transfer: bool,
     ) {
         if !buffered
-            || tagged
-                .unsigned_abs()
-                .saturating_add(r1_small.unsigned_abs())
-                >= SLOT_QUANTUM_BYTES
+            || (self.bound != reference
+                && tagged
+                    .unsigned_abs()
+                    .saturating_add(r1_small.unsigned_abs())
+                    >= SLOT_QUANTUM_BYTES)
         {
             // Pending facts may have pins even if a direct event releases the
             // last already-published allocation. Flush ordering preserves both.
@@ -169,6 +175,7 @@ impl SlotCore {
         let funding = observer.and_then(|w| w.begin_funding_fact());
         record.tagged.fetch_add(tagged, Ordering::AcqRel);
         record.r1_small.fetch_add(small, Ordering::AcqRel);
+        unsafe { record.report_live(tagged + small) };
         record.sequence.fetch_add(1, Ordering::Release);
         if let Some(observer) = observer {
             observer.note_observation();
@@ -231,6 +238,7 @@ impl SlotCore {
         let funding = observer.and_then(|w| w.begin_funding_fact());
         record.tagged.fetch_add(tagged, Ordering::AcqRel);
         record.r1_small.fetch_add(r1_small, Ordering::AcqRel);
+        unsafe { record.report_live(tagged + r1_small) };
         record.sequence.fetch_add(1, Ordering::Release);
         if let Some(observer) = observer {
             observer.note_observation();

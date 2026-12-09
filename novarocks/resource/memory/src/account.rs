@@ -313,18 +313,13 @@ impl Account {
         &self,
         external: ExternalRef,
         limit: std::num::NonZeroU64,
-        ordinary_slots: usize,
         quota: Option<Arc<crate::node_query::NodeQueryQuota>>,
     ) -> Result<Self, CapacityError> {
         let _assembly = self.0.shared.assembly.lock().unwrap();
         self.create_child_with_budget(
             AccountKind::Work,
             external,
-            Some(work::WorkBudgetConfig {
-                limit,
-                ordinary_slots,
-                quota,
-            }),
+            Some(work::WorkBudgetConfig { limit, quota }),
         )
     }
 
@@ -380,15 +375,18 @@ impl Account {
             }
         }
         let root = path.node(path.len - 1);
-        let mut root_state = root.0.ledger.lock().unwrap();
-        let target = self.0.shared.target.load(Ordering::Acquire);
-        if ACCOUNT_METADATA_BYTES > target.saturating_sub(root_state.committed) {
-            return Err(self.refusal(
-                root,
-                &root_state,
-                ACCOUNT_METADATA_BYTES,
-                root_state.committed > target,
-            ));
+        let charge_metadata = !self.0.shared.observation_only;
+        let mut root_state = charge_metadata.then(|| root.0.ledger.lock().unwrap());
+        if let Some(root_state) = root_state.as_ref() {
+            let target = self.0.shared.target.load(Ordering::Acquire);
+            if ACCOUNT_METADATA_BYTES > target.saturating_sub(root_state.committed) {
+                return Err(self.refusal(
+                    root,
+                    root_state,
+                    ACCOUNT_METADATA_BYTES,
+                    root_state.committed > target,
+                ));
+            }
         }
         let mut registry = self.0.shared.accounts.lock().unwrap();
         if registry.free_slots.is_empty() {
@@ -397,15 +395,17 @@ impl Account {
                 limit: self.0.shared.max_accounts as u64,
             });
         }
-        root_state.committed += ACCOUNT_METADATA_BYTES;
-        root_state.peak = root_state.peak.max(root_state.committed);
-        root_state.revision += 1;
-        node_publish(root, root_state.committed);
-        self.0
-            .shared
-            .storage_bytes
-            .fetch_add(ACCOUNT_METADATA_BYTES, Ordering::Release);
-        child.0.storage_backed.store(1, Ordering::Release);
+        if let Some(root_state) = root_state.as_mut() {
+            root_state.committed += ACCOUNT_METADATA_BYTES;
+            root_state.peak = root_state.peak.max(root_state.committed);
+            root_state.revision += 1;
+            node_publish(root, root_state.committed);
+            self.0
+                .shared
+                .storage_bytes
+                .fetch_add(ACCOUNT_METADATA_BYTES, Ordering::Release);
+            child.0.storage_backed.store(1, Ordering::Release);
+        }
         let slot = registry.free_slots.pop().unwrap();
         child.0.slot.store(slot as u64, Ordering::Relaxed);
         registry.records[slot] = Some(Arc::downgrade(&child.0));
@@ -673,7 +673,7 @@ pub(crate) fn grow_locked(
                         return Ok(extra);
                     }
                     // Active work uses the existing conservative sum,
-                    // including already funded amounts and thread stock.
+                    // including already funded amounts.
                     sample.conservative_extra(shared.work_authority.activity_epoch())
                 });
                 let extra = match extra {

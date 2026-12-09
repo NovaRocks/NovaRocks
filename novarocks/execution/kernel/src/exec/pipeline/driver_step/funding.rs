@@ -77,8 +77,10 @@ impl DriverFundingTurn {
         request: &FundingRequest<O>,
     ) -> Option<FundingPoll<O::Authorization>> {
         let notification = request.watch_result();
-        let mut budget = RecordVisitBudget::new(MemoryAuthority::admission_visits());
-        let status = request.begin_driver_attempt(&mut budget);
+        let mut budget = request
+            .original_work()
+            .map(|_| RecordVisitBudget::new(MemoryAuthority::admission_visits()));
+        let status = request.begin_driver_attempt(budget.as_mut());
         if let Some(result) = request.take_result() {
             return Some(FundingPoll::Ready(result));
         }
@@ -93,7 +95,7 @@ impl DriverFundingTurn {
         {
             self.requests.push_back(PendingFunding {
                 request: candidate,
-                first_page_due: true,
+                first_page_due: budget.is_some(),
             });
         }
         Some(FundingPoll::Pending(memory_wait(notification)))
@@ -116,10 +118,11 @@ impl DriverFundingTurn {
             .iter()
             .filter(|entry| {
                 entry.request.upgrade().is_some_and(|request| {
-                    !matches!(
-                        request.status(),
-                        FundingRequestStatus::Ready | FundingRequestStatus::Withdrawn
-                    )
+                    request.uses_legacy_ledger()
+                        && !matches!(
+                            request.status(),
+                            FundingRequestStatus::Ready | FundingRequestStatus::Withdrawn
+                        )
                 })
             })
             .count();
@@ -150,7 +153,7 @@ impl DriverFundingTurn {
             }
             entry.first_page_due = false;
             if let Some(request) = entry.request.upgrade() {
-                request.advance_outside(&mut budget);
+                request.advance_outside(Some(&mut budget));
             }
         }
         Ok(())
@@ -185,8 +188,11 @@ impl DriverFundingTurn {
         }) else {
             return Ok(());
         };
-        let mut budget = self.page_budget()?;
-        request.advance_outside(&mut budget);
+        let mut budget = request
+            .uses_legacy_ledger()
+            .then(|| self.page_budget())
+            .transpose()?;
+        request.advance_outside(budget.as_mut());
         self.requests.rotate_left(index + 1);
         Ok(())
     }

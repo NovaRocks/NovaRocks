@@ -57,3 +57,56 @@ impl<F> Drop for AttributedFuture<F> {
             .run(|| unsafe { ManuallyDrop::drop(&mut self.future) });
     }
 }
+
+/// One Task's original memory handle stays open through construction, polling,
+/// and destruction. Each poll publishes its thread's balance before returning
+/// to the executor, including when the future unwinds.
+pub struct TaskAttributedFuture<F> {
+    owner: crate::MemoryScope,
+    future: ManuallyDrop<F>,
+}
+
+impl<F: Future> TaskAttributedFuture<F> {
+    pub fn try_new(
+        owner: crate::MemoryScope,
+        make: impl FnOnce() -> F,
+    ) -> Result<Self, crate::lane::CoverageError> {
+        let future = owner.run(make)?;
+        Ok(Self {
+            owner,
+            future: ManuallyDrop::new(future),
+        })
+    }
+}
+
+impl<F: Future> Future for TaskAttributedFuture<F> {
+    type Output = Result<F::Output, crate::lane::CoverageError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: the future field stays pinned until in-place destruction.
+        let this = unsafe { self.get_unchecked_mut() };
+        let result = this
+            .owner
+            .run(|| unsafe { Pin::new_unchecked(&mut *this.future) }.poll(cx));
+        match result {
+            Ok(polled) => polled.map(Ok),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+}
+
+impl<F> Drop for TaskAttributedFuture<F> {
+    fn drop(&mut self) {
+        let mut future = Some(&mut self.future);
+        let _ = self.owner.run(|| {
+            // SAFETY: the pinned future is destroyed without being moved and
+            // the sole destructor is taken before it can unwind.
+            unsafe { ManuallyDrop::drop(future.take().expect("original future")) };
+        });
+        if let Some(future) = future {
+            // TLS can be unavailable during thread teardown. Actual destruction
+            // still runs and existing allocation tails identify their sources.
+            unsafe { ManuallyDrop::drop(future) };
+        }
+    }
+}

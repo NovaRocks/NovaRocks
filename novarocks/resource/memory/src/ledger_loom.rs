@@ -252,50 +252,6 @@ fn governed_work_rechecks_the_exact_limit_for_concurrent_funded_growth() {
 }
 
 #[test]
-fn reservation_refill_and_close_share_the_original_order() {
-    model(|| {
-        use crate::lane::work::{WorkAuthority, WorkCommitmentRef, WorkStock};
-
-        const LIMIT: u64 = 1024 * 1024;
-        const BATCH: u64 = LIMIT / (16 * 2);
-        const ALLOCATION: u64 = 4096;
-        let owner = WorkCommitmentRef::governed_with_reservations(
-            &WorkAuthority::default(),
-            LIMIT,
-            1,
-            None,
-        );
-        let work = owner.get();
-        work.charge(
-            LIMIT - BATCH,
-            LIMIT,
-            crate::AccountId::new(1),
-            LIMIT - BATCH,
-        )
-        .unwrap();
-        let producer = owner.clone();
-        let allocating = thread::spawn(move || {
-            let work = producer.get();
-            let mut stock = WorkStock::new();
-            stock.consume(work, ALLOCATION);
-            let observed = work.committed_bytes();
-            stock.finish(work);
-            observed
-        });
-        work.close_scopes();
-        let observed = allocating.join().unwrap();
-        assert!(observed == LIMIT || observed == LIMIT - BATCH + ALLOCATION);
-        assert_eq!(work.committed_bytes(), LIMIT - BATCH + ALLOCATION);
-        let mut after_close = WorkStock::new();
-        after_close.consume(work, ALLOCATION);
-        assert_eq!(work.committed_bytes(), LIMIT - BATCH + 2 * ALLOCATION);
-        after_close.finish(work);
-        work.refund(2 * ALLOCATION);
-        assert_eq!(work.committed_bytes(), LIMIT - BATCH);
-    });
-}
-
-#[test]
 fn original_works_contend_for_one_node_query_commitment() {
     model(|| {
         use crate::{CapacityError, NodeQueryMemoryLimit};
@@ -344,20 +300,102 @@ fn concurrent_original_attachments_publish_one_query_quota() {
         let query = ExternalRef::from_u128(11);
         let limit = NodeQueryMemoryLimit::new(100, Some(0));
         let other =
-            thread::spawn(move || NodeQueryRegistry::bind(&other_index, query, limit, 1, || Ok(2)));
-        let first = NodeQueryRegistry::bind(&index, query, limit, 1, || Ok(1)).unwrap();
+            thread::spawn(move || NodeQueryRegistry::bind(&other_index, query, limit, || Ok(2)));
+        let first = NodeQueryRegistry::bind(&index, query, limit, || Ok(1)).unwrap();
         let second = other.join().unwrap().unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(first.limit().effective_bytes(), 0);
         assert!(matches!(
-            NodeQueryRegistry::bind(
-                &index,
-                query,
-                NodeQueryMemoryLimit::new(100, None),
-                1,
-                || Ok(3),
-            ),
+            NodeQueryRegistry::bind(&index, query, NodeQueryMemoryLimit::new(100, None), || Ok(
+                3
+            ),),
             Err(crate::CapacityError::Invalid { .. })
         ));
+    });
+}
+
+#[test]
+fn pooled_domains_cannot_both_redeem_the_same_query_capacity() {
+    use crate::{
+        AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer, PooledFundingDomain,
+        lane::{RecordStorePin, UNATTRIBUTED_RECORDS},
+        sync::Arc,
+    };
+
+    model(|| {
+        let manager = LocalMemoryManager::for_worker(128, 0, 100).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 32);
+        let owner = query
+            .open_scope(&store, &attempt, MemoryConsumer::Stage(1), None)
+            .unwrap();
+        let first = PooledFundingDomain::open_in(&owner, "First", 0, &store).unwrap();
+        let second = PooledFundingDomain::open_in(&owner, "Second", 0, &store).unwrap();
+        let other = second.clone();
+        let racing = thread::spawn(move || other.prepay(60).is_ok());
+        let left = first.prepay(60).is_ok();
+        let right = racing.join().unwrap();
+        assert_ne!(left, right);
+        assert_eq!(query.accounted_bytes(), 60);
+        assert_eq!(query.peak_bytes(), 60);
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 60);
+        assert_eq!(attempt.status(), crate::MemoryLimitStatus::Open);
+        drop(first);
+        drop(second);
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+    });
+}
+
+#[test]
+fn pooled_domain_seal_and_remote_free_retire_the_credit_once() {
+    use crate::{
+        AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer, PooledFundingDomain,
+        lane::{RecordStorePin, SlotCore, UNATTRIBUTED_RECORDS},
+        sync::Arc,
+    };
+
+    model(|| {
+        let manager = LocalMemoryManager::for_worker(128, 0, 100).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 32);
+        let owner = query
+            .open_scope(&store, &attempt, MemoryConsumer::Stage(1), None)
+            .unwrap();
+        let domain = PooledFundingDomain::open_in(&owner, "KernelBacking", 100, &store).unwrap();
+        let reference = domain.record_ref();
+        let turn = domain.prepay(100).unwrap();
+        let record = store.store().resolve(reference).unwrap();
+        // SAFETY: the original domain is the owner of this exact record.
+        unsafe {
+            record.funded_origin().unwrap().change_live(60);
+            SlotCore::direct(store.store(), reference, 60, 0, 1);
+        }
+        drop(turn);
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 100);
+
+        let other = store.clone();
+        let free = thread::spawn(move || {
+            let record = other.store().resolve(reference).unwrap();
+            // SAFETY: one independently live physical allocation keeps the
+            // original record generation alive through its final publication.
+            unsafe {
+                record.funded_origin().unwrap().change_live(-60);
+                SlotCore::direct(other.store(), reference, -60, 0, -1);
+            }
+        });
+        // Drive the production seal independently of the subsequent wait
+        // for pre-seal writers. Loom explores the free on either side of
+        // the seal. Joining the writer bounds this model without assuming
+        // that Loom's scheduler will make progress through the close spin.
+        domain.seal_physical_reports_for_model();
+        free.join().unwrap();
+        drop(domain);
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+        assert_eq!(manager.pool().unwrap().residual_bytes(), 0);
+        assert!(store.store().reclaim_exact(reference));
     });
 }

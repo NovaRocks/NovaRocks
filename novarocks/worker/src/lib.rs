@@ -150,7 +150,7 @@ pub use control_runtime::node_metrics::{
     WorkerRuntimeObservationSnapshot,
 };
 pub use control_runtime::operator_statistics::{
-    StatisticsSubmission, TaskStatisticsFinalizer, TaskStatisticsProducer,
+    StatisticsSubmission, TaskMemorySampler, TaskStatisticsFinalizer, TaskStatisticsProducer,
 };
 pub use control_runtime::participation_host::observation::{
     ObservationProjection, ObservationProjectionError,

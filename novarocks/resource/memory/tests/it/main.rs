@@ -20,6 +20,7 @@
 mod availability;
 mod lane_observation;
 mod protection;
+mod query_context;
 mod scope_growth;
 mod settlement_page;
 

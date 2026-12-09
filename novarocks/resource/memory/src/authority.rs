@@ -36,7 +36,6 @@ pub struct AuthorityConfig {
     pub event_capacity: u32,
     pub max_active_owners: u32,
     pub metadata_budget_bytes: u64,
-    pub work_reservation_slots: std::num::NonZeroUsize,
 }
 impl AuthorityConfig {
     pub const fn new(
@@ -52,7 +51,6 @@ impl AuthorityConfig {
             event_capacity: 65_536,
             max_active_owners: 65_536,
             metadata_budget_bytes: 64 * 1024 * 1024,
-            work_reservation_slots: std::num::NonZeroUsize::MIN,
         }
     }
     pub const fn validate(&self) -> Result<(), ConfigError> {
@@ -96,6 +94,7 @@ impl AuthorityConfig {
 }
 #[derive(Debug)]
 pub(crate) struct Shared {
+    pub observation_only: bool,
     pub record_store: crate::lane::RecordStorePin,
     pub work_authority: crate::lane::work::WorkAuthority,
     pub node_queries: Arc<NodeQueryRegistry>,
@@ -134,16 +133,30 @@ pub struct MemoryAuthority {
 }
 impl MemoryAuthority {
     pub fn new(config: AuthorityConfig) -> Result<Self, ConfigError> {
+        Self::prepare(config, false)
+    }
+
+    /// Preserve the record store and process observation owners after the
+    /// worker's funding authority moves to its query pool.
+    pub fn observation_only(process_bound_bytes: u64) -> Result<Self, ConfigError> {
+        Self::prepare(
+            AuthorityConfig::new(process_bound_bytes, 0, process_bound_bytes),
+            true,
+        )
+    }
+
+    fn prepare(config: AuthorityConfig, observation_only: bool) -> Result<Self, ConfigError> {
         #[cfg(not(loom))]
         let record_store = crate::lane::RecordStorePin::Global;
         #[cfg(loom)]
         let record_store = crate::lane::RecordStorePin::owned(256);
-        Self::with_record_store(config, record_store)
+        Self::with_record_store(config, record_store, observation_only)
     }
 
     fn with_record_store(
         config: AuthorityConfig,
         record_store: crate::lane::RecordStorePin,
+        observation_only: bool,
     ) -> Result<Self, ConfigError> {
         config.validate()?;
         let record_capacity = match &record_store {
@@ -159,6 +172,7 @@ impl MemoryAuthority {
             origin: None,
         });
         let shared = Arc::new(Shared {
+            observation_only,
             record_store,
             work_authority: crate::lane::work::WorkAuthority::default(),
             node_queries: Arc::new(NodeQueryRegistry::default()),
@@ -182,10 +196,14 @@ impl MemoryAuthority {
             writer_taken: Mutex::new(false),
             assembly: Mutex::new(()),
             domains: Mutex::new({
-                let slots = (config.metadata_budget_bytes
-                    / (crate::domain::OWNER_METADATA_BYTES
-                        + (2 * std::mem::size_of::<usize>()) as u64))
-                    as usize;
+                let slots = if observation_only {
+                    0
+                } else {
+                    (config.metadata_budget_bytes
+                        / (crate::domain::OWNER_METADATA_BYTES
+                            + (2 * std::mem::size_of::<usize>()) as u64))
+                        as usize
+                };
                 crate::domain::DomainRegistry {
                     records: (0..slots).map(|_| None).collect(),
                     free_slots: (0..slots).rev().collect(),
@@ -225,14 +243,14 @@ impl MemoryAuthority {
                     + registry.free_slots.capacity() * std::mem::size_of::<usize>())
                     as u64
             };
-        if storage > config.capacity_bytes {
+        if !observation_only && storage > config.capacity_bytes {
             return Err(ConfigError::CoreMetadataExceedsCapacity {
                 metadata_bytes: storage,
                 capacity_bytes: config.capacity_bytes,
             });
         }
-        shared.storage_bytes.store(storage, Ordering::Relaxed);
-        {
+        if !observation_only {
+            shared.storage_bytes.store(storage, Ordering::Relaxed);
             let mut s = root.0.ledger.lock().unwrap();
             s.committed = storage;
             s.peak = storage;
@@ -355,11 +373,12 @@ impl MemoryAuthority {
         external: ExternalRef,
         limit: std::num::NonZeroU64,
     ) -> Result<Account, CapacityError> {
-        self.create_governed_work_with_slots(
-            external,
-            limit,
-            self.config.work_reservation_slots.get(),
-        )
+        if limit.get() > self.config.capacity_bytes {
+            return Err(CapacityError::Invalid {
+                detail: "Work limit exceeds configured node capacity",
+            });
+        }
+        self.root.create_governed_work(external, limit, None)
     }
 
     /// Binds an original Work to this process's constraint for a logical query.
@@ -377,30 +396,11 @@ impl MemoryAuthority {
                 detail: "invalid query identity or Work or node query memory limit",
             });
         }
-        let slots = self.config.work_reservation_slots.get();
-        let quota =
-            NodeQueryRegistry::bind(&self.shared.node_queries, query, limit, slots, || {
-                self.shared.next_identity()
-            })?;
+        let quota = NodeQueryRegistry::bind(&self.shared.node_queries, query, limit, || {
+            self.shared.next_identity()
+        })?;
         self.root
-            .create_governed_work(query, work_limit, slots, Some(quota))
-    }
-
-    /// Opens one Work using the BE's effective number of executor threads
-    /// as its reservation-slot budget across all execution pools.
-    pub fn create_governed_work_with_slots(
-        &self,
-        external: ExternalRef,
-        limit: std::num::NonZeroU64,
-        ordinary_slots: usize,
-    ) -> Result<Account, CapacityError> {
-        if limit.get() > self.config.capacity_bytes {
-            return Err(CapacityError::Invalid {
-                detail: "Work limit exceeds configured node capacity",
-            });
-        }
-        self.root
-            .create_governed_work(external, limit, ordinary_slots, None)
+            .create_governed_work(query, work_limit, Some(quota))
     }
 
     /// Precommit the floor before admitting work. Duplicate or late assembly
@@ -698,7 +698,7 @@ mod funding_record_pressure_tests {
         config.max_active_owners = 2;
         config.metadata_budget_bytes = 16 * 1024;
         let store = crate::lane::RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
-        MemoryAuthority::with_record_store(config, store).unwrap()
+        MemoryAuthority::with_record_store(config, store, false).unwrap()
     }
 
     fn grant(authority: &MemoryAuthority, budget: usize) -> FundingDomain {

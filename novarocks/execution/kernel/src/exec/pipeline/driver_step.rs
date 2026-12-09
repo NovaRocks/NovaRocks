@@ -259,6 +259,7 @@ pub struct DriverStep<'a> {
     value_conversions: &'a mut ValueConversionContext,
     site: Option<OperatorFailureSite>,
     delivery_account: Option<&'a novarocks_memory::Account>,
+    memory_scope: Option<&'a novarocks_memory::MemoryScope>,
     control_page_allowed: bool,
     draining_source: bool,
 }
@@ -275,6 +276,7 @@ impl<'a> DriverStep<'a> {
             value_conversions,
             site: None,
             delivery_account: None,
+            memory_scope: None,
             control_page_allowed: true,
             draining_source: false,
         }
@@ -299,6 +301,14 @@ impl<'a> DriverStep<'a> {
         account: Option<&'a novarocks_memory::Account>,
     ) -> Self {
         self.delivery_account = account;
+        self
+    }
+
+    pub(crate) fn with_memory_scope(
+        mut self,
+        scope: Option<&'a novarocks_memory::MemoryScope>,
+    ) -> Self {
+        self.memory_scope = scope;
         self
     }
 
@@ -331,13 +341,17 @@ impl<'a> DriverStep<'a> {
             .funding
             .node()
             .ok_or_else(missing_funding_context)?;
-        let account = self.delivery_account.ok_or_else(missing_funding_context)?;
         let holder = self
             .site
             .and_then(|site| self.work.funding.holder(site.operator_ordinal))
             .ok_or_else(missing_funding_context)?;
-        FundingRequest::new(node.clone(), account.clone(), holder, operation)
-            .map_err(|cause| work_failure(cause.into()))
+        let request = if let Some(scope) = self.memory_scope {
+            FundingRequest::new_pooled(node.clone(), scope.clone(), holder, operation)
+        } else {
+            let account = self.delivery_account.ok_or_else(missing_funding_context)?;
+            FundingRequest::new(node.clone(), account.clone(), holder, operation)
+        };
+        request.map_err(|cause| work_failure(cause.into()))
     }
 
     /// Further attempts are driven by the original driver outside its Work
@@ -354,11 +368,18 @@ impl<'a> DriverStep<'a> {
         let holder = self
             .site
             .and_then(|site| self.work.funding.holder(site.operator_ordinal));
-        if self.delivery_account.map(novarocks_memory::Account::id)
-            != Some(request.original_work().id())
-            || holder != Some(request.holder())
-            || !request.belongs_to(node)
-        {
+        let same_owner = if let Some(scope) = self.memory_scope {
+            request
+                .original_memory()
+                .is_some_and(|original| original.record_ref() == scope.record_ref())
+        } else {
+            self.delivery_account.is_some_and(|account| {
+                request
+                    .original_work()
+                    .is_some_and(|original| original.id() == account.id())
+            })
+        };
+        if !same_owner || holder != Some(request.holder()) || !request.belongs_to(node) {
             return Err(self.locate(missing_funding_context()));
         }
         self.work.funding.poll(request).ok_or_else(|| {
@@ -383,6 +404,7 @@ impl<'a> DriverStep<'a> {
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
             delivery_account: self.delivery_account,
+            memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: Some(OperatorFailureSite {
@@ -402,6 +424,7 @@ impl<'a> DriverStep<'a> {
             work: &mut *self.work,
             value_conversions: &mut ValueConversionContext::default(),
             delivery_account: self.delivery_account,
+            memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self.site,
@@ -420,6 +443,7 @@ impl<'a> DriverStep<'a> {
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
             delivery_account: self.delivery_account,
+            memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self

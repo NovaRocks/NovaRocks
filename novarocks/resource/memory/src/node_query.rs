@@ -68,7 +68,6 @@ impl NodeQueryRegistry {
         registry: &Arc<Self>,
         query: ExternalRef,
         limit: NodeQueryMemoryLimit,
-        reservation_slots: usize,
         next_generation: impl FnOnce() -> Result<u64, CapacityError>,
     ) -> Result<Arc<NodeQueryQuota>, CapacityError> {
         let mut entries = registry.0.lock().unwrap();
@@ -87,7 +86,6 @@ impl NodeQueryRegistry {
             query,
             generation,
             limit,
-            reservation_slots,
             registry: Arc::downgrade(registry),
             ledger: Mutex::new(NodeQueryLedger::default()),
         });
@@ -107,7 +105,6 @@ pub(crate) struct NodeQueryQuota {
     query: ExternalRef,
     generation: u64,
     limit: NodeQueryMemoryLimit,
-    reservation_slots: usize,
     registry: Weak<NodeQueryRegistry>,
     // This is an allocator leaf. Hold it only over integer accounting and
     // Work counter updates, without allocation, logging, or an owner lookup.
@@ -117,7 +114,6 @@ pub(crate) struct NodeQueryQuota {
 #[derive(Debug, Default)]
 pub(crate) struct NodeQueryLedger {
     pub(crate) committed: u64,
-    reservation_slots: usize,
 }
 
 impl NodeQueryQuota {
@@ -140,26 +136,6 @@ impl NodeQueryQuota {
             committed,
             limit: self.limit.effective_bytes(),
         }
-    }
-
-    pub(crate) fn take_reservation_slot(&self) -> bool {
-        let mut ledger = self
-            .ledger
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if ledger.reservation_slots == self.reservation_slots {
-            return false;
-        }
-        ledger.reservation_slots += 1;
-        true
-    }
-
-    pub(crate) fn release_reservation_slot(&self) {
-        let mut ledger = self
-            .ledger
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        ledger.reservation_slots -= 1;
     }
 }
 

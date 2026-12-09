@@ -232,6 +232,7 @@ struct ControlPass {
 
 enum DataflowRound {
     Complete,
+    MemoryPublicationPending,
     ControlChanged,
     SliceExpired,
     NeedsFunding,
@@ -244,6 +245,7 @@ enum ScopedTurn {
 
 enum ControlProgress {
     Complete,
+    MemoryPublicationPending,
     SliceExpired,
     NeedsFunding,
 }
@@ -501,13 +503,14 @@ fn record_operator_step(
     elapsed: Duration,
     kind: DriverStepKind,
 ) {
-    observe_driver_step(kind, elapsed);
+    if matches!(kind, DriverStepKind::Operator) {
+        observe_driver_step(elapsed);
+    }
     if let Some(counters) = counters {
         let elapsed_ns = clamp_u128_to_i64(elapsed.as_nanos());
         let counter = match kind {
             DriverStepKind::Operator => &counters.max_step_time,
             DriverStepKind::InlineSettlement => &counters.max_inline_settlement_step_time,
-            DriverStepKind::SettlementPage => unreachable!("settlement pages belong to the driver"),
         };
         if elapsed_ns > counter.value() {
             counter.set(elapsed_ns);
@@ -1105,11 +1108,14 @@ impl PipelineDriver {
 
     fn run_turn(&mut self) -> DriverState {
         let memory = self.query_memory.clone();
+        let legacy_funding = memory
+            .as_ref()
+            .is_none_or(|binding| binding.memory_scope().is_none());
         loop {
             if let Some(error) = self.active_failure() {
                 return self.finish_with_state(DriverState::Failed(error));
             }
-            if let Some(node) = self.turn_work.funding.node() {
+            if legacy_funding && let Some(node) = self.turn_work.funding.node() {
                 node.publish();
             }
             if let Err(error) = self.turn_work.funding.advance_first_pages() {
@@ -1127,7 +1133,7 @@ impl PipelineDriver {
                 }
                 None => Ok(self.process_in_scope(None)),
             };
-            if let Some(node) = self.turn_work.funding.node() {
+            if legacy_funding && let Some(node) = self.turn_work.funding.node() {
                 node.publish();
             }
             match outcome {
@@ -1186,10 +1192,7 @@ impl PipelineDriver {
                     return Ok(None);
                 };
                 self.turn_work.record_step();
-                let start = Instant::now();
-                let result = self.turn_work.funding.advance_page(ordinal);
-                observe_driver_step(DriverStepKind::SettlementPage, start.elapsed());
-                result?;
+                self.turn_work.funding.advance_page(ordinal)?;
             } else if matches!(action, DataflowAction::Pull(0)) && self.edge_chunks[0].is_none() {
                 self.source_output_refused = self.can_drive_source(0);
             }
@@ -1251,6 +1254,17 @@ impl PipelineDriver {
         outcome
     }
 
+    fn live_limit_pending(&self) -> ExecutionResult<bool> {
+        self.query_memory
+            .as_ref()
+            .map_or(Ok(false), |memory| memory.live_limit_pending())
+    }
+
+    fn yield_for_memory_publication(&mut self) -> ScopedTurn {
+        self.state = DriverState::Ready;
+        ScopedTurn::End(DriverState::Ready)
+    }
+
     fn process_inner(
         &mut self,
         scope: &mut Option<&mut novarocks_memory::ActiveWorkScope<'_>>,
@@ -1258,10 +1272,20 @@ impl PipelineDriver {
         if let Some(err) = self.runtime_state.error() {
             return ScopedTurn::End(self.finish_with_state(DriverState::Failed(err)));
         }
+        match self.live_limit_pending() {
+            Ok(true) => return self.yield_for_memory_publication(),
+            Ok(false) => {}
+            Err(error) => {
+                return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
+            }
+        }
         if self.activated && self.pending_finish_state.is_some() {
             let generation = self.sample_control_generation();
             match self.poll_operator_controls(generation, true, scope) {
                 Ok(ControlProgress::NeedsFunding) => return ScopedTurn::NeedsFunding,
+                Ok(ControlProgress::MemoryPublicationPending) => {
+                    return self.yield_for_memory_publication();
+                }
                 Ok(_) => {}
                 Err(error) => {
                     return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
@@ -1316,6 +1340,9 @@ impl PipelineDriver {
                     return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
                 }
             };
+            if matches!(controls, ControlProgress::MemoryPublicationPending) {
+                return self.yield_for_memory_publication();
+            }
             if matches!(controls, ControlProgress::NeedsFunding) {
                 return ScopedTurn::NeedsFunding;
             }
@@ -1323,6 +1350,13 @@ impl PipelineDriver {
                 return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
             }
             if self.is_finished() {
+                match self.live_limit_pending() {
+                    Ok(true) => return self.yield_for_memory_publication(),
+                    Ok(false) => {}
+                    Err(error) => {
+                        return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
+                    }
+                }
                 let state = match super::driver_step::check_work(
                     self.runtime_state.query_delivery_account(),
                 ) {
@@ -1381,6 +1415,9 @@ impl PipelineDriver {
             self.sync_source_backpressure();
             if let Some(error) = self.runtime_state.error() {
                 return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
+            }
+            if matches!(round, DataflowRound::MemoryPublicationPending) {
+                return self.yield_for_memory_publication();
             }
             if self.is_finished() && !matches!(round, DataflowRound::NeedsFunding) {
                 continue;
@@ -1533,9 +1570,13 @@ impl PipelineDriver {
             let start = Instant::now();
             let (result, visited) = {
                 let mut conversions = ValueConversionContext::default();
-                let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-                    .with_delivery_account(self.runtime_state.query_delivery_account())
-                    .with_control_page_allowed(allow_page);
+                let mut context =
+                    DriverStep::new(&control, &mut self.turn_work, &mut conversions)
+                        .with_delivery_account(self.runtime_state.query_delivery_account())
+                        .with_memory_scope(self.query_memory.as_ref().and_then(
+                            crate::runtime::query_memory::QueryMemoryBinding::memory_scope,
+                        ))
+                        .with_control_page_allowed(allow_page);
                 let result = operator.poll_control(&mut context);
                 (result, context.visited_work())
             };
@@ -1544,10 +1585,10 @@ impl PipelineDriver {
                 self.turn_work.record_step();
                 self.check_step_boundary(scope, ordinal, start.elapsed())
             } else {
-                Ok(())
+                Ok(false)
             };
             let outcome = result?;
-            boundary?;
+            let publication_pending = boundary?;
             if matches!(outcome, ControlStep::PagePending) {
                 if !allow_page {
                     self.control_pass = Some(pass);
@@ -1561,6 +1602,10 @@ impl PipelineDriver {
                 }
             } else {
                 pass.next_operator += 1;
+            }
+            if publication_pending {
+                self.control_pass = Some(pass);
+                return Ok(ControlProgress::MemoryPublicationPending);
             }
             if visited && self.turn_work.funding.has_pending() {
                 self.control_pass = Some(pass);
@@ -1665,7 +1710,8 @@ impl PipelineDriver {
         scope: &mut Option<&mut novarocks_memory::ActiveWorkScope<'_>>,
         ordinal: usize,
         elapsed: Duration,
-    ) -> ExecutionResult<()> {
+    ) -> ExecutionResult<bool> {
+        let publication_pending = self.live_limit_pending()?;
         let boundary = scope.as_deref_mut().map(|scope| scope.boundary());
         let kind = if boundary
             .as_ref()
@@ -1677,7 +1723,7 @@ impl PipelineDriver {
         };
         record_operator_step(self.operator_counters.get(ordinal), elapsed, kind);
         let Some(boundary) = boundary else {
-            return Ok(());
+            return Ok(publication_pending);
         };
         let scope = scope
             .as_deref_mut()
@@ -1704,7 +1750,7 @@ impl PipelineDriver {
             });
             self.refresh_source_drain(&mut false)?;
         }
-        Ok(())
+        Ok(publication_pending)
     }
 
     fn refresh_source_drain(&mut self, made_progress: &mut bool) -> ExecutionResult<()> {
@@ -1749,6 +1795,11 @@ impl PipelineDriver {
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
             .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            )
             .with_source_drain(true);
         let result = self.operators[index].drive(&mut context);
         let step = result.map_err(|error| error.at_operator(index, PipelineOperation::Pull))?;
@@ -2476,12 +2527,16 @@ impl PipelineDriver {
                 DataflowAction::Pull(edge) => self.drive_pull_edge(edge, made_progress),
             };
             let boundary = self.check_step_boundary(scope, ordinal, start.elapsed());
-            if result? {
-                boundary?;
+            let end_round = result?;
+            if !end_round {
+                self.dataflow_position = successor;
+            }
+            if boundary? {
+                return Ok(DataflowRound::MemoryPublicationPending);
+            }
+            if end_round {
                 break;
             }
-            self.dataflow_position = successor;
-            boundary?;
             if self.turn_work.funding.has_pending() {
                 return Ok(DataflowRound::NeedsFunding);
             }
@@ -2611,6 +2666,11 @@ impl PipelineDriver {
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
             .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            )
             .with_source_drain(draining_source);
         let result = terminal.drive(&mut context);
         let step = result.map_err(|error| error.at_operator(idx, PipelineOperation::Pull))?;
@@ -2660,7 +2720,12 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account());
+            .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            );
         let result = self.operators[downstream_idx].try_push(&mut context, input);
         let accepted = matches!(result, InputResult::Accepted(_));
         if accepted && let Some(measurement) = &self.operators[downstream_idx].measurement {
@@ -2746,7 +2811,12 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account());
+            .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            );
         let admission = if retained_root_input {
             UpstreamPull::Uncovered
         } else {
@@ -2798,6 +2868,11 @@ impl PipelineDriver {
         let mut context =
             super::driver_step::DriverStep::new(&control, &mut self.turn_work, &mut conversions)
                 .with_delivery_account(self.runtime_state.query_delivery_account())
+                .with_memory_scope(
+                    self.query_memory
+                        .as_ref()
+                        .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+                )
                 .with_source_drain(draining_source);
         let grant = self
             .edge_root_input
@@ -3029,7 +3104,12 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
-            .with_delivery_account(self.runtime_state.query_delivery_account());
+            .with_delivery_account(self.runtime_state.query_delivery_account())
+            .with_memory_scope(
+                self.query_memory
+                    .as_ref()
+                    .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope),
+            );
         let result = op.finish(&mut context);
         let elapsed = start.elapsed();
         if self.profiler.is_some() {

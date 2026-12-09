@@ -86,13 +86,13 @@ impl novarocks_failure_types::FailureProjection for QueryMemoryAccountError {
     }
 }
 
-pub struct QueryContext {
+pub struct ParticipationResources {
     execution: QueryExecutionId,
     tracker: Arc<MemTracker>,
     memory: QueryMemoryBinding,
     active_tasks: Arc<AtomicUsize>,
 }
-impl QueryContext {
+impl ParticipationResources {
     pub fn try_new(
         execution: QueryExecutionId,
         tracker: Arc<MemTracker>,
@@ -129,13 +129,13 @@ impl QueryContext {
         }
         Ok(())
     }
-    pub fn task_guard(self: &Arc<Self>) -> QueryTaskGuard {
+    pub fn task_guard(self: &Arc<Self>) -> ParticipationTaskGuard {
         self.active_tasks
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_add(1)
             })
             .expect("actual query Task count fits usize");
-        QueryTaskGuard {
+        ParticipationTaskGuard {
             context: Some(self.clone()),
             active_tasks: self.active_tasks.clone(),
         }
@@ -144,11 +144,11 @@ impl QueryContext {
 
 /// One Task's actual resource reference. Completion owns this guard, rather
 /// than terminal publication, a task-key directory, or a runtime alias.
-pub struct QueryTaskGuard {
-    context: Option<Arc<QueryContext>>,
+pub struct ParticipationTaskGuard {
+    context: Option<Arc<ParticipationResources>>,
     active_tasks: Arc<AtomicUsize>,
 }
-impl QueryTaskGuard {
+impl ParticipationTaskGuard {
     pub fn tracker(&self) -> Arc<MemTracker> {
         self.context
             .as_ref()
@@ -162,7 +162,7 @@ impl QueryTaskGuard {
             .memory_binding()
     }
 }
-impl Drop for QueryTaskGuard {
+impl Drop for ParticipationTaskGuard {
     fn drop(&mut self) {
         // Drop this Task's original context reference before publishing the
         // diagnostic decrement. The counter survives independently for that order.
@@ -181,7 +181,7 @@ mod tests {
     use novarocks_memory::{AccountKind, ExternalRef, MemoryAuthority};
     use novarocks_types::{AttemptId, QueryId};
 
-    fn context() -> Arc<QueryContext> {
+    fn context() -> Arc<ParticipationResources> {
         let authority = Arc::new(
             MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
                 1 << 24,
@@ -197,7 +197,7 @@ mod tests {
             .unwrap();
         let binding = QueryMemoryBinding::try_new(execution, authority, account).unwrap();
         Arc::new(
-            QueryContext::try_new(
+            ParticipationResources::try_new(
                 execution,
                 MemTracker::new_root("original Participation query resources"),
                 binding,
@@ -260,7 +260,11 @@ mod tests {
             QueryExecutionId::new(context.execution().query_id(), AttemptId::new(2).unwrap())
                 .unwrap();
         assert!(matches!(
-            QueryContext::try_new(other, context.tracker(), context.memory_binding().clone()),
+            ParticipationResources::try_new(
+                other,
+                context.tracker(),
+                context.memory_binding().clone()
+            ),
             Err(QueryMemoryBindingError::OwnerAttemptMismatch)
         ));
         assert_ne!(context.execution(), other);

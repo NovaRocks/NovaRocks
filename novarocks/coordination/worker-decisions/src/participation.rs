@@ -484,6 +484,7 @@ pub enum ParticipationInput {
         task: TaskIdentity,
         counters: novarocks_execution_contract::TaskExecutionCounters,
         operators: Option<TerminalStatistics>,
+        memory: Option<TaskResourceFacts>,
     },
     Metrics {
         task: TaskIdentity,
@@ -1738,6 +1739,7 @@ impl LiveParticipationCore {
                 task,
                 counters,
                 operators,
+                memory,
             } => {
                 self.flush(task, &mut step)?;
                 let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
@@ -1747,14 +1749,19 @@ impl LiveParticipationCore {
                 if let Some(operators) = operators {
                     Self::record_operator_statistics(record, operators)?;
                 }
+                let resources = memory.map_or(record.resources, |sample| {
+                    record.resources.with_memory_report(sample)
+                });
                 if !record.state.is_terminal()
                     && !record.runtime_actual_stopped_received
-                    && record
+                    && (record
                         .pending_execution_counters
                         .or(record.execution_counters)
                         != Some(counters)
+                        || record.resources != resources)
                 {
                     record.pending_execution_counters = Some(counters);
+                    record.resources = resources;
                     let due = self.metric_due.entry(task).or_insert(now);
                     if now.has_reached(*due) {
                         self.metric_deadlines.remove(&(*due, task));
@@ -1782,7 +1789,7 @@ impl LiveParticipationCore {
                     self.metrics.insert(task, facts);
                     let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
                     if !record.state.is_terminal() {
-                        record.resources = facts;
+                        record.resources = record.resources.with_non_memory_report(facts);
                         if writer.is_some() {
                             record.writer = writer;
                         }

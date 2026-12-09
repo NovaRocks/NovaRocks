@@ -702,9 +702,8 @@ message QueryOptions {
   bool enable_file_pagecache = 28;
   optional uint64 query_max_run_time_ms = 30;
   optional int64 node_query_memory_limit_bytes = 31;
-  optional int64 work_memory_limit_bytes = 32;
-  reserved 6;
-  reserved "connector_io_tasks_per_scan_operator";
+  reserved 6, 32;
+  reserved "connector_io_tasks_per_scan_operator", "work_memory_limit_bytes";
 }
 
 // Coordinator long-poll request for one fragment instance result stream.
@@ -1613,6 +1612,8 @@ message TaskResourceFacts {
   optional uint32 running_drivers = 2;
   optional uint64 memory_reservation_bytes = 3;
   optional uint64 cpu_time_millis = 4;
+  optional uint64 peak_memory_reservation_bytes = 5;
+  optional double cumulative_user_memory_byte_millis = 6;
 }
 
 // Writer facts of a distributed write task. Absent for a read task.

@@ -51,9 +51,12 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_backend_memory_attribution_reconcile_bytes` | `novarocks_memory_attribution_reconcile_bytes` | worker | gauge | — | bytes | 按原观测来源及标签事件 | Signed tagged-band live request bytes minus tagged lane facts including unattributed. Pending slot balances and in-flight events can explain a nonzero sample; this is not a settlement proof. |
 | `novarocks_backend_memory_attribution_sample_unixtime_seconds` | `novarocks_memory_attribution_sample_unixtime_seconds` | worker | gauge | — | 秒 | 实际采样取得壁钟时刻时存在 | Attribution sample time, absent when wall-clock time is unavailable; not a coherent snapshot timestamp. |
 | `novarocks_backend_memory_attribution_sequence_sum` | `novarocks_memory_attribution_sequence_sum` | worker | gauge | — | 采样序列号之和 | 按原观测来源及标签事件 | Wrapping sum of independently sampled lane publication sequences; not a settlement or freshness proof. |
-| `novarocks_backend_memory_batch_pinned_slots` | `novarocks_memory_batch_pinned_slots` | worker | gauge | — | 位置数 | 按原观测来源及标签事件 | Approximate independently sampled slot pins; not an instantaneous concurrent bound. |
-| `novarocks_backend_memory_batch_slot_balance_estimate_bytes` | `novarocks_memory_batch_slot_balance_estimate_bytes` | worker | gauge | — | bytes | 按原观测来源及标签事件 | Q times sampled pins, excluding in-flight allocations. This estimate is not an instantaneous or concurrent mathematical upper bound and cannot establish settlement. |
-| `novarocks_backend_memory_batch_threshold_bytes` | `novarocks_memory_batch_threshold_bytes` | worker | gauge | — | bytes | 按原观测来源及标签事件 | Frozen per-slot batching quantum Q. |
+| `novarocks_memory_batch_pinned_slots` | `novarocks_memory_bound_threads` | worker | gauge | — | 计数 | 线程归属 slot pin 的独立采样 | 量子为 1 MiB，读取 pin 计数可估算尚未上报的字节上界。 |
+| — | `novarocks_memory_pool_capacity_bytes` | worker | gauge | — | bytes | 有 Worker 池 | Worker 池冻结容量。 |
+| — | `novarocks_memory_pool_accounted_bytes` | worker | gauge | — | bytes | 有 Worker 池 | 池内已上报的查询和残留字节。 |
+| — | `novarocks_memory_pool_residual_bytes` | worker | gauge | — | bytes | 有 Worker 池 | 已关闭 scope 的仍存活字节。 |
+| — | `novarocks_memory_query_contexts` | worker | gauge | — | 计数 | 有 Worker 池 | 当前打开的 QueryId 内存上下文数。 |
+| — | `novarocks_memory_query_accounted_bytes` | worker | gauge | — | bytes | 有 Worker 池 | 池已计减去残留，两个计数独立采样。 |
 | `novarocks_backend_memory_lane_record_capacity` | `novarocks_memory_lane_record_capacity` | worker | gauge | — | 计数 | 按原观测来源及标签事件 | Maximum record-store positions, including immortal unattributed records. |
 | `novarocks_backend_memory_lane_record_high_water` | `novarocks_memory_lane_record_high_water` | worker | gauge | — | 计数 | 按原观测来源及标签事件 | Sampled total published positions across the immortal prefix and both dynamic regions. |
 | `novarocks_backend_memory_lane_record_region` | `novarocks_memory_lane_record_region` | worker | gauge | `region`, `state` | 计数 | 按原观测来源及标签事件 | Independent record occupancy samples by region and retention state; not a coherent heap snapshot. |
@@ -65,9 +68,6 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_backend_memory_ledger_blind_spot_bytes` | `novarocks_memory_ledger_blind_spot_bytes` | worker | gauge | — | bytes | 按原观测来源及标签事件 | Signed small-band live request bytes minus explicit R1 small facts; independent samples may transiently be negative. |
 | `novarocks_backend_memory_observation_metadata_bytes` | `novarocks_memory_observation_metadata_bytes` | worker | gauge | — | bytes | 原样本提供观察元数据估算时存在 | This BE authority's observation-control storage estimate (registry backing and record/lane/member fees), absent when unsupplied. S1 excludes this diagnostic from capacity C. |
 | `novarocks_backend_memory_unattributed_bytes` | `novarocks_memory_unattributed_bytes` | worker | gauge | `role` | bytes | 按原观测来源及标签事件 | Signed tagged bytes in immortal unattributed source records by registered thread role. |
-| `novarocks_backend_memory_work_bytes` | `novarocks_memory_work_bytes` | worker | gauge | `quantity` | bytes | 原 Work 样本可用，settled 要求完整稳定的覆盖 | Versioned Work observations. Ordinary samples may be signed. Settled commitment is reported only when coverage is complete. Limit peaks are a sum of per-Work peaks. |
-| `novarocks_backend_memory_work_observation_revision` | `novarocks_memory_work_observation_revision` | worker | gauge | — | 修订号 | 原 Work 样本可用 | Publication revision of the Work observation. |
-| `novarocks_backend_memory_work_records` | `novarocks_memory_work_records` | worker | gauge | `state` | 计数 | 原 Work 样本可用 | Live Work attribution sources and the number with incomplete ordinary coverage. |
 | `novarocks_backend_process_allocator_info` | `novarocks_process_allocator_info` | 两端 | gauge | `allocator` | 0/1 | 注册了进程分配器观测后存在 | The allocator serving this process; the value is always 1. |
 | `novarocks_backend_process_allocator_memory_bytes` | `novarocks_process_allocator_memory_bytes` | 两端 | gauge | `statistic` | bytes | 仅发布分配器提供的统计 | Memory statistics in bytes reported by the process allocator. Statistics may overlap. An unavailable statistic is omitted. |
 | `novarocks_backend_process_allocator_setting` | `novarocks_process_allocator_setting` | worker | gauge | `setting` | 按分配器设置单位 | 仅发布分配器提供的设置 | Allocator settings that took effect in this worker process, one series per setting; absent when the allocator publishes none. |
@@ -138,3 +138,11 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_coordinator_workload_admission_rejected_total` | `novarocks_coordinator_workload_admission_rejected_total` | coordinator | counter | `kind` | 计数 | 按原观测来源及标签事件 | Total rejected coordinator workload admissions by kind. |
 | `novarocks_coordinator_workload_completed_during_drain_total` | `novarocks_coordinator_workload_completed_during_drain_total` | coordinator | counter | `kind` | 计数 | 按原观测来源及标签事件 | Total workloads admitted by the coordinator that completed while draining. |
 | `novarocks_coordinator_workload_drain_deadline_cancelled_total` | `novarocks_coordinator_workload_drain_deadline_cancelled_total` | coordinator | counter | `kind` | 计数 | 按原观测来源及标签事件 | Total workloads admitted by the coordinator cancelled at the drain deadline. |
+
+## Worker 池指标迁移
+
+用 `novarocks_memory_query_contexts` 查看打开的上下文，用
+`novarocks_memory_pool_residual_bytes` 查看 scope 关闭后仍存活的字节。
+旧 `novarocks_memory_work_records`、`novarocks_memory_work_bytes` 与
+`novarocks_memory_work_observation_revision` 已退出。旧批量阈值、余额估算和
+`novarocks_memory_settlement_*` 同步退出。RSS、分配器和归属读数各自保持原口径。

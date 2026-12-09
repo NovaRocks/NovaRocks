@@ -155,7 +155,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     assert_eq!(
         window.retained_payload_bytes(),
         0,
-        "history owns its own capacity"
+        "settlement releases the active result window"
     );
     let detail = |pruned, at| {
         let result = fixture.service.observe_client_query_detail(
@@ -212,13 +212,12 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         .unwrap(),
     );
     writer.observe_final_task_info(Arc::clone(&info)).unwrap();
-    let before = fixture.history_account.committed_bytes();
-    let retained = fixture
-        .service
-        .client_query_history_status()
-        .unwrap()
-        .retained_bytes as u64;
-    let domain_metadata = before - retained;
+    let ready = detail(false, 6);
+    let profile = &ready.attempts[0].stages[0].tasks[0].operators;
+    assert!(
+        matches!(profile, StatementDetailOperators::Available(backing) if Arc::ptr_eq(backing, &info))
+    );
+    let backing = Arc::downgrade(&info);
     assert_eq!(
         fixture
             .service
@@ -227,9 +226,14 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         1
     );
     assert_eq!(
-        fixture.history_account.committed_bytes(),
-        before,
-        "the original full reader still pins graph backing"
+        original
+            .execution
+            .output_stage
+            .as_ref()
+            .unwrap()
+            .stages
+            .len(),
+        2
     );
     let pruned = detail(false, 7);
     assert!(pruned.pruned);
@@ -263,13 +267,203 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         ),
         ClientQueryDetailLookup::Missing
     ));
-    assert!(fixture.history_account.committed_bytes() > 0);
+    assert_eq!(
+        backing.strong_count(),
+        1,
+        "the full detail still owns the profile"
+    );
     registration.release_execution_delivery();
     drop(original);
     drop(pruned);
     drop(registration);
     drop(writer);
-    assert_eq!(fixture.history_account.committed_bytes(), domain_metadata);
+    assert_eq!(backing.strong_count(), 1);
+    drop(ready);
+    assert!(backing.upgrade().is_none());
+}
+
+#[test]
+fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
+    use novarocks_execution_contract::{
+        SafeDetail, TaskFailure, TaskResourceFacts, TerminationDetail,
+        failure::{FailureClass, FailureFact, FailureReason},
+    };
+    use std::num::NonZeroU16;
+
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 0,
+        min_expire_age: Duration::from_millis(20),
+    }));
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = WorkerProcessId::new_v7();
+    let a = task(1, 1, 1, backend);
+    let b = task(2, 1, 1, backend);
+    let stats = || registration.execution_snapshot().memory;
+    assert_eq!(stats(), StatementMemoryStatistics::no_work());
+    for identity in [a, b] {
+        writer
+            .register_attempt(identity, one_stage(&[identity], false), true, None)
+            .unwrap();
+    }
+    assert_eq!(stats(), StatementMemoryStatistics::default());
+
+    let resources = |current: Option<u64>, peak, cumulative| {
+        let facts = TaskResourceFacts::empty().with_peak_memory_reservation_bytes(peak);
+        let facts = match current {
+            Some(current) => facts.with_memory_reservation_bytes(current),
+            None => facts,
+        };
+        facts
+            .try_with_cumulative_user_memory_byte_millis(cumulative)
+            .unwrap()
+    };
+    let running = |task, version, current, peak, cumulative| {
+        TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(version).unwrap(),
+            TaskState::Running,
+            None,
+            TaskOutputFacts::default(),
+        )
+        .unwrap()
+        .with_resources(resources(current, peak, cumulative))
+    };
+    let observe = |status: TaskStatus| StatementTaskObservation {
+        identity: status.identity(),
+        acceptance: None,
+        status: Some(Arc::new(status)),
+        convergence: None,
+    };
+    let a1 = running(a, 1, Some(8), 8, 0.0);
+    let b1 = running(b, 1, Some(0), 0, 0.0);
+    writer
+        .observe_tasks(vec![observe(a1.clone()), observe(b1.clone())])
+        .unwrap();
+    assert_eq!(stats().user_reservation_bytes, Some(8));
+
+    // B grows from 0 to 4 bytes over 2 ms, contributing 4 byte-ms.
+    let b2 = running(b, 2, Some(4), 4, 4.0);
+    writer.observe_status(b2.clone()).unwrap();
+    let overlap = stats();
+    assert_eq!(overlap.user_reservation_bytes, Some(12));
+    assert_eq!(overlap.peak_user_reservation_bytes, Some(12));
+    assert_eq!(overlap.peak_task_user_memory_bytes, Some(8));
+    assert_eq!(overlap.cumulative_user_memory_byte_millis, Some(4.0));
+    writer
+        .observe_tasks(vec![observe(a1), observe(b1)])
+        .unwrap();
+    writer.observe_status(b2).unwrap();
+    let conflict = writer.observe_tasks(vec![
+        observe(running(a, 2, Some(99), 99, 99.0)),
+        observe(running(b, 2, Some(6), 6, 6.0)),
+    ]);
+    assert_eq!(conflict, Err(StatementExecutionError::ConflictingStatus(b)));
+    assert_eq!(stats(), overlap);
+
+    // A drops from 8 to 0 bytes by its terminal sample at 3 ms.
+    let failure = TaskFailure::new(
+        FailureFact::new(
+            FailureClass::Data,
+            FailureReason::new(NonZeroU16::MAX, NonZeroU16::MIN),
+        ),
+        SafeDetail::new("original task failure").unwrap(),
+    );
+    writer
+        .observe_status(
+            TaskStatus::try_new(
+                a,
+                TaskStatusVersion::new(3).unwrap(),
+                TaskState::Failed,
+                Some(TerminationDetail::Failed(failure)),
+                TaskOutputFacts::default(),
+            )
+            .unwrap()
+            .with_resources(resources(Some(0), 8, 12.0)),
+        )
+        .unwrap();
+    assert_eq!(stats().user_reservation_bytes, Some(4));
+    assert_eq!(stats().cumulative_user_memory_byte_millis, Some(16.0));
+    assert_eq!(
+        stats().failed_cumulative_user_memory_byte_millis,
+        Some(12.0)
+    );
+
+    // A missing current measurement makes the query current unknown.
+    writer.observe_status(running(b, 3, None, 4, 4.0)).unwrap();
+    assert_eq!(stats().user_reservation_bytes, None);
+    assert_eq!(stats().peak_user_reservation_bytes, Some(12));
+
+    // A coalesced version retains B's 30 byte-ms through t=6:
+    // 4 from the first interval and (4 + 9) / 2 * 4 from the second.
+    writer
+        .observe_status(running(b, 7, Some(9), 9, 30.0))
+        .unwrap();
+    let expected = StatementMemoryStatistics {
+        user_reservation_bytes: Some(9),
+        peak_user_reservation_bytes: Some(12),
+        peak_task_user_memory_bytes: Some(9),
+        cumulative_user_memory_byte_millis: Some(42.0),
+        failed_cumulative_user_memory_byte_millis: Some(12.0),
+    };
+    assert_eq!(stats(), expected);
+    fixture
+        .service
+        .settle_client_query(
+            &registration,
+            ClientQueryConclusion::Failed(USER_CANCELED),
+            fixture.at(8),
+        )
+        .unwrap();
+
+    // A late status and later retirement leave the original terminal cut intact.
+    writer
+        .observe_status(
+            TaskStatus::try_new(
+                b,
+                TaskStatusVersion::new(8).unwrap(),
+                TaskState::Finished,
+                None,
+                TaskOutputFacts::new(true),
+            )
+            .unwrap()
+            .with_resources(resources(Some(19), 19, 50.0)),
+        )
+        .unwrap();
+    for identity in [a, b] {
+        writer
+            .observe_convergence(convergence(identity, TaskExecutionCounters::no_work()))
+            .unwrap();
+        writer
+            .observe_missing_task_info(identity, StatementDetailMissingReason::Unavailable)
+            .unwrap();
+    }
+    let detail = |pruned| {
+        let ClientQueryDetailLookup::Found(detail) = fixture.service.observe_client_query_detail(
+            "root",
+            registration.id().as_str(),
+            pruned,
+            fixture.at(10),
+        ) else {
+            panic!("settlement retained the original history row");
+        };
+        detail
+    };
+    assert_eq!(stats(), expected);
+    assert_eq!(detail(false).execution.memory, expected);
+    assert_eq!(detail(true).execution.memory, expected);
+    fixture
+        .service
+        .evict_client_query_history(fixture.at(10).monotonic);
+    let compact = detail(false);
+    assert!(compact.pruned);
+    assert!(compact.attempts.is_empty());
+    assert_eq!(compact.execution.memory, expected);
 }
 
 #[test]

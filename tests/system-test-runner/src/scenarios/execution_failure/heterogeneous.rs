@@ -18,7 +18,7 @@ use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
 use novarocks_failpoint::observation_marker::{ObservationAction, TASK_PREPARED_DOP};
-use novarocks_test_trino_client::{ClientConfig, TrinoClient};
+use novarocks_test_trino_client::{ClientConfig, StatementDetailView, TrinoClient, TrinoError};
 use serde_json::json;
 use std::{path::Path, time::Instant};
 
@@ -26,10 +26,11 @@ const MIB: u64 = 1024 * 1024;
 const CATALOGS: [&str; BACKENDS] = ["memory_narrow", "memory_wide", "memory_default"];
 const ADMIN_LIMITS: [u64; 2] = [64, 128];
 const OVERRIDE: u64 = 96;
-const REQUEST_BYTES: u64 = 136 * MIB;
+const INPUT_ROWS: usize = 136;
+const REQUEST_BYTES: u64 = INPUT_ROWS as u64 * MIB;
 const DEFAULT_BACKEND: usize = 2;
-const DEFAULT_BACKEND_CAPACITY: u64 = 384 * MIB + 7;
-const DEFAULT_LIMIT_BYTES: u64 = DEFAULT_BACKEND_CAPACITY / 4;
+const DEFAULT_PROCESS_LIMIT: u64 = 384 * MIB;
+const DEFAULT_LIMIT_BYTES: u64 = DEFAULT_PROCESS_LIMIT * 30 / 100;
 const SESSION_LIMIT: u64 = 16;
 const SESSION_PROBE_DIVISOR: u64 = 8;
 const PROPERTY: &str = "query_max_memory_per_node";
@@ -52,7 +53,15 @@ fn read_width(backend: usize, statement_limit: Option<u64>, divisor: u64) -> Str
         format!("WITH SESSION query_max_memory_per_node = '{limit}MB' ")
     });
     let catalog = CATALOGS[backend];
-    format!("{hint}SELECT length(rpad('x', width / {divisor}, 'x')) FROM {catalog}.ns.input")
+    format!("{hint}SELECT sum(length(rpad('x', width / {divisor}, 'x'))) FROM {catalog}.ns.input")
+}
+
+fn pressure_read(backend: usize, statement_limit: Option<u64>) -> String {
+    let mut sql = read_width(backend, statement_limit, 1);
+    if backend == 0 {
+        sql.push_str(" WHERE CASE WHEN row_no = 1 THEN sleep(10) ELSE true END");
+    }
+    sql
 }
 
 fn observe_sql(sql: String, backends: &[usize]) -> StatementSpec {
@@ -129,13 +138,7 @@ impl Scenario for NodeQueryLimits {
                         target,
                         RoleFile::Sidecar,
                         "novarocks.runtime.mem-limit",
-                        "1G",
-                    );
-                    launch.config_overlay.set(
-                        target,
-                        RoleFile::Sidecar,
-                        "novarocks.runtime.memory.capacity-bytes",
-                        DEFAULT_BACKEND_CAPACITY.to_string(),
+                        "384M",
                     );
                 }
             }
@@ -153,13 +156,14 @@ impl Scenario for NodeQueryLimits {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let mut statements = REJECTIONS
             .into_iter()
-            .map(|(backend, hint, _)| observe_sql(read_width(backend, hint, 1), &[backend]))
+            .map(|(backend, hint, _)| observe_sql(pressure_read(backend, hint), &[backend]))
             .collect::<Vec<_>>();
         let probe = read_width(DEFAULT_BACKEND, None, SESSION_PROBE_DIVISOR);
         statements.extend([
             observe_sql(probe.clone(), &[DEFAULT_BACKEND]),
             observe_sql(probe.clone(), &[DEFAULT_BACKEND]),
             observe_sql(probe, &ALL_BACKENDS),
+            observe_sql(read_width(0, Some(32), MIB), &[0]),
         ]);
         Ok(Some(self.intent.freeze(
             statements,
@@ -177,20 +181,29 @@ impl Scenario for NodeQueryLimits {
         ensure!(context.handle().be_count() == BACKENDS, "expected 1FE+3BE");
         let deadline = context.deadline();
         let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+        let input = (1..=INPUT_ROWS)
+            .map(|row| format!("({row}, {MIB})"))
+            .collect::<Vec<_>>()
+            .join(", ");
         for catalog in CATALOGS {
             session.execute(format!("CREATE SCHEMA {catalog}.ns"))?;
-            session.execute(format!("CREATE TABLE {catalog}.ns.input (width BIGINT)"))?;
+            session.execute(format!(
+                "CREATE TABLE {catalog}.ns.input (row_no INTEGER, width BIGINT)"
+            ))?;
             expect_update_count(
-                &session.execute(format!(
-                    "INSERT INTO {catalog}.ns.input VALUES ({REQUEST_BYTES})"
-                ))?,
-                1,
+                &session.execute(format!("INSERT INTO {catalog}.ns.input VALUES {input}"))?,
+                INPUT_ROWS as u64,
             )?;
         }
         let baseline = resource_snapshot(context)?;
         for (slot, (backend, hint, expected)) in REJECTIONS.into_iter().enumerate() {
             let selected = self.intent.take(slot)?;
             let pending = session.submit(&selected.sql)?;
+            let overlap = if slot == 0 {
+                Some(self.intent.take(REJECTIONS.len() + 3)?)
+            } else {
+                None
+            };
             observe_rejection(
                 context,
                 &selected,
@@ -199,6 +212,7 @@ impl Scenario for NodeQueryLimits {
                 expected,
                 hint.map(|value| value * MIB),
                 &format!("node-query-limit-{slot}.json"),
+                overlap,
             )?;
         }
         for backend in 0..ADMIN_LIMITS.len() {
@@ -236,6 +250,7 @@ impl NodeQueryLimits {
             SESSION_LIMIT * MIB,
             Some(SESSION_LIMIT * MIB),
             "node-query-limit-session-set.json",
+            None,
         )?;
 
         let reset = session.execute(format!("RESET SESSION {PROPERTY}"))?;
@@ -284,7 +299,7 @@ impl NodeQueryLimits {
                 &json!({
                     "backend_index": DEFAULT_BACKEND,
                     "worker_process": process.to_string(),
-                    "configured_capacity_bytes": DEFAULT_BACKEND_CAPACITY,
+                    "configured_process_bound_bytes": DEFAULT_PROCESS_LIMIT,
                     "admin_limit_bytes": DEFAULT_LIMIT_BYTES,
                     "terminal": terminal_json(&terminal),
                 }),
@@ -314,6 +329,7 @@ impl NodeQueryLimits {
             0,
             Some(0),
             "node-query-limit-http-zero.json",
+            None,
         )
     }
 }
@@ -343,17 +359,15 @@ fn observe_rejection(
     expected_limit_bytes: u64,
     session_limit_bytes: Option<u64>,
     artifact: &str,
+    overlap: Option<SelectedStatement>,
 ) -> Result<()> {
     let deadline = context.deadline();
     let cancel = pending.cancel_handle();
     let (pending, binding) = selected.arm_pending(context, pending, &selected.sql)?;
     let result = (|| -> Result<()> {
-        let error = match pending.run(deadline) {
-            Err(StatementFailure::Trino(error)) => error,
-            Err(other) => return Err(other.into()),
-            Ok((result, _)) => {
-                anyhow::bail!("oversized read returned {} rows", result.rows.len())
-            }
+        let error = match overlap {
+            Some(probe) => observe_overlapping_read(context, selected, pending, &probe)?,
+            None => run_rejected_read(pending, deadline)?,
         };
         assert_node_query_memory_error(&error)?;
         let terminal = context
@@ -384,7 +398,7 @@ fn observe_rejection(
                 "node memory failure came from {process}, outside the selected BEs {backends:?}"
             )
         })?;
-        let configured_capacity = (backend == DEFAULT_BACKEND).then_some(DEFAULT_BACKEND_CAPACITY);
+        let process_bound = (backend == DEFAULT_BACKEND).then_some(DEFAULT_PROCESS_LIMIT);
         let admin_limit = ADMIN_LIMITS
             .get(backend)
             .map_or(DEFAULT_LIMIT_BYTES, |limit| limit * MIB);
@@ -394,9 +408,10 @@ fn observe_rejection(
             &json!({
                 "backend_index": backend,
                 "worker_process": process.to_string(),
-                "configured_capacity_bytes": configured_capacity,
+                "configured_process_bound_bytes": process_bound,
                 "admin_limit_bytes": admin_limit,
                 "statement_limit_bytes": session_limit_bytes,
+                "wire_error": {"errorCode": error.error_code, "errorName": error.error_name, "errorType": error.error_type, "message": error.message},
                 "terminal": terminal_json(&terminal),
             }),
         )
@@ -411,4 +426,139 @@ fn observe_rejection(
             .handle()
             .drain_query_lifecycle_statement_binding(&binding, deadline),
     )
+}
+
+fn run_rejected_read(pending: PendingStatement, deadline: Instant) -> Result<TrinoError> {
+    match pending.run(deadline) {
+        Err(StatementFailure::Trino(error)) => Ok(error),
+        Err(other) => Err(other.into()),
+        Ok((result, _)) => anyhow::bail!("oversized read returned {} rows", result.rows.len()),
+    }
+}
+
+fn observe_overlapping_read(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    pending: PendingStatement,
+    probe: &SelectedStatement,
+) -> Result<TrinoError> {
+    use crate::scenarios::paimon::scan_statement_actor::combine;
+
+    let deadline = context.deadline();
+    let detail = pending
+        .submission_observation()
+        .detail
+        .cloned()
+        .context("pressure query omitted infoUri")?;
+    let cancel = pending.cancel_handle();
+    let backend = observer_process(context, 0, selected)?;
+    std::thread::scope(|scope| -> Result<_> {
+        let pressure = scope.spawn(move || run_rejected_read(pending, deadline));
+        let observed = (|| -> Result<_> {
+            let read_pressure = || -> Result<serde_json::Value> {
+                let response =
+                    detail
+                        .get(StatementDetailView::Full, deadline)
+                        .map_err(|error| {
+                            anyhow::anyhow!("read original pressure query detail: {error:?}")
+                        })?;
+                Ok(serde_json::from_slice(&response)?)
+            };
+            let before = loop {
+                let snapshot = read_pressure()?;
+                if snapshot["state"] == "RUNNING"
+                    && snapshot["queryStats"]["userMemoryReservation"]
+                        .as_str()
+                        .is_some_and(|bytes| bytes != "0B")
+                {
+                    break snapshot;
+                }
+                ensure!(
+                    !pressure.is_finished(),
+                    "pressure query exited before live memory was observed"
+                );
+                std::thread::sleep(
+                    context
+                        .remaining("observe pressure query memory")?
+                        .min(std::time::Duration::from_millis(20)),
+                );
+            };
+            let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+            let probe_pending = session.submit(&probe.sql)?;
+            let probe_query_id = probe_pending.query_id.clone();
+            ensure!(
+                probe_query_id != detail.query_id(),
+                "independent read reused the pressure query ID"
+            );
+            let probe_cancel = probe_pending.cancel_handle();
+            let (probe_pending, binding) = probe.arm_pending(context, probe_pending, &probe.sql)?;
+            let primary = (|| -> Result<_> {
+                let rows = run_original_pending(&mut session, probe_pending, deadline)?;
+                ensure!(
+                    rows.rows == [vec![TrinoValue::Integer(INPUT_ROWS as i64)]],
+                    "wrong overlapping read rows: {:?}",
+                    rows.rows
+                );
+                let after = read_pressure()?;
+                ensure!(
+                    after["state"] == "RUNNING",
+                    "pressure query exited before the independent read completed"
+                );
+                let terminal = context
+                    .handle()
+                    .await_query_lifecycle_statement_observation(&binding, true, deadline)?;
+                assert_healthy_terminal(&terminal)?;
+                ensure!(
+                    observer_process(context, 0, probe)? == backend,
+                    "overlapping read selected a different Worker"
+                );
+                let log = context.handle().be_log_contents(0)?;
+                let probe_execution = terminal
+                    .execution_id
+                    .as_deref()
+                    .context("probe execution identity missing")?;
+                ensure!(
+                    log.lines().any(|line| line.contains(TASK_PREPARED_DOP)
+                        && line.split_whitespace().any(
+                            |part| part.strip_prefix("execution_id=") == Some(probe_execution)
+                        )),
+                    "the overlapping read did not prepare a Task on the pressure Worker's process"
+                );
+                write_artifact(
+                    context,
+                    "node-query-limit-overlap.json",
+                    &json!({
+                        "pressure_query": detail.query_id(),
+                        "probe_query": probe_query_id,
+                        "worker_process": backend.to_string(),
+                        "pressure_before_probe": before,
+                        "pressure_after_probe": after,
+                        "probe_rows": INPUT_ROWS,
+                        "probe_terminal": terminal_json(&terminal),
+                    }),
+                )
+            })();
+            let primary = primary.map_err(|error| match probe_cancel.delete(deadline) {
+                Ok(()) => error,
+                Err(cleanup) => error.context(format!("cancel overlapping read: {cleanup}")),
+            });
+            combine(
+                primary,
+                context
+                    .handle()
+                    .drain_query_lifecycle_statement_binding(&binding, deadline),
+            )
+        })();
+        let observed = observed.map_err(|error| match cancel.delete(deadline) {
+            Ok(()) => error,
+            Err(cleanup) => error.context(format!(
+                "cancel pressure query after overlap failure: {cleanup}"
+            )),
+        });
+        let pressure = pressure
+            .join()
+            .map_err(|_| anyhow::anyhow!("pressure query reader panicked"))?;
+        observed?;
+        pressure
+    })
 }

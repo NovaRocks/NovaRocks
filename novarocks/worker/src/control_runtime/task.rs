@@ -2471,6 +2471,7 @@ impl ProductionPreparation {
                                 crate::TaskPreparationOutputExit::NoOutputCreated
                                     | crate::TaskPreparationOutputExit::ActualOutputExited
                             ),
+                            final_memory: None,
                             final_statistics: None,
                         });
                         exit.completed();

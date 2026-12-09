@@ -458,20 +458,14 @@ async fn logical_and_byte_oversize_share_registered_error_35_without_opening_a_s
 
 #[tokio::test]
 async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
-    use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
     use novarocks_query::query_control::{
         ClientQueryHistoryConfig, ClientQueryTime, QueryApplicationControl,
     };
 
-    let authority = MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
-    let account = authority
-        .create_account(AccountKind::Service, ExternalRef::NONE)
-        .unwrap();
     let control = QueryControlService::new(Arc::new(
         QueryApplicationControl::with_client_query_history(
             novarocks_types::CoordinatorProcessId::new_v7(),
             ClientQueryHistoryConfig::default(),
-            Some(account),
         ),
     ));
     let opened = Arc::new(AtomicUsize::new(0));

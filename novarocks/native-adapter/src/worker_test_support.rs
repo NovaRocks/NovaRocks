@@ -76,6 +76,7 @@ pub fn test_backend_rpc_trust() -> Arc<RpcTrust> {
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation {
     crate::worker_metrics::ProcessMemoryObservation {
+        memory_pool: None,
         allocator: "test",
         allocator_settings: Vec::new(),
         visible_memory: None,

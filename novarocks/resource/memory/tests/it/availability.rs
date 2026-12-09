@@ -366,3 +366,95 @@ fn small_shared_rounds_finish_exact_freshness_after_registry_membership_changes(
     unsafe { backing.record_deallocation(60 * MIB) };
     drop((held, workers, added));
 }
+
+#[test]
+fn pooled_prepaid_payload_survives_domain_close_and_its_last_free_signals() {
+    use novarocks_memory::{
+        AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer, PooledFundingDomain,
+        attribution::ATTRIBUTION_TOKEN_BYTES,
+    };
+    use std::sync::Arc;
+
+    let manager = LocalMemoryManager::for_worker(4096, 1024, 2048).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let domain = PooledFundingDomain::open(&scope, "KernelBacking", 1024).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(600, 8).unwrap();
+    let live = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as i64;
+
+    let turn = domain.prepay(1024).unwrap();
+    let block = turn.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!block.is_null());
+    turn.check_funded().unwrap();
+    assert_eq!(query.accounted_bytes(), 1024);
+    assert_eq!(pool.accounted_bytes(), 1024);
+    drop(turn);
+
+    assert_eq!(domain.seal().unwrap(), live as u64);
+    assert_eq!(query.accounted_bytes(), live);
+    drop(domain);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), live);
+    assert_eq!(pool.residual_bytes(), live);
+
+    let receiver = pool.take_decrease_receiver().unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let _waiting = pool.register_decrease_wait();
+    let before = pool.decrease_version();
+    // No memory scope is bound. The tail still routes this exact physical
+    // free to the residual right retained after the producer's exit.
+    unsafe { allocator.dealloc(block, layout) };
+    assert_eq!(receiver.recv(&mut [0]).unwrap(), 1);
+    assert!(pool.decrease_version() > before);
+    assert_eq!(pool.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), 0);
+    assert_eq!(allocator.snapshot().live_bytes, 0);
+}
+
+#[test]
+fn declined_pooled_refill_neither_changes_original_credit_nor_marks_the_attempt() {
+    use novarocks_memory::{
+        AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer, PooledFundingDomain,
+        PooledFundingError, PrepaidMemoryError,
+    };
+    use std::sync::Arc;
+
+    let manager = LocalMemoryManager::for_worker(4096, 512, 1024).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let scope = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let original = scope.try_prepaid(750).unwrap();
+    let domain = PooledFundingDomain::open(&scope, "TrackedState", 100).unwrap();
+
+    assert!(matches!(
+        domain.prepay(400),
+        Err(PooledFundingError::Credit(PrepaidMemoryError::QueryLimit {
+            requested: 300,
+            limit: 1024,
+            ..
+        }))
+    ));
+    assert_eq!(pool.accounted_bytes(), 850);
+    assert_eq!(query.accounted_bytes(), 850);
+    assert_eq!(query.peak_bytes(), 850);
+    assert_eq!(attempt.status(), novarocks_memory::MemoryLimitStatus::Open);
+
+    drop(original);
+    let turn = domain.prepay(400).unwrap();
+    assert_eq!(pool.accounted_bytes(), 400);
+    drop(turn);
+    domain.trim_idle();
+    assert_eq!(pool.accounted_bytes(), 0);
+}

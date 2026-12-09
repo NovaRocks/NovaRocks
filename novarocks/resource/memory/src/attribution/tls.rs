@@ -16,10 +16,7 @@
 // under the License.
 
 //! Constant, destructor-free TLS. Hooks only copy Cells and use lane atomics.
-use crate::lane::{
-    RecordRef, SlotCore, global_store,
-    work::{WorkCommitment, WorkStock},
-};
+use crate::lane::{RecordRef, SlotCore, global_store, work::WorkCommitment};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{alloc::Layout, cell::Cell};
 static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
@@ -28,6 +25,7 @@ const UNASSIGNED_SHARD: u8 = u8::MAX;
 struct ThreadState {
     ambient: RecordRef,
     explicit: RecordRef,
+    memory: RecordRef,
     work: WorkBinding,
     slot: SlotCore,
     shard: u8,
@@ -38,14 +36,22 @@ impl ThreadState {
         Self {
             ambient: RecordRef::NONE,
             explicit: RecordRef::NONE,
+            memory: RecordRef::NONE,
             work: WorkBinding::EMPTY,
             slot: SlotCore::new(),
             shard: UNASSIGNED_SHARD,
             role: 0,
         }
     }
-    fn buffered(self) -> bool {
-        self.ambient.is_record() || self.explicit.is_record() || self.work.source.is_record()
+    fn buffered(self, reference: RecordRef) -> bool {
+        if self.memory.is_record() {
+            self.memory == reference && self.explicit.is_none()
+        } else {
+            (self.ambient.is_record() || self.explicit.is_record() || self.work.source.is_record())
+                && !global_store()
+                    .resolve(reference)
+                    .is_some_and(|record| record.has_live_route())
+        }
     }
 }
 const _: () = assert!(!std::mem::needs_drop::<ThreadState>());
@@ -99,7 +105,6 @@ pub(crate) fn run_prepaid_allocation(
         }
         .into());
     }
-    return_work_idle(source);
     charge()?;
     PREPAID_ALLOCATION.with(|slot| {
         slot.set(Some(PrepaidAllocation {
@@ -166,6 +171,8 @@ pub(crate) fn effective_owner() -> RecordRef {
             let state = cell.get();
             let owner = if !state.explicit.is_none() {
                 state.explicit
+            } else if state.memory.is_record() {
+                state.memory
             } else if state.work.source.is_record() {
                 state.work.source.work_footer()
             } else {
@@ -184,7 +191,6 @@ pub(crate) fn effective_owner() -> RecordRef {
 struct WorkBinding {
     source: RecordRef,
     commitment: *const WorkCommitment,
-    stock: WorkStock,
     cleanup: bool,
     net_bytes: i128,
 }
@@ -193,18 +199,9 @@ impl WorkBinding {
     const EMPTY: Self = Self {
         source: RecordRef::NONE,
         commitment: std::ptr::null(),
-        stock: WorkStock::new(),
         cleanup: false,
         net_bytes: 0,
     };
-
-    fn finish(&mut self) {
-        // SAFETY: a non-null binding was installed by with_work, and the
-        // original scope remains alive through restoration.
-        if let Some(work) = unsafe { self.commitment.as_ref() } {
-            self.stock.finish(work);
-        }
-    }
 }
 
 struct RestoreWork(WorkBinding);
@@ -222,7 +219,6 @@ fn replace_work(
     STATE
         .try_with(|cell| {
             let mut state = cell.get();
-            state.work.finish();
             // SAFETY: the outgoing observation slot owns its unique pin.
             unsafe { state.slot.flush(global_store()) };
             if restoring && state.work.source == next.source {
@@ -276,7 +272,6 @@ pub(crate) fn with_work_growth<T>(
             WorkBinding {
                 source,
                 commitment,
-                stock: WorkStock::new(),
                 cleanup,
                 net_bytes: 0,
             },
@@ -284,7 +279,7 @@ pub(crate) fn with_work_growth<T>(
         )?;
         Some(RestoreWork(previous))
     } else {
-        // The outer scope retains the exact attribution and its stock.
+        // The outer scope retains the exact attribution.
         None
     };
     let result = run();
@@ -302,18 +297,6 @@ pub(crate) fn without_work<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-pub(crate) fn return_work_idle(source: RecordRef) {
-    let _ = STATE.try_with(|cell| {
-        let mut state = cell.get();
-        if state.work.source == source {
-            // SAFETY: exact active binding, protected by its Work scope.
-            let work = unsafe { &*state.work.commitment };
-            state.work.stock.return_idle(work);
-            cell.set(state);
-        }
-    });
-}
-
 /// Updates the original Work's limit before publishing the independent signed
 /// observation. The live source or backing protects the record through both.
 pub(crate) unsafe fn add_tagged(footer: RecordRef, bytes: i64, count: i64) {
@@ -326,11 +309,9 @@ pub(crate) unsafe fn add_tagged(footer: RecordRef, bytes: i64, count: i64) {
                 // SAFETY: the caller's scope is still bound to the exact Work.
                 let work = unsafe { &*active.commitment };
                 if bytes < 0 {
-                    state.work.stock.release(work, bytes.unsigned_abs());
-                } else if active.cleanup {
-                    work.record_growth(bytes as u64);
+                    work.refund(bytes.unsigned_abs());
                 } else {
-                    state.work.stock.consume(work, bytes as u64);
+                    work.record_growth(bytes as u64);
                 }
                 state.work.net_bytes += i128::from(bytes);
                 cell.set(state);
@@ -436,7 +417,7 @@ unsafe fn add_inner(reference: RecordRef, tagged: i64, small: i64, count: i64, t
     if STATE
         .try_with(|cell| {
             let mut state = cell.get();
-            let buffered = state.buffered();
+            let buffered = state.buffered(reference);
             // SAFETY: caller's lifetime capability protects the new reference; the
             // copied slot is used exactly once and immediately replaced in the Cell.
             unsafe {
@@ -500,7 +481,9 @@ pub(crate) fn try_replace(
             } else {
                 state.ambient = reference;
             }
-            if restoring && (!explicit || !state.ambient.is_record()) {
+            let flush_binding =
+                !state.memory.is_record() && restoring && (!explicit || !state.ambient.is_record());
+            if flush_binding {
                 // SAFETY: sole slot pin; flush completes before a binding owner drops.
                 unsafe { state.slot.flush(global_store()) };
             }
@@ -509,6 +492,72 @@ pub(crate) fn try_replace(
         })
         .ok()
 }
+pub(crate) struct RestoreMemory {
+    ambient: RecordRef,
+    memory: RecordRef,
+}
+
+pub(crate) fn install_memory(reference: RecordRef) -> Option<RestoreMemory> {
+    access();
+    STATE
+        .try_with(|cell| {
+            let mut state = cell.get();
+            let previous = RestoreMemory {
+                ambient: state.ambient,
+                memory: state.memory,
+            };
+            if state.memory != reference {
+                // The saved slot owns its pin, and both scope owners are alive.
+                unsafe { state.slot.flush(global_store()) };
+            }
+            state.ambient = reference;
+            state.memory = reference;
+            cell.set(state);
+            previous
+        })
+        .ok()
+}
+
+pub(crate) fn restore_memory(previous: &RestoreMemory) {
+    access();
+    let _ = STATE.try_with(|cell| {
+        let mut state = cell.get();
+        if state.memory != previous.memory {
+            unsafe { state.slot.flush(global_store()) };
+        }
+        state.ambient = previous.ambient;
+        state.memory = previous.memory;
+        cell.set(state);
+    });
+}
+
+pub(crate) fn without_memory<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(RestoreMemory);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            restore_memory(&self.0);
+        }
+    }
+    let _restore = install_memory(RecordRef::NONE).map(Restore);
+    run()
+}
+
+pub(crate) fn memory_delta(reference: RecordRef) -> i64 {
+    STATE
+        .try_with(|cell| {
+            let state = cell.get();
+            if state.memory == reference
+                && state.buffered(reference)
+                && state.slot.bound() == reference
+            {
+                state.slot.signed_bytes()
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0)
+}
+
 pub(crate) fn pending_bytes() -> u64 {
     STATE
         .try_with(|cell| cell.get().slot.pending_bytes())

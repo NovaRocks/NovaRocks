@@ -18,7 +18,7 @@
 //! Exact real admission refusal projected at the existing task-resource boundary.
 use super::memory_admission_failure_to_host;
 use crate::rpc_query_context::{RpcQueryContextRuntime, RpcTaskAdmissionError};
-use novarocks_execution::runtime::query_context::QueryMemoryAccountError;
+use novarocks_execution::runtime::participation_resources::QueryMemoryAccountError;
 use novarocks_execution_contract::{TaskFailureCategory, TaskIdentity};
 use novarocks_memory::{AuthorityConfig, CapacityError, MemoryAuthority};
 use novarocks_types::identity::{

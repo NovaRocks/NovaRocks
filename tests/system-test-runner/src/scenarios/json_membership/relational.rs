@@ -38,8 +38,8 @@ use novarocks_cluster_harness::{
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
-    EXCHANGE_SNAPSHOT, EXCHANGE_SOURCE_HANDOFF, ObservationAction, QUERY_WORK_RETIREMENT,
-    ROOT_ASYNC_WORK_COMPLETED, TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
+    EXCHANGE_SNAPSHOT, EXCHANGE_SOURCE_HANDOFF, ObservationAction, QUERY_MEMORY_RELEASED,
+    ROOT_ASYNC_MEMORY_COMPLETED, TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
 };
 use novarocks_functions::{
     KernelFailure,
@@ -170,7 +170,7 @@ impl Scenario for JsonRelationalKeys {
             config.config_overlay.set(
                 RoleTarget::Be(index),
                 RoleFile::Log,
-                "novarocks::query_work",
+                "novarocks::query_memory",
                 "DEBUG",
             );
         }
@@ -485,7 +485,7 @@ fn run_phase(
         .transpose()?;
     let retained_mark_key = if matches!(phase, Phase::Mark) {
         Some(observed.mark_keys.iter().find(|key| {
-            key.task == first.destination && key.account == destination_work.account && key.rows > 0
+            key.task == first.destination && key.query_generation == destination_work.query_generation && key.rows > 0
         }).context("remote complete mark lost its destination's original retained-key Work witness")?)
     } else {
         None
@@ -621,27 +621,27 @@ struct Handoff {
 #[derive(Debug, Serialize)]
 struct Work {
     backend: String,
-    account: u64,
-    committed_bytes: u64,
-    peak_committed_bytes: u64,
+    query_generation: u64,
+    accounted_bytes: u64,
+    peak_bytes: u64,
     limit_bytes: u64,
 }
 
-/// The exact ClientRows Task and account observed when the result input sealed.
+/// The exact ClientRows Task and query_generation observed when the result input sealed.
 #[derive(Debug, Serialize)]
 struct RootWork {
     task: Task,
-    account: u64,
+    query_generation: u64,
     limit_bytes: u64,
-    before_committed_bytes: u64,
-    after_committed_bytes: u64,
+    before_accounted_bytes: u64,
+    after_accounted_bytes: u64,
     end_sequence: u64,
 }
 
 #[derive(Debug, Serialize)]
 struct RootDelivery {
     task: Task,
-    account: u64,
+    query_generation: u64,
     committed_at_scope_retirement: u64,
 }
 
@@ -670,8 +670,8 @@ fn observe_root_delivery_backing(
         );
         delivery.push(RootDelivery {
             task: root.task.clone(),
-            account: root.account,
-            committed_at_scope_retirement: work.committed_bytes,
+            query_generation: root.query_generation,
+            committed_at_scope_retirement: work.accounted_bytes,
         });
     }
     Ok(delivery)
@@ -681,7 +681,7 @@ fn observe_root_delivery_backing(
 struct MarkKey {
     task: Task,
     rows: u64,
-    account: u64,
+    query_generation: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -728,7 +728,7 @@ impl Observed {
                         task.backend == *process && observed.tasks.insert(task),
                         "original Task creation did not identify one unique live BE and Task: {line}"
                     );
-                } else if line.contains(ROOT_ASYNC_WORK_COMPLETED) {
+                } else if line.contains(ROOT_ASYNC_MEMORY_COMPLETED) {
                     let task = Task::read(line, "backend", "stage", "task")?;
                     let end_sequence = number(line, "end_sequence")?;
                     ensure!(
@@ -740,10 +740,10 @@ impl Observed {
                     observed.client_roots.push(RootWork {
                         task,
                         end_sequence,
-                        account: number(line, "account")?,
+                        query_generation: number(line, "query_generation")?,
                         limit_bytes: number(line, "limit")?,
-                        before_committed_bytes: number(line, "before_committed")?,
-                        after_committed_bytes: number(line, "after_committed")?,
+                        before_accounted_bytes: number(line, "before_accounted")?,
+                        after_accounted_bytes: number(line, "after_accounted")?,
                     });
                 } else if line.contains(EXCHANGE_SNAPSHOT)
                     && value(line, "event") == Some(EXCHANGE_SOURCE_HANDOFF)
@@ -772,7 +772,7 @@ impl Observed {
             // The managed stderr may mirror this tracing record. Only the
             // original Work file supplies the single retirement receipt.
             for line in work.lines().filter(|line| {
-                line.contains(QUERY_WORK_RETIREMENT)
+                line.contains(QUERY_MEMORY_RELEASED)
                     && value(line, "query") == Some(&query_id)
                     && value(line, "attempt") == Some(&attempt_id)
             }) {
@@ -782,9 +782,9 @@ impl Observed {
                 );
                 observed.work.push(Work {
                     backend: process.clone(),
-                    account: number(line, "account")?,
-                    committed_bytes: number(line, "committed_bytes")?,
-                    peak_committed_bytes: number(line, "peak_committed_bytes")?,
+                    query_generation: number(line, "query_generation")?,
+                    accounted_bytes: number(line, "accounted_bytes")?,
+                    peak_bytes: number(line, "peak_bytes")?,
                     limit_bytes: number(line, "limit_bytes")?,
                 });
             }
@@ -811,7 +811,7 @@ impl Observed {
                 observed.mark_keys.push(MarkKey {
                     task: task.clone(),
                     rows: number(line, "retained_rows")?,
-                    account: number(line, "work_account")?,
+                    query_generation: number(line, "query_generation")?,
                 });
             }
         }
@@ -909,9 +909,9 @@ impl Observed {
             .with_context(|| format!("original participating {backend} omitted Work retirement"))?;
         ensure!(
             work.next().is_none()
-                && original.account > 0
-                && (1..=original.limit_bytes).contains(&original.peak_committed_bytes)
-                && original.committed_bytes <= original.peak_committed_bytes,
+                && original.query_generation > 0
+                && (1..=original.limit_bytes).contains(&original.peak_bytes)
+                && original.accounted_bytes <= original.peak_bytes,
             "original Work failed to demonstrate live charging and its balance at retirement: {original:?}"
         );
         // Scope retirement fences active work. Memory keeps the charge for
@@ -922,10 +922,10 @@ impl Observed {
             .filter(|root| root.task.backend == backend)
         {
             ensure!(
-                root.account == original.account
+                root.query_generation == original.query_generation
                     && root.limit_bytes == original.limit_bytes
-                    && root.before_committed_bytes.max(root.after_committed_bytes)
-                        <= original.peak_committed_bytes,
+                    && root.before_accounted_bytes.max(root.after_accounted_bytes)
+                        <= original.peak_bytes,
                 "ClientRows completion and Work retirement disagree: {root:?}, {original:?}"
             );
         }
@@ -1052,7 +1052,7 @@ mod tests {
             },
         };
         let retirement = format!(
-            "{QUERY_WORK_RETIREMENT} query={} attempt=2 backend=b account=56 committed_bytes=1504 peak_committed_bytes=1922396 limit_bytes=3913788948",
+            "{QUERY_MEMORY_RELEASED} query={} attempt=2 backend=b query_generation=56 accounted_bytes=1504 peak_bytes=1922396 limit_bytes=3913788948",
             QueryId::new(-1, 9)
         );
         let source = BackendLog {
@@ -1072,7 +1072,7 @@ mod tests {
         let mut logs = [source, destination];
         let actual = Observed::from_logs(&logs, &terminal).unwrap();
         assert_eq!(actual.work.len(), 1);
-        assert_eq!(actual.require_work("b").unwrap().account, 56);
+        assert_eq!(actual.require_work("b").unwrap().query_generation, 56);
         assert_eq!(actual.handoffs.len(), 1);
         assert_eq!(actual.handoffs[0].rows, 2);
         assert_eq!(actual.actual_count(9), 1);
@@ -1116,9 +1116,9 @@ mod tests {
             handoffs: vec![],
             work: vec![Work {
                 backend: task.backend.clone(),
-                account: 3,
-                committed_bytes: 3668,
-                peak_committed_bytes: 450_000,
+                query_generation: 3,
+                accounted_bytes: 3668,
+                peak_bytes: 450_000,
                 limit_bytes: 100_000_000,
             }],
             mark_keys: vec![],
@@ -1127,31 +1127,31 @@ mod tests {
             observed
                 .require_work(&task.backend)
                 .unwrap()
-                .committed_bytes,
+                .accounted_bytes,
             3668
         );
-        observed.work[0].committed_bytes = 450_001;
+        observed.work[0].accounted_bytes = 450_001;
         assert!(observed.require_work(&task.backend).is_err());
-        observed.work[0].committed_bytes = 3668;
-        observed.work[0].peak_committed_bytes = 0;
+        observed.work[0].accounted_bytes = 3668;
+        observed.work[0].peak_bytes = 0;
         assert!(observed.require_work(&task.backend).is_err());
-        observed.work[0].peak_committed_bytes = 450_000;
+        observed.work[0].peak_bytes = 450_000;
         observed.client_roots.push(RootWork {
             task: task.clone(),
-            account: 3,
+            query_generation: 3,
             limit_bytes: 100_000_000,
-            before_committed_bytes: 11_000,
-            after_committed_bytes: 22_000,
+            before_accounted_bytes: 11_000,
+            after_accounted_bytes: 22_000,
             end_sequence: 4,
         });
         assert_eq!(
             observed
                 .require_work(&task.backend)
                 .unwrap()
-                .committed_bytes,
+                .accounted_bytes,
             3668
         );
-        observed.client_roots[0].account = 4;
+        observed.client_roots[0].query_generation = 4;
         assert!(observed.require_work(&task.backend).is_err());
     }
 }

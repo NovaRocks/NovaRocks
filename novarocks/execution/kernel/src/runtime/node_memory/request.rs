@@ -16,13 +16,15 @@
 // under the License.
 
 use super::{
-    MemoryNotification, MemoryWaitHolder, MemoryWaitPhase, MemoryWaitRegistration, NodeMemory,
-    SettlementWait, WaitingConstraint,
+    MemoryNotification, MemoryWaitHolder, MemoryWaitOwner, MemoryWaitPhase, MemoryWaitRegistration,
+    NodeMemory, PoolMemoryWait, SettlementWait, WaitingConstraint,
 };
 use crate::runtime::observable::Observable;
+use crate::runtime::task::ExecutionFailure;
 use novarocks_memory::{
     Account, CapacityError, DomainRequestProgress, DomainRequestStep, FundingDomain, FundingScope,
-    MemoryAuthority, RecordVisitBudget, SettlementNext, SettlementProgress, ShortageReceipt,
+    MemoryAuthority, MemoryScope, PooledFundingDomain, PooledFundingError, PrepaidMemoryError,
+    RecordVisitBudget, SettlementNext, SettlementProgress, ShortageReceipt,
 };
 use std::sync::{Arc, Mutex, Weak};
 
@@ -54,11 +56,19 @@ pub trait FundingOperation: Send + 'static {
         budget: &mut RecordVisitBudget,
         phase: FundingAttemptPhase,
     ) -> FundingAttempt<Self::Authorization>;
+
+    fn attempt_pooled(
+        &mut self,
+        _scope: &MemoryScope,
+    ) -> Option<Result<Self::Authorization, PooledFundingError>> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FundingRequestFailure {
     Refused(CapacityError),
+    PooledRefusal(ExecutionFailure),
     SharedShortage(ShortageReceipt),
 }
 
@@ -66,6 +76,7 @@ impl std::fmt::Display for FundingRequestFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(cause) => cause.fmt(f),
+            Self::PooledRefusal(cause) => cause.fmt(f),
             Self::SharedShortage(receipt) => write!(
                 f,
                 "memory request remains short at {} after settlement",
@@ -79,6 +90,7 @@ impl std::error::Error for FundingRequestFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Refused(cause) => Some(cause),
+            Self::PooledRefusal(cause) => Some(cause),
             Self::SharedShortage(_) => None,
         }
     }
@@ -90,6 +102,7 @@ impl novarocks_failure_types::FailureProjection for FundingRequestFailure {
             Self::Refused(cause) => {
                 novarocks_memory_failure::CapacityFailureProjection::new(cause).failure_fact()
             }
+            Self::PooledRefusal(cause) => cause.failure_fact(),
             Self::SharedShortage(receipt) => {
                 novarocks_memory_failure::ShortageFailureProjection::new(receipt).failure_fact()
             }
@@ -99,7 +112,10 @@ impl novarocks_failure_types::FailureProjection for FundingRequestFailure {
 
 impl From<FundingRequestFailure> for crate::runtime::task::ExecutionFailure {
     fn from(cause: FundingRequestFailure) -> Self {
-        Self::from_domain(cause)
+        match cause {
+            FundingRequestFailure::PooledRefusal(cause) => cause,
+            other => Self::from_domain(other),
+        }
     }
 }
 
@@ -181,18 +197,36 @@ impl FundingOperation for NewDomainRequest {
             ),
         };
         match result {
-            DomainRequestStep::Granted(domain) => {
-                FundingAttempt::Granted(NewDomainAuthorization(Some(domain)))
-            }
+            DomainRequestStep::Granted(domain) => FundingAttempt::Granted(NewDomainAuthorization {
+                legacy: Some(domain),
+                pooled: None,
+            }),
             DomainRequestStep::Pending(pending) => FundingAttempt::Pending(pending),
             DomainRequestStep::SharedShortage(receipt) => FundingAttempt::SharedShortage(receipt),
             DomainRequestStep::Refused(cause) => FundingAttempt::Refused(cause),
         }
     }
+
+    fn attempt_pooled(
+        &mut self,
+        scope: &MemoryScope,
+    ) -> Option<Result<Self::Authorization, PooledFundingError>> {
+        Some(
+            PooledFundingDomain::open(scope, "KernelBacking", self.bytes).map(|domain| {
+                NewDomainAuthorization {
+                    legacy: None,
+                    pooled: Some(domain),
+                }
+            }),
+        )
+    }
 }
 
-/// Retains the first-scope right until it can be used in the original Work.
-pub struct NewDomainAuthorization(Option<FundingDomain>);
+/// Retains the first-scope right until the original holder consumes it.
+pub struct NewDomainAuthorization {
+    legacy: Option<FundingDomain>,
+    pooled: Option<PooledFundingDomain>,
+}
 
 impl NewDomainAuthorization {
     pub fn domain_id(&self) -> u64 {
@@ -200,7 +234,7 @@ impl NewDomainAuthorization {
     }
 
     fn domain(&self) -> &FundingDomain {
-        self.0.as_ref().expect("unconsumed new domain")
+        self.legacy.as_ref().expect("unconsumed legacy domain")
     }
 
     pub fn activate(
@@ -208,13 +242,17 @@ impl NewDomainAuthorization {
         stock_bytes: u64,
     ) -> Result<(FundingDomain, FundingScope), CapacityError> {
         let scope = self.domain().activate(stock_bytes)?;
-        Ok((self.0.take().expect("activated new domain"), scope))
+        Ok((self.legacy.take().expect("activated legacy domain"), scope))
+    }
+
+    pub fn into_pooled(mut self) -> Option<PooledFundingDomain> {
+        self.pooled.take()
     }
 }
 
 impl Drop for NewDomainAuthorization {
     fn drop(&mut self) {
-        if let Some(domain) = self.0.take() {
+        if let Some(domain) = self.legacy.take() {
             domain
                 .stop_producing()
                 .expect("unconsumed new domain has no active writer or external bound");
@@ -230,15 +268,30 @@ struct RequestState<O: FundingOperation> {
     started: bool,
     registration: Option<MemoryWaitRegistration>,
     constraint: Option<WaitingConstraint>,
+    pool_wait: Option<PoolMemoryWait>,
     result: Option<FundingResult<O::Authorization>>,
 }
 
 struct Request<O: FundingOperation> {
     node: Arc<NodeMemory>,
-    work: Account,
+    owner: RequestOwner,
     holder: MemoryWaitHolder,
     ready: Arc<Observable>,
     state: Mutex<RequestState<O>>,
+}
+
+enum RequestOwner {
+    Account(Account),
+    Scope(MemoryScope),
+}
+
+impl RequestOwner {
+    fn diagnostic_identity(&self) -> MemoryWaitOwner {
+        match self {
+            Self::Account(account) => MemoryWaitOwner::Account(account.id()),
+            Self::Scope(scope) => MemoryWaitOwner::Query(scope.query().id()),
+        }
+    }
 }
 
 /// Original holder's single-use slot. Schedulers only borrow it to continue
@@ -253,9 +306,48 @@ impl<O: FundingOperation> FundingRequest<O> {
         operation: O,
     ) -> Result<Self, CapacityError> {
         node.authority.validate_account(&work)?;
-        Ok(Self(Arc::new(Request {
+        Ok(Self::from_owner(
             node,
-            work,
+            RequestOwner::Account(work),
+            holder,
+            operation,
+        ))
+    }
+
+    pub fn new_pooled(
+        node: Arc<NodeMemory>,
+        scope: MemoryScope,
+        holder: MemoryWaitHolder,
+        operation: O,
+    ) -> Result<Self, CapacityError> {
+        let owns_pool = node
+            .pool
+            .lock()
+            .expect("node memory pool lock")
+            .as_ref()
+            .is_some_and(|availability| availability.owns(scope.query().pool()));
+        if !owns_pool {
+            return Err(CapacityError::Invalid {
+                detail: "funding request's Task belongs to a different memory pool",
+            });
+        }
+        Ok(Self::from_owner(
+            node,
+            RequestOwner::Scope(scope),
+            holder,
+            operation,
+        ))
+    }
+
+    fn from_owner(
+        node: Arc<NodeMemory>,
+        owner: RequestOwner,
+        holder: MemoryWaitHolder,
+        operation: O,
+    ) -> Self {
+        Self(Arc::new(Request {
+            node,
+            owner,
             holder,
             ready: Arc::new(Observable::new()),
             state: Mutex::new(RequestState {
@@ -264,14 +356,19 @@ impl<O: FundingOperation> FundingRequest<O> {
                 started: false,
                 registration: None,
                 constraint: None,
+                pool_wait: None,
                 result: None,
             }),
-        })))
+        }))
     }
 
     /// The async host drives this method outside any active Work scope.
     pub fn advance(&self, budget: &mut RecordVisitBudget) -> FundingRequestStatus {
-        self.0.advance(budget, false)
+        self.0.advance(Some(budget), false)
+    }
+
+    pub fn advance_pooled(&self) -> FundingRequestStatus {
+        self.0.advance(None, false)
     }
 
     pub fn take_result(&self) -> Option<Result<O::Authorization, FundingRequestFailure>> {
@@ -285,8 +382,18 @@ impl<O: FundingOperation> FundingRequest<O> {
         self.0.withdraw();
     }
 
-    pub(crate) fn original_work(&self) -> &Account {
-        &self.0.work
+    pub(crate) fn original_work(&self) -> Option<&Account> {
+        match &self.0.owner {
+            RequestOwner::Account(work) => Some(work),
+            RequestOwner::Scope(_) => None,
+        }
+    }
+
+    pub(crate) fn original_memory(&self) -> Option<&MemoryScope> {
+        match &self.0.owner {
+            RequestOwner::Account(_) => None,
+            RequestOwner::Scope(scope) => Some(scope),
+        }
     }
 
     pub(crate) fn belongs_to(&self, node: &Arc<NodeMemory>) -> bool {
@@ -299,7 +406,7 @@ impl<O: FundingOperation> FundingRequest<O> {
 
     pub(crate) fn begin_driver_attempt(
         &self,
-        budget: &mut RecordVisitBudget,
+        budget: Option<&mut RecordVisitBudget>,
     ) -> FundingRequestStatus {
         self.0.advance(budget, true)
     }
@@ -322,7 +429,8 @@ impl<O: FundingOperation> Drop for FundingRequest<O> {
 
 pub(crate) trait DriverFundingRequest: Send + Sync {
     fn status(&self) -> FundingRequestStatus;
-    fn advance_outside(&self, budget: &mut RecordVisitBudget) -> FundingRequestStatus;
+    fn advance_outside(&self, budget: Option<&mut RecordVisitBudget>) -> FundingRequestStatus;
+    fn uses_legacy_ledger(&self) -> bool;
     fn holder(&self) -> MemoryWaitHolder;
     fn withdraw(&self);
 }
@@ -332,12 +440,15 @@ impl<O: FundingOperation> DriverFundingRequest for Request<O> {
         self.state
             .lock()
             .expect("original funding request lock")
-            .status
-            .clone()
+            .observed_status()
     }
 
-    fn advance_outside(&self, budget: &mut RecordVisitBudget) -> FundingRequestStatus {
+    fn advance_outside(&self, budget: Option<&mut RecordVisitBudget>) -> FundingRequestStatus {
         self.advance(budget, false)
+    }
+
+    fn uses_legacy_ledger(&self) -> bool {
+        matches!(&self.owner, RequestOwner::Account(_))
     }
 
     fn holder(&self) -> MemoryWaitHolder {
@@ -352,25 +463,55 @@ impl<O: FundingOperation> DriverFundingRequest for Request<O> {
             }
             state.constraint = None;
             state.registration = None;
+            state.pool_wait = None;
             state.status = FundingRequestStatus::Withdrawn;
             state.result.take()
         };
         drop(result);
         self.ready.notify_observers();
-        self.node.publish();
+        if self.uses_legacy_ledger() {
+            self.node.publish();
+        }
     }
 }
 
 impl<O: FundingOperation> Request<O> {
-    fn advance(&self, budget: &mut RecordVisitBudget, only_first: bool) -> FundingRequestStatus {
+    fn advance(
+        &self,
+        budget: Option<&mut RecordVisitBudget>,
+        only_first: bool,
+    ) -> FundingRequestStatus {
         let mut state = self.state.lock().expect("original funding request lock");
+        let observed = state.observed_status();
         if (state.started && only_first)
-            || !state.status.is_runnable()
-            || matches!(state.status, FundingRequestStatus::Ready)
+            || !observed.is_runnable()
+            || matches!(observed, FundingRequestStatus::Ready)
         {
-            return state.status.clone();
+            return observed;
         }
         state.started = true;
+        let work = match &self.owner {
+            RequestOwner::Account(work) => work,
+            RequestOwner::Scope(scope) => {
+                self.advance_pool(scope, &mut state);
+                let status = state.observed_status();
+                drop(state);
+                if matches!(status, FundingRequestStatus::Ready) {
+                    self.ready.notify_observers();
+                }
+                return status;
+            }
+        };
+        let Some(budget) = budget else {
+            state.set_ready(Err(FundingRequestFailure::Refused(
+                CapacityError::Invalid {
+                    detail: "legacy memory request has no settlement budget",
+                },
+            )));
+            drop(state);
+            self.ready.notify_observers();
+            return FundingRequestStatus::Ready;
+        };
         let node = &self.node;
         let availability = node.watch_availability();
         let availability_version = node.authority.availability_version();
@@ -387,7 +528,7 @@ impl<O: FundingOperation> Request<O> {
         let attempt = budget.with_reserved(reserve, |admission| {
             state
                 .operation
-                .attempt(&node.authority, &self.work, admission, phase)
+                .attempt(&node.authority, work, admission, phase)
         });
         match attempt {
             FundingAttempt::Granted(authorization) => {
@@ -406,7 +547,7 @@ impl<O: FundingOperation> Request<O> {
                 let constraint = pending
                     .refusal
                     .as_ref()
-                    .and_then(|refusal| self.constraint_watch(refusal, budget));
+                    .and_then(|refusal| self.constraint_watch(work, refusal, budget));
                 let status = if wait_for_activity
                     .is_none_or(|observed| node.authority.activity_version() != observed)
                     || node.authority.availability_version() != availability_version
@@ -432,7 +573,7 @@ impl<O: FundingOperation> Request<O> {
                 state.status = status;
             }
             FundingAttempt::SharedShortage(receipt) if node.gate().enforcement_enabled => {
-                let constraint = self.constraint_watch(&receipt.refusal, budget);
+                let constraint = self.constraint_watch(work, &receipt.refusal, budget);
                 state.status = if node.authority.availability_version() != availability_version
                     || constraint.as_ref().is_some_and(|wait| wait.stale)
                 {
@@ -468,21 +609,79 @@ impl<O: FundingOperation> Request<O> {
         status
     }
 
+    fn advance_pool(&self, scope: &MemoryScope, state: &mut RequestState<O>) {
+        let Some(wait) = self.node.watch_pool_decrease() else {
+            state.set_ready(Err(FundingRequestFailure::Refused(
+                CapacityError::Invalid {
+                    detail: "memory pool request has no installed notifier",
+                },
+            )));
+            return;
+        };
+        let Some(attempt) = state.operation.attempt_pooled(scope) else {
+            state.set_ready(Err(FundingRequestFailure::Refused(
+                CapacityError::Invalid {
+                    detail: "original funding operation cannot obtain pool backing",
+                },
+            )));
+            return;
+        };
+        match attempt {
+            Ok(authorization) => state.set_ready(Ok(authorization)),
+            Err(PooledFundingError::Credit(PrepaidMemoryError::PoolFull)) => {
+                state.register(
+                    self,
+                    MemoryWaitPhase::Pool {
+                        decrease_version: wait.decrease_version(),
+                    },
+                );
+                state.status = if wait.has_decreased() {
+                    FundingRequestStatus::Continue
+                } else {
+                    FundingRequestStatus::Waiting {
+                        availability: wait.notification(),
+                        activity: None,
+                        constraint: None,
+                    }
+                };
+                state.pool_wait = Some(wait);
+            }
+            Err(cause) => state.set_ready(Err(FundingRequestFailure::PooledRefusal(
+                ExecutionFailure::pooled_memory_refusal(scope, cause),
+            ))),
+        }
+    }
+
     fn constraint_watch(
         &self,
+        work: &Account,
         refusal: &novarocks_memory::Refusal,
         budget: &mut RecordVisitBudget,
     ) -> Option<WaitingConstraint> {
         (refusal.constraint_kind != novarocks_memory::ConstraintKind::ProcessCapacity)
-            .then(|| self.node.watch_constraint(&self.work, refusal, budget))
+            .then(|| self.node.watch_constraint(work, refusal, budget))
     }
 }
 
 impl<O: FundingOperation> RequestState<O> {
+    fn observed_status(&self) -> FundingRequestStatus {
+        if matches!(self.status, FundingRequestStatus::Waiting { .. })
+            && self
+                .pool_wait
+                .as_ref()
+                .is_some_and(PoolMemoryWait::has_decreased)
+        {
+            FundingRequestStatus::Continue
+        } else {
+            self.status.clone()
+        }
+    }
+
     fn set_ready(&mut self, result: FundingResult<O::Authorization>) {
         self.result = Some(result);
         self.registration = None;
         self.constraint = None;
+        self.pool_wait = None;
         self.status = FundingRequestStatus::Ready;
     }
 
@@ -490,8 +689,8 @@ impl<O: FundingOperation> RequestState<O> {
         match &mut self.registration {
             Some(registration) => registration.update(phase),
             None => {
-                self.registration = Some(request.node.register_wait(
-                    request.work.id(),
+                self.registration = Some(request.node.register_memory_wait(
+                    request.owner.diagnostic_identity(),
                     request.holder,
                     Some(self.operation.requested_growth()),
                     phase,

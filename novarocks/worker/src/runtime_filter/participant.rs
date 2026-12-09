@@ -22,12 +22,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use novarocks_execution::runtime::mem_tracker::{MemTracker, process_mem_tracker};
+use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContractViolation,
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
-use novarocks_execution_contract::failure::SharedFailureCause;
-use novarocks_memory::{Account, WorkPublicationError};
+use novarocks_execution_contract::failure::{BoundedDetail, SharedFailureCause};
+use novarocks_memory::{Account, MemoryScope, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::UniqueId;
 
@@ -60,14 +61,27 @@ struct RuntimeFilterDeliveryFailure {
 /// Retained runtime-filter results use the exact installed sender Work.
 #[derive(Clone)]
 pub struct RuntimeFilterWorkDelivery {
-    account: Account,
+    source: RuntimeFilterMemorySource,
     failure: Arc<RuntimeFilterDeliveryFailure>,
+}
+
+#[derive(Clone)]
+enum RuntimeFilterMemorySource {
+    Work(Account),
+    Scope(MemoryScope),
 }
 
 impl RuntimeFilterWorkDelivery {
     pub fn new(account: Account) -> Self {
         Self {
-            account,
+            source: RuntimeFilterMemorySource::Work(account),
+            failure: Arc::new(RuntimeFilterDeliveryFailure::default()),
+        }
+    }
+
+    pub fn for_scope(scope: MemoryScope) -> Self {
+        Self {
+            source: RuntimeFilterMemorySource::Scope(scope),
             failure: Arc::new(RuntimeFilterDeliveryFailure::default()),
         }
     }
@@ -94,20 +108,30 @@ impl RuntimeFilterWorkDelivery {
         if let Some(cause) = self.failure() {
             return Err(cause);
         }
-        let candidate = self
-            .account
-            .run_work_scope(produce)
-            .map_err(|error| self.record_failure(error))?;
+        let candidate = match &self.source {
+            RuntimeFilterMemorySource::Work(account) => account.run_work_scope(produce),
+            RuntimeFilterMemorySource::Scope(scope) => scope
+                .run(produce)
+                .map_err(|_| WorkPublicationError::BindingUnavailable),
+        }
+        .map_err(|error| self.record_work_failure(error))?;
         if candidate.is_ok() {
             self.check_publication()?;
         }
         Ok(candidate)
     }
 
-    pub(super) fn check_publication(&self) -> Result<(), SharedFailureCause> {
-        self.account
-            .check_work_publication()
-            .map_err(|error| self.record_failure(error.into()))
+    pub fn check_publication(&self) -> Result<(), SharedFailureCause> {
+        match &self.source {
+            RuntimeFilterMemorySource::Work(account) => account
+                .check_work_publication()
+                .map_err(|error| self.record_work_failure(error.into())),
+            RuntimeFilterMemorySource::Scope(scope) => scope.check_limit().map_err(|exceeded| {
+                let error = ExecutionFailure::task_memory_limit(scope, exceeded);
+                let detail = BoundedDetail::truncating(error.safe_detail().as_str());
+                self.record_failure(SharedFailureCause::from_bounded_detail(error, detail))
+            }),
+        }
     }
 
     pub fn run<T>(
@@ -122,7 +146,15 @@ impl RuntimeFilterWorkDelivery {
         })?
     }
 
-    fn record_failure(&self, error: WorkPublicationError) -> SharedFailureCause {
+    fn record_work_failure(&self, error: WorkPublicationError) -> SharedFailureCause {
+        self.record_failure(SharedFailureCause::new(WorkPublicationFailure(error)))
+    }
+
+    pub fn report_unavailable_scope(&self) {
+        self.record_work_failure(WorkPublicationError::BindingUnavailable);
+    }
+
+    fn record_failure(&self, cause: SharedFailureCause) -> SharedFailureCause {
         let mut first = self
             .failure
             .first
@@ -131,7 +163,6 @@ impl RuntimeFilterWorkDelivery {
         if let Some(cause) = &*first {
             return cause.clone();
         }
-        let cause = SharedFailureCause::new(WorkPublicationFailure(error));
         *first = Some(cause.clone());
         drop(first);
         if let Some(report) = self.failure.report.get() {

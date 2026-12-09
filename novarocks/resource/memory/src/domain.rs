@@ -16,6 +16,8 @@
 // under the License.
 
 //! One independently redeemable authorization domain.
+
+pub(crate) mod pooled;
 use crate::sync::{Arc, Mutex, Ordering};
 use crate::{
     account::{Account, Path, grow_locked, qualify},

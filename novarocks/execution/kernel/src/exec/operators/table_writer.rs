@@ -691,6 +691,9 @@ impl OperatorLifecycle for TableWriterOperator {
                     state.error_state(),
                     state.memory_observation(),
                     state.query_delivery_account(),
+                    state
+                        .query_memory()
+                        .and_then(|memory| memory.memory_scope()),
                 )
             });
         if result.is_err() {

@@ -132,7 +132,7 @@ struct Entry {
 
 // Design: ADR-0278 (docs/adr/ADR-0278-query-memory-follows-original-execution-ownership.md)
 /// The original Participation owns this account even if materialization
-/// cannot publish its QueryContext. Checked by the host removal gate.
+/// cannot publish its ParticipationResources. Checked by the host removal gate.
 #[must_use = "The original query account must settle or remain in host custody"]
 struct QueryMemoryRetirementObligation(Account);
 
@@ -695,18 +695,19 @@ impl InstanceWorkIssuer {
         state.query_memory = Some(QueryMemoryRetirement::Pending(
             QueryMemoryRetirementObligation(account.clone()),
         ));
-        let binding = novarocks_execution::runtime::query_context::QueryMemoryAccount::new(
-            execution, account,
-        )
-        .bind(execution, authority.clone())
-        .map_err(|error| match error {
-            novarocks_execution::runtime::query_memory::QueryMemoryBindingError::Authority(
-                cause,
-            ) => cause,
-            _ => CapacityError::Invalid {
-                detail: "original query memory binding does not match its owner",
-            },
-        })?;
+        let binding =
+            novarocks_execution::runtime::participation_resources::QueryMemoryAccount::new(
+                execution, account,
+            )
+            .bind(execution, authority.clone())
+            .map_err(|error| match error {
+                novarocks_execution::runtime::query_memory::QueryMemoryBindingError::Authority(
+                    cause,
+                ) => cause,
+                _ => CapacityError::Invalid {
+                    detail: "original query memory binding does not match its owner",
+                },
+            })?;
         state.query_binding = Some(binding.clone());
         Ok(binding)
     }
@@ -738,6 +739,7 @@ impl InstanceWorkIssuer {
             panic,
             observation: self.registry.query_memory_observation(),
             memory_delivery: self.memory_delivery(),
+            memory_scope: None,
             wake: ParticipationWorkWake {
                 registry: self.registry.clone(),
             },
@@ -762,8 +764,19 @@ pub struct RuntimeFilterSenderWork {
     wake: ParticipationWorkWake,
     observation: Option<novarocks_memory::LaneShards>,
     memory_delivery: Option<InstanceMemoryDelivery>,
+    memory_scope: Option<novarocks_memory::MemoryScope>,
 }
 impl RuntimeFilterSenderWork {
+    #[must_use]
+    pub fn with_memory_scope(mut self, scope: Option<&novarocks_memory::MemoryScope>) -> Self {
+        self.memory_scope = scope.cloned();
+        self
+    }
+
+    pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
+        self.memory_scope.as_ref()
+    }
+
     pub fn memory_delivery(&self) -> Option<&InstanceMemoryDelivery> {
         self.memory_delivery.as_ref()
     }

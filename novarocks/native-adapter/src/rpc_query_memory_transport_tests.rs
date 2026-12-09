@@ -30,7 +30,7 @@ fn execution(attempt: u64) -> QueryExecutionId {
 }
 fn admission(
     runtime: &RpcQueryContextRuntime,
-    context: &Arc<QueryContext>,
+    context: &Arc<ParticipationResources>,
     limit: Option<i64>,
 ) -> Result<RpcTaskAdmissionResources, String> {
     let memory = runtime
@@ -154,7 +154,7 @@ fn mem_a1_backend_binder_checks_actual_owner_attempt_and_authority() {
     let context = runtime
         .establish_query_resources(execution(1), Some(8192))
         .unwrap();
-    let owner = novarocks_execution::runtime::query_context::QueryMemoryAccount::new(
+    let owner = novarocks_execution::runtime::participation_resources::QueryMemoryAccount::new(
         context.execution(),
         context.memory_binding().account().clone(),
     );

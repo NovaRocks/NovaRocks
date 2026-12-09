@@ -122,8 +122,14 @@ impl WorkerRuntimeFilterParticipantFactory {
         })?;
         let observation = sender_work.observation().cloned();
         let delivery = sender_work
-            .memory_delivery()
-            .map(|original| RuntimeFilterWorkDelivery::new(original.account().clone()));
+            .memory_scope()
+            .cloned()
+            .map(RuntimeFilterWorkDelivery::for_scope)
+            .or_else(|| {
+                sender_work
+                    .memory_delivery()
+                    .map(|original| RuntimeFilterWorkDelivery::new(original.account().clone()))
+            });
         let state = match &delivery {
             Some(delivery) => {
                 WorkerRuntimeFilterParticipant::from_install_for_work(&install, delivery.clone())
@@ -150,10 +156,10 @@ impl WorkerRuntimeFilterParticipantFactory {
                 .map_err(RuntimeFilterContractError::from_work_publication)?,
             None => prepare(),
         }?;
-        if let Some((delivery, reporter)) = delivery.zip(reporter) {
+        if let Some((delivery, reporter)) = delivery.as_ref().zip(reporter) {
             delivery.install_failure_reporter(reporter);
         }
-        transport.start(self.runtime.clone(), sender_work);
+        transport.start_with_memory(self.runtime.clone(), sender_work, delivery);
         Ok(participant)
     }
 }

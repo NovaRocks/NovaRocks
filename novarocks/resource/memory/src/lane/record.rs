@@ -37,7 +37,8 @@ pub(crate) const CLASS_MASK: u32 = 3 << CLASS_SHIFT;
 pub(crate) const DRAINING: u32 = 1 << 4;
 pub(crate) const IMMORTAL: u32 = 1 << 5;
 const ACCOUNTING_ORIGIN: u32 = 1 << 6;
-pub(crate) const ACTIVE_SCOPE: u32 = 1 << 7;
+const LIVE_ROUTE: u32 = 1 << 7;
+pub(crate) const ACTIVE_SCOPE: u32 = 1 << 8;
 const ACTIVE_SCOPE_MASK: u32 = !(ACTIVE_SCOPE - 1);
 
 #[repr(u32)]
@@ -133,8 +134,13 @@ impl LaneRecord {
 
     /// The caller exclusively owns this generation and has not exposed it.
     pub(crate) unsafe fn install_accounting(&self, accounting: Arc<RecordAccounting>) {
+        let flags = if matches!(&*accounting, RecordAccounting::Live(_)) {
+            ACCOUNTING_ORIGIN | LIVE_ROUTE
+        } else {
+            ACCOUNTING_ORIGIN
+        };
         unsafe { self.accounting.get().write(Some(accounting)) };
-        self.flags.fetch_or(ACCOUNTING_ORIGIN, Ordering::Release);
+        self.flags.fetch_or(flags, Ordering::Release);
     }
 
     /// The caller protects this exact generation with its owner or backing.
@@ -142,15 +148,18 @@ impl LaneRecord {
     pub(crate) unsafe fn work_commitment(&self) -> Option<&WorkCommitment> {
         match unsafe { self.accounting() }? {
             RecordAccounting::Work(work) => Some(work.get()),
-            RecordAccounting::Funding { .. } => None,
+            RecordAccounting::Funding { .. }
+            | RecordAccounting::Live(_)
+            | RecordAccounting::Prepaid(_) => None,
         }
     }
 
     /// Same exact generation and lifetime requirement as `work_commitment`.
     pub(crate) unsafe fn funded_origin(&self) -> Option<&FundingOrigin> {
         match unsafe { self.accounting() }? {
-            RecordAccounting::Work(_) => None,
+            RecordAccounting::Work(_) | RecordAccounting::Live(_) => None,
             RecordAccounting::Funding { origin, .. } => origin.as_ref(),
+            RecordAccounting::Prepaid(origin) => Some(origin),
         }
     }
 
@@ -168,6 +177,19 @@ impl LaneRecord {
             RecordAccounting::Work(observer) | RecordAccounting::Funding { observer, .. } => {
                 Some(observer.get())
             }
+            RecordAccounting::Live(_) | RecordAccounting::Prepaid(_) => None,
+        }
+    }
+
+    #[cfg(not(loom))]
+    pub(crate) fn has_live_route(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & LIVE_ROUTE != 0
+    }
+
+    /// Caller protects the original generation until the report completes.
+    pub(crate) unsafe fn report_live(&self, delta: i64) {
+        if let Some(RecordAccounting::Live(route)) = unsafe { self.accounting() } {
+            route.report(delta);
         }
     }
 

@@ -31,7 +31,7 @@ use novarocks_functions::{
     selected_copy::{self, ConcatStructureFailure, CopyConstructionError},
     source_custody_prefix_facts,
 };
-use novarocks_memory::CapacityError;
+use novarocks_memory::{CapacityError, PooledFundingError};
 use novarocks_spi::connector::ScanOutputPolicy;
 use novarocks_type_contract::{
     ControlResourceError, ValueSchemaCreation, ValueTypeStorageLifetime,
@@ -327,7 +327,9 @@ impl OutputBatchBuilder {
         if self.tail.len() < capacity {
             return Ok(true);
         }
-        let Some(memory) = memory.filter(|binding| binding.delivery_account().is_some()) else {
+        let Some(memory) = memory.filter(|binding| {
+            binding.memory_scope().is_some() || binding.delivery_account().is_some()
+        }) else {
             return Ok(if capacity == 0 {
                 self.tail.try_reserve_exact(1).is_ok()
             } else {
@@ -732,7 +734,9 @@ fn optionally_funded_with_backing<T>(
     peak: usize,
     construct: impl FnOnce(Option<ValueTypeStorageLifetime>) -> ExecutionResult<T>,
 ) -> ExecutionResult<Option<T>> {
-    let Some(memory) = memory.filter(|binding| binding.delivery_account().is_some()) else {
+    let Some(memory) = memory
+        .filter(|binding| binding.memory_scope().is_some() || binding.delivery_account().is_some())
+    else {
         return construct(None).map(Some);
     };
     let peak = attributed_peak(peak)?;
@@ -740,6 +744,13 @@ fn optionally_funded_with_backing<T>(
         KernelMemoryAdmission::Granted(grant) => grant,
         KernelMemoryAdmission::SettlementPending(_) | KernelMemoryAdmission::SharedShortage(_) => {
             return Ok(None);
+        }
+        KernelMemoryAdmission::PoolPending
+        | KernelMemoryAdmission::PooledRefused(PooledFundingError::Credit(_)) => return Ok(None),
+        KernelMemoryAdmission::PooledRefused(cause) => {
+            return Err(ExecutionFailure::from_domain(
+                novarocks_memory_failure::PooledFundingFailure(cause),
+            ));
         }
         KernelMemoryAdmission::Refused(cause) if optional_refusal(&cause) => return Ok(None),
         KernelMemoryAdmission::Refused(cause) => return Err(memory_failure(cause)),

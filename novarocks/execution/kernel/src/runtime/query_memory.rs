@@ -63,6 +63,7 @@ pub struct QueryMemoryBinding {
     authority: Arc<MemoryAuthority>,
     account: Account,
     observation: novarocks_memory::lane::LaneShards,
+    scope: Option<novarocks_memory::MemoryScope>,
 }
 impl QueryMemoryBinding {
     pub fn try_new(
@@ -93,8 +94,36 @@ impl QueryMemoryBinding {
             authority,
             account,
             observation,
+            scope: None,
         })
     }
+    pub fn with_memory_scope(mut self, scope: novarocks_memory::MemoryScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
+        self.scope.as_ref()
+    }
+
+    pub fn check_live_limit(&self) -> crate::runtime::task::ExecutionResult<()> {
+        self.live_limit_pending().map(|_| ())
+    }
+
+    pub(crate) fn live_limit_pending(&self) -> crate::runtime::task::ExecutionResult<bool> {
+        use novarocks_memory::MemoryLimitStatus;
+        let Some(scope) = &self.scope else {
+            return Ok(false);
+        };
+        match scope.limit_status() {
+            MemoryLimitStatus::Open => Ok(false),
+            MemoryLimitStatus::Publishing => Ok(true),
+            MemoryLimitStatus::Exceeded(cause) => Err(
+                crate::runtime::task::ExecutionFailure::task_memory_limit(scope, cause),
+            ),
+        }
+    }
+
     pub const fn execution(&self) -> QueryExecutionId {
         self.execution
     }
@@ -107,7 +136,10 @@ impl QueryMemoryBinding {
     /// This authority comes from the already-bound original Work. It is
     /// never recovered from an attempt ID or current thread.
     pub fn delivery_account(&self) -> Option<&Account> {
-        self.account.work_limit_bytes().map(|_| &self.account)
+        self.account
+            .work_limit_bytes()
+            .filter(|_| self.scope.is_none())
+            .map(|_| &self.account)
     }
 
     /// Installs the original Work's ordinary source for a synchronous step.
@@ -116,6 +148,11 @@ impl QueryMemoryBinding {
         &self,
         run: impl FnOnce() -> T,
     ) -> Result<T, novarocks_memory::WorkPublicationError> {
+        if let Some(scope) = &self.scope {
+            return scope
+                .run(run)
+                .map_err(|_| novarocks_memory::WorkPublicationError::BindingUnavailable);
+        }
         match self.delivery_account() {
             Some(work) => work.run_work_scope(|| self.observation.run(run)),
             None => Ok(self.observation.run(run)),
@@ -127,6 +164,11 @@ impl QueryMemoryBinding {
         &self,
         run: impl FnOnce(Option<&mut novarocks_memory::ActiveWorkScope<'_>>) -> T,
     ) -> Result<T, novarocks_memory::WorkPublicationError> {
+        if let Some(scope) = &self.scope {
+            return scope
+                .run(|| run(None))
+                .map_err(|_| novarocks_memory::WorkPublicationError::BindingUnavailable);
+        }
         match self.delivery_account() {
             Some(work) => work
                 .run_work_scope_with_boundaries(|scope| self.observation.run(|| run(Some(scope))))

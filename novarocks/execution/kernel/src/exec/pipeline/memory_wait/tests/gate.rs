@@ -224,7 +224,7 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
         assert_eq!(before, 1);
         assert_eq!(rows.load(Ordering::Relaxed), 1);
         let (frontier, generation, _) = driver.blocked_observable_snapshot().unwrap();
-        assert!(node.waits().iter().any(|wait| wait.work == work.id()
+        assert!(node.waits().iter().any(|wait| wait.owner == crate::runtime::node_memory::MemoryWaitOwner::Account(work.id())
             && matches!(wait.phase, MemoryWaitPhase::Gate { net_growth_bytes, .. } if net_growth_bytes > 0)));
         if close {
             assert!(exchange.finish_producer());

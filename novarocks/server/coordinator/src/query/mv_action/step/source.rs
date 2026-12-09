@@ -1155,21 +1155,28 @@ impl Body {
             .prepare(private, &attempt, &session, source.io.captured_sources())
             .map_err(connector_error)?;
         let turn = self.turn(&source.io);
-        self.state_write_preparation = Some(self.input.activation.prepare_write_source(
-            OriginalMvWritePreparationRequest {
-                prepared,
-                target,
-                planning,
-                execution: self.execution.clone(),
-                context,
-                session,
-                io: source.io.clone(),
-                turn,
-                owners: self.input.services.completion.clone(),
-                capacity: self.capacity.clone(),
-                requests: self.requests.clone(),
-            },
-        ));
+        self.state_write_preparation = Some(
+            self.input
+                .activation
+                .prepare_write_source(OriginalMvWritePreparationRequest {
+                    prepared,
+                    target,
+                    planning,
+                    execution: self.execution.clone(),
+                    options: crate::query::mv_write_query_options(
+                        self.execution.node_query_memory_limit_bytes(),
+                        None,
+                    )
+                    .map_err(service)?,
+                    context,
+                    session,
+                    io: source.io.clone(),
+                    turn,
+                    owners: self.input.services.completion.clone(),
+                    capacity: self.capacity.clone(),
+                    requests: self.requests.clone(),
+                }),
+        );
         let preparation = self.state_write_preparation.as_mut().unwrap();
         preparation
             .prepare()
@@ -1503,6 +1510,15 @@ impl Body {
                         })?;
                 }
 
+                let query_options = crate::query::mv_write_query_options(
+                    self.execution.node_query_memory_limit_bytes(),
+                    self.admitted
+                        .as_ref()
+                        .and_then(|admitted| admitted.content_pending())
+                        .map(|fence| fence.requirement().budget()),
+                )
+                .map_err(service)?;
+
                 self.initial = Some(
                     InitialComputationReservation::new(
                         self.input.services.launcher.reserve_identity().map_err(
@@ -1573,6 +1589,7 @@ impl Body {
                         target: self.target.as_ref().unwrap().clone(),
                         planning: planning.clone(),
                         execution: self.execution.clone(),
+                        options: query_options,
                         context: self.context.clone(),
                         session: self.session.as_ref().unwrap().clone(),
                         io: source.io.clone(),
@@ -1593,17 +1610,6 @@ impl Body {
                     .unwrap()
                     .take_assembly_in(&mut self.assembly)
                     .map_err(service)?;
-                if let Some(fence) = self
-                    .admitted
-                    .as_ref()
-                    .and_then(|admitted| admitted.content_pending())
-                {
-                    self.assembly
-                        .as_mut()
-                        .unwrap()
-                        .apply_content_memory_budget(fence.requirement().budget())
-                        .map_err(service)?;
-                }
             }
             Some(StepPreparedKind::MetadataOnly) => {
                 self.session = Some(

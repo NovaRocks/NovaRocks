@@ -90,6 +90,7 @@ impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
             target,
             planning,
             execution,
+            options,
             context,
             session,
             io,
@@ -114,6 +115,7 @@ impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
             owners,
             capacity,
             requests,
+            options,
         )
     }
 

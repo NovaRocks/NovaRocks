@@ -21,8 +21,10 @@
 
 use novarocks_execution::runtime::{
     mem_tracker::{self, MemTracker},
+    participation_resources::{
+        ParticipationResources, ParticipationTaskGuard, QueryMemoryAccountError,
+    },
     profile::Profiler,
-    query_context::{QueryContext, QueryMemoryAccountError, QueryTaskGuard},
     query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
     query_options::QueryOptions,
     task::{
@@ -31,13 +33,18 @@ use novarocks_execution::runtime::{
     },
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_memory::{LimitDimension, MemoryAuthority, NodeQueryMemoryLimit};
+use novarocks_execution_contract::TaskIdentity;
+use novarocks_memory::{
+    AccountKind, AttemptMemoryLimit, ExternalRef, LimitDimension, LocalMemoryManager,
+    MemoryAuthority, MemoryConsumer, NodeQueryMemoryLimit, QueryMemoryError, lane::CoverageError,
+};
 use novarocks_types::{QueryExecutionId, UniqueId};
 use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone)]
 pub struct RpcQueryContextRuntime {
     memory_authority: Arc<MemoryAuthority>,
+    local_memory: Option<Arc<LocalMemoryManager>>,
     query_work_limit: Option<NonZeroU64>,
     node_query_limit: Option<NonZeroU64>,
     #[cfg(novarocks_dev_controls)]
@@ -55,7 +62,7 @@ pub(crate) struct QueryMemoryRequest {
 impl From<&QueryOptions> for QueryMemoryRequest {
     fn from(options: &QueryOptions) -> Self {
         Self {
-            work_bytes: options.exec_mem_limit(),
+            work_bytes: None,
             node_query_bytes: options.node_query_memory_limit_bytes,
         }
     }
@@ -81,6 +88,7 @@ impl RpcQueryContextRuntime {
     pub fn new(memory_authority: Arc<MemoryAuthority>) -> Self {
         Self {
             memory_authority,
+            local_memory: None,
             query_work_limit: None,
             node_query_limit: None,
             #[cfg(novarocks_dev_controls)]
@@ -89,6 +97,11 @@ impl RpcQueryContextRuntime {
             observation_controls: None,
         }
     }
+    pub fn with_local_memory_manager(mut self, memory: Arc<LocalMemoryManager>) -> Self {
+        self.local_memory = Some(memory);
+        self
+    }
+
     pub(crate) fn with_query_work_limit(mut self, limit: Option<NonZeroU64>) -> Self {
         self.query_work_limit = limit;
         self
@@ -164,7 +177,7 @@ impl RpcQueryContextRuntime {
         &self,
         execution: QueryExecutionId,
         request: impl Into<QueryMemoryRequest>,
-    ) -> Result<Arc<QueryContext>, RpcTaskAdmissionError> {
+    ) -> Result<Arc<ParticipationResources>, RpcTaskAdmissionError> {
         self.establish_resources(execution, request.into(), |authority, limits| {
             use novarocks_memory::{AccountKind, ExternalRef};
             let query = execution.query_id();
@@ -191,7 +204,11 @@ impl RpcQueryContextRuntime {
         execution: QueryExecutionId,
         request: QueryMemoryRequest,
         issuer: &novarocks_worker::InstanceWorkIssuer,
-    ) -> Result<Arc<QueryContext>, RpcTaskAdmissionError> {
+        attempt_limit: &Arc<AttemptMemoryLimit>,
+    ) -> Result<Arc<ParticipationResources>, RpcTaskAdmissionError> {
+        if let Some(manager) = &self.local_memory {
+            return self.establish_pooled_resources(manager, execution, request, attempt_limit);
+        }
         self.establish_resources(execution, request, |authority, limits| {
             if let (Some(work), Some(node_query)) = (limits.work, limits.node_query) {
                 issuer.open_node_query_memory_binding(authority, work, node_query)
@@ -199,6 +216,46 @@ impl RpcQueryContextRuntime {
                 issuer.open_query_memory_binding(authority, limits.work)
             }
         })
+    }
+
+    fn establish_pooled_resources(
+        &self,
+        manager: &LocalMemoryManager,
+        execution: QueryExecutionId,
+        request: QueryMemoryRequest,
+        attempt: &Arc<AttemptMemoryLimit>,
+    ) -> Result<Arc<ParticipationResources>, RpcTaskAdmissionError> {
+        let requested = request
+            .node_query_bytes
+            .map(|raw| u64::try_from(raw).map_err(|_| RpcTaskAdmissionError::InvalidLimit(raw)))
+            .transpose()?;
+        let id = execution.query_id();
+        let query = manager
+            .open_query(
+                ExternalRef::new(id.high() as u64, id.low() as u64),
+                requested,
+            )
+            .map_err(RpcTaskAdmissionError::Pool)?;
+        let filter = query
+            .open_memory_scope(attempt, MemoryConsumer::Named("RuntimeFilter"))
+            .map_err(RpcTaskAdmissionError::Record)?;
+        let process = mem_tracker::process_mem_tracker();
+        let tracker = MemTracker::new_observation_query(
+            mem_tracker::query_tracker_label(id.high(), id.low()),
+            &process,
+        );
+        let service = self
+            .memory_authority
+            .create_account(AccountKind::Service, ExternalRef::NONE)
+            .map_err(|error| {
+                RpcTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(error))
+            })?;
+        let memory = QueryMemoryBinding::try_new(execution, self.memory_authority.clone(), service)
+            .map_err(RpcTaskAdmissionError::Binding)?
+            .with_memory_scope(filter);
+        ParticipationResources::try_new(execution, tracker, memory)
+            .map(Arc::new)
+            .map_err(RpcTaskAdmissionError::Binding)
     }
 
     fn establish_resources(
@@ -209,7 +266,7 @@ impl RpcQueryContextRuntime {
             &Arc<MemoryAuthority>,
             ResolvedMemoryLimits,
         ) -> Result<QueryMemoryBinding, novarocks_memory::CapacityError>,
-    ) -> Result<Arc<QueryContext>, RpcTaskAdmissionError> {
+    ) -> Result<Arc<ParticipationResources>, RpcTaskAdmissionError> {
         let limits = self.resolve_memory_limits(request)?;
         let query = execution.query_id();
         let label = mem_tracker::query_tracker_label(query.high(), query.low());
@@ -238,16 +295,31 @@ impl RpcQueryContextRuntime {
         }
         let observation = memory.observation().clone();
         observation.run(|| {
-            QueryContext::try_new(execution, tracker, memory)
+            ParticipationResources::try_new(execution, tracker, memory)
                 .map(Arc::new)
                 .map_err(RpcTaskAdmissionError::Binding)
         })
     }
     fn validate_limit(
         &self,
-        context: &QueryContext,
+        context: &ParticipationResources,
         request: QueryMemoryRequest,
     ) -> Result<(), RpcTaskAdmissionError> {
+        if let Some(scope) = context.memory_binding().memory_scope() {
+            let requested = request
+                .node_query_bytes
+                .map(|raw| u64::try_from(raw).map_err(|_| RpcTaskAdmissionError::InvalidLimit(raw)))
+                .transpose()?;
+            let effective = self
+                .local_memory
+                .as_ref()
+                .and_then(|manager| manager.effective_query_limit(requested));
+            return if effective == Some(scope.query().limit_bytes()) {
+                Ok(())
+            } else {
+                Err(RpcTaskAdmissionError::NodeQueryMemoryMismatch)
+            };
+        }
         let limits = self.resolve_memory_limits(request)?;
         let account = context.memory_binding().account();
         let actual = limits.work.map(NonZeroU64::get);
@@ -273,11 +345,32 @@ impl RpcQueryContextRuntime {
         }
         Ok(())
     }
+    pub(crate) fn prepare_task_memory(
+        &self,
+        context: &Arc<ParticipationResources>,
+        identity: TaskIdentity,
+        request: impl Into<QueryMemoryRequest>,
+    ) -> Result<RpcQueryPreparationMemory, RpcTaskAdmissionError> {
+        if identity.query_execution_id() != context.execution() {
+            return Err(RpcTaskAdmissionError::Binding(
+                QueryMemoryBindingError::TaskAttemptMismatch,
+            ));
+        }
+        let mut memory = self.prepare_query_memory_typed(context, request)?;
+        if let Some(scope) = memory.query_memory.memory_scope() {
+            let task = scope
+                .open_peer(MemoryConsumer::Stage(identity.stage_id().get()))
+                .map_err(RpcTaskAdmissionError::Record)?;
+            memory.query_memory = memory.query_memory.with_memory_scope(task);
+        }
+        Ok(memory)
+    }
+
     /// A reference supplied by the original instance, never a key-only lookup
     /// and never a task-side context creation or replacement.
     pub(crate) fn prepare_query_memory_typed(
         &self,
-        context: &Arc<QueryContext>,
+        context: &Arc<ParticipationResources>,
         request: impl Into<QueryMemoryRequest>,
     ) -> Result<RpcQueryPreparationMemory, RpcTaskAdmissionError> {
         self.validate_limit(context, request.into())?;
@@ -289,7 +382,7 @@ impl RpcQueryContextRuntime {
     }
     pub(crate) fn type_construction_tracker(
         &self,
-        context: &QueryContext,
+        context: &ParticipationResources,
         request: impl Into<QueryMemoryRequest>,
     ) -> Result<Arc<MemTracker>, RpcTaskAdmissionError> {
         self.validate_limit(context, request.into())?;
@@ -333,6 +426,8 @@ pub(crate) enum RpcTaskAdmissionError {
     MissingWorkAccounting,
     MemoryAccount(QueryMemoryAccountError),
     Binding(QueryMemoryBindingError),
+    Pool(QueryMemoryError),
+    Record(CoverageError),
 }
 impl std::fmt::Display for RpcTaskAdmissionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -358,6 +453,8 @@ impl std::fmt::Display for RpcTaskAdmissionError {
             }
             Self::MemoryAccount(error) => error.fmt(f),
             Self::Binding(error) => error.fmt(f),
+            Self::Pool(error) => error.fmt(f),
+            Self::Record(error) => write!(f, "cannot open a worker memory record: {error:?}"),
         }
     }
 }
@@ -367,6 +464,8 @@ impl std::error::Error for RpcTaskAdmissionError {
             Self::Limit(error) => Some(error),
             Self::MemoryAccount(error) => Some(error),
             Self::Binding(error) => Some(error),
+            Self::Pool(error) => Some(error),
+            Self::Record(_) => None,
             Self::InvalidLimit(_)
             | Self::WorkLimitMismatch { .. }
             | Self::NodeQueryMemoryMismatch
@@ -382,6 +481,17 @@ impl novarocks_execution_contract::failure::FailureProjection for RpcTaskAdmissi
             Self::Limit(error) => error.failure_fact(),
             Self::MemoryAccount(error) => error.failure_fact(),
             Self::Binding(error) => error.failure_fact(),
+            Self::Record(
+                CoverageError::RecordStoreExhausted { .. }
+                | CoverageError::RecordStorageUnavailable,
+            ) => FailureFact::new(
+                FailureClass::Resource,
+                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(834).unwrap()),
+            ),
+            Self::Pool(_) | Self::Record(_) => FailureFact::new(
+                FailureClass::Invariant,
+                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(835).unwrap()),
+            ),
             // 830 and 831 are retired and must not be reused (MissingTracker, MissingBinding).
             Self::NodeQueryMemoryUnsupported => FailureFact::new(
                 FailureClass::Unsupported,
@@ -400,17 +510,21 @@ impl novarocks_execution_contract::failure::FailureProjection for RpcTaskAdmissi
 pub(crate) struct RpcQueryPreparationMemory {
     query_memory: QueryMemoryBinding,
     query_mem_tracker: Arc<MemTracker>,
-    query_task: QueryTaskGuard,
+    query_task: ParticipationTaskGuard,
 }
 impl RpcQueryPreparationMemory {
     pub(crate) fn binding(&self) -> &QueryMemoryBinding {
         &self.query_memory
     }
+
+    pub(crate) fn tracker(&self) -> Arc<MemTracker> {
+        self.query_mem_tracker.clone()
+    }
 }
 
 pub struct RpcTaskAdmissionResources {
     query_memory: Option<QueryMemoryBinding>,
-    query_task: Option<QueryTaskGuard>,
+    query_task: Option<ParticipationTaskGuard>,
     query_mem_tracker: Arc<MemTracker>,
     task_mem_tracker: Arc<MemTracker>,
     runtime_filter: Option<RuntimeFilterSessionRef>,

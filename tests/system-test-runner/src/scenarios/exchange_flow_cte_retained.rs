@@ -25,8 +25,8 @@ use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
-    EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_NODE_QUERY_PUBLISH_REFUSED,
-    EXCHANGE_SNAPSHOT, ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
+    EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_QUERY_MEMORY_REFUSED,
+    EXCHANGE_SNAPSHOT, ObservationAction, QUERY_MEMORY_RELEASED, TASK_PREPARED_DOP,
 };
 use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
 
@@ -203,7 +203,7 @@ impl Scenario for RetainedCase {
             config.config_overlay.set(
                 RoleTarget::Be(index),
                 RoleFile::Log,
-                "novarocks::query_work",
+                "novarocks::query_memory",
                 "DEBUG",
             );
         }
@@ -1203,23 +1203,21 @@ fn retain_ingress_publication_refusal(
     let requested = terminal["requested"]
         .as_u64()
         .context("node query request")?;
-    let growth = terminal["required_growth"]
-        .as_u64()
-        .context("node query growth")?;
+    let growth = terminal["required_growth"].as_u64();
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_SNAPSHOT)
-            && line.split_whitespace().any(|field| {
-                field.strip_prefix("event=") == Some(EXCHANGE_NODE_QUERY_PUBLISH_REFUSED)
-            })
+            && line
+                .split_whitespace()
+                .any(|field| field.strip_prefix("event=") == Some(EXCHANGE_QUERY_MEMORY_REFUSED))
             && line.split_whitespace().any(|field| field == execution)
     }) {
         if scalar::<u64>(line, "destination_stage").ok() == Some(stage)
             && scalar::<u64>(line, "destination_task").ok() == Some(task)
-            && scalar::<u64>(line, "work_account").ok() == Some(retirement.account)
+            && scalar::<u64>(line, "query_generation").ok() == Some(retirement.query_generation)
             && scalar::<u64>(line, "node_query_limit").ok() == Some(limit)
-            && scalar::<u64>(line, "node_query_committed").ok() == Some(committed)
+            && scalar::<u64>(line, "allocated").ok() == Some(committed)
             && scalar::<u64>(line, "requested").ok() == Some(requested)
-            && scalar::<u64>(line, "required_growth").ok() == Some(growth)
+            && scalar::<u64>(line, "required_growth").ok() == growth
         {
             retain(
                 context,
@@ -1235,7 +1233,7 @@ fn retain_ingress_publication_refusal(
 #[derive(Serialize)]
 struct WorkRetirement {
     backend: usize,
-    account: u64,
+    query_generation: u64,
     committed: u64,
     peak: u64,
     limit: u64,
@@ -1273,24 +1271,24 @@ fn read_work_retirement(
             .with_context(|| format!("read the original BE retirement log {}", path.display()))?;
         for line in log
             .lines()
-            .filter(|line| line.contains(QUERY_WORK_RETIREMENT))
+            .filter(|line| line.contains(QUERY_MEMORY_RELEASED))
         {
             let fields = line.split_whitespace();
             let actual = [&query, &attempt, &process]
                 .iter()
                 .all(|field| fields.clone().any(|actual| actual == field.as_str()));
             if actual {
-                let account: u64 = scalar(line, "account")?;
-                let committed: u64 = scalar(line, "committed_bytes")?;
-                let peak: u64 = scalar(line, "peak_committed_bytes")?;
+                let query_generation: u64 = scalar(line, "query_generation")?;
+                let committed: u64 = scalar(line, "accounted_bytes")?;
+                let peak: u64 = scalar(line, "peak_bytes")?;
                 let limit: u64 = scalar(line, "limit_bytes")?;
                 ensure!(
-                    account > 0 && limit > 0 && committed <= peak,
+                    query_generation > 0 && limit > 0 && committed <= peak,
                     "original Work retirement has inconsistent commitment: {line}"
                 );
                 return Ok(WorkRetirement {
                     backend,
-                    account,
+                    query_generation,
                     committed,
                     peak,
                     limit,

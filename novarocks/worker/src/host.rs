@@ -190,6 +190,7 @@ impl<'a> TaskPreparationContext<'a> {
             task_key: self.task_key,
             memory_observation: None,
             memory_delivery: None,
+            memory_scope: None,
         }
     }
     pub fn scan_source(
@@ -231,6 +232,7 @@ pub struct TaskScanSourceIssuer {
     task_key: novarocks_types::UniqueId,
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
     memory_delivery: Option<novarocks_memory::Account>,
+    memory_scope: Option<novarocks_memory::MemoryScope>,
 }
 pub(crate) fn connector_work_failure(
     cause: novarocks_memory::WorkPublicationError,
@@ -247,6 +249,27 @@ pub(crate) fn connector_work_failure(
     ConnectorError::from_domain(kind, cause)
 }
 
+pub(crate) fn run_connector_memory_step(
+    scope: &novarocks_memory::MemoryScope,
+    step: &mut dyn FnMut() -> bool,
+) -> Result<(), novarocks_spi::connector::ConnectorError> {
+    use novarocks_execution::runtime::task::ExecutionFailure;
+    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+
+    if scope.run(step).map_err(|_| {
+        connector_work_failure(novarocks_memory::WorkPublicationError::BindingUnavailable)
+    })? {
+        scope.check_limit().map_err(|cause| {
+            let failure = ExecutionFailure::task_memory_limit(scope, cause);
+            let detail = failure.safe_detail();
+            ConnectorError::from_domain(ConnectorErrorKind::ResourceExhausted, failure)
+                .map_message(|_| detail.as_str().to_owned())
+                .with_public_failure_detail()
+        })?;
+    }
+    Ok(())
+}
+
 impl TaskScanSourceIssuer {
     pub fn with_memory_observation(
         mut self,
@@ -257,6 +280,7 @@ impl TaskScanSourceIssuer {
         }
         self.memory_observation = Some(binding.observation().clone());
         self.memory_delivery = binding.delivery_account().cloned();
+        self.memory_scope = binding.memory_scope().cloned();
         Ok(self)
     }
     /// Worker supplies every identity component from its original Task record;
@@ -285,7 +309,12 @@ impl TaskScanSourceIssuer {
         if let Some(owner) = self.memory_observation.clone() {
             operations = operations.with_work_observer(move |step| owner.run(step));
         }
-        if let Some(account) = self.memory_delivery.clone() {
+        if let Some(scope) = self.memory_scope.clone() {
+            let allocation = scope.clone();
+            operations = operations
+                .with_work_delivery(move |step| run_connector_memory_step(&scope, step))
+                .with_work_allocation(move |_, step| run_connector_memory_step(&allocation, step));
+        } else if let Some(account) = self.memory_delivery.clone() {
             let allocation = account.clone();
             operations = operations
                 .with_work_delivery(move |step| {
@@ -337,6 +366,7 @@ impl TaskScanSourceIssuer {
             task_key,
             memory_observation: None,
             memory_delivery: None,
+            memory_scope: None,
         };
         work.body_exited().unwrap();
         work.captures_exited().unwrap();

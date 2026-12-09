@@ -645,10 +645,10 @@ struct RpcRootWork {
 #[cfg(novarocks_dev_controls)]
 struct RootAsyncCompletion<'a> {
     observer: &'a dyn TestEventObserver,
-    work: &'a novarocks_memory::Account,
+    query: &'a novarocks_memory::QueryContext,
     task: novarocks_execution_contract::TaskIdentity,
     stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
-    before_committed: u64,
+    before_accounted: i64,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -656,7 +656,7 @@ impl RootAsyncCompletion<'_> {
     fn emit(
         self,
         stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
-        after_committed: u64,
+        after_accounted: i64,
     ) {
         use std::fmt::Write;
 
@@ -675,7 +675,7 @@ impl RootAsyncCompletion<'_> {
                 Ok(())
             }
         }
-        let (Some(end), Some(limit)) = (stream.end_sequence, self.work.work_limit_bytes()) else {
+        let Some(end) = stream.end_sequence else {
             return;
         };
         let mut line = Line {
@@ -685,11 +685,11 @@ impl RootAsyncCompletion<'_> {
         let execution = self.task.query_execution_id();
         let query = execution.query_id();
         if write!(line,
-            "{} execution_id={}:{}:{} stage={} task={} backend={} account={} input_sealed=true limit={} before_committed={} after_committed={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
-            novarocks_failpoint::observation_marker::ROOT_ASYNC_WORK_COMPLETED,
+            "{} execution_id={}:{}:{} stage={} task={} backend={} query_generation={} input_sealed=true limit={} before_accounted={} after_accounted={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
+            novarocks_failpoint::observation_marker::ROOT_ASYNC_MEMORY_COMPLETED,
             query.high(), query.low(), execution.attempt_id().get(), self.task.stage_id().get(),
-            self.task.task_id().get(), self.task.worker_process_id(), self.work.id().get(),
-            limit, self.before_committed, after_committed, self.stream.produced_through,
+            self.task.task_id().get(), self.task.worker_process_id(), self.query.generation(),
+            self.query.limit_bytes(), self.before_accounted, after_accounted, self.stream.produced_through,
             stream.produced_through, self.stream.offered_through, self.stream.consumed_through,
             stream.consumed_through, self.stream.data_positions, stream.data_positions, end,
         ).is_ok() {
@@ -1201,6 +1201,13 @@ impl RootSessionState {
     }
 
     fn run_work<T>(&self, produce: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
+        if let Some(scope) = self.channel.memory_scope() {
+            return scope.run(produce).map_err(|_| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(
+                    novarocks_memory::WorkPublicationError::BindingUnavailable,
+                ))
+            })?;
+        }
         let Some(account) = self.channel.work_account() else {
             return produce();
         };
@@ -1215,6 +1222,13 @@ impl RootSessionState {
         }
         if self.channel.is_closed() {
             return Err(RootSessionFailure::ObservedStop.into());
+        }
+        if self
+            .channel
+            .memory_publication_pending()
+            .map_err(|cause| cause.into_execution())?
+        {
+            return Ok(RootProducerTurn::Yielded);
         }
         if let Some(input) = state.input.as_mut() {
             if self.spec().contract.kind() == RootOutputKind::CountOnly {
@@ -1773,13 +1787,13 @@ impl RootProducerJob for RpcRootWork {
                 return None;
             }
             let observer = self.shared.task_protocol_observer.get()?;
-            let work = self.shared.channel.work_account()?;
+            let query = self.shared.channel.memory_scope()?.query();
             Some(RootAsyncCompletion {
                 observer: observer.as_ref(),
-                work,
+                query,
                 task: self.shared.spec().task,
                 stream: before,
-                before_committed: work.work_committed_bytes()?,
+                before_accounted: query.accounted_bytes(),
             })
         })();
         let turn = match self.shared.advance(&mut state) {
@@ -1800,7 +1814,7 @@ impl RootProducerJob for RpcRootWork {
         #[cfg(novarocks_dev_controls)]
         let completion_observation = completion_observation
             .filter(|_| published_end)
-            .and_then(|sample| Some((sample.work.work_committed_bytes()?, sample)));
+            .map(|sample| (sample.query.accounted_bytes(), sample));
         drop(state);
         #[cfg(novarocks_dev_controls)]
         if let Some((committed, sample)) = completion_observation

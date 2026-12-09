@@ -55,6 +55,10 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
             internal_network_input_bytes: Some(1),
             physical_written_bytes: Some(u64::MAX),
         },
+        memory: novarocks_query::query_control::StatementMemoryStatistics {
+            peak_user_reservation_bytes: Some(u64::MAX),
+            ..Default::default()
+        },
         output_stage: None,
     });
     value.stats.elapsed_time_millis = u64::MAX;
@@ -73,6 +77,7 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
         .collect::<Vec<_>>();
     assert_eq!(actual, expected);
     let decoded: serde_json::Value = serde_json::from_slice(&actual).unwrap();
+    assert_eq!(decoded["stats"]["peakMemoryBytes"], u64::MAX);
     assert!(decoded.get("partialCancelUri").is_none());
 }
 #[test]
@@ -103,6 +108,7 @@ fn admitted_tree_uses_its_original_chunk_and_omission_preserves_the_minimum_page
             scheduled: Some(true),
             nodes: Some(1),
             counters: TaskExecutionCounters::default(),
+            memory: Default::default(),
             output_stage: None,
         });
         page_chunks(

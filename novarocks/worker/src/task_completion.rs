@@ -117,6 +117,7 @@ pub struct TaskTerminalAction {
     observation: Option<crate::TaskTerminalPermit>,
     original: crate::control_runtime::causal_input::CausalInputCustody,
     memory_observation: Option<novarocks_memory::LaneShards>,
+    memory_sampler: Option<crate::TaskMemorySampler>,
 }
 impl TaskTerminalAction {
     pub fn new(observation: crate::TaskTerminalPermit, body: TaskTerminalCallback) -> Self {
@@ -126,10 +127,16 @@ impl TaskTerminalAction {
             observation: Some(observation),
             original,
             memory_observation: None,
+            memory_sampler: None,
         }
     }
     pub fn with_memory_observation(mut self, owner: Option<&novarocks_memory::LaneShards>) -> Self {
         self.memory_observation = owner.cloned();
+        self
+    }
+
+    pub fn with_memory_sampler(mut self, sampler: Option<crate::TaskMemorySampler>) -> Self {
+        self.memory_sampler = sampler;
         self
     }
 
@@ -346,6 +353,27 @@ struct CompletionShared {
 }
 
 impl CompletionShared {
+    fn sample_live_memory(&self) {
+        let samples = self
+            .state
+            .lock()
+            .expect(COMPLETION_STATE_LOCK)
+            .slots
+            .values()
+            .filter(|slot| slot.phase == CompletionPhase::Waiting && slot.creation_committed)
+            .filter_map(|slot| {
+                let work = slot.work.try_lock().ok()?;
+                match work.action.as_ref()? {
+                    CompletionAction::Terminal(action) => action.memory_sampler.clone(),
+                    CompletionAction::Standalone(_) => None,
+                }
+            })
+            .collect::<Vec<_>>();
+        for sample in samples {
+            sample.sample();
+        }
+    }
+
     fn fail_locked(state: &mut CompletionState, detail: impl Into<String>) {
         if state.failure.is_none() {
             state.failure = Some(detail.into());
@@ -710,6 +738,8 @@ impl TaskCompletionSupervisor {
             let mut jobs = FuturesUnordered::<
                 futures::future::BoxFuture<'static, (TaskIdentity, Result<bool, tokio::task::JoinError>)>,
             >::new();
+            let mut metrics = tokio::time::interval(crate::METRIC_PUBLISH_MIN_INTERVAL);
+            metrics.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let changed = owner_shared.changed.notified();
                 tokio::pin!(changed);
@@ -721,6 +751,7 @@ impl TaskCompletionSupervisor {
                     }
                 }
                 tokio::select! {
+                    _ = metrics.tick() => owner_shared.sample_live_memory(),
                     Some((identity, result)) = jobs.next(), if !jobs.is_empty() => {
                         match result {
                             Ok(exited) => owner_shared.finish(identity, exited),

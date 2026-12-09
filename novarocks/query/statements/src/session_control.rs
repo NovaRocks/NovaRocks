@@ -47,12 +47,9 @@ use crate::cancellation::{
 };
 use crate::query_control::{
     ClientQueryCancellation, ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion,
-    ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort, ClientQueryObservation,
-    ClientQueryRegistration, ClientQueryStart, ClientQueryText, ClientQueryTime,
-    KillClientQueryError, ManagementCancellationReceipt,
-};
-use crate::query_control::{
-    ClientQueryDetailLookup, ClientQueryDetailResponseCharge, ClientQueryHistoryReclaim,
+    ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
+    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryText,
+    ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
 };
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, CancellationView, PendingQueryRoot, QueryConcurrencyPermit,
@@ -643,15 +640,6 @@ impl QueryControlService {
             })
     }
 
-    pub fn reserve_client_query_detail_response(
-        &self,
-        bytes: usize,
-    ) -> Option<ClientQueryDetailResponseCharge> {
-        self.client_query_lifecycle()
-            .ok()?
-            .reserve_client_query_detail_response(bytes)
-    }
-
     pub fn subscribe_client_query_history(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Instant>>> {
@@ -674,17 +662,6 @@ impl QueryControlService {
         self.client_query_lifecycle().map_or_else(
             |_| ClientQueryHistoryStatus::default(),
             |lifecycle| lifecycle.evict_client_query_history(now),
-        )
-    }
-
-    pub fn shrink_client_query_history(
-        &self,
-        target_bytes: u64,
-        work_budget: usize,
-    ) -> ClientQueryHistoryReclaim {
-        self.client_query_lifecycle().map_or_else(
-            |_| ClientQueryHistoryReclaim::default(),
-            |lifecycle| lifecycle.shrink_client_query_history(target_bytes, work_budget),
         )
     }
 

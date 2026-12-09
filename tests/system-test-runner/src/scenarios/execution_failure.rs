@@ -746,7 +746,9 @@ pub(super) fn assert_node_query_memory_error(error: &TrinoError) -> Result<()> {
             && error.error_type == "INSUFFICIENT_RESOURCES"
             && error
                 .message
-                .starts_with("[query.execution.exceeded_local_memory_limit] "),
+                .starts_with("Query exceeded per-node memory limit of ")
+            && error.message.contains(" [Allocated: ")
+            && error.message.contains(", Delta: "),
         "original node query limit changed typed Trino identity: {error:?}"
     );
     Ok(())
@@ -756,7 +758,7 @@ pub(super) fn assert_node_query_memory_fact(fact: FailureFact, limit: u64) -> Re
     ensure!(
         fact.class() == FailureClass::Resource
             && fact.evidence() == FailureEvidence::Originating
-            && fact.reason() == memory_reason::NODE_QUERY_LIMIT,
+            && fact.reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
         "selected failure was not the original node query hard limit: {fact:?}"
     );
     let resource = fact
@@ -765,15 +767,16 @@ pub(super) fn assert_node_query_memory_fact(fact: FailureFact, limit: u64) -> Re
     ensure!(
         fact.row_position().is_none()
             && fact.representation().is_none()
-            && resource.request_scope == Some(ResourceScope::Request)
+            && matches!(resource.request_scope, None | Some(ResourceScope::Request))
             && resource.constraint_scope == Some(ResourceScope::Query)
             && resource.dimension == ResourceDimension::Bytes
             && resource.limit == Some(limit)
             && resource.live.is_none()
             && resource.requested.is_some_and(|bytes| bytes > 0)
-            && matches!((resource.committed, resource.required_growth),
-                (Some(committed), Some(growth)) if growth > 0
-                    && u128::from(committed) + u128::from(growth) > u128::from(limit)),
+            && resource.required_growth == resource.request_scope.and(resource.requested)
+            && matches!((resource.committed, resource.requested),
+                (Some(allocated), Some(delta))
+                    if u128::from(allocated) + u128::from(delta) > u128::from(limit)),
         "node query refusal lost the original commitment and requested growth: {resource:?}"
     );
     Ok(())

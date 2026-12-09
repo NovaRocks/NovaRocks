@@ -8,7 +8,7 @@ mod tests {
         ExecutionFunctionSetBuilder, SealedExecutionFunctionSet,
     };
     use novarocks_execution::runtime::mem_tracker::{self, MemTracker};
-    use novarocks_execution::runtime::query_context::QueryContext;
+    use novarocks_execution::runtime::participation_resources::ParticipationResources;
     use novarocks_execution::runtime::runtime_state::RuntimeState;
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
     use novarocks_types::{QueryId, UniqueId};
@@ -19,7 +19,7 @@ mod tests {
     }
     fn admit(
         runtime: &RpcQueryContextRuntime,
-        context: &Arc<QueryContext>,
+        context: &Arc<ParticipationResources>,
         task: UniqueId,
         limit: Option<i64>,
     ) -> Result<RpcTaskAdmissionResources, String> {

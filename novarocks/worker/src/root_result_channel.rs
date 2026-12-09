@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 use bytes::Bytes;
 use novarocks_control_runtime::notify::Notify as RuntimeNotify;
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
+use novarocks_execution::runtime::node_memory::{NodeMemory, PoolMemoryWait};
 use novarocks_execution::runtime::observable::{
     BoundedNotification, Observable, ObserverSubscription,
 };
@@ -45,13 +46,13 @@ use novarocks_execution_contract::root_result::{
     RootReadOutcome, RootResultData, RootResultEnd, RootResultRead, RootResultReply,
 };
 use novarocks_memory::{
-    Account, CapacityError, LaneShards, WorkBackingCredit, WorkPublicationError,
+    Account, CapacityError, LaneShards, MemoryScope, WorkBackingCredit, WorkPublicationError,
 };
 use novarocks_result_types::{RootOutputKind, RootProfileV1};
 use tokio::sync::Notify;
 
 use crate::WorkerResultRetainedLimits;
-use crate::result_buffer::{ResultBufferKey, ResultRetainedBudget};
+use crate::result_buffer::{ResultBufferKey, ResultRetainedBudget, RootBackingSource};
 
 /// Read-only root ownership observations. Logical fields share the channel
 /// lock; physical fields are independent atomic samples, not a settlement
@@ -290,6 +291,23 @@ impl RootChannelError {
             other => novarocks_execution::runtime::task::ExecutionFailure::from_domain(other),
         }
     }
+    fn pool_refusal(scope: &MemoryScope, cause: novarocks_memory::PrepaidMemoryError) -> Self {
+        Self::Execution(
+            novarocks_execution::runtime::task::ExecutionFailure::pooled_memory_refusal(
+                scope,
+                novarocks_memory::PooledFundingError::Credit(cause),
+            ),
+        )
+    }
+
+    fn pooled_failure(cause: novarocks_memory::PooledFundingError) -> Self {
+        Self::Execution(
+            novarocks_execution::runtime::task::ExecutionFailure::from_domain(
+                novarocks_memory_failure::PooledFundingFailure(cause),
+            ),
+        )
+    }
+
     fn reserve_backing(
         operation: &'static str,
         dimension: novarocks_execution_contract::failure::ResourceDimension,
@@ -642,6 +660,7 @@ struct PhysicalOwners {
     changed: Notify,
     writable: Arc<Observable>,
     work: Option<Account>,
+    memory: Option<MemoryScope>,
     observation: Option<LaneShards>,
     send_metadata_bytes: usize,
     send_metadata_holders: AtomicUsize,
@@ -681,12 +700,21 @@ impl RootMetadataReservation {
             .checked_add(bytes)
             .ok_or(RootChannelError::SendGeometry)?;
         self.owner.update_metadata(bytes, false, false, || {
-            if let (Some(account), Some(backing)) = (&self.owner.work, &mut self.work_backing) {
-                backing
-                    .try_grow(account, bytes as u64)
-                    .map_err(RootChannelError::WorkBacking)?;
-            } else if self.owner.work.is_some() && total > self.owner.send_metadata_bytes {
-                return Err(RootChannelError::SendGeometry);
+            match (self.owner.backing_source(), &mut self.work_backing) {
+                (Some(RootBackingSource::Work(work)), Some(backing)) => {
+                    backing
+                        .try_grow(work, bytes as u64)
+                        .map_err(RootChannelError::WorkBacking)?;
+                }
+                (Some(RootBackingSource::Scope(scope)), Some(backing)) => {
+                    backing
+                        .try_grow_pooled(bytes as u64)
+                        .map_err(|cause| RootChannelError::pool_refusal(scope, cause))?;
+                }
+                (Some(_), None) if total > self.owner.send_metadata_bytes => {
+                    return Err(RootChannelError::SendGeometry);
+                }
+                _ => {}
             }
             Ok(())
         })?;
@@ -696,7 +724,7 @@ impl RootMetadataReservation {
 }
 impl Drop for RootMetadataReservation {
     fn drop(&mut self) {
-        let send = self.work_backing.is_none() && self.owner.work.is_some();
+        let send = self.work_backing.is_none() && self.owner.backing_source().is_some();
         drop(self.work_backing.take());
         self.owner.exit_and_wake(|| {
             self.owner
@@ -714,6 +742,13 @@ impl Drop for RootMetadataReservation {
     }
 }
 impl PhysicalOwners {
+    fn backing_source(&self) -> Option<RootBackingSource<'_>> {
+        self.memory
+            .as_ref()
+            .map(RootBackingSource::Scope)
+            .or_else(|| self.work.as_ref().map(RootBackingSource::Work))
+    }
+
     fn update_metadata<T>(
         &self,
         bytes: usize,
@@ -1095,6 +1130,9 @@ pub struct RootResultChannel {
     limits: WorkerResultRetainedLimits,
     physical: Arc<PhysicalOwners>,
     state: Mutex<ChannelState>,
+    node_memory: OnceLock<Arc<NodeMemory>>,
+    pool_wait: Mutex<Option<PoolMemoryWait>>,
+    pool_wake: OnceLock<ObserverSubscription>,
     _budget_wake: ObserverSubscription,
 }
 impl RootResultChannel {
@@ -1122,12 +1160,12 @@ impl RootResultChannel {
             ))
             + positions * std::mem::size_of::<RetainedReservationOwner>();
         // Source-audited pinned std 1.98.1 Darwin Box<pal::Mutex>: one for each
-        // reservation's private credit lock, ChannelState, notification batch
-        // and the common notification-exit version locks.
+        // reservation's private credit lock, ChannelState, pool registration,
+        // notification batch and the common notification-exit version locks.
         // No concurrent initialization is possible for these private credits.
         #[cfg(target_vendor = "apple")]
         let bytes = bytes
-            + std::alloc::Layout::array::<(isize, [u8; 56])>(positions + 3)
+            + std::alloc::Layout::array::<(isize, [u8; 56])>(positions + 4)
                 .expect("finite root mutex layouts fit usize")
                 .size()
             // The same pinned Darwin common Notify also boxes its separate
@@ -1177,6 +1215,7 @@ impl RootResultChannel {
         // Construct only the same callback value on the stack. This preflight
         // does not allocate or upgrade its empty Weak metadata capability.
         let budget_wake = Self::budget_wake_callback(Weak::new());
+        let pool_wake = Self::pool_wake_callback(Weak::new());
         #[cfg(target_vendor = "apple")]
         let participation_custody_lock_bytes = Layout::new::<(isize, [u8; 56])>().size();
         #[cfg(not(target_vendor = "apple"))]
@@ -1197,6 +1236,9 @@ impl RootResultChannel {
             Observable::unbounded_subscription_backing_bytes()
                 .map_err(RootChannelError::Observable)?,
             callback_arc_bytes(&budget_wake),
+            Observable::unbounded_subscription_backing_bytes()
+                .map_err(RootChannelError::Observable)?,
+            callback_arc_bytes(&pool_wake),
             Self::credit_control_backing_bytes(task),
             Self::bytes_owner_metadata_bytes(),
             // The first failure retains one bounded neutral diagnostic, never
@@ -1258,8 +1300,17 @@ impl RootResultChannel {
             Some(binding) => binding.delivery_account().cloned(),
             None => None,
         };
+        let memory = binding
+            .and_then(QueryMemoryBinding::memory_scope)
+            .map(|scope| scope.open_child("RootResult"))
+            .transpose()
+            .map_err(|cause| {
+                RootChannelError::pooled_failure(novarocks_memory::PooledFundingError::Coverage(
+                    cause,
+                ))
+            })?;
         let observation = binding
-            .filter(|_| work.is_some())
+            .filter(|_| work.is_some() || memory.is_some())
             .map(|binding| binding.observation().clone());
         spec.contract
             .validate_purpose()
@@ -1299,9 +1350,13 @@ impl RootResultChannel {
                 ResultBufferKey::Task(spec.task),
                 limits.per_root().get(),
                 fixed,
-                work.as_ref().map(|account| (account, work_bytes)),
+                memory
+                    .as_ref()
+                    .map(RootBackingSource::Scope)
+                    .or_else(|| work.as_ref().map(RootBackingSource::Work))
+                    .map(|source| (source, work_bytes)),
             )
-            .map_err(Self::backing_refusal)?
+            .map_err(|cause| Self::backing_refusal(memory.as_ref(), cause))?
         {
             Some(grants) => grants,
             None => {
@@ -1367,6 +1422,7 @@ impl RootResultChannel {
                         .map_err(RootChannelError::Observable)?,
                 ),
                 work,
+                memory,
                 observation,
                 send_metadata_bytes,
                 send_metadata_holders: AtomicUsize::new(0),
@@ -1404,11 +1460,15 @@ impl RootResultChannel {
                 budget,
                 limits,
                 physical,
+                node_memory: OnceLock::new(),
+                pool_wait: Mutex::new(None),
+                pool_wake: OnceLock::new(),
                 _budget_wake: budget_wake,
             });
             // Initialize Darwin's lazy mutex before this Arc can be shared. A
             // racing first lock would temporarily allocate multiple candidates.
             drop(channel.state.lock().unwrap());
+            drop(channel.pool_wait.lock().unwrap());
             Ok(channel)
         };
         match source {
@@ -1423,6 +1483,64 @@ impl RootResultChannel {
         self.physical.work.as_ref()
     }
 
+    pub fn memory_scope(&self) -> Option<&MemoryScope> {
+        self.physical.memory.as_ref()
+    }
+
+    pub fn bind_pool_readiness(self: &Arc<Self>, node: Arc<NodeMemory>) {
+        let wait = node
+            .watch_pool_decrease()
+            .expect("open Root has an installed pool");
+        let subscribe = || {
+            wait.notification()
+                .observable
+                .subscribe(Arc::new(Self::pool_wake_callback(Arc::downgrade(self))))
+        };
+        let subscription = if let Some(observation) = self.precredited_observation() {
+            observation.run_precredited(subscribe)
+        } else {
+            subscribe()
+        };
+        assert!(
+            self.node_memory.set(node).is_ok(),
+            "one original Root memory pool"
+        );
+        assert!(
+            self.pool_wake.set(subscription).is_ok(),
+            "one Root pool subscription"
+        );
+    }
+
+    fn pool_wake_callback(root: Weak<Self>) -> impl Fn() + Send + Sync + 'static {
+        move || {
+            if let Some(root) = root.upgrade() {
+                let ready = root
+                    .pool_wait
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(PoolMemoryWait::has_decreased);
+                if ready {
+                    root.physical.wake();
+                }
+            }
+        }
+    }
+
+    fn watch_pool_decrease(&self) -> Option<PoolMemoryWait> {
+        self.node_memory.get()?.watch_pool_decrease()
+    }
+
+    fn finish_pool_attempt(&self, wait: Option<PoolMemoryWait>, blocked: bool) {
+        let mut waiting = self.pool_wait.lock().unwrap();
+        *waiting = wait.filter(|_| blocked && !self.physical.closed.load(Ordering::Acquire));
+        let missed = waiting.as_ref().is_some_and(PoolMemoryWait::has_decreased);
+        drop(waiting);
+        if missed {
+            self.physical.wake();
+        }
+    }
+
     pub fn precredited_observation(&self) -> Option<&LaneShards> {
         self.physical.observation.as_ref()
     }
@@ -1435,6 +1553,7 @@ impl RootResultChannel {
     }
 
     fn backing_refusal(
+        scope: Option<&MemoryScope>,
         cause: crate::result_buffer::RootBackingReservationError,
     ) -> RootChannelError {
         match cause {
@@ -1443,6 +1562,12 @@ impl RootResultChannel {
             }
             crate::result_buffer::RootBackingReservationError::Work(cause) => {
                 RootChannelError::WorkBacking(cause)
+            }
+            crate::result_buffer::RootBackingReservationError::Pool(cause) => {
+                RootChannelError::pool_refusal(
+                    scope.expect("pooled backing has a MemoryScope"),
+                    cause,
+                )
             }
         }
     }
@@ -1457,7 +1582,28 @@ impl RootResultChannel {
         self.check_work_publication()
     }
 
+    pub fn check_memory_limit(&self) -> Result<(), RootChannelError> {
+        self.memory_publication_pending().map(|_| ())
+    }
+
+    pub fn memory_publication_pending(&self) -> Result<bool, RootChannelError> {
+        use novarocks_memory::MemoryLimitStatus;
+        if let Some(scope) = self.memory_scope() {
+            return match scope.limit_status() {
+                MemoryLimitStatus::Open => Ok(false),
+                MemoryLimitStatus::Publishing => Ok(true),
+                MemoryLimitStatus::Exceeded(cause) => Err(RootChannelError::Execution(
+                    novarocks_execution::runtime::task::ExecutionFailure::task_memory_limit(
+                        scope, cause,
+                    ),
+                )),
+            };
+        }
+        Ok(false)
+    }
+
     fn check_work_publication(&self) -> Result<(), RootChannelError> {
+        self.check_memory_limit()?;
         if let Some(work) = self.work_account() {
             work.check_work_publication()
                 .map_err(|cause| RootChannelError::WorkPublication(cause.into()))?;
@@ -1487,20 +1633,24 @@ impl RootResultChannel {
                 minimum: std::mem::size_of::<RootMetadataReservation>(),
             });
         }
-        let prepaid_send = send && self.work_account().is_some();
+        let backing_source = self.physical.backing_source();
+        let prepaid_send = send && backing_source.is_some();
         let work_backing = self
             .physical
             .update_metadata(bytes, true, prepaid_send, || {
                 if send {
-                    if self.work_account().is_some() && bytes > self.physical.send_metadata_bytes {
+                    if prepaid_send && bytes > self.physical.send_metadata_bytes {
                         return Err(RootChannelError::SendGeometry);
                     }
                     return Ok(None);
                 }
-                self.work_account()
-                    .map(|account| account.reserve_already_funded(bytes as u64))
+                backing_source
+                    .map(|source| {
+                        source
+                            .reserve(bytes)
+                            .map_err(|cause| Self::backing_refusal(self.memory_scope(), cause))
+                    })
                     .transpose()
-                    .map_err(RootChannelError::WorkBacking)
             })?;
         drop(state);
         let reservation = RootMetadataReservation {
@@ -1514,16 +1664,19 @@ impl RootResultChannel {
         Arc::clone(&self.physical.writable)
     }
     pub fn try_reserve(&self, bytes: usize) -> Result<ResultWriteAdmission, RootChannelError> {
-        self.try_reserve_funding(bytes, || {
+        let wait = self.watch_pool_decrease();
+        let result = self.try_reserve_funding(bytes, || {
             self.budget
                 .try_reserve_root_backing(
                     ResultBufferKey::Task(self.spec.task),
                     self.limits.per_root().get(),
                     bytes,
-                    self.work_account(),
+                    self.physical.backing_source(),
                 )
-                .map_err(Self::backing_refusal)
-        })
+                .map_err(|cause| Self::backing_refusal(self.memory_scope(), cause))
+        });
+        self.finish_pool_attempt(wait, matches!(result, Ok(ResultWriteAdmission::Blocked)));
+        result
     }
 
     /// The original input window protects custody and possible hydration.
@@ -1667,7 +1820,8 @@ impl RootResultChannel {
         }
     }
     pub fn try_segment(self: &Arc<Self>) -> Result<Option<RootSegmentBuilder>, RootChannelError> {
-        self.try_segment_allocating(|backing, capacity| {
+        let wait = self.watch_pool_decrease();
+        let result = self.try_segment_allocating(|backing, capacity| {
             backing.try_reserve_exact(capacity).map_err(|source| {
                 RootChannelError::reserve_backing(
                     "segment",
@@ -1676,7 +1830,9 @@ impl RootResultChannel {
                     source,
                 )
             })
-        })
+        });
+        self.finish_pool_attempt(wait, matches!(result, Ok(None)));
+        result
     }
     fn try_segment_allocating(
         self: &Arc<Self>,
@@ -1711,9 +1867,9 @@ impl RootResultChannel {
                 ResultBufferKey::Task(self.spec.task),
                 self.limits.per_root().get(),
                 capacity,
-                self.work_account(),
+                self.physical.backing_source(),
             )
-            .map_err(Self::backing_refusal)?
+            .map_err(|cause| Self::backing_refusal(self.memory_scope(), cause))?
         {
             ResultWriteAdmission::Granted(credit) => credit,
             ResultWriteAdmission::Blocked => return Ok(None),
@@ -1731,7 +1887,7 @@ impl RootResultChannel {
         };
         // An attributed segment contains the original eight-byte token.
         // The retained byte credit covers this real requested layout too.
-        let footer = self.work_account().map_or(0, |_| {
+        let footer = self.precredited_observation().map_or(0, |_| {
             novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES
         });
         self.run_precredited(|| allocate(&mut builder.backing, capacity - footer))?;
@@ -1986,6 +2142,7 @@ impl RootResultChannel {
         }
     }
     pub fn finish_seal(&self) {
+        self.pool_wait.lock().unwrap().take();
         let Some(retired) = self.state.lock().unwrap().retiring_payloads.take() else {
             return;
         };
@@ -2133,6 +2290,12 @@ impl RootResultChannel {
                 })
                 .map(|_| RootEndAcknowledged { _private: () });
             let outcome = (|| {
+                if read.wanted().is_some()
+                    && state.failed.is_none()
+                    && self.memory_publication_pending()?
+                {
+                    return Ok(RootReadOutcome::NotReady);
+                }
                 Ok(match read.wanted() {
                     None => RootReadOutcome::AckOnly,
                     Some(wanted) => match state.stream.offer(wanted.get())? {
@@ -3733,6 +3896,91 @@ mod tests {
         drop(channel);
         assert_eq!(budget.retained_bytes_for_test(), 0);
         assert_eq!(work.work_committed_bytes(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn pooled_root_ack_and_precredited_send_preserve_the_task_peak() {
+        let task = task();
+        let query_id = task.query_execution_id().query_id();
+        let manager =
+            novarocks_memory::LocalMemoryManager::for_worker(32 << 20, 0, 16 << 20).unwrap();
+        let query = manager
+            .open_query(
+                novarocks_memory::ExternalRef::new(query_id.high() as u64, query_id.low() as u64),
+                None,
+            )
+            .unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+                novarocks_memory::MemoryConsumer::Stage(task.stage_id().get()),
+            )
+            .unwrap();
+        let mut config = novarocks_memory::AuthorityConfig::new(32 << 20, 32 << 20, 0);
+        config.max_accounts = 16;
+        config.max_active_owners = 16;
+        config.event_capacity = 32;
+        config.metadata_budget_bytes = 64 << 10;
+        let authority = Arc::new(novarocks_memory::MemoryAuthority::new(config).unwrap());
+        let account = authority
+            .create_account(
+                novarocks_memory::AccountKind::Service,
+                novarocks_memory::ExternalRef::NONE,
+            )
+            .unwrap();
+        let binding = QueryMemoryBinding::try_new(task.query_execution_id(), authority, account)
+            .unwrap()
+            .with_memory_scope(scope.clone());
+        let geometry = ResultSupportGeometry::V1;
+        let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
+        let segment = geometry.root_segment_backing_capacity_bytes;
+        let send_bytes = 512;
+        let core = governed_core_bytes() + geometry.root_live_send_holders * send_bytes as u64;
+        let limits = WorkerResultRetainedLimits::try_new(
+            (fixed + segment) as usize,
+            (fixed + segment) as usize,
+        )
+        .unwrap();
+        let budget = ResultRetainedBudget::new(limits.per_process());
+        let channel = RootResultChannel::try_open_with_work(
+            RootResultWriteSpec {
+                task,
+                contract: Arc::new(RootOutputContract::new(RootProfileId::V1, facts())),
+            },
+            budget,
+            limits,
+            Arc::new(ExecutionHealth::default()),
+            0,
+            send_bytes,
+            Some(&binding),
+        )
+        .unwrap();
+        channel.mark_participation_owned().unwrap();
+        let pool = manager.pool().unwrap();
+        assert_eq!(pool.accounted_bytes(), core as i64);
+        publish(&channel, b"a", false);
+        let measured_peak = scope.peak_bytes();
+        assert_eq!(measured_peak, core + segment);
+
+        let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
+        let send_metadata = fetch.try_reserve_send_metadata(send_bytes).unwrap();
+        let delivery = fetch.read().await.unwrap();
+        let alias = data(&delivery).body().clone();
+        drop(delivery);
+        drop(send_metadata);
+        let ack = channel.begin_read(&read(&channel, None, 1)).unwrap();
+        assert_eq!(ack.apply_consumed().unwrap(), 1);
+        drop(ack);
+        assert_eq!(pool.accounted_bytes(), measured_peak as i64);
+        assert_eq!(scope.peak_bytes(), measured_peak);
+
+        channel.close(RootRetentionClose::ParticipationReleased);
+        drop(channel);
+        assert_eq!(pool.accounted_bytes(), measured_peak as i64);
+        drop(alias);
+        assert_eq!(pool.accounted_bytes(), 0);
+        assert_eq!(pool.residual_bytes(), 0);
+        assert_eq!(scope.peak_bytes(), measured_peak);
     }
 
     #[test]

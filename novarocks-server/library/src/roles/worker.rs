@@ -24,12 +24,11 @@ use novarocks_native_adapter::worker_application::{
     WorkerApplicationError, WorkerApplicationErrorKind, WorkerApplicationHost, WorkerServerConfig,
 };
 
-use novarocks_native_adapter::role_stop::RoleStop;
+use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
 use crate::scan_io::ScanIoServices;
 
 const SUPERVISION_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const MEMORY_MAINTENANCE_BATCH: usize = 256;
 
 /// Runs one already-composed Backend role until its process owner requests
 /// shutdown or one of the host-owned listeners reports a failure.
@@ -55,6 +54,15 @@ pub async fn run_until_shutdown(
         )
     })??;
 
+    let (memory_stop_request, memory_stop) = role_stop_channel();
+    let mut memory_task = host
+        .take_memory_notification_pump()
+        .map(|(pump, exchanges)| {
+            tokio::spawn(async move {
+                pump.run_until_with(memory_stop.wait(), || exchanges.poll_memory_pool_decrease())
+                    .await
+            })
+        });
     #[cfg(novarocks_dev_controls)]
     let ready = host
         .hold_role_test_point(novarocks_native_adapter::role_test_control::BEFORE_READY)
@@ -77,20 +85,27 @@ pub async fn run_until_shutdown(
                     tracing::info!(reason = "shutdown_signal", "backend supervision is stopping");
                     break Ok(());
                 }
-                _ = tokio::time::sleep(SUPERVISION_POLL_INTERVAL) => match host.poll_failure() {
-                    Ok(Some(error)) | Err(error) => {
-                        tracing::error!(
-                            reason = "supervised_failure",
-                            %error,
-                            "backend supervision is stopping"
-                        );
-                        break Err(error);
+                _ = tokio::time::sleep(SUPERVISION_POLL_INTERVAL) => {
+                    if memory_task.as_ref().is_some_and(|task| task.is_finished()) {
+                        let task = memory_task.take().expect("finished memory notification task");
+                        let outcome = memory_notification_exit(task.await);
+                        break outcome.and_then(|()| Err(WorkerApplicationError::new(
+                            WorkerApplicationErrorKind::Shutdown,
+                            "Worker memory notification exited before role drain",
+                        )));
                     }
-                    Ok(None) => {
-                        // Reclaim stopped funding domains even between queries.
-                        host.maintain_memory(MEMORY_MAINTENANCE_BATCH);
+                    match host.poll_failure() {
+                        Ok(Some(error)) | Err(error) => {
+                            tracing::error!(
+                                reason = "supervised_failure",
+                                %error,
+                                "backend supervision is stopping"
+                            );
+                            break Err(error);
+                        }
+                        Ok(None) => {}
                     }
-                },
+                }
             }
         },
     };
@@ -123,7 +138,26 @@ pub async fn run_until_shutdown(
             )
         })
         .and_then(|stopped| stopped);
-    combine(combine(primary, drain), stopped)
+    memory_stop_request.request();
+    let memory_stopped = match memory_task {
+        Some(task) => memory_notification_exit(task.await),
+        None => Ok(()),
+    };
+    combine(combine(primary, drain), combine(stopped, memory_stopped))
+}
+
+fn memory_notification_exit(
+    result: Result<std::io::Result<()>, tokio::task::JoinError>,
+) -> Result<(), WorkerApplicationError> {
+    let error = match result {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(error)) => error.to_string(),
+        Err(error) => error.to_string(),
+    };
+    Err(WorkerApplicationError::new(
+        WorkerApplicationErrorKind::Shutdown,
+        format!("Worker memory notification failed: {error}"),
+    ))
 }
 
 fn decide_ready(

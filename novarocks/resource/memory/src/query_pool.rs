@@ -1,0 +1,393 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Live worker memory accounting. Query registrations carry no ownership.
+
+use std::{collections::BTreeMap, io, os::unix::net::UnixDatagram};
+
+use crate::{
+    ExternalRef, NodeQueryMemoryLimit,
+    sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
+};
+
+mod limit;
+use limit::QueryBytes;
+pub use limit::{AttemptMemoryLimit, ExceededMemoryLimit, MemoryLimitStatus};
+
+#[derive(Debug)]
+pub struct LocalMemoryManager {
+    process_bound_bytes: u64,
+    worker: Option<WorkerMemory>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PoolMemorySnapshot {
+    pub capacity_bytes: u64,
+    pub accounted_bytes: i64,
+    pub residual_bytes: i64,
+    pub query_contexts: usize,
+    pub query_accounted_bytes: i128,
+}
+
+#[derive(Debug)]
+struct WorkerMemory {
+    headroom_bytes: u64,
+    administrator_limit_bytes: u64,
+    pool: Arc<MemoryPool>,
+    registry: Arc<QueryRegistry>,
+}
+
+#[derive(Debug)]
+pub enum QueryMemoryError {
+    WorkerOnly,
+    InvalidLayout,
+    LimitMismatch { original: u64, requested: u64 },
+    Notification(io::Error),
+}
+
+impl std::fmt::Display for QueryMemoryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WorkerOnly => f.write_str("query memory is available only on a worker"),
+            Self::InvalidLayout => f.write_str("worker memory limits exceed the process bound"),
+            Self::LimitMismatch {
+                original,
+                requested,
+            } => write!(
+                f,
+                "query memory limit differs from the frozen limit: {requested} bytes, expected {original} bytes"
+            ),
+            Self::Notification(error) => write!(f, "memory pool notification: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for QueryMemoryError {}
+
+impl LocalMemoryManager {
+    pub const fn for_coordinator(process_bound_bytes: u64) -> Self {
+        Self {
+            process_bound_bytes,
+            worker: None,
+        }
+    }
+
+    pub fn for_worker(
+        process_bound_bytes: u64,
+        headroom_bytes: u64,
+        administrator_limit_bytes: u64,
+    ) -> Result<Self, QueryMemoryError> {
+        let capacity = process_bound_bytes
+            .checked_sub(headroom_bytes)
+            .filter(|capacity| administrator_limit_bytes <= *capacity)
+            .filter(|_| administrator_limit_bytes > 0)
+            .ok_or(QueryMemoryError::InvalidLayout)?;
+        Ok(Self {
+            process_bound_bytes,
+            worker: Some(WorkerMemory {
+                headroom_bytes,
+                administrator_limit_bytes,
+                pool: Arc::new(MemoryPool::new(capacity).map_err(QueryMemoryError::Notification)?),
+                registry: Arc::new(QueryRegistry::default()),
+            }),
+        })
+    }
+
+    pub const fn process_bound_bytes(&self) -> u64 {
+        self.process_bound_bytes
+    }
+
+    pub fn headroom_bytes(&self) -> Option<u64> {
+        self.worker.as_ref().map(|worker| worker.headroom_bytes)
+    }
+
+    pub fn pool(&self) -> Option<&MemoryPool> {
+        self.worker.as_ref().map(|worker| &*worker.pool)
+    }
+
+    pub fn pool_handle(&self) -> Option<Arc<MemoryPool>> {
+        self.worker.as_ref().map(|worker| worker.pool.clone())
+    }
+
+    pub fn live_queries(&self) -> usize {
+        self.worker
+            .as_ref()
+            .map_or(0, |worker| worker.registry.entries.lock().unwrap().len())
+    }
+
+    pub fn pool_snapshot(&self) -> Option<PoolMemorySnapshot> {
+        let worker = self.worker.as_ref()?;
+        let accounted = worker.pool.accounted_bytes();
+        let residual = worker.pool.residual_bytes();
+        Some(PoolMemorySnapshot {
+            capacity_bytes: worker.pool.capacity_bytes(),
+            accounted_bytes: accounted,
+            residual_bytes: residual,
+            query_contexts: self.live_queries(),
+            query_accounted_bytes: i128::from(accounted) - i128::from(residual),
+        })
+    }
+
+    pub fn effective_query_limit(&self, requested_bytes: Option<u64>) -> Option<u64> {
+        self.worker.as_ref().map(|worker| {
+            NodeQueryMemoryLimit::new(worker.administrator_limit_bytes, requested_bytes)
+                .effective_bytes()
+        })
+    }
+
+    pub fn open_query(
+        &self,
+        id: ExternalRef,
+        requested_bytes: Option<u64>,
+    ) -> Result<QueryContext, QueryMemoryError> {
+        let worker = self.worker.as_ref().ok_or(QueryMemoryError::WorkerOnly)?;
+        let limit = NodeQueryMemoryLimit::new(worker.administrator_limit_bytes, requested_bytes)
+            .effective_bytes();
+        QueryRegistry::open(&worker.registry, &worker.pool, id, limit)
+    }
+}
+
+/// A decrease advances the version even when no receiver has subscribed.
+/// The nonblocking datagram wakes an already parked consumer. A full socket
+/// already contains a signal for the consumer to drain.
+#[derive(Debug)]
+pub struct MemoryPool {
+    capacity: u64,
+    accounted: AtomicI64,
+    residual: AtomicI64,
+    decrease_version: AtomicU64,
+    waiters: Arc<AtomicU64>,
+    #[cfg(not(miri))]
+    signal: UnixDatagram,
+    receiver: Mutex<Option<UnixDatagram>>,
+}
+
+impl MemoryPool {
+    fn new(capacity: u64) -> io::Result<Self> {
+        #[cfg(not(miri))]
+        let (signal, receiver) = {
+            let (signal, receiver) = UnixDatagram::pair()?;
+            signal.set_nonblocking(true)?;
+            (signal, Some(receiver))
+        };
+        // Miri checks the raw allocation tails; it cannot open a socket pair.
+        #[cfg(miri)]
+        let receiver = None;
+        Ok(Self {
+            capacity,
+            accounted: AtomicI64::new(0),
+            residual: AtomicI64::new(0),
+            decrease_version: AtomicU64::new(0),
+            waiters: Arc::new(AtomicU64::new(0)),
+            #[cfg(not(miri))]
+            signal,
+            receiver: Mutex::new(receiver),
+        })
+    }
+
+    pub const fn capacity_bytes(&self) -> u64 {
+        self.capacity
+    }
+
+    pub fn accounted_bytes(&self) -> i64 {
+        self.accounted.load(Ordering::Acquire)
+    }
+
+    pub fn residual_bytes(&self) -> i64 {
+        self.residual.load(Ordering::Acquire)
+    }
+
+    pub fn decrease_version(&self) -> u64 {
+        self.decrease_version.load(Ordering::SeqCst)
+    }
+
+    /// Hand off the sole receiver to the runtime that wakes parked work.
+    pub fn take_decrease_receiver(&self) -> Option<UnixDatagram> {
+        self.receiver.lock().unwrap().take()
+    }
+
+    pub fn register_decrease_wait(&self) -> PoolDecreaseWait {
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        PoolDecreaseWait(self.waiters.clone())
+    }
+
+    fn try_credit(&self, delta: i64) -> bool {
+        self.accounted
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |before| {
+                before
+                    .checked_add(delta)
+                    .filter(|after| i128::from(*after) <= i128::from(self.capacity))
+            })
+            .is_ok()
+    }
+
+    fn report(&self, delta: i64) {
+        self.accounted.fetch_add(delta, Ordering::AcqRel);
+        if delta < 0 {
+            self.decrease_version.fetch_add(1, Ordering::SeqCst);
+            #[cfg(not(miri))]
+            if self.waiters.load(Ordering::SeqCst) != 0 {
+                loop {
+                    match self.signal.send(&[0]) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+
+    fn report_residual(&self, delta: i64) {
+        self.residual.fetch_add(delta, Ordering::AcqRel);
+        self.report(delta);
+    }
+}
+
+#[must_use]
+pub struct PoolDecreaseWait(Arc<AtomicU64>);
+
+impl Drop for PoolDecreaseWait {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Default)]
+struct QueryRegistry {
+    entries: Mutex<BTreeMap<ExternalRef, QueryEntry>>,
+    generation: AtomicU64,
+}
+
+#[derive(Debug)]
+struct QueryEntry {
+    generation: u64,
+    context: Weak<QueryMemory>,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueryContext(Arc<QueryMemory>);
+
+#[derive(Debug)]
+struct QueryMemory {
+    id: ExternalRef,
+    generation: u64,
+    registry: Weak<QueryRegistry>,
+    pool: Arc<MemoryPool>,
+    bytes: QueryBytes,
+    consumers: scope::Consumers,
+}
+
+impl QueryRegistry {
+    fn open(
+        registry: &Arc<Self>,
+        pool: &Arc<MemoryPool>,
+        id: ExternalRef,
+        limit: u64,
+    ) -> Result<QueryContext, QueryMemoryError> {
+        let mut entries = registry.entries.lock().unwrap();
+        if let Some(existing) = entries.get(&id).and_then(|entry| entry.context.upgrade()) {
+            drop(entries);
+            let original = existing.bytes.limit();
+            if original != limit {
+                return Err(QueryMemoryError::LimitMismatch {
+                    original,
+                    requested: limit,
+                });
+            }
+            return Ok(QueryContext(existing));
+        }
+        let generation = registry.generation.fetch_add(1, Ordering::Relaxed);
+        let context = Arc::new(QueryMemory {
+            id,
+            generation,
+            registry: Arc::downgrade(registry),
+            pool: pool.clone(),
+            bytes: QueryBytes::new(limit),
+            consumers: scope::Consumers::default(),
+        });
+        entries.insert(
+            id,
+            QueryEntry {
+                generation,
+                context: Arc::downgrade(&context),
+            },
+        );
+        Ok(QueryContext(context))
+    }
+}
+
+impl Drop for QueryMemory {
+    fn drop(&mut self) {
+        debug_assert_eq!(self.bytes.accounted(), 0);
+        if let Some(registry) = self.registry.upgrade() {
+            let mut entries = registry.entries.lock().unwrap();
+            if entries
+                .get(&self.id)
+                .is_some_and(|entry| entry.generation == self.generation)
+            {
+                entries.remove(&self.id);
+            }
+        }
+    }
+}
+
+impl QueryContext {
+    pub fn id(&self) -> ExternalRef {
+        self.0.id
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.0.generation
+    }
+
+    pub fn pool(&self) -> &MemoryPool {
+        &self.0.pool
+    }
+
+    pub fn limit_bytes(&self) -> u64 {
+        self.0.bytes.limit()
+    }
+
+    pub fn accounted_bytes(&self) -> i64 {
+        self.0.bytes.accounted()
+    }
+
+    pub fn peak_bytes(&self) -> u64 {
+        self.0.bytes.peak()
+    }
+
+    pub fn same_query(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn report(&self, attempt: &AttemptMemoryLimit, delta: i64) {
+        self.0.bytes.report(Some(attempt), delta);
+        self.0.pool.report(delta);
+    }
+
+    fn transfer_to_residual(&self, delta: i64) {
+        self.0.bytes.report(None, -delta);
+        self.0.pool.residual.fetch_add(delta, Ordering::AcqRel);
+    }
+}
+
+mod scope;
+pub(crate) use scope::RecordRoute;
+pub use scope::{
+    ActiveMemoryScope, MemoryConsumer, MemoryConsumerBytes, MemoryScope, MemoryScopeObservation,
+    PrepaidMemory, PrepaidMemoryError,
+};

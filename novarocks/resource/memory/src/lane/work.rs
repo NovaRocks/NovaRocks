@@ -25,19 +25,14 @@ use std::collections::BTreeMap;
 
 const CLOSED: u64 = 1 << 63;
 const CLEANUP_SEALED: u64 = 1 << 62;
-const SLOT: u64 = 1 << 31;
-const SCOPES: u64 = SLOT - 1;
-const SLOTS: u64 = (CLEANUP_SEALED - 1) ^ SCOPES;
+const SCOPES: u64 = CLEANUP_SEALED - 1;
 const WIDE: u64 = 1 << 62;
 const COMPACT_BYTES: u64 = WIDE - 1;
 
-const MAX_BATCH: u64 = 1024 * 1024;
-const MIN_BATCH: u64 = 4 * 1024;
-const RESERVE_DIVISOR: u128 = 16;
-const RETURN_MULTIPLIER: u64 = 2;
-
 #[derive(Debug)]
 pub(crate) enum RecordAccounting {
+    Live(Arc<crate::query_pool::RecordRoute>),
+    Prepaid(Arc<FundingOrigin>),
     Work(WorkCommitmentRef),
     Funding {
         observer: WorkCommitmentRef,
@@ -49,20 +44,23 @@ pub(crate) enum RecordAccounting {
 pub(crate) struct WorkCommitmentRef(Arc<WorkCommitment>);
 
 #[derive(Debug)]
-pub(crate) struct FundingOrigin {
-    work: WorkCommitmentRef,
-    live: Mutex<FundingLive>,
+pub(crate) enum FundingOrigin {
+    Legacy {
+        work: WorkCommitmentRef,
+        live: Mutex<FundingLive>,
+    },
+    Pool(crate::domain::pooled::PoolFundingOrigin),
 }
 
 #[derive(Debug, Default)]
-struct FundingLive {
+pub(crate) struct FundingLive {
     bytes: u64,
     residual: bool,
 }
 
 impl FundingOrigin {
     pub(crate) fn new(work: WorkCommitmentRef) -> Self {
-        Self {
+        Self::Legacy {
             work,
             live: Mutex::new(FundingLive::default()),
         }
@@ -72,24 +70,30 @@ impl FundingOrigin {
         if delta == 0 {
             return;
         }
-        let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
-        let Some(bytes) = live.bytes.checked_add_signed(delta) else {
-            self.work.get().flag_coverage();
-            return;
-        };
-        if live.residual {
-            self.work.get().change_funded_residual(delta);
+        match self {
+            Self::Pool(origin) => origin.change_live(delta),
+            Self::Legacy { work, live } => {
+                let mut live = live.lock().unwrap_or_else(|error| error.into_inner());
+                let Some(bytes) = live.bytes.checked_add_signed(delta) else {
+                    work.get().flag_coverage();
+                    return;
+                };
+                if live.residual {
+                    work.get().change_funded_residual(delta);
+                }
+                live.bytes = bytes;
+            }
         }
-        live.bytes = bytes;
     }
 
     /// The original funding ledger loses the whole domain. The node retains
     /// the actual payload, independently of buffered observations and idle.
     pub(crate) fn transfer(&self, obligation: u64) {
-        let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
-        self.work
-            .get()
-            .transfer_funded_residual(obligation, live.bytes);
+        let Self::Legacy { work, live } = self else {
+            unreachable!("pooled origin has no legacy funding ledger");
+        };
+        let mut live = live.lock().unwrap_or_else(|error| error.into_inner());
+        work.get().transfer_funded_residual(obligation, live.bytes);
         live.residual = true;
     }
 }
@@ -190,7 +194,6 @@ pub(crate) struct WorkCommitment {
     published: AtomicU64,
     scopes: AtomicU64,
     direct_events: AtomicU64,
-    reservation: Reservation,
     query: Option<QueryWork>,
     pub(crate) decision: Mutex<WorkDecision>,
 }
@@ -222,30 +225,6 @@ pub(crate) enum WorkChargeRefusal {
     NodeQuery(NodeQueryRefusal),
 }
 
-#[derive(Debug, Default)]
-struct Reservation {
-    limit: u64,
-    slots: usize,
-    batch: u64,
-}
-
-impl Reservation {
-    fn new(limit: u64, slots: usize) -> Self {
-        let slots = slots.max(1);
-        Self {
-            limit,
-            slots,
-            batch: Self::batch_size(limit, slots, RESERVE_DIVISOR),
-        }
-    }
-
-    fn batch_size(limit: u64, slots: usize, reserve_divisor: u128) -> u64 {
-        let denominator = reserve_divisor * u128::from(RETURN_MULTIPLIER) * slots as u128;
-        let batch = ((u128::from(limit) / denominator) as u64).min(MAX_BATCH);
-        if batch >= MIN_BATCH { batch } else { 0 }
-    }
-}
-
 impl WorkCommitmentRef {
     /// The funding lane already retains a record observer. A single shared
     /// observer per authority supplies sequence freshness, without issuing
@@ -258,18 +237,13 @@ impl WorkCommitmentRef {
         }))
     }
 
-    pub(crate) fn governed_with_reservations(
+    pub(crate) fn governed(
         authority: &WorkAuthority,
         limit: u64,
-        slots: usize,
         query: Option<(AccountId, Arc<NodeQueryQuota>)>,
     ) -> Self {
-        let reservation_limit = query.as_ref().map_or(limit, |(_, quota)| {
-            limit.min(quota.limit().effective_bytes())
-        });
         Self(Arc::new(WorkCommitment {
             authority: Some(authority.clone()),
-            reservation: Reservation::new(reservation_limit, slots),
             query: query.map(|(account, quota)| QueryWork {
                 quota,
                 account,
@@ -694,41 +668,6 @@ impl WorkCommitment {
         self.coverage_faults.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn try_take_slot(&self) -> bool {
-        let claimed = self
-            .scopes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (state & CLOSED == 0
-                    && state & SLOTS != SLOTS
-                    && ((state & SLOTS) / SLOT) < self.reservation.slots as u64)
-                    .then(|| state + SLOT)
-            })
-            .is_ok();
-        if claimed && self.is_closed() {
-            self.scopes.fetch_sub(SLOT, Ordering::Release);
-            return false;
-        }
-        if claimed
-            && let Some(query) = &self.query
-            && !query.quota.take_reservation_slot()
-        {
-            self.scopes.fetch_sub(SLOT, Ordering::Release);
-            return false;
-        }
-        claimed
-    }
-
-    fn try_refill(&self, bytes: u64) -> bool {
-        self.charge_checked(
-            bytes,
-            self.reservation.limit,
-            true,
-            AccountId::new(0),
-            bytes,
-        )
-        .is_ok()
-    }
-
     pub(crate) fn record_growth(&self, bytes: u64) {
         let Some(query) = &self.query else {
             if self.charge_inner(bytes, u64::MAX, false).is_err() {
@@ -820,155 +759,29 @@ impl Drop for FundingFact<'_> {
     }
 }
 
-/// Local to a synchronous binding and used by a single thread. A Work scope
-/// owns the right to one copy of this slot through its final return.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WorkStock {
-    balance: u64,
-    slot: StockSlot,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-enum StockSlot {
-    #[default]
-    Unclaimed,
-    Held,
-    Direct,
-}
-
-impl WorkStock {
-    pub(crate) const fn new() -> Self {
-        Self {
-            balance: 0,
-            slot: StockSlot::Unclaimed,
-        }
-    }
-
-    pub(crate) fn consume(&mut self, work: &WorkCommitment, bytes: u64) {
-        let batch = work.reservation.batch;
-        if bytes >= batch || work.is_closed() {
-            work.record_growth(bytes);
-            return;
-        }
-        if matches!(self.slot, StockSlot::Unclaimed) {
-            self.slot = if work.try_take_slot() {
-                StockSlot::Held
-            } else {
-                StockSlot::Direct
-            };
-        }
-        if !matches!(self.slot, StockSlot::Held) {
-            work.record_growth(bytes);
-        } else if let Some(remaining) = self.balance.checked_sub(bytes) {
-            self.balance = remaining;
-        } else if work.try_refill(batch) {
-            self.balance += batch - bytes;
-        } else {
-            let deficit = bytes - std::mem::take(&mut self.balance);
-            work.record_growth(deficit);
-        }
-    }
-
-    pub(crate) fn release(&mut self, work: &WorkCommitment, bytes: u64) {
-        let batch = work.reservation.batch;
-        if bytes >= batch || !matches!(self.slot, StockSlot::Held) {
-            work.refund(bytes);
-            return;
-        }
-        let limit = RETURN_MULTIPLIER * batch;
-        self.balance += bytes;
-        if self.balance > limit {
-            work.refund(self.balance - limit);
-            self.balance = limit;
-        }
-    }
-
-    pub(crate) fn return_idle(&mut self, work: &WorkCommitment) {
-        work.refund(std::mem::take(&mut self.balance));
-    }
-
-    pub(crate) fn finish(&mut self, work: &WorkCommitment) {
-        self.return_idle(work);
-        if matches!(self.slot, StockSlot::Held) {
-            if let Some(query) = &work.query {
-                query.quota.release_reservation_slot();
-            }
-            work.scopes.fetch_sub(SLOT, Ordering::Release);
-        }
-        *self = Self::new();
-    }
-}
-
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
 
     #[test]
-    fn reservation_batch_respects_integer_minimum_and_full_batch_boundaries() {
-        let scaled = 16 * 2 * 64;
-        assert_eq!(Reservation::new(MIN_BATCH * scaled - 1, 64).batch, 0);
-        assert_eq!(Reservation::new(MIN_BATCH * scaled, 64).batch, MIN_BATCH);
-        assert_eq!(
-            Reservation::new(MAX_BATCH * scaled - 1, 64).batch,
-            MAX_BATCH - 1
-        );
-        assert_eq!(Reservation::new(MAX_BATCH * scaled, 64).batch, MAX_BATCH);
-        assert_eq!(Reservation::batch_size(2 << 30, 64, 16), 1 << 20);
-        assert_eq!(Reservation::batch_size(2 << 30, 64, 32), 512 << 10);
-    }
-
-    #[test]
-    fn slots_at_capacity_and_release_only_threads_cannot_retain_extra_stock() {
-        const LIMIT: u64 = 1024 * 1024;
-        const BATCH: u64 = LIMIT / (16 * 2);
-        const ALLOCATION: u64 = 4096;
-        let owner = WorkCommitmentRef::governed_with_reservations(
-            &WorkAuthority::default(),
-            LIMIT,
-            1,
-            None,
-        );
-        let work = owner.get();
-        let mut first = WorkStock::new();
-        let mut second = WorkStock::new();
-        first.consume(work, ALLOCATION);
-        second.consume(work, ALLOCATION);
-        assert_eq!(work.committed_bytes(), BATCH + ALLOCATION);
-        second.release(work, ALLOCATION);
-        assert_eq!(second.balance, 0);
-        assert_eq!(work.committed_bytes(), BATCH);
-        first.finish(work);
-        assert_eq!(work.committed_bytes(), ALLOCATION);
-        second.release(work, ALLOCATION);
-        second.finish(work);
-        assert_eq!(work.committed_bytes(), 0);
-    }
-
-    #[test]
     fn wide_amount_keeps_the_full_original_funding_width() {
-        let owner = WorkCommitmentRef::governed_with_reservations(
-            &WorkAuthority::default(),
-            u64::MAX,
-            16,
-            None,
-        );
+        let owner = WorkCommitmentRef::governed(&WorkAuthority::default(), u64::MAX, None);
         let work = owner.get();
         assert_eq!(
             work.charge_inner(COMPACT_BYTES, u64::MAX, false),
             Ok(COMPACT_BYTES)
         );
-        assert!(!work.try_refill(MIN_BATCH));
         assert_eq!(
             work.charge_inner(u64::MAX - COMPACT_BYTES, u64::MAX, false),
             Ok(u64::MAX)
         );
         assert_eq!(work.charge_inner(1, u64::MAX, false), Err(u64::MAX));
         work.close_scopes();
-        work.refund(u64::MAX - MIN_BATCH);
-        assert_eq!(work.committed_bytes(), MIN_BATCH);
+        let remaining = 4096;
+        work.refund(u64::MAX - remaining);
+        assert_eq!(work.committed_bytes(), remaining);
         assert_eq!(work.peak(), u64::MAX);
-        assert!(!work.try_refill(MIN_BATCH));
-        work.refund(MIN_BATCH);
+        work.refund(remaining);
         assert_eq!(work.committed_bytes(), 0);
     }
 }

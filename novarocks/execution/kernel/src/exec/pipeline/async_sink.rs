@@ -1403,21 +1403,26 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
             shared: self.shared.clone(),
             control: self.error_state.as_ref().unwrap().clone(),
         }));
-        self.join = Some(executor.spawn_with_memory_observation(
-            task,
-            state.memory_observation(),
-            || SinkActorFrame {
-                future: Some(ManuallyDrop::new(Box::pin(drain_loop(
-                    start,
-                    shared.clone(),
-                    control.clone(),
-                    bind_unknown,
-                    account,
-                )))),
-                shared,
-                control: control.clone(),
-            },
-        )?);
+        self.join = Some(
+            executor.spawn_task_actor(
+                task,
+                state
+                    .query_memory()
+                    .and_then(|memory| memory.memory_scope()),
+                state.memory_observation(),
+                || SinkActorFrame {
+                    future: Some(ManuallyDrop::new(Box::pin(drain_loop(
+                        start,
+                        shared.clone(),
+                        control.clone(),
+                        bind_unknown,
+                        account,
+                    )))),
+                    shared,
+                    control: control.clone(),
+                },
+            )?,
+        );
         binding
     }
     fn begin_exit(&mut self) -> ExecutionResult<()> {

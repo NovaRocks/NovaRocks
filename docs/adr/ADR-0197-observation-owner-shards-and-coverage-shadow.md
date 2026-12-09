@@ -6,7 +6,7 @@ status: active
 supersedes: []
 partially-supersedes: [ADR-0167]
 superseded-by: null
-partially-superseded-by: [ADR-0282]
+partially-superseded-by: [ADR-0282, ADR-0315]
 date: 2026-10-23
 provenance:
   - "discussion: 2026-10-23 observation owner scope, bounded record regions and role diagnostics"

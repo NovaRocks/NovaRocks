@@ -2077,3 +2077,64 @@ fn drop_view_materialized_target_uses_generic_user_error_and_its_statement_locat
 }
 
 mod iceberg_commit;
+
+#[test]
+fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
+    use novarocks_execution_contract::{
+        TaskIdentity,
+        failure::{ResourceDimension, ResourceFacts, ResourceScope, memory_reason},
+        local_memory::{LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers},
+    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+
+    let root = TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(3, 7), AttemptId::new(1).unwrap()).unwrap(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        WorkerProcessId::new_v7(),
+    );
+    let fact = FailureFact::new(
+        FailureClass::Resource,
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+    )
+    .with_resource(ResourceFacts {
+        request_scope: Some(ResourceScope::Request),
+        constraint_scope: Some(ResourceScope::Query),
+        dimension: ResourceDimension::Bytes,
+        requested: Some(1_538),
+        required_growth: None,
+        limit: Some(0),
+        live: None,
+        committed: Some(1_538),
+    });
+    let project = |consumers: &[LocalMemoryConsumerBytes<'_>]| {
+        let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
+            fact,
+            LocalMemoryConsumers::encode(consumers).unwrap(),
+            ExecutionFailureSite::RootRead { root },
+        ));
+        query_error(TrinoErrorSource::Execution {
+            error: &error,
+            sql: "",
+        })
+    };
+    let projected = project(&[]);
+    assert_eq!(projected.error_code, 131_079);
+    assert_eq!(projected.error_name, "EXCEEDED_LOCAL_MEMORY_LIMIT");
+    assert_eq!(projected.error_type, "INSUFFICIENT_RESOURCES");
+    assert_eq!(
+        projected.message,
+        "Query exceeded per-node memory limit of 0B [Allocated: 1.50kB, Delta: 1.50kB]"
+    );
+
+    let unknown = project(&[LocalMemoryConsumerBytes {
+        consumer: LocalMemoryConsumer::Stage(root.stage_id()),
+        bytes: 1_538,
+    }]);
+    assert_eq!(unknown.error_code, 65_536);
+    assert!(
+        unknown
+            .message
+            .contains("absent from its original query attempt")
+    );
+}

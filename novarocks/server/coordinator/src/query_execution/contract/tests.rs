@@ -187,7 +187,6 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
         orc_use_column_names: true,
         enable_file_metacache: true,
         enable_file_pagecache: true,
-        work_memory_limit_bytes: Some(4096),
         enable_scan_datacache: true,
         enable_populate_datacache: true,
         enable_datacache_async_populate_mode: true,
@@ -206,7 +205,6 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
     assert!(runtime.enable_profile);
     assert_eq!(runtime.runtime_profile_report_interval, Some(7));
     assert_eq!(runtime.pipeline_dop, Some(8));
-    assert_eq!(runtime.exec_mem_limit, Some(4096));
     assert_eq!(runtime.node_query_memory_limit_bytes, Some(1 << 20));
     assert_eq!(runtime.runtime_filter_scan_wait_time_ms, Some(250));
     assert_eq!(runtime.runtime_filter_wait_timeout_ms, Some(5000));

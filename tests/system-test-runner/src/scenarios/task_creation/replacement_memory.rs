@@ -13,10 +13,7 @@ use novarocks_cluster_harness::{
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::TaskFailurePhase;
-use novarocks_failpoint::{
-    QueryLifecycleFaultKind,
-    observation_marker::{QUERY_WORK_RETIREMENT, REPLACEMENT_QUERY_BACKING},
-};
+use novarocks_failpoint::{QueryLifecycleFaultKind, observation_marker::REPLACEMENT_QUERY_BACKING};
 use novarocks_types::QueryId;
 use serde_json::json;
 use std::path::Path;
@@ -26,7 +23,6 @@ const READ: &str = "WITH SESSION query_max_memory_per_node = '100MB' \
     SELECT a.ready AND b.ready \
     FROM (SELECT id, sleep(10) AS ready FROM memory_fixed.ns.input) a \
     FULL OUTER JOIN (SELECT id, sleep(10) AS ready FROM memory_peer.ns.input) b ON a.id = b.id";
-const WORK_LOG: &str = "backing-owner-work.log";
 
 struct ReplacementMemory {
     rest_catalogs: StaticRestCatalogs,
@@ -53,6 +49,14 @@ pub(super) fn scenarios() -> impl Iterator<Item = Box<dyn Scenario>> {
 }
 
 impl ReplacementMemory {
+    fn retains_query_scope(&self) -> bool {
+        self.retained == 60
+    }
+
+    fn expects_memory_failure(&self) -> bool {
+        self.retains_query_scope() && !self.release_first
+    }
+
     fn action(&self) -> &'static str {
         if self.retained == 60 {
             QueryLifecycleFaultKind::ReplacementMemorySixtySixty.as_str()
@@ -122,19 +126,6 @@ impl Scenario for ReplacementMemory {
                 "query.max-memory-per-node",
                 "100MB",
             );
-            if index == 0 {
-                let path = root.canonicalize()?.join(WORK_LOG);
-                config.config_overlay.set(
-                    target,
-                    RoleFile::Config,
-                    "log.path",
-                    path.to_string_lossy().into_owned(),
-                );
-                config.config_overlay.set(target, RoleFile::Log, "", "INFO");
-                config
-                    .config_overlay
-                    .set(target, RoleFile::Log, "novarocks::query_work", "DEBUG");
-            }
             be.apply_to_overlay(&mut config.config_overlay, RoleTarget::Be(index));
         }
         Ok(config)
@@ -222,6 +213,25 @@ impl Scenario for ReplacementMemory {
             ensure!(response.status() == 200, "replacement first GET failed");
             assert_unread(response)?;
             let old = await_backing(context, &selected.token)?;
+            let pool = context.handle().worker_metrics_text(0)?;
+            let residual = pool
+                .lines()
+                .find_map(|line| line.strip_prefix("novarocks_memory_pool_residual_bytes "))
+                .context("original Worker omitted its residual gauge")?
+                .parse::<i64>()?;
+            if !self.retains_query_scope() {
+                ensure!(
+                    residual >= (self.retained * MIB) as i64,
+                    "bare original backing did not remain in the pool residual"
+                );
+            }
+            std::fs::write(
+                context
+                    .scenario_root()
+                    .join("replacement-before-retry.prom"),
+                pool,
+            )?;
+
             let query = backing_query(&old)?;
             let attribution = query
                 .process_attribution()
@@ -255,7 +265,7 @@ impl Scenario for ReplacementMemory {
                     .context("replacement replay was already consumed")?,
                 deadline,
             );
-            let wire = if self.release_first {
+            let wire = if !self.expects_memory_failure() {
                 read.and_then(check_rows)
             } else {
                 (|| -> Result<()> {
@@ -354,7 +364,7 @@ impl ReplacementMemory {
         old: &str,
         query: QueryId,
     ) -> Result<()> {
-        if self.release_first {
+        if !self.expects_memory_failure() {
             ensure!(
                 terminal.failure_fact.is_none() && terminal.worker_participations_converged,
                 "replacement read did not finish successfully with converged participations: {terminal:?}"
@@ -382,9 +392,11 @@ impl ReplacementMemory {
             .resource()
             .context("missing original replacement budget")?;
         ensure!(
-            resource.committed == Some(self.retained * MIB)
+            resource
+                .committed
+                .is_some_and(|bytes| bytes >= self.retained * MIB)
                 && resource.requested == Some(self.requested * MIB)
-                && resource.required_growth == Some(self.requested * MIB),
+                && resource.required_growth.is_none(),
             "the exact refused growth lost its predecessor's backing: {resource:?}"
         );
         Ok(())
@@ -409,9 +421,22 @@ impl ReplacementMemory {
         let (release, replacement, result) = if self.release_first {
             (*second, *third, "granted")
         } else {
-            (*third, *second, "rejected")
+            (
+                *third,
+                *second,
+                if self.expects_memory_failure() {
+                    "rejected"
+                } else {
+                    "granted"
+                },
+            )
         };
-        let original_work = field(old, "account")?;
+        let original_scope = field(old, "scope")?;
+        let ownership = if self.retains_query_scope() {
+            "query"
+        } else {
+            "residual"
+        };
         let backend = field(old, "backend")?;
         for line in [release, replacement] {
             ensure!(
@@ -421,38 +446,26 @@ impl ReplacementMemory {
         }
         ensure!(
             field(old, "attempt")? == "1"
+                && field(old, "ownership")? == ownership
+                && field(release, "ownership")? == ownership
+                && field(replacement, "ownership")? == "query"
                 && field(old, "bytes")?.parse::<u64>()? == self.retained * MIB
                 && field(release, "event")? == "released"
                 && field(release, "attempt")? == "1"
-                && field(release, "account")? == original_work
+                && field(release, "scope")? == original_scope
                 && field(release, "bytes")?.parse::<u64>()? == self.retained * MIB
                 && field(replacement, "attempt")? == "2"
                 && field(replacement, "event")? == result
-                && field(replacement, "account")? != original_work
+                && field(replacement, "scope")? != original_scope
                 && field(replacement, "bytes")?.parse::<u64>()? == self.requested * MIB,
             "unexpected original allocation order: {events:?}"
-        );
-        let work_log = std::fs::read_to_string(context.scenario_root().join(WORK_LOG))?;
-        let query = query.to_string();
-        let retirement = work_log
-            .lines()
-            .find(|line| {
-                line.contains(QUERY_WORK_RETIREMENT)
-                    && field(line, "query").is_ok_and(|value| value == query)
-                    && field(line, "account").is_ok_and(|value| value == original_work)
-                    && field(line, "attempt").is_ok_and(|value| value == "1")
-                    && field(line, "backend").is_ok_and(|value| value == backend)
-            })
-            .context("original Work retirement omitted the surviving allocation")?;
-        ensure!(
-            field(retirement, "committed_bytes")?.parse::<u64>()? == self.retained * MIB,
-            "original Work retirement lost its still-live backing: {retirement}"
         );
         std::fs::write(
             context.scenario_root().join("replacement-backing.json"),
             serde_json::to_vec_pretty(&json!({
                 "events": events,
-                "original_work_retirement": retirement,
+                "original_scope": original_scope,
+                "original_ownership": ownership,
             }))?,
         )?;
         Ok(())

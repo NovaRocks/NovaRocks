@@ -457,6 +457,7 @@ fn rollback_terminal_observation() -> TerminalObservation {
         intent: TerminalIntent::FinishExistingTermination { output: None },
         normal_close_validated: false,
         output_released: true,
+        final_memory: None,
         final_statistics: None,
     }
 }

@@ -448,10 +448,8 @@ pub(crate) fn compose_worker_server_config(
         port: control_endpoint.port(),
     };
     let runtime_config = &config.runtime;
-    let configured_capacity_bytes = memory_authority.config().capacity_bytes;
-    let query_work_limit = runtime_config
-        .memory
-        .query_work_limit(configured_capacity_bytes)?;
+    let worker_memory = runtime_config.effective_worker_memory_layout()?;
+    let local_memory = compose_worker_local_memory(worker_memory)?;
     let frame_envelope = runtime_config.native_ingress.validate()?;
     tracing::info!(
         ordinary_frame_envelope_bytes = frame_envelope.ordinary_bytes,
@@ -511,8 +509,7 @@ pub(crate) fn compose_worker_server_config(
         node_version,
         function_set,
         memory_authority: std::sync::Arc::clone(&memory_authority),
-        query_work_limit: Some(query_work_limit),
-        node_query_limit: runtime_config.memory.prepared_node_query_limit,
+        local_memory: Some(std::sync::Arc::clone(&local_memory)),
         rpc_transport: backend_rpc_transport(worker_trust.transport()),
         rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
         announce,
@@ -569,8 +566,20 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(memory_authority),
+        process_memory: worker_process_memory_observation(memory_authority, local_memory),
     })
+}
+
+pub(crate) fn compose_worker_local_memory(
+    layout: novarocks_memory::protection::WorkerMemoryLayout,
+) -> anyhow::Result<std::sync::Arc<novarocks_memory::LocalMemoryManager>> {
+    Ok(std::sync::Arc::new(
+        novarocks_memory::LocalMemoryManager::for_worker(
+            layout.process_bound_bytes(),
+            layout.headroom_bytes(),
+            layout.node_query_limit_bytes().get(),
+        )?,
+    ))
 }
 
 /// What the Backend `/metrics` endpoint reports about this process's memory:
@@ -578,6 +587,7 @@ pub(crate) fn compose_worker_server_config(
 /// sampler for the physical readings.
 fn worker_process_memory_observation(
     memory_authority: std::sync::Arc<novarocks_memory::MemoryAuthority>,
+    local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
 ) -> novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
     // An unreadable jemalloc configuration was already logged at start-up;
     // its settings are then not exported rather than guessed.
@@ -593,6 +603,7 @@ fn worker_process_memory_observation(
         Ok(None) | Err(_) => Vec::new(),
     };
     novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
+        memory_pool: Some(local_memory),
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
         visible_memory: crate::memory_limit::visible_memory()
@@ -600,9 +611,7 @@ fn worker_process_memory_observation(
         sample: std::sync::Arc::new(move || {
             (
                 crate::memory_observation::attribution_snapshot()
-                    .with_observation_metadata_bytes(memory_authority.observation_metadata_bytes())
-                    .with_work_memory(memory_authority.work_memory_sample())
-                    .with_settlement(memory_authority.settlement_snapshot()),
+                    .with_observation_metadata_bytes(memory_authority.observation_metadata_bytes()),
                 crate::memory_observation::sample_physical(),
             )
         }),
@@ -634,7 +643,6 @@ pub(crate) fn compose_coordinator_role_config(
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     provider_manifest: std::sync::Arc<ServerProviderManifest>,
-    memory_authority: std::sync::Arc<novarocks_memory::MemoryAuthority>,
     runtime: tokio::runtime::Handle,
     filesystem: FsAccessResources,
     #[cfg(novarocks_dev_controls)] test_session: Option<
@@ -781,7 +789,6 @@ pub(crate) fn compose_coordinator_role_config(
         execution
     };
     Ok(CoordinatorRoleConfig {
-        memory_authority: std::sync::Arc::clone(&memory_authority),
         application: CoordinatorApplicationOpenConfig {
             execution,
             backend_open,
@@ -810,7 +817,7 @@ pub(crate) fn compose_coordinator_role_config(
             forwarded: http.forwarded,
             management_read_enabled: http.management_read_enabled,
             http_port: config.server.http_port,
-            memory_authority: std::sync::Arc::clone(&memory_authority),
+            process_bound_bytes: runtime_config.effective_process_mem_limit_bytes()?,
             process_memory: Some(coordinator_process_memory_observation()),
         },
         serving: CoordinatorServingConfig {
@@ -823,7 +830,6 @@ pub(crate) fn compose_coordinator_role_config(
             ),
             trino_listener,
             client_query_history: Some(runtime_config.coordinator_workload.query_history),
-            memory_authority: std::sync::Arc::clone(&memory_authority),
             #[cfg(novarocks_dev_controls)]
             native_trust: std::sync::Arc::clone(native_trust.trust()),
         },

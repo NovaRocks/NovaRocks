@@ -33,14 +33,11 @@ pub use client_lifecycle::{
     StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput,
     StatementDetailPlanNode, StatementDetailPlanNodeKind, StatementDetailStage,
     StatementDetailStagePlan, StatementDetailTask, StatementExecutionError,
-    StatementExecutionSnapshot, StatementExecutionWriter, StatementOutputStageGraph,
-    StatementStagePlan, StatementStageSnapshot, StatementStageState, StatementTaskAcceptance,
-    StatementTaskObservation, USER_CANCELED,
+    StatementExecutionSnapshot, StatementExecutionWriter, StatementMemoryStatistics,
+    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
+    StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
 };
-pub use client_lifecycle::{
-    ClientQueryDetail, ClientQueryDetailLookup, ClientQueryDetailResponseCharge,
-    ClientQueryHistoryReclaim,
-};
+pub use client_lifecycle::{ClientQueryDetail, ClientQueryDetailLookup};
 
 use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};
 use crate::session_control::{
@@ -232,14 +229,13 @@ impl QueryApplicationControl {
     pub fn with_client_query_history(
         process: novarocks_types::CoordinatorProcessId,
         config: ClientQueryHistoryConfig,
-        account: Option<novarocks_memory::Account>,
     ) -> Self {
-        Self::create(process, Some((config, account)))
+        Self::create(process, Some(config))
     }
 
     fn create(
         process: novarocks_types::CoordinatorProcessId,
-        config: Option<(ClientQueryHistoryConfig, Option<novarocks_memory::Account>)>,
+        config: Option<ClientQueryHistoryConfig>,
     ) -> Self {
         Self {
             state: Mutex::new(QueryControlState {

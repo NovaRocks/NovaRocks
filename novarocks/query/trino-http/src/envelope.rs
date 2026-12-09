@@ -63,6 +63,8 @@ pub(crate) struct Stats<'a> {
     internal_network_input_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     physical_written_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_memory_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -108,6 +110,7 @@ impl Stats<'_> {
         self.processed = snapshot.counters.into();
         self.internal_network_input_bytes = snapshot.counters.internal_network_input_bytes;
         self.physical_written_bytes = snapshot.counters.physical_written_bytes;
+        self.peak_memory_bytes = snapshot.memory.peak_user_reservation_bytes;
     }
 }
 
@@ -200,6 +203,7 @@ pub(crate) fn envelope<'a>(
             elapsed_time_millis: 0,
             internal_network_input_bytes: None,
             physical_written_bytes: None,
+            peak_memory_bytes: None,
         },
         warnings: [],
         error,

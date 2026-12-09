@@ -140,7 +140,7 @@ fn original_ancestor_policy_wakes_only_its_waiting_request() -> Result<(), Teard
     assert!(!unrelated.is_runnable());
     assert_eq!(node.waits().len(), 2);
     assert!(node.waits().iter().any(|entry| {
-        entry.work == work.id()
+        entry.owner == MemoryWaitOwner::Account(work.id())
             && matches!(&entry.phase, MemoryWaitPhase::Shortage { receipt, .. } if receipt.refusal.constraint_account == group.id())
     }));
 
@@ -150,7 +150,11 @@ fn original_ancestor_policy_wakes_only_its_waiting_request() -> Result<(), Teard
         .waits()
         .into_iter()
         .find_map(|wait| match wait.phase {
-            MemoryWaitPhase::Shortage { receipt, .. } if wait.work == work.id() => Some(receipt),
+            MemoryWaitPhase::Shortage { receipt, .. }
+                if wait.owner == MemoryWaitOwner::Account(work.id()) =>
+            {
+                Some(receipt)
+            }
             _ => None,
         })
         .unwrap();
@@ -436,4 +440,97 @@ fn refusing_work_reentry_leaves_no_unconsumed_grant() {
     node.maintain(128);
     assert!(authority.root().committed_bytes() < before + 4 * MIB);
     assert!(node.waits().is_empty());
+}
+
+#[tokio::test]
+async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_returns() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    let node = Arc::new(NodeMemory::new(authority()));
+    let manager = LocalMemoryManager::for_worker(4096, 1024, 3000).unwrap();
+    let pool = manager.pool_handle().unwrap();
+    let blocker = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let waiting = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+    let blocker_scope = blocker
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let waiting_scope = waiting
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(2),
+        )
+        .unwrap();
+    let credit = blocker_scope.try_prepaid(2600).unwrap();
+    let pump = node.attach_pool(pool.clone()).unwrap();
+    let stop = Notify::new();
+    let exercise = async {
+        let request = FundingRequest::new_pooled(
+            node.clone(),
+            waiting_scope.clone(),
+            holder(1),
+            NewDomainRequest::new(1024),
+        )
+        .unwrap();
+        let FundingRequestStatus::Waiting { availability, .. } = request.advance_pooled() else {
+            panic!("the original request must wait on real pool capacity");
+        };
+        assert_eq!(node.waits().len(), 1);
+        assert_eq!(node.waits()[0].owner, MemoryWaitOwner::Query(waiting.id()));
+
+        let wake = Arc::new(Notify::new());
+        let observed = wake.clone();
+        let _subscription = availability
+            .observable
+            .subscribe(Arc::new(move || observed.notify_one()));
+        std::thread::spawn(move || drop(credit)).join().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), wake.notified())
+            .await
+            .expect("the pool receiver must wake the parked request");
+        assert!(matches!(
+            request.advance_pooled(),
+            FundingRequestStatus::Ready
+        ));
+        assert!(node.waits().is_empty());
+        assert_eq!(waiting.accounted_bytes(), 1024);
+        assert_eq!(pool.accounted_bytes(), 1024);
+        // The original operator abandons the unconsumed authorization.
+        request.withdraw();
+        assert_eq!(waiting.accounted_bytes(), 0);
+        assert_eq!(pool.accounted_bytes(), 0);
+
+        let blocker = blocker_scope.try_prepaid(2600).unwrap();
+        let request = FundingRequest::new_pooled(
+            node.clone(),
+            waiting_scope.clone(),
+            holder(2),
+            NewDomainRequest::new(1024),
+        )
+        .unwrap();
+        assert!(matches!(
+            request.advance_pooled(),
+            FundingRequestStatus::Waiting { .. }
+        ));
+        request.withdraw();
+        drop(blocker);
+        assert!(matches!(
+            request.advance_pooled(),
+            FundingRequestStatus::Withdrawn
+        ));
+        assert!(request.take_result().is_none());
+        assert!(node.waits().is_empty());
+        assert_eq!(pool.accounted_bytes(), 0);
+        stop.notify_one();
+    };
+
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(pump.run_until(stop.notified()), exercise)
+    })
+    .await
+    .expect("notification pump and caller both complete");
+    result.unwrap();
 }

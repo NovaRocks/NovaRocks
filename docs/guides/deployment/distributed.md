@@ -544,14 +544,19 @@ coordinator 可以运行独立的本机 SQL 入口。中断公告满 30 秒后�
 | 启动拒绝 RPC 文件描述符基线 | 检查 worker soft `RLIMIT_NOFILE` 至少 1024、coordinator 至少 2048；在启动环境设置，不依赖 Server 自动提高。 |
 | `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `http-server.http.port`；metrics 使用 role-local registry，不会跨 coordinator/worker 混合。 |
 
-### MEM-1-M07 配置迁移
+### Worker 内存配置迁移
 
-进程 MemoryAuthority 的控制 floor 配置为
-`novarocks.runtime.memory.control-bytes`，缺省 64 MiB。coordinator 使用计数准入与原结果窗口。
-配置治理容量缺省为进程上界减去 `memory.heap-headroom-per-node`。worker 的 Work 上限
-取治理容量的四分之一并按字节向下取整。例如 512 MiB 治理容量对应 128 MiB Work 上限。
-worker 可显式设置 `query.max-memory-per-node` 约束本进程内同一查询的内存。coordinator 拒绝该键，跨进程查询保护缺口由有效配置报告说明。
-见 [ADR-0282](../../adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)。
+Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
+`query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
+P 的 70%。两项支持固定字节数，headroom 与查询上限之和须在 P 以内。
+coordinator 只提供进程内存观测，并以条数和最小寿命约束查询历史。
+
+在升级前移除 `novarocks.runtime.memory.capacity-bytes` 与
+`novarocks.runtime.memory.control-bytes`。旧版本的四分之一治理容量默认值改为 P 的 30%。
+会话属性 `query_max_memory_per_node` 可降低本条语句在每个 Worker 上的上限。
+同一节点内，属于同一 QueryId 的各次尝试共用这个上限。越限返回
+`EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
+见 [ADR-0315](../../adr/ADR-0315-account-worker-memory-by-trino-query-hierarchy.md)。
 
 ### 原结果保留预算与大快照
 

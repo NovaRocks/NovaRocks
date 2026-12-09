@@ -1075,6 +1075,7 @@ impl TaskExecutionHost for CompiledTaskHost {
                             },
                             normal_close_validated: false,
                             output_released: false,
+                            final_memory: None,
                             final_statistics,
                         })
                         .unwrap();

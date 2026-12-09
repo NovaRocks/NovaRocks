@@ -63,6 +63,30 @@ pub enum ResultReservationError {
 pub(crate) enum RootBackingReservationError {
     Retained(ResultReservationError),
     Work(novarocks_memory::CapacityError),
+    Pool(novarocks_memory::PrepaidMemoryError),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RootBackingSource<'a> {
+    Work(&'a novarocks_memory::Account),
+    Scope(&'a novarocks_memory::MemoryScope),
+}
+
+impl RootBackingSource<'_> {
+    pub(crate) fn reserve(
+        self,
+        bytes: usize,
+    ) -> Result<novarocks_memory::WorkBackingCredit, RootBackingReservationError> {
+        match self {
+            Self::Work(work) => work
+                .reserve_already_funded(bytes as u64)
+                .map_err(RootBackingReservationError::Work),
+            Self::Scope(scope) => {
+                novarocks_memory::WorkBackingCredit::for_scope(scope, bytes as u64)
+                    .map_err(RootBackingReservationError::Pool)
+            }
+        }
+    }
 }
 
 impl From<ResultReservationError> for RootBackingReservationError {
@@ -347,16 +371,22 @@ impl ResultRetainedBudget {
         key: ResultBufferKey,
         stream_byte_cap: usize,
         bytes: usize,
-        work: Option<&novarocks_memory::Account>,
+        source: Option<RootBackingSource<'_>>,
     ) -> Result<ResultWriteAdmission, RootBackingReservationError> {
-        let Some((credit, work_credit)) = self.try_reserve_root_envelope(
+        let (credit, work_credit) = match self.try_reserve_root_envelope(
             key,
             stream_byte_cap,
             bytes,
-            work.map(|account| (account, bytes)),
-        )?
-        else {
-            return Ok(ResultWriteAdmission::Blocked);
+            source.map(|source| (source, bytes)),
+        ) {
+            Ok(Some(grants)) => grants,
+            Ok(None)
+            | Err(RootBackingReservationError::Pool(
+                novarocks_memory::PrepaidMemoryError::PoolFull,
+            )) => {
+                return Ok(ResultWriteAdmission::Blocked);
+            }
+            Err(cause) => return Err(cause),
         };
         Ok(ResultWriteAdmission::Granted(
             credit.with_work_backing(work_credit),
@@ -371,7 +401,7 @@ impl ResultRetainedBudget {
         key: ResultBufferKey,
         stream_byte_cap: usize,
         bytes: usize,
-        work: Option<(&novarocks_memory::Account, usize)>,
+        source: Option<(RootBackingSource<'_>, usize)>,
     ) -> Result<
         Option<(
             ResultWriteCredit,
@@ -380,9 +410,9 @@ impl ResultRetainedBudget {
         RootBackingReservationError,
     > {
         let Some(work_credit) = self.try_charge(key, stream_byte_cap, bytes, || {
-            work.map(|(account, backing)| account.reserve_already_funded(backing as u64))
+            source
+                .map(|(source, backing)| source.reserve(backing))
                 .transpose()
-                .map_err(RootBackingReservationError::Work)
         })?
         else {
             return Ok(None);
@@ -1803,7 +1833,12 @@ mod tests {
         let budget = ResultRetainedBudget::new(cap);
         let mut credit = granted_result_credit(
             budget
-                .try_reserve_root_backing(key, cap.get(), (20 * MIB) as usize, Some(&work))
+                .try_reserve_root_backing(
+                    key,
+                    cap.get(),
+                    (20 * MIB) as usize,
+                    Some(RootBackingSource::Work(&work)),
+                )
                 .unwrap_or_else(|_| panic!("original result window must admit 20 MiB")),
         );
         let active = authority.pressure_projection();

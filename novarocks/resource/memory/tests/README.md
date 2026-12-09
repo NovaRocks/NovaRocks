@@ -1,5 +1,14 @@
 # Memory behavior and evidence map
 
+The Worker pool coverage is maintained in `tests/it/query_context.rs`. It
+covers frozen QueryId limits, distinct attempts, signed reporting, prepaid
+backing and residual transfer. Runtime tests cover pool wakeups and Root
+send aliases. `tools/ci/memory-model-checks.sh --all` also selects the first
+failure and close/free Loom models and the real System allocator tails under
+Miri. Unix socket-pair wakeups run natively because Miri cannot open them.
+
+## Historical model evidence
+
 The historical M02a map below follows accepted spec revision 3 and approved
 implementation-plan revision 3. Current attribution/lifecycle changes are described
 in the M02b and M02c sections; historical receipts are not current-HEAD receipts. Execution receipts are
