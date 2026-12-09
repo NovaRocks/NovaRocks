@@ -43,7 +43,6 @@ fn reference() -> ResolvedReference {
             alias: "pinned-alias".into(),
             image_id: "exact-image".into(),
         }),
-        ..ResolvedReference::default()
     }
 }
 
