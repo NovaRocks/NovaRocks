@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fixtures::{Fixture, TEST_TAIL_ROWS, turn};
+use super::{
+    super::frame::Phase,
+    fixtures::{Fixture, TEST_TAIL_ROWS, turn},
+};
 use crate::exec::{pipeline::step::NextStep, shared_stage::tail_ranges::TailClaim};
 use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_local_program::SetOpKind;
@@ -71,6 +74,16 @@ fn released_handoff_retires_pending_k_workers_and_probe_slots() {
     fixture.input(1, Arc::new(Int32Array::from_iter_values(2000..6500)));
     let mut workers = fixture.workers();
     let work = fixture.work();
+    for _ in 0..1024 {
+        if matches!(fixture.frame.observe(false).unwrap(), Phase::Keys { .. }) {
+            break;
+        }
+        workers[0].step(&fixture.frame, &mut turn(), &work).unwrap();
+    }
+    assert!(matches!(
+        fixture.frame.observe(false).unwrap(),
+        Phase::Keys { .. }
+    ));
     for worker in &mut workers {
         worker.step(&fixture.frame, &mut turn(), &work).unwrap();
     }

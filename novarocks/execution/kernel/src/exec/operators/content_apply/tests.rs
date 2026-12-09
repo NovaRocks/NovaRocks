@@ -56,7 +56,7 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
+pub(super) fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
     let tracker = MemTracker::new_root("content apply original test tracker");
     let factory = try_runtime_input_construction_factory(
         representation_construction_profile().unwrap(),
@@ -69,7 +69,10 @@ fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
     (factory.begin_typed_construction(&schema).unwrap(), tracker)
 }
 
-fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: Arc<MemTracker>) -> BulkWork<'a> {
+pub(super) fn ports<'a>(
+    owner: &'a dyn InputConstructionOwner,
+    tracker: Arc<MemTracker>,
+) -> BulkWork<'a> {
     BulkWork {
         owner,
         allocator: AggregateAllocator::new(tracker.clone()),
@@ -78,14 +81,14 @@ fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: Arc<MemTracker>) ->
     }
 }
 
-fn work_pages(rows: u32) -> WorkPages {
+pub(super) fn work_pages(rows: u32) -> WorkPages {
     WorkPages::new(ScanOutputPolicy {
         max_rows: NonZeroU32::new(rows).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     })
 }
 
-fn with_content_page<T>(
+pub(super) fn with_content_page<T>(
     pages: WorkPages,
     used: usize,
     conversions: &mut ValueConversionContext,

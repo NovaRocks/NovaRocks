@@ -56,10 +56,12 @@ pub(crate) struct BuildCollection<I, A> {
 }
 /// This owns only the original metadata creator; every I keeps its own actual
 /// sealed arrays/pages/capture creator. The protocol neither clones nor copies I.
+#[cfg(test)]
 pub(crate) struct CollectedInputs<I> {
     values: Vec<I>,
     _storage: ValueTypeStorageLifetime,
 }
+#[cfg(test)]
 impl<I> CollectedInputs<I> {
     pub(crate) fn as_slice(&self) -> &[I] {
         &self.values
@@ -68,6 +70,7 @@ impl<I> CollectedInputs<I> {
         self.values.pop()
     }
 }
+#[cfg(test)]
 pub(crate) enum BeginClaim<I, A> {
     Pending,
     Unavailable,
@@ -78,9 +81,19 @@ pub(crate) enum BeginClaim<I, A> {
         begin_obligation: BeginObligation<I, A>,
     },
 }
+pub(crate) enum BeginStart<I, A> {
+    Pending,
+    Unavailable,
+    InProgress,
+    Claimed(BeginObligation<I, A>),
+}
+
+/// Checked obligation for the original sealed input directory. The winning
+/// finalizer retains its cursor until installation or released-demand retirement.
 pub(crate) struct BeginObligation<I, A> {
     owner: Arc<BuildCollection<I, A>>,
     obligation: RangeObligation<ExecutionFailure, ValueTypeStorageLifetime>,
+    remaining_inputs: usize,
 }
 impl<I, A> BuildCollection<I, A> {
     pub(crate) fn new(
@@ -219,53 +232,51 @@ impl<I, A> BuildCollection<I, A> {
         let state = self.state()?;
         Ok(state.normal == state.inputs.len())
     }
+    pub(crate) fn claim_start(self: &Arc<Self>) -> ExecutionResult<BeginStart<I, A>> {
+        self.check()?;
+        if self.completion.remaining_demand()? == RemainingDemand::Released {
+            return Ok(BeginStart::Unavailable);
+        }
+        let (token, remaining_inputs) = {
+            let state = self.state()?;
+            if state.withdrawn != 0 {
+                return Ok(BeginStart::Unavailable);
+            }
+            if state.normal != state.inputs.len() {
+                return Ok(BeginStart::Pending);
+            }
+            (self.begin.claim(), state.inputs.len())
+        };
+        let Some(token) = token.map_err(|cause| self.completion.fail(cause))? else {
+            return Ok(BeginStart::InProgress);
+        };
+        Ok(BeginStart::Claimed(BeginObligation {
+            owner: Arc::clone(self),
+            obligation: token,
+            remaining_inputs,
+        }))
+    }
+
+    #[cfg(test)]
     pub(crate) fn claim_begin(
         self: &Arc<Self>,
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<BeginClaim<I, A>> {
-        self.check()?;
-        if self.completion.remaining_demand()? == RemainingDemand::Released {
-            return Ok(BeginClaim::Unavailable);
-        }
-        let token = {
-            let state = self.state()?;
-            if state.withdrawn != 0 {
-                return Ok(BeginClaim::Unavailable);
-            }
-            if state.normal != state.inputs.len() {
-                return Ok(BeginClaim::Pending);
-            }
-            self.begin.claim()
-        }
-        .map_err(|cause| self.completion.fail(cause))?;
-        let Some(token) = token else {
-            return Ok(BeginClaim::InProgress);
+        let mut begin_obligation = match self.claim_start()? {
+            BeginStart::Pending => return Ok(BeginClaim::Pending),
+            BeginStart::Unavailable => return Ok(BeginClaim::Unavailable),
+            BeginStart::InProgress => return Ok(BeginClaim::InProgress),
+            BeginStart::Claimed(obligation) => obligation,
         };
-        let mut begin_obligation = BeginObligation {
-            owner: Arc::clone(self),
-            obligation: token,
-        };
-        // Only the winning F pays O(E) metadata and moves original receipts.
-        // Resource/cancel refusal is latched before the unfinished token drops.
-        let values: ExecutionResult<_> = (|| {
+        let values = (|| {
             control.checkpoint(0)?;
-            let mut values = funded_vec(owner, self.completion.participants().inputs)?;
-            let mut state = self.state()?;
-            for (ordinal, slot) in state.inputs.iter_mut().enumerate() {
-                if ordinal.is_multiple_of(256) {
-                    control.checkpoint(0)?;
-                }
-                let InputSlot::Normal(value) = slot else {
-                    return Err(self
-                        .completion
-                        .contract_failure("sealed input changed before begin"));
-                };
-                values.push(value.take().ok_or_else(|| {
-                    self.completion
-                        .contract_failure("begin consumed an input twice")
-                })?);
+            let mut values = funded_vec(owner, begin_obligation.remaining_inputs())?;
+            while let Some(value) = begin_obligation.take_input()? {
+                control.checkpoint(0)?;
+                values.push(value);
             }
+            values.reverse();
             Ok(CollectedInputs {
                 values,
                 _storage: owner.storage_lifetime(),
@@ -299,6 +310,12 @@ impl<I, A> BuildCollection<I, A> {
             return Err(self.completion.fail(
                 self.completion
                     .contract_failure("begin completion has a foreign owner"),
+            ));
+        }
+        if begin_obligation.remaining_inputs() != 0 {
+            return Err(begin_obligation.fail(
+                self.completion
+                    .contract_failure("begin completed before consuming sealed inputs"),
             ));
         }
         let mut state = self.state()?;
@@ -341,6 +358,40 @@ impl<I, A> BuildCollection<I, A> {
     }
 }
 impl<I, A> BeginObligation<I, A> {
+    pub(crate) fn remaining_inputs(&self) -> usize {
+        self.remaining_inputs
+    }
+
+    /// Move at most one original receipt. The caller charges a visit before
+    /// taking it and retains the obligation when the current page is exhausted.
+    pub(crate) fn take_input(&mut self) -> ExecutionResult<Option<I>> {
+        let Some(index) = self.remaining_inputs.checked_sub(1) else {
+            return Ok(None);
+        };
+        let result = (|| {
+            self.owner.check()?;
+            let mut state = self.owner.state()?;
+            let InputSlot::Normal(value) = &mut state.inputs[index] else {
+                return Err(self
+                    .owner
+                    .completion
+                    .contract_failure("sealed input changed before begin"));
+            };
+            value.take().ok_or_else(|| {
+                self.owner
+                    .completion
+                    .contract_failure("begin consumed an input twice")
+            })
+        })();
+        match result {
+            Ok(value) => {
+                self.remaining_inputs = index;
+                Ok(Some(value))
+            }
+            Err(cause) => Err(self.fail(cause)),
+        }
+    }
+
     pub(crate) fn fail(&mut self, cause: ExecutionFailure) -> ExecutionFailure {
         let cause = self.owner.begin.latch(cause);
         self.owner.completion.fail(cause)
@@ -367,12 +418,18 @@ impl<I, A> BeginObligation<I, A> {
 impl<I, A> Drop for BeginObligation<I, A> {
     fn drop(&mut self) {
         if !self.obligation.is_settled() {
-            let cause = self.owner.begin.check().err().unwrap_or_else(|| {
-                self.owner
-                    .completion
-                    .contract_failure("begin lease was abandoned")
-            });
-            self.owner.completion.fail(cause);
+            let cause = self
+                .owner
+                .completion
+                .check()
+                .err()
+                .or_else(|| self.owner.begin.check().err())
+                .unwrap_or_else(|| {
+                    self.owner
+                        .completion
+                        .contract_failure("begin lease was abandoned")
+                });
+            self.owner.completion.fail(self.owner.begin.latch(cause));
         }
     }
 }

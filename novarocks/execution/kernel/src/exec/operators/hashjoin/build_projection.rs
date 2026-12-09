@@ -29,7 +29,9 @@ use super::{
 use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
-        hash_table::key_index::{BulkBuildGraph, BulkDomain, BulkWork, IndexPurpose, IndexView},
+        hash_table::key_index::{
+            BulkBuildGraph, BulkBuildPreparation, BulkDomain, BulkWork, IndexPurpose, IndexView,
+        },
         pipeline::driver_step::{StepWork, WorkPages},
         shared_stage::key_build_worker::{KeyBuildWorker, KeyWorkerStep},
     },
@@ -65,18 +67,69 @@ enum Phase {
     Retired,
     Failed(ExecutionFailure),
 }
-pub(crate) struct ProjectionCapture<'a> {
-    pub(crate) capture: CapturedInputRun,
-    pub(crate) domain: &'a BulkDomain,
-    pub(crate) purpose: IndexPurpose,
-    pub(crate) rows: Arc<BuildRows>,
-    pub(crate) projection: ProjectionKind,
+pub(super) struct ProjectionWorkers {
+    pub(super) positions: NonZeroUsize,
+    pub(super) live_slots: NonZeroUsize,
+    pub(super) changed: Arc<Observable>,
 }
-pub(crate) struct ProjectionWorkers {
-    pub(crate) positions: NonZeroUsize,
-    pub(crate) live_slots: NonZeroUsize,
-    pub(crate) changed: Arc<Observable>,
+
+pub(super) struct ProjectionPreparation {
+    input: Option<(CapturedInputRun, BulkDomain, IndexPurpose)>,
+    graph: Option<BulkBuildPreparation>,
+    projection: ProjectionKind,
 }
+
+impl ProjectionPreparation {
+    pub(super) fn new(
+        capture: CapturedInputRun,
+        domain: &BulkDomain,
+        purpose: IndexPurpose,
+        projection: ProjectionKind,
+    ) -> Self {
+        Self {
+            input: Some((capture, domain.clone(), purpose)),
+            graph: None,
+            projection,
+        }
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        rows: &Arc<BuildRows>,
+        workers: ProjectionWorkers,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Option<Arc<ProjectionBuild>>> {
+        if let Some((capture, domain, purpose)) = self.input.take() {
+            self.graph = Some(capture.prepare(
+                &domain,
+                purpose,
+                workers.positions,
+                workers.live_slots,
+                work,
+            )?);
+        }
+        let preparation = self
+            .graph
+            .as_mut()
+            .ok_or_else(|| build_contract("join projection preparation was consumed"))?;
+        let Some(graph) = preparation.advance(pages, step, work)? else {
+            return Ok(None);
+        };
+        self.graph = None;
+        ProjectionBuild::from_graph(
+            graph,
+            Arc::clone(rows),
+            self.projection,
+            workers.positions,
+            workers.changed,
+            work,
+        )
+        .map(Some)
+    }
+}
+
 pub(crate) struct ProjectionBuild {
     phase: Mutex<Phase>,
     rows: Arc<BuildRows>,
@@ -101,33 +154,6 @@ enum CsrWork {
     Range(CsrObligation),
 }
 impl ProjectionBuild {
-    /// Caller is the original sole begin-lease author. All input runs must
-    /// already be sealed; construction below does not declare E completion.
-    pub(crate) fn begin(
-        input: ProjectionCapture<'_>,
-        workers: ProjectionWorkers,
-        work: &BulkWork<'_>,
-    ) -> ExecutionResult<Arc<Self>> {
-        let ProjectionCapture {
-            capture,
-            domain,
-            purpose,
-            rows,
-            projection,
-        } = input;
-        let ProjectionWorkers {
-            positions,
-            live_slots,
-            changed,
-        } = workers;
-        let graph = BulkBuildGraph::begin(
-            capture.into_complete(domain, purpose, work)?,
-            positions,
-            live_slots,
-            work,
-        )?;
-        Self::from_graph(graph, rows, projection, positions, changed, work)
-    }
     fn from_graph(
         graph: BulkBuildGraph,
         rows: Arc<BuildRows>,

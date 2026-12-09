@@ -23,10 +23,9 @@
 use super::KeyInput;
 use super::{
     IndexPurpose, PreparedKeyBatch,
-    bulk::CapturedRuns,
-    bulk::CompleteInput,
+    bulk::{CapturedRuns, CompleteInput, CompleteInputMerge},
     bulk_read::{BulkKey, BulkMatch, IndexView},
-    capture::{BulkDomain, CapturedPageId},
+    capture::{BulkDomain, BulkInputAssembly, CaptureWork, CapturedPageId, SealedCapture},
     direct_int::{self, DirectWork},
     invariant, shared,
     strategy::{StrategyKind, choose_layout},
@@ -162,6 +161,7 @@ struct Shared {
     workers: usize,
     phases: Arc<PhasedRangeWork<ExecutionFailure, ValueTypeStorageLifetime>>,
     state: Mutex<State>,
+    _shards_storage: ValueTypeStorageLifetime,
     _storage: ValueTypeStorageLifetime,
 }
 impl Shared {
@@ -206,6 +206,315 @@ pub(crate) enum Claim {
     Finished,
 }
 
+/// Retains the original capture, statistics, and layout preparations until
+/// their directories are complete. The caller owns the surrounding begin
+/// obligation and drives each continuation under the same Work.
+pub(crate) struct BulkBuildPreparation {
+    domain: BulkDomain,
+    purpose: IndexPurpose,
+    workers: NonZeroUsize,
+    live_slots: NonZeroUsize,
+    phase: CapturePreparation,
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Preparation owns the original funded directories inline."
+)]
+enum CapturePreparation {
+    Assemble(BulkInputAssembly),
+    Merge(CompleteInputMerge),
+    Graph(GraphPreparation),
+    Done,
+}
+
+impl BulkBuildPreparation {
+    pub(crate) fn new(
+        domain: &BulkDomain,
+        captures: (Vec<SealedCapture>, ValueTypeStorageLifetime),
+        purpose: IndexPurpose,
+        workers: NonZeroUsize,
+        live_slots: NonZeroUsize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Self> {
+        let capture_work = CaptureWork {
+            owner: work.owner,
+            allocator: work.allocator.clone(),
+            host: Arc::clone(&work.host),
+            control: work.control,
+        };
+        let result = BulkInputAssembly::new(domain, captures, &capture_work);
+        if let Err(cause) = &result {
+            domain.latch(cause.clone());
+        }
+        Ok(Self {
+            domain: domain.clone(),
+            purpose,
+            workers,
+            live_slots,
+            phase: CapturePreparation::Assemble(result?),
+        })
+    }
+
+    pub(crate) fn advance(
+        &mut self,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Option<BulkBuildGraph>> {
+        let result = self.advance_inner(step, pages.rows(), work);
+        if let Err(cause) = &result {
+            self.domain.latch(cause.clone());
+            self.phase = CapturePreparation::Done;
+        }
+        result
+    }
+
+    fn advance_inner(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Option<BulkBuildGraph>> {
+        self.domain.check_failure()?;
+        work.control.checkpoint(0)?;
+        let capture_work = CaptureWork {
+            owner: work.owner,
+            allocator: work.allocator.clone(),
+            host: Arc::clone(&work.host),
+            control: work.control,
+        };
+        loop {
+            match &mut self.phase {
+                CapturePreparation::Assemble(assembly) => {
+                    let Some(input) = assembly.advance(step, limit, &capture_work)? else {
+                        return Ok(None);
+                    };
+                    self.phase = CapturePreparation::Merge(CompleteInputMerge::new(
+                        input,
+                        self.purpose,
+                        &capture_work,
+                    )?);
+                }
+                CapturePreparation::Merge(merge) => {
+                    let Some(input) = merge.advance(step, limit, &capture_work)? else {
+                        return Ok(None);
+                    };
+                    self.phase = CapturePreparation::Graph(GraphPreparation::new(
+                        input,
+                        self.workers,
+                        self.live_slots,
+                        work,
+                    )?);
+                }
+                CapturePreparation::Graph(preparation) => {
+                    let graph = preparation.advance(step, limit, work)?;
+                    if graph.is_some() {
+                        self.phase = CapturePreparation::Done;
+                    }
+                    return Ok(graph);
+                }
+                CapturePreparation::Done => return Err(invariant(ValueViolation::RowTransaction)),
+            }
+        }
+    }
+}
+
+struct GraphPreparation {
+    input: Option<CompleteInput>,
+    layout: LayoutPreparation,
+    assignments: Option<AssignmentDirectory>,
+    shards_storage: ValueTypeStorageLifetime,
+    workers: NonZeroUsize,
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The building and ready forms own the same original layout."
+)]
+enum LayoutPreparation {
+    Direct {
+        storage: Option<direct_int::Storage>,
+        shards: Vec<ShardFacts>,
+    },
+    Hash(hash::HashPreparation),
+    Ready(PreparedLayout),
+    Done,
+}
+
+struct PreparedLayout {
+    store: Option<Arc<direct_int::Storage>>,
+    hash: Option<hash::HashState>,
+    phase: Phase,
+    view: Option<Arc<IndexView>>,
+    shards: Vec<ShardFacts>,
+}
+
+impl GraphPreparation {
+    fn new(
+        input: CompleteInput,
+        workers: NonZeroUsize,
+        live_slots: NonZeroUsize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Self> {
+        let stats = input.stats();
+        let domain = stats.domain();
+        let decision = choose_layout(stats, Some(stats.hint()), workers, &|| {
+            work.control.checkpoint(0).map_err(ExecutionFailure::from)
+        })?;
+        let layout = match decision.kind {
+            StrategyKind::Direct(geometry) => LayoutPreparation::Direct {
+                storage: Some(direct_int::Storage::prepare(
+                    geometry,
+                    domain.spec(),
+                    stats.exact().integer_root_nullable_union(),
+                    work,
+                )?),
+                shards: vector(work.owner, geometry.shard_count())?,
+            },
+            StrategyKind::Hash(layout) => LayoutPreparation::Hash(hash::HashPreparation::new(
+                layout, workers, live_slots, work,
+            )?),
+            StrategyKind::Empty => LayoutPreparation::Ready(PreparedLayout {
+                store: None,
+                hash: None,
+                phase: if stats.purpose() == IndexPurpose::PresenceOnly {
+                    Phase::Ready
+                } else {
+                    Phase::Assign
+                },
+                view: Some(shared(
+                    work.owner,
+                    IndexView::empty(
+                        domain.spec().clone(),
+                        domain.policy().clone(),
+                        stats.purpose(),
+                        work.owner,
+                        work.control,
+                    )?,
+                )?),
+                shards: Vec::new(),
+            }),
+        };
+        let assignments = AssignmentDirectory::new(input.runs().len(), work)?;
+        Ok(Self {
+            input: Some(input),
+            layout,
+            assignments: Some(assignments),
+            shards_storage: work.owner.storage_lifetime(),
+            workers,
+        })
+    }
+
+    fn advance(
+        &mut self,
+        step: &mut StepWork,
+        limit: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Option<BulkBuildGraph>> {
+        let input = self
+            .input
+            .as_ref()
+            .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
+        let prepared = match &mut self.layout {
+            LayoutPreparation::Direct { storage, shards } => {
+                let direct = storage.as_mut().expect("the original direct storage");
+                if !direct.advance_prepare(step, limit, work)? {
+                    return Ok(None);
+                }
+                while shards.len() != direct.geometry().shard_count() {
+                    if step.take(limit, 1) == 0 {
+                        return Ok(None);
+                    }
+                    work.control.checkpoint(0)?;
+                    shards.push(ShardFacts {
+                        counted: None,
+                        prefixed: None,
+                        base: 0,
+                    });
+                }
+                let store = storage.take().expect("the original direct storage");
+                Some(PreparedLayout {
+                    store: Some(store.publish(work)?),
+                    hash: None,
+                    phase: Phase::Init,
+                    view: None,
+                    shards: std::mem::take(shards),
+                })
+            }
+            LayoutPreparation::Hash(preparation) => {
+                let Some(hash) = preparation.advance(input, step, limit, work)? else {
+                    return Ok(None);
+                };
+                Some(PreparedLayout {
+                    store: None,
+                    hash: Some(hash),
+                    phase: Phase::HashRoute,
+                    view: None,
+                    shards: Vec::new(),
+                })
+            }
+            LayoutPreparation::Ready(_) => None,
+            LayoutPreparation::Done => return Err(invariant(ValueViolation::RowTransaction)),
+        };
+        if let Some(prepared) = prepared {
+            self.layout = LayoutPreparation::Ready(prepared);
+        }
+        let assignments = self
+            .assignments
+            .as_mut()
+            .expect("the original assignment directory");
+        if !assignments.advance_prepare(input.runs().len(), step, limit, work)? {
+            return Ok(None);
+        }
+
+        let LayoutPreparation::Ready(layout) =
+            std::mem::replace(&mut self.layout, LayoutPreparation::Done)
+        else {
+            return Err(invariant(ValueViolation::RowTransaction));
+        };
+        let (runs, stats) = self
+            .input
+            .take()
+            .expect("the complete original input")
+            .into_parts();
+        let phases = shared(
+            work.owner,
+            PhasedRangeWork::with_retention(
+                invariant(ValueViolation::RowTransaction),
+                arithmetic(),
+                work.owner.storage_lifetime(),
+            ),
+        )?;
+        begin_phase(&phases, layout.phase, layout.shards.len())?;
+        let shared = shared(
+            work.owner,
+            Shared {
+                domain: stats.domain().clone(),
+                runs,
+                store: layout.store,
+                purpose: stats.purpose(),
+                workers: self.workers.get(),
+                phases,
+                state: Mutex::new(State {
+                    phase: layout.phase,
+                    ranges: InputRanges::new(),
+                    exhausted: false,
+                    shards: layout.shards,
+                    nonnull_classes: 0,
+                    assignments: self.assignments.take(),
+                    hash: layout.hash,
+                    view: layout.view,
+                }),
+                _shards_storage: self.shards_storage.clone(),
+                _storage: work.owner.storage_lifetime(),
+            },
+        )?;
+        shared.check(work)?;
+        Ok(Some(BulkBuildGraph(shared)))
+    }
+}
+
 impl BulkBuildGraph {
     /// The scheduling owner preserves its original control/allocation cause
     /// before dropping retained cursors. No abandoned lease may replace it.
@@ -215,8 +524,8 @@ impl BulkBuildGraph {
         self.0.domain.check_failure().err().unwrap_or(cause)
     }
 
-    /// Strategy selection precedes any routing or layout allocation. The
-    /// caller supplies its actual worker positions and live-sketch preference.
+    /// Synchronous constructor for non-driver fixtures.
+    #[cfg(test)]
     pub(crate) fn begin(
         input: CompleteInput,
         workers: NonZeroUsize,
@@ -224,98 +533,10 @@ impl BulkBuildGraph {
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Self> {
         let domain = input.stats().domain().clone();
-        let result: ExecutionResult<_> = (|| {
-            let decision =
-                choose_layout(input.stats(), Some(input.stats().hint()), workers, &|| {
-                    work.control.checkpoint(0).map_err(ExecutionFailure::from)
-                })?;
-            let purpose = input.stats().purpose();
-            let mut shards = Vec::new();
-            let (store, hash, phase, view) = match decision.kind {
-                StrategyKind::Direct(geometry) => {
-                    let store = direct_int::Storage::new(
-                        geometry,
-                        domain.spec(),
-                        input.stats().exact().integer_root_nullable_union(),
-                        work,
-                    )?;
-                    shards = vector(work.owner, geometry.shard_count())?;
-                    for _ in 0..geometry.shard_count() {
-                        work.control.checkpoint(0)?;
-                        shards.push(ShardFacts {
-                            counted: None,
-                            prefixed: None,
-                            base: 0,
-                        });
-                    }
-                    (Some(store), None, Phase::Init, None)
-                }
-                StrategyKind::Hash(layout) => (
-                    None,
-                    Some(hash::HashState::new(
-                        &input, layout, workers, live_slots, work,
-                    )?),
-                    Phase::HashRoute,
-                    None,
-                ),
-                StrategyKind::Empty => {
-                    let view = shared(
-                        work.owner,
-                        IndexView::empty(
-                            domain.spec().clone(),
-                            domain.policy().clone(),
-                            purpose,
-                            work.owner,
-                            work.control,
-                        )?,
-                    )?;
-                    (
-                        None,
-                        None,
-                        if purpose == IndexPurpose::PresenceOnly {
-                            Phase::Ready
-                        } else {
-                            Phase::Assign
-                        },
-                        Some(view),
-                    )
-                }
-            };
-            let (runs, _) = input.into_parts();
-            let assignments = AssignmentDirectory::new(runs.len(), work)?;
-            let phases = shared(
-                work.owner,
-                PhasedRangeWork::with_retention(
-                    invariant(ValueViolation::RowTransaction),
-                    arithmetic(),
-                    work.owner.storage_lifetime(),
-                ),
-            )?;
-            begin_phase(&phases, phase, shards.len())?;
-            let shared = shared(
-                work.owner,
-                Shared {
-                    domain: domain.clone(),
-                    runs,
-                    store,
-                    purpose,
-                    workers: workers.get(),
-                    phases,
-                    state: Mutex::new(State {
-                        phase,
-                        ranges: InputRanges::new(),
-                        exhausted: false,
-                        shards,
-                        nonnull_classes: 0,
-                        assignments: Some(assignments),
-                        hash,
-                        view,
-                    }),
-                    _storage: work.owner.storage_lifetime(),
-                },
-            )?;
-            shared.check(work)?;
-            Ok(Self(shared))
+        let result = (|| {
+            GraphPreparation::new(input, workers, live_slots, work)?
+                .advance(&mut StepWork::default(), usize::MAX, work)
+                .map(|graph| graph.expect("the synchronous constructor has a full page"))
         })();
         if let Err(cause) = &result {
             domain.latch(cause.clone());
@@ -1095,23 +1316,34 @@ fn grow_directory<T>(
 }
 impl AssignmentDirectory {
     fn new(runs: usize, work: &DirectWork<'_>) -> ExecutionResult<Self> {
-        let mut directory = vector(work.owner, runs)?;
-        for run in 0..runs {
-            super::checkpoint_at(run, &|| {
-                work.control.checkpoint(0).map_err(ExecutionFailure::from)
-            })?;
-            directory.push(AssignmentRun {
-                pages: Vec::new(),
-                _storage: work.owner.storage_lifetime(),
-            });
-        }
         Ok(Self {
             slots: Vec::new(),
-            runs: directory,
+            runs: vector(work.owner, runs)?,
             _slots_storage: work.owner.storage_lifetime(),
             _runs_storage: work.owner.storage_lifetime(),
         })
     }
+
+    fn advance_prepare(
+        &mut self,
+        runs: usize,
+        step: &mut StepWork,
+        limit: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<bool> {
+        while self.runs.len() != runs {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            work.control.checkpoint(0)?;
+            self.runs.push(AssignmentRun {
+                pages: Vec::new(),
+                _storage: work.owner.storage_lifetime(),
+            });
+        }
+        Ok(true)
+    }
+
     /// Enumeration, not completion order, fixes every public range coordinate.
     /// One claim inspects one page header and admits one output slot. It never
     /// traverses the input rows or creates a coordinator-wide B-page scan.

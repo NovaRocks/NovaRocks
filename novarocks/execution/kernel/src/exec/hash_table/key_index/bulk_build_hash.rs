@@ -85,26 +85,69 @@ fn build_work<'a>(work: &'a DirectWork<'_>) -> BuildWork<'a> {
         control: work.control,
     }
 }
-impl HashState {
+pub(super) struct HashPreparation {
+    layout: HashLayout,
+    workers: usize,
+    live_slots: NonZeroUsize,
+    frontier_len: usize,
+    domains: Vec<SizingDomain>,
+    plan: Option<Arc<RoutePlan>>,
+    partitions: Vec<Partition>,
+    workspaces: Vec<Option<RouteWorkspace>>,
+    active_workspace: Option<RouteWorkspace>,
+    frontier: Vec<Frontier>,
+    storage: ValueTypeStorageLifetime,
+}
+
+impl HashPreparation {
     pub(super) fn new(
-        input: &CompleteInput,
         layout: HashLayout,
         workers: NonZeroUsize,
         live_slots: NonZeroUsize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Self> {
+        let frontier_len = workers
+            .get()
+            .checked_mul(live_slots.get().min(layout.partitions()))
+            .ok_or_else(arithmetic)?;
+        Ok(Self {
+            layout,
+            workers: workers.get(),
+            live_slots,
+            frontier_len,
+            domains: vector(work.owner, layout.partitions())?,
+            plan: None,
+            partitions: vector(work.owner, layout.partitions())?,
+            workspaces: vector(work.owner, workers.get())?,
+            active_workspace: None,
+            frontier: vector(work.owner, frontier_len)?,
+            storage: work.owner.storage_lifetime(),
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        input: &CompleteInput,
+        step: &mut StepWork,
+        limit: usize,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<Option<HashState>> {
         let domain = input.stats().domain();
-        let mut domains = vector(work.owner, layout.partitions())?;
-        let mut partitions = vector(work.owner, layout.partitions())?;
-        for p in 0..layout.partitions() {
+        while self.partitions.len() != self.layout.partitions() {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
             work.control.checkpoint(0)?;
-            domains.push(SizingDomain::new(
+            let p = self.partitions.len();
+            let partition_domain = SizingDomain::new(
                 domain.spec(),
                 domain.policy(),
                 SizingDomainKind::Partition(p),
                 work.owner,
-            )?);
-            partitions.push(Partition {
+            )?;
+            RoutePlan::check_partition(domain, p, &partition_domain)?;
+            self.domains.push(partition_domain);
+            self.partitions.push(Partition {
                 accumulator: None,
                 busy: false,
                 build: None,
@@ -114,49 +157,66 @@ impl HashState {
                 retired: None,
             });
         }
-        let plan = RoutePlan::new(input, layout, domains, &route_work(work))?;
-        let mut workspaces = vector(work.owner, workers.get())?;
-        for _ in 0..workers.get() {
+        let route = route_work(work);
+        if self.plan.is_none() {
+            self.plan = Some(RoutePlan::from_checked_partitions(
+                input,
+                self.layout,
+                std::mem::take(&mut self.domains),
+                self.storage.clone(),
+                &route,
+            )?);
+        }
+        let plan = self.plan.as_ref().expect("ready partition plan");
+        while self.workspaces.len() != self.workers {
+            if self.active_workspace.is_none() {
+                if step.take(limit, 1) == 0 {
+                    return Ok(None);
+                }
+                self.active_workspace = Some(RouteWorkspace::prepare(
+                    Arc::clone(plan),
+                    self.live_slots,
+                    &route,
+                )?);
+            }
+            let workspace = self.active_workspace.as_mut().expect("original workspace");
+            if !workspace.advance_prepare(self.live_slots, step, limit, &route)? {
+                return Ok(None);
+            }
+            self.workspaces.push(self.active_workspace.take());
+        }
+        while self.frontier.len() != self.frontier_len {
+            if step.take(limit, 1) == 0 {
+                return Ok(None);
+            }
             work.control.checkpoint(0)?;
-            workspaces.push(Some(RouteWorkspace::new(
-                Arc::clone(&plan),
-                live_slots,
-                &route_work(work),
-            )?));
+            self.frontier.push(Frontier::Empty);
         }
-        let frontier_len = workers
-            .get()
-            .checked_mul(live_slots.get().min(layout.partitions()))
-            .ok_or_else(arithmetic)?;
-        let mut frontier = vector(work.owner, frontier_len)?;
-        for i in 0..frontier_len {
-            super::super::checkpoint_at(i, &|| {
-                work.control.checkpoint(0).map_err(ExecutionFailure::from)
-            })?;
-            frontier.push(Frontier::Empty);
-        }
-        Ok(Self {
-            plan,
-            layout,
+        Ok(Some(HashState {
+            plan: self.plan.take().expect("ready partition plan"),
+            layout: self.layout,
             purpose: input.stats().purpose(),
             expected: input.stats().exact().indexable_rows(),
-            workspaces,
+            workspaces: std::mem::take(&mut self.workspaces),
             next_workspace: 0,
             workspace_selected: true,
-            available_workspaces: workers.get(),
-            partitions,
-            frontier,
-            next_merge_slot: frontier_len,
+            available_workspaces: self.workers,
+            partitions: std::mem::take(&mut self.partitions),
+            frontier: std::mem::take(&mut self.frontier),
+            next_merge_slot: self.frontier_len,
             next_vacant_slot: 0,
-            vacant_frontier: frontier_len,
+            vacant_frontier: self.frontier_len,
             queued_frontier: 0,
             routed: 0,
             merges: 0,
             next_partition: 0,
             next_chunk: 0,
-            _storage: work.owner.storage_lifetime(),
-        })
+            _storage: self.storage.clone(),
+        }))
     }
+}
+
+impl HashState {
     /// Eager merges remain claimable while W route cursors retain workspaces.
     /// Both use the same parent's leases and caller's existing CPU allowance.
     pub(super) fn claim_route(

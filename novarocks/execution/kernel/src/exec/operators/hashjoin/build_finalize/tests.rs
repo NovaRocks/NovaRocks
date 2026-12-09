@@ -858,3 +858,63 @@ fn publication_losing_all_demand_closes_original_projection_owners_before_retire
     }
     frame.completion.check().unwrap();
 }
+
+#[test]
+fn join_begin_keeps_the_winning_worker_through_single_visit_preparation_pages() {
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let frame = build_frame_with_participants(4, 2, 0, true, &work);
+    for (slot, values) in [
+        vec![Some(9), Some(1)],
+        vec![],
+        vec![None, Some(9)],
+        vec![Some(7)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        input(&frame, slot, values, &work);
+    }
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        soft_target_new_column_bytes: size_of::<u64>() as u64,
+    });
+    let mut winner = FinalizeWorker::new();
+    let mut sibling = FinalizeWorker::new();
+    let mut prep_calls = 0;
+    while matches!(&*frame.state().unwrap(), State::Collecting) {
+        let mut page = StepWork::default();
+        assert_eq!(
+            winner
+                .step_with_delivery(&frame, pages, &mut page, &work, None)
+                .unwrap(),
+            FinalizeStep::Progressed
+        );
+        assert!(page.visits() <= pages.rows());
+        assert!(frame.completion.published().unwrap().is_none());
+        prep_calls += 1;
+        assert!(prep_calls < 256, "preparation did not install the graph");
+        if matches!(&*frame.state().unwrap(), State::Collecting) {
+            assert_eq!(
+                sibling
+                    .step_with_delivery(&frame, pages, &mut StepWork::default(), &work, None)
+                    .unwrap(),
+                FinalizeStep::Blocked
+            );
+        }
+    }
+    assert!(
+        prep_calls >= 12,
+        "each original run needs a slot, receipt and prefix"
+    );
+    for _ in 0..2_048 {
+        winner.step(&frame, &mut turn(), &work).unwrap();
+        if sibling.step(&frame, &mut turn(), &work).unwrap() == FinalizeStep::Finished {
+            break;
+        }
+    }
+    let published = frame.completion.published().unwrap().unwrap();
+    assert_eq!(published.rows, 5);
+    assert_eq!(published.artifact.rows.run_count(), 4);
+    assert!(published.artifact.matches.is_some());
+}

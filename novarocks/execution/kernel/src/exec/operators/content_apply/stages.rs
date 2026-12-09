@@ -436,17 +436,28 @@ impl ContentOperator {
             let frame = &prepared.frame;
             if let Some(cause) = self.host.stages.error.error() {
                 frame.completion.fail(cause.clone());
-                if let State::Finalize(Finalize::Build { graph, .. }) = &self.state {
-                    graph.fail(cause);
+                match &mut self.state {
+                    State::Finalize(Finalize::Prepare(preparation)) => {
+                        preparation.begin.fail(cause);
+                    }
+                    State::Finalize(Finalize::Build { graph, .. }) => {
+                        graph.fail(cause);
+                    }
+                    _ => {}
                 }
             } else if !self.normal {
                 let slot = self.host.slot.clone()?;
-                match &self.state {
+                match &mut self.state {
                     State::Capture { .. } => {
                         frame.inputs.withdraw_input_if_pending(slot)?;
                     }
                     State::Probe(_) => {
                         frame.completion.withdraw_if_pending(slot)?;
+                    }
+                    State::Finalize(Finalize::Prepare(preparation))
+                        if frame.completion.remaining_demand()? == RemainingDemand::Released =>
+                    {
+                        preparation.begin.withdraw_after_demand_released()?;
                     }
                     _ => {}
                 }

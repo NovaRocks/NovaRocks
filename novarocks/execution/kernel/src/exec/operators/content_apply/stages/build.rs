@@ -23,8 +23,8 @@ use super::{Frame, Host, SealedRun, columns, readable, wait};
 use crate::exec::{
     chunk::Chunk,
     hash_table::key_index::{
-        BulkBuildGraph, BulkInput, CaptureBuilder, CaptureWork, CompleteInput, EvaluatedPage,
-        IndexPurpose,
+        BulkBuildGraph, BulkBuildPreparation, CaptureBuilder, CaptureWork, EvaluatedPage,
+        IndexPurpose, SealedCapture,
     },
     operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerSet,
     pipeline::{
@@ -32,22 +32,28 @@ use crate::exec::{
         step::{NextStep, StepResult},
     },
     shared_stage::{
-        build_collection::{BeginClaim, CollectedInputs},
+        build_collection::{BeginObligation, BeginStart},
         funded_shared, funded_vec,
         key_build_worker::{KeyBuildWorker, KeyWorkerStep},
         stage_completion::RemainingDemand,
     },
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_type_contract::ValueTypeStorageLifetime;
 
 pub(super) enum Finalize {
     Collect,
+    Prepare(BuildPreparation),
     Build {
         graph: BulkBuildGraph,
         worker: KeyBuildWorker,
         weights: Vec<CapturedWeights>,
+        weight_storage: ValueTypeStorageLifetime,
     },
-    Weights(WeightFinalizer),
+    Weights {
+        finalizer: WeightFinalizer,
+        _storage: ValueTypeStorageLifetime,
+    },
     Demand {
         index: ContentApplyIndex,
         next_key: usize,
@@ -105,30 +111,75 @@ pub(super) fn capture_input(
     weights.record(page, weight, &work)
 }
 
-fn begin_build(
-    mut inputs: CollectedInputs<SealedRun>,
-    frame: &Frame,
-    work: &BulkWork<'_>,
-) -> ExecutionResult<Finalize> {
-    let mut runs = funded_vec(work.owner, inputs.as_slice().len())?;
-    let mut weights = funded_vec(work.owner, inputs.as_slice().len())?;
-    while let Some((run, run_weights)) = inputs.pop() {
-        work.control.checkpoint(0)?;
-        runs.push(run);
-        weights.push(run_weights);
+enum PreparePhase {
+    Collect(Vec<SealedCapture>),
+    Graph(BulkBuildPreparation),
+}
+
+pub(super) struct BuildPreparation {
+    phase: PreparePhase,
+    weights: Vec<CapturedWeights>,
+    storage: ValueTypeStorageLifetime,
+    pub(super) begin: BeginObligation<SealedRun, ContentApplyIndex>,
+}
+
+impl BuildPreparation {
+    fn new(
+        mut begin: BeginObligation<SealedRun, ContentApplyIndex>,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Self> {
+        let count = begin.remaining_inputs();
+        work.control
+            .checkpoint(0)
+            .map_err(|cause| begin.fail(cause.into()))?;
+        let runs = funded_vec(work.owner, count).map_err(|cause| begin.fail(cause))?;
+        let weights = funded_vec(work.owner, count).map_err(|cause| begin.fail(cause))?;
+        Ok(Self {
+            phase: PreparePhase::Collect(runs),
+            weights,
+            storage: work.owner.storage_lifetime(),
+            begin,
+        })
     }
-    let capture = capture_work(work);
-    let complete = CompleteInput::from_captures(
-        BulkInput::new(&frame.domain, runs, &capture)?,
-        IndexPurpose::KeyIds,
-        &capture,
-    )?;
-    let graph = BulkBuildGraph::begin(complete, NonZeroUsize::MIN, NonZeroUsize::MIN, work)?;
-    Ok(Finalize::Build {
-        graph,
-        worker: KeyBuildWorker::new(work, contract),
-        weights,
-    })
+
+    fn advance(
+        &mut self,
+        frame: &Frame,
+        ctx: &mut DriverStep<'_>,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<Option<BulkBuildGraph>> {
+        let pages = ctx.pages();
+        let step = ctx.step_work();
+        if let PreparePhase::Collect(runs) = &mut self.phase {
+            while self.begin.remaining_inputs() != 0 {
+                if step.take(pages.rows(), 1) == 0 {
+                    return Ok(None);
+                }
+                work.control.checkpoint(0)?;
+                let (run, weights) = self
+                    .begin
+                    .take_input()?
+                    .ok_or_else(|| contract("content begin lost a sealed run"))?;
+                runs.push(run);
+                self.weights.push(weights);
+            }
+            if step.remaining(pages.rows()) == 0 {
+                return Ok(None);
+            }
+            self.phase = PreparePhase::Graph(BulkBuildPreparation::new(
+                &frame.domain,
+                (std::mem::take(runs), self.storage.clone()),
+                IndexPurpose::KeyIds,
+                NonZeroUsize::MIN,
+                NonZeroUsize::MIN,
+                work,
+            )?);
+        }
+        let PreparePhase::Graph(preparation) = &mut self.phase else {
+            unreachable!("content runs have moved to graph preparation");
+        };
+        preparation.advance(pages, step, work)
+    }
 }
 
 fn publish_index(
@@ -156,35 +207,59 @@ pub(super) fn drive_finalize(
     let account = ctx.delivery_account();
     match state {
         Finalize::Collect => {
-            let (inputs, mut begin_obligation) =
-                match frame.inputs.claim_begin(work.owner, work.control)? {
-                    BeginClaim::Claimed {
-                        inputs,
-                        begin_obligation,
-                    } => (inputs, begin_obligation),
-                    BeginClaim::Pending => return Ok(wait(observable, generation)),
-                    BeginClaim::Unavailable
-                        if host.remaining_demand()? == RemainingDemand::Released =>
-                    {
-                        return Ok(StepResult::new(None, NextStep::Finished, 0));
-                    }
-                    BeginClaim::Unavailable => {
-                        return Err(contract("content build lacks normal capture EOS"));
-                    }
-                    BeginClaim::InProgress => {
-                        return Err(contract("content build already has a finalizer"));
-                    }
+            let begin = match frame.inputs.claim_start()? {
+                BeginStart::Claimed(begin) => begin,
+                BeginStart::Pending => return Ok(wait(observable, generation)),
+                BeginStart::Unavailable
+                    if host.remaining_demand()? == RemainingDemand::Released =>
+                {
+                    return Ok(StepResult::new(None, NextStep::Finished, 0));
+                }
+                BeginStart::Unavailable => {
+                    return Err(contract("content build lacks normal capture EOS"));
+                }
+                BeginStart::InProgress => {
+                    return Err(contract("content build already has a finalizer"));
+                }
+            };
+            *state = Finalize::Prepare(BuildPreparation::new(begin, &work)?);
+        }
+        Finalize::Prepare(preparation) => {
+            if host.remaining_demand()? == RemainingDemand::Released {
+                preparation.begin.withdraw_after_demand_released()?;
+                *state = Finalize::Done;
+                return Ok(StepResult::new(None, NextStep::Finished, 0));
+            }
+            let graph = preparation
+                .advance(frame, ctx, &work)
+                .map_err(|cause| preparation.begin.fail(cause))?;
+            if let Some(graph) = graph {
+                let Finalize::Prepare(BuildPreparation {
+                    mut begin,
+                    weights,
+                    storage,
+                    ..
+                }) = std::mem::replace(state, Finalize::Done)
+                else {
+                    unreachable!("actual content build preparation");
                 };
-            *state =
-                begin_build(inputs, frame, &work).map_err(|cause| begin_obligation.fail(cause))?;
-            frame
-                .inputs
-                .complete_begin_with_work(&mut begin_obligation, account)?;
+                *state = Finalize::Build {
+                    graph,
+                    worker: KeyBuildWorker::new(&work, contract),
+                    weights,
+                    weight_storage: storage,
+                };
+                frame
+                    .inputs
+                    .complete_begin_with_work(&mut begin, account)
+                    .map_err(|cause| begin.fail(cause))?;
+            }
         }
         Finalize::Build {
             graph,
             worker,
             weights,
+            weight_storage,
         } => match worker.step_with_delivery(
             graph,
             &observable,
@@ -197,15 +272,21 @@ pub(super) fn drive_finalize(
                 let ready = graph
                     .take_ready(&work)?
                     .ok_or_else(|| contract("content build finished without its index"))?;
-                *state =
-                    Finalize::Weights(WeightFinalizer::new(ready, std::mem::take(weights), &work)?);
+                *state = Finalize::Weights {
+                    finalizer: WeightFinalizer::new(ready, std::mem::take(weights), &work)?,
+                    _storage: weight_storage.clone(),
+                };
             }
             KeyWorkerStep::Blocked => return Ok(wait(observable, generation)),
             KeyWorkerStep::Progressed => {}
         },
-        Finalize::Weights(finalizer) => {
+        Finalize::Weights { finalizer, .. } => {
             if finalizer.advance(ctx, &work)? {
-                let Finalize::Weights(finalizer) = std::mem::replace(state, Finalize::Done) else {
+                let Finalize::Weights {
+                    finalizer,
+                    _storage,
+                } = std::mem::replace(state, Finalize::Done)
+                else {
                     unreachable!()
                 };
                 let index = finalizer.finish(&work)?;
@@ -261,3 +342,6 @@ pub(super) fn drive_finalize(
     }
     Ok(StepResult::new(None, NextStep::Runnable, 0))
 }
+
+#[cfg(test)]
+mod tests;

@@ -19,19 +19,21 @@
 //! owns worker/frontier limits, merge priority, coverage and Ready publication.
 //! There is no task registry, queue, driver, observable or payload copy here.
 
-#[cfg(test)]
-use super::capture::BulkOccurrence;
 use super::{
     bulk::{CapturedRuns, CompleteInput},
     capture::{BulkDomain, CapturedPage, CapturedPageId},
-    checkpoint_at,
     hash_layout::HashLayout,
     invariant, reserve_push, shared,
     sizing::{SizingDomain, SizingDomainKind, SizingPayload, SizingSketch},
     vector,
 };
+#[cfg(test)]
+use super::{capture::BulkOccurrence, checkpoint_at};
 use crate::{
-    exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner},
+    exec::pipeline::{
+        driver_step::StepWork,
+        operator::{ConstructionFailure, InputConstructionOwner},
+    },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
@@ -51,54 +53,82 @@ pub(super) struct RoutePlan {
     domain: BulkDomain,
     layout: HashLayout,
     partitions: Vec<SizingDomain>,
+    _partitions_storage: ValueTypeStorageLifetime,
     _storage: ValueTypeStorageLifetime,
 }
 impl RoutePlan {
-    /// Parent-created partition domains are moved, never recreated by name.
-    /// This checks O(P) immutable metadata; no input page or row is flattened.
+    #[cfg(test)]
     pub(super) fn new(
         input: &CompleteInput,
         layout: HashLayout,
         partitions: Vec<SizingDomain>,
         work: &RouteWork<'_>,
     ) -> ExecutionResult<Arc<Self>> {
-        let domain = input.stats().domain().clone();
-        let result: ExecutionResult<_> = (|| {
-            input.stats().check()?;
-            checkpoint(work)?;
-            if layout.closed_input_bound() != Some(input.stats().exact().indexable_rows())
-                || partitions.len() != layout.partitions()
-            {
-                return Err(invariant(ValueViolation::Layout));
-            }
-            let mut domains = vector(work.owner, partitions.len())?;
+        let domain = input.stats().domain();
+        let result = (|| {
+            let mut checked = vector(work.owner, partitions.len())?;
             for (index, partition) in partitions.into_iter().enumerate() {
                 checkpoint_at(index, &|| checkpoint(work))?;
-                if partition.kind() != SizingDomainKind::Partition(index)
-                    || !partition.spec().same_instance(domain.spec())
-                    || !partition.policy().same_instance(domain.policy())
-                {
-                    return Err(invariant(ValueViolation::Layout));
-                }
-                domains.push(partition);
+                Self::check_partition(domain, index, &partition)?;
+                checked.push(partition);
             }
-            let plan = shared(
-                work.owner,
-                Self {
-                    sources: input.runs().clone(),
-                    domain: domain.clone(),
-                    layout,
-                    partitions: domains,
-                    _storage: work.owner.storage_lifetime(),
-                },
-            )?;
-            checkpoint(work)?;
-            Ok(plan)
+            Self::from_checked_partitions(
+                input,
+                layout,
+                checked,
+                work.owner.storage_lifetime(),
+                work,
+            )
         })();
         if let Err(cause) = &result {
             domain.latch(cause.clone());
         }
         result
+    }
+
+    pub(super) fn check_partition(
+        domain: &BulkDomain,
+        index: usize,
+        partition: &SizingDomain,
+    ) -> ExecutionResult<()> {
+        if partition.kind() != SizingDomainKind::Partition(index)
+            || !partition.spec().same_instance(domain.spec())
+            || !partition.policy().same_instance(domain.policy())
+        {
+            return Err(invariant(ValueViolation::Layout));
+        }
+        Ok(())
+    }
+
+    /// Move the original, already checked partition directory.
+    pub(super) fn from_checked_partitions(
+        input: &CompleteInput,
+        layout: HashLayout,
+        partitions: Vec<SizingDomain>,
+        partitions_storage: ValueTypeStorageLifetime,
+        work: &RouteWork<'_>,
+    ) -> ExecutionResult<Arc<Self>> {
+        let domain = input.stats().domain();
+        input.stats().check()?;
+        checkpoint(work)?;
+        if layout.closed_input_bound() != Some(input.stats().exact().indexable_rows())
+            || partitions.len() != layout.partitions()
+        {
+            return Err(invariant(ValueViolation::Layout));
+        }
+        let plan = shared(
+            work.owner,
+            Self {
+                sources: input.runs().clone(),
+                domain: domain.clone(),
+                layout,
+                partitions,
+                _partitions_storage: partitions_storage,
+                _storage: work.owner.storage_lifetime(),
+            },
+        )?;
+        checkpoint(work)?;
+        Ok(plan)
     }
     pub(super) fn partitions(&self) -> usize {
         self.partitions.len()
@@ -152,6 +182,7 @@ pub(super) struct RouteWorkspace {
     storage: ValueTypeStorageLifetime,
 }
 impl RouteWorkspace {
+    #[cfg(test)]
     pub(super) fn new(
         plan: Arc<RoutePlan>,
         slots: NonZeroUsize,
@@ -159,6 +190,8 @@ impl RouteWorkspace {
     ) -> ExecutionResult<Self> {
         Self::with_target(plan, slots, REFERENCE_ROWS, work)
     }
+
+    #[cfg(test)]
     fn with_target(
         plan: Arc<RoutePlan>,
         slots: NonZeroUsize,
@@ -166,30 +199,64 @@ impl RouteWorkspace {
         work: &RouteWork<'_>,
     ) -> ExecutionResult<Self> {
         let result: ExecutionResult<_> = (|| {
-            plan.check()?;
-            checkpoint(work)?;
-            if page_rows == 0 {
-                return Err(invariant(ValueViolation::Bounds));
-            }
-            let count = slots.get().min(plan.partitions());
-            let mut entries = vector(work.owner, count)?;
-            for index in 0..count {
-                checkpoint_at(index, &|| checkpoint(work))?;
-                entries.push(None);
-            }
-            Ok(Self {
-                plan: Arc::clone(&plan),
-                slots: entries,
-                evict: 0,
-                page_rows,
-                failed: None,
-                storage: work.owner.storage_lifetime(),
-            })
+            let mut workspace =
+                Self::prepare_with_target(Arc::clone(&plan), slots, page_rows, work)?;
+            workspace.advance_prepare(slots, &mut StepWork::default(), usize::MAX, work)?;
+            Ok(workspace)
         })();
         if let Err(cause) = &result {
             plan.latch(cause.clone());
         }
         result
+    }
+
+    pub(super) fn prepare(
+        plan: Arc<RoutePlan>,
+        slots: NonZeroUsize,
+        work: &RouteWork<'_>,
+    ) -> ExecutionResult<Self> {
+        Self::prepare_with_target(plan, slots, REFERENCE_ROWS, work)
+    }
+
+    fn prepare_with_target(
+        plan: Arc<RoutePlan>,
+        slots: NonZeroUsize,
+        page_rows: usize,
+        work: &RouteWork<'_>,
+    ) -> ExecutionResult<Self> {
+        plan.check()?;
+        checkpoint(work)?;
+        if page_rows == 0 {
+            return Err(invariant(ValueViolation::Bounds));
+        }
+        let count = slots.get().min(plan.partitions());
+        let entries = vector(work.owner, count)?;
+        Ok(Self {
+            plan,
+            slots: entries,
+            evict: 0,
+            page_rows,
+            failed: None,
+            storage: work.owner.storage_lifetime(),
+        })
+    }
+
+    pub(super) fn advance_prepare(
+        &mut self,
+        slots: NonZeroUsize,
+        step: &mut StepWork,
+        limit: usize,
+        work: &RouteWork<'_>,
+    ) -> ExecutionResult<bool> {
+        let count = slots.get().min(self.plan.partitions());
+        while self.slots.len() != count {
+            if step.take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            checkpoint(work)?;
+            self.slots.push(None);
+        }
+        Ok(true)
     }
     fn check(&self) -> ExecutionResult<()> {
         if let Some(cause) = &self.failed {

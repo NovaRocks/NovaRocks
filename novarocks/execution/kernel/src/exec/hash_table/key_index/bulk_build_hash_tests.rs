@@ -23,15 +23,14 @@ use super::*;
 use arrow::array::StringArray;
 
 type BytePages = Vec<(CapturedPageId, Vec<(usize, Option<String>)>)>;
-fn bytes_input(
-    purpose: IndexPurpose,
+fn byte_capture(
     nulls: NullPolicy,
     zero_hash: bool,
     pages: usize,
     page_rows: usize,
     all_null: bool,
     ports: &DirectWork<'_>,
-) -> (CompleteInput, BytePages) {
+) -> (BulkDomain, SealedCapture, BytePages) {
     let spec = KeySpec::new(
         &[FunctionValueType::new(DataType::Utf8, true)],
         &[nulls],
@@ -94,7 +93,26 @@ fn bytes_input(
                 .collect(),
         ));
     }
-    let captured = writer.seal(&capture).unwrap();
+    (domain, writer.seal(&capture).unwrap(), expected)
+}
+
+fn bytes_input(
+    purpose: IndexPurpose,
+    nulls: NullPolicy,
+    zero_hash: bool,
+    pages: usize,
+    page_rows: usize,
+    all_null: bool,
+    ports: &DirectWork<'_>,
+) -> (CompleteInput, BytePages) {
+    let (domain, captured, expected) =
+        byte_capture(nulls, zero_hash, pages, page_rows, all_null, ports);
+    let capture = CaptureWork {
+        owner: ports.owner,
+        allocator: ports.allocator.clone(),
+        host: Arc::clone(&ports.host),
+        control: ports.control,
+    };
     let complete = CompleteInput::from_captures(
         BulkInput::new(&domain, vec![captured], &capture).unwrap(),
         purpose,
@@ -191,6 +209,40 @@ fn drive(
         pending = next;
     }
     panic!("the dependency-aware test schedule must make progress");
+}
+
+#[test]
+fn hash_preparation_pages_layout_workspaces_and_frontier_before_routes_can_claim() {
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (domain, capture, expected) = byte_capture(NullPolicy::Equal, true, 2, 32, false, &ports);
+    let workers = NonZeroUsize::new(4).unwrap();
+    let live_slots = NonZeroUsize::new(2).unwrap();
+    let mut preparation = BulkBuildPreparation::new(
+        &domain,
+        (vec![capture], ports.owner.storage_lifetime()),
+        IndexPurpose::KeyIds,
+        workers,
+        live_slots,
+        &ports,
+    )
+    .unwrap();
+    let (graph, visits) = prepare_in_one_row_pages(&mut preparation, &ports, one_row_pages());
+    assert_eq!(
+        visits, 28,
+        "three receipt operations, four partition entries, twelve workspace and slot entries, eight frontier entries, and one assignment header"
+    );
+    assert_eq!(graph.phase().unwrap(), Phase::HashRoute);
+    let (ready, _, _) = drive(&graph, &ports, None);
+    let assigned = ready
+        .unwrap()
+        .assignments()
+        .map(|chunk| chunk.matches().len())
+        .sum::<usize>();
+    assert_eq!(
+        assigned,
+        expected.iter().map(|(_, rows)| rows.len()).sum::<usize>()
+    );
 }
 
 #[test]
