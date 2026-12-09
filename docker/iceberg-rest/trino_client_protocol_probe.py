@@ -17,6 +17,7 @@ from datetime import date
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import http.client
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from threading import Event
 import time
 import urllib.parse
@@ -34,6 +36,7 @@ from uuid import UUID
 import fixture_run
 import fixture_runtime as runtime
 import trino_run
+import trino_view_roundtrip
 
 # Temporal logical-type differences are owned by TRC-6c.
 DIFFERENCE_OWNERS = {
@@ -56,7 +59,10 @@ BASE_COLUMNS = ["bool_value", "int_value", "long_value", "real_value", "double_v
 TIME_COLUMNS = ["time_value", "time_array", "time_map"]
 VARIANT_COLUMNS = ["variant_value", "variant_array", "variant_map", "variant_row"]
 JAVA_VARIANT_TABLES = {mode: "java_variant_" + mode for mode in ("unshredded", "shredded")}
-SCRATCH_PURPOSES = {"encoding-conformance": "g1", "official-cli": "cli", "jdbc-probe": "jdbc"}
+SCRATCH_PURPOSES = {
+    "encoding-conformance": "g1", "official-cli": "cli", "jdbc-probe": "jdbc",
+    "iceberg-view-roundtrip": "view",
+}
 
 
 class ProbeBlocked(Exception):
@@ -448,8 +454,8 @@ class Probe:
     def preflight(self):
         if shutil.which("docker") is None:
             raise ProbeBlocked("Docker client is unavailable; no image pull attempted")
-        if self.args.mode == "encoding-conformance":
-            # Encoding uses this host for NovaRocks HTTP and docker exec for the oracle.
+        if self.args.mode in ("encoding-conformance", "iceberg-view-roundtrip"):
+            # These modes use host NovaRocks HTTP and exec inside the oracle.
             try:
                 status, _, body = self.request("nova", "GET", self.args.nova + "/v1/info", {})
             except (OSError, http.client.HTTPException) as error:
@@ -504,12 +510,18 @@ class Probe:
         runtime.atomic_bytes(path, script.encode())
         return self.command([self.repository / "docker/iceberg-rest/spark-shell.sh", path], label, cleanup=cleanup)
 
-    def start_oracle(self):
+    def start_oracle(self, config_directory=None):
         name = "nr-trc1-oracle-" + self.namespace
-        self.containers.append({"name": name, "id": None, "state": "intent", "role": "oracle"})
+        directory = self.root / "oracle-container"
+        directory.mkdir()
+        cidfile = directory / "container-id"
+        self.containers.append({"name": name, "id": None, "state": "intent", "role": "oracle",
+                                "cidfile": str(cidfile)})
         self.ledger()
-        identity = trino_run.start(self.env_file, self.image, name,
-                                  self.repository / "tests/datasketches-tck/interop/trino/rest-catalog")
+        config = config_directory
+        if config is None:
+            config = self.repository / "tests/datasketches-tck/interop/trino/rest-catalog"
+        identity = trino_run.start(self.env_file, self.image, name, config, cidfile=cidfile)
         self.containers[-1].update(id=identity, state="created")
         self.ledger()
         self.oracle = identity
@@ -788,6 +800,9 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
     def cleanup_client_owners(self, backend, errors):
         for owner_path in self.root.glob("*-container/owner.json"):
             owner = json.loads(owner_path.read_text())
+            terminal = owner_path.parent / "terminal" / "exec.json"
+            if terminal.is_file() and not json.loads(terminal.read_text()).get("child_waited"):
+                errors.append("original local CLI terminal exit was not observed")
             if owner.get("state") == "released" and owner.get("child_waited"):
                 continue
             if owner.get("state") == "released_after_recovery" and owner.get("external_container_exit_observed"):
@@ -822,19 +837,20 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         errors = []
         backend = runtime.Docker(timeout=min(90, self.timeout(cleanup=True)))
         backend.operation_deadline = self.budget.deadline
-        preserve_jdbc_data = False
-        if self.purpose == "jdbc":
-            self.cleanup_client_owners(backend, errors)
-            # A failed Java client can have admitted an INSERT before it exited.
-            # Recovery runs after the original cluster has actually shut down.
-            if self.args.mode != "cleanup" and (self.root / "jdbc-container").exists() \
-                    and not (self.root / "jdbc-probe.json").is_file():
-                errors.append("JDBC write cleanup awaits original cluster shutdown")
-            preserve_jdbc_data = bool(errors)
-        if self.namespace_intent and not preserve_jdbc_data:
+        self.cleanup_client_owners(backend, errors)
+        # An interrupted client can leave a catalog write in flight even after
+        # its container exits. Recovery waits for the original cluster owner.
+        primary_receipt = {"cli": "official-cli.json", "jdbc": "jdbc-probe.json"}.get(self.purpose)
+        deferred = self.namespace_intent and self.args.mode != "cleanup" and (
+            self.purpose == "view" or primary_receipt is not None and not (self.root / primary_receipt).is_file()
+        )
+        if self.namespace_intent and self.purpose != "view" and not deferred and not errors:
             try:
+                if self.purpose == "jdbc":
+                    self.cleanup_jdbc_view()
                 self.spark("\n".join(f"DROP TABLE IF EXISTS ice_rest.{self.namespace}.{table} PURGE;" for table in
-                    ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_stats", "cli_ddl", "jdbc_prepared", *JAVA_VARIANT_TABLES.values())) +
+                    ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_stats", "cli_ddl",
+                     "jdbc_prepared", "order_items", "orderXitems", *JAVA_VARIANT_TABLES.values())) +
                     f"\nDROP NAMESPACE IF EXISTS ice_rest.{self.namespace};\n", "cleanup-independent-catalog", cleanup=True)
                 # Only after catalog removal: reclaim this exact original namespace's
                 # uncommitted objects as well as its formerly reachable files.
@@ -855,15 +871,13 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             except BaseException as error:
                 errors.append(str(error))
         for record in reversed(self.containers):
-            identity = record.get("id")
-            if identity is None:
-                # Unknown start outcome cannot justify deleting a mutable name.
-                errors.append("container creation outcome is unknown: " + record["name"])
-                continue
             try:
+                identity = self.recorded_identity(record)
+                if identity is None:
+                    raise ProbeFailure("container creation outcome is unknown: " + record["name"])
                 info = backend.inspect("container", identity, absent_ok=True)
                 if info:
-                    if info.get("Id") != identity:
+                    if info.get("Id") != identity or info.get("Image") != self.image:
                         raise ProbeFailure("container cleanup lost its exact full ID")
                     backend.command(["container", "rm", "--force", identity])
                     if backend.inspect("container", identity, absent_ok=True):
@@ -872,21 +886,89 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             except BaseException as error:
                 record["state"] = "cleanup_failed"
                 errors.append(str(error))
-        if self.purpose != "jdbc":
-            self.cleanup_client_owners(backend, errors)
+        if self.purpose == "view" and self.namespace_intent and not deferred and not errors:
+            try:
+                trino_view_roundtrip.cleanup(self)
+            except BaseException as error:
+                errors.append(str(error))
         self.ledger()
-        write_json(self.root / "cleanup.json", {"complete": not errors, "errors": errors, "containers": self.containers})
+        write_json(self.root / "cleanup.json", {"complete": not errors and not deferred, "errors": errors,
+                   "awaiting_original_cluster_exit": deferred, "containers": self.containers})
         if errors:
             raise ProbeFailure("external cleanup failed: " + "; ".join(errors))
 
+    def recorded_identity(self, record):
+        identity = record.get("id")
+        if identity is None and record.get("cidfile"):
+            cidfile = Path(record["cidfile"])
+            if cidfile.parent.parent != self.root:
+                raise ProbeFailure("cleanup CID file escaped its original retained root")
+            if cidfile.is_file():
+                identity = cidfile.read_text().strip()
+                if not re.fullmatch(r"[0-9a-f]{64}", identity):
+                    raise ProbeFailure("cleanup CID file does not contain an exact full ID")
+                record["id"] = identity
+        return identity
+
+    def cleanup_jdbc_view(self):
+        intent = self.root / "jdbc-view-intent.json"
+        if not intent.is_file():
+            return
+        directory = Path(tempfile.mkdtemp(prefix="jdbc-view-cleanup-", dir=self.root))
+        owner, original, deadline = trino_view_roundtrip.machine_owner(self, cleanup=True)
+        with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
+            rest = trino_view_roundtrip.Rest(self, record, directory, deadline)
+            server_prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
+            if json.loads(intent.read_bytes()) != self.jdbc_view_intent(server_prefix):
+                raise ProbeFailure("JDBC view cleanup differs from the original location intent")
+            namespace = rest.path(self.namespace)
+            if rest.request("GET", namespace, missing="NoSuchNamespaceException") is not None:
+                path, loaded, _ = trino_view_roundtrip.owned_view(
+                    rest, self.namespace, "jdbc_order_view", self.scope)
+                if loaded is not None:
+                    missing = "NoSuchViewException"
+                    rest.request("DELETE", path, missing=missing)
+                    if rest.request("GET", path, missing=missing) is not None:
+                        raise ProbeFailure("original JDBC view remains after catalog cleanup")
+            trino_view_roundtrip.cleanup_storage(server_prefix, owner, record, deadline)
+        write_json(directory / "cleanup.json", {"complete": True, "storage_prefix_absent": server_prefix})
+
+    def jdbc_view_intent(self, server_prefix):
+        return {"namespace": self.namespace, "view": "jdbc_order_view",
+                "requested_prefix": self.scope, "server_prefix": server_prefix}
+
+    def register_jdbc_view(self):
+        directory = self.root / "jdbc-view-prepare"
+        directory.mkdir()
+        owner, original, deadline = trino_view_roundtrip.machine_owner(self)
+        with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
+            rest = trino_view_roundtrip.Rest(self, record, directory, deadline)
+            prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
+            write_json(self.root / "jdbc-view-intent.json", self.jdbc_view_intent(prefix))
+
     def cli(self):
+        def csv_rows(result):
+            return list(csv.reader(StringIO(result.stdout.decode("utf-8"), newline=""), strict=True))
+
         self.require_catalog()
         self.prepare_tables()
         catalog = self.nova_catalog
-        sql = f"SELECT id, payload FROM cli_pages ORDER BY id;"
-        result = self.invoke_cli(["--catalog", catalog, "--schema", self.namespace, "--output-format", "CSV", "--execute", sql], "cli-multipage")
-        if len(result.stdout) <= 1024 * 1024 or result.stdout.count(b"\n") != 96:
-            raise ProbeFailure("official CLI did not print the complete multipage fixture")
+        options = ["--catalog", catalog, "--schema", self.namespace, "--output-format", "CSV"]
+        result = self.invoke_cli(
+            [*options, "--execute", "SELECT id, payload FROM cli_pages ORDER BY id"], "cli-multipage")
+        payload = "x" * 32768
+        if csv_rows(result) != [[str(row_id), payload] for row_id in range(96)]:
+            raise ProbeFailure("official CLI multipage fixture row keys, order or payload differ")
+
+        ddl = self.invoke_cli(
+            [*options, "--execute", "CREATE TABLE cli_ddl (id INTEGER, payload VARCHAR)"], "cli-ddl")
+        if b"CREATE TABLE" not in (ddl.stdout + ddl.stderr).splitlines():
+            raise ProbeFailure("official CLI did not print DDL updateType")
+        insert = self.invoke_cli(
+            [*options, "--execute", "INSERT INTO cli_ddl VALUES (7, 'tést,雪'), (9, 'retained')"], "cli-insert")
+        if b"INSERT: 2 rows" not in (insert.stdout + insert.stderr).splitlines():
+            raise ProbeFailure("official CLI did not print the exact INSERT update count")
+
         self.spark(f"""
 CREATE TABLE ice_rest.{self.namespace}.cli_stats
 USING iceberg PARTITIONED BY (part)
@@ -912,53 +994,63 @@ WITH RECURSIVE numbers(n) AS (
 )
 SELECT 'depth_rows', n FROM numbers ORDER BY n;
 SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
+SELECT id, payload FROM cli_ddl ORDER BY id;
+SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
 """
         path = self.root / "cli-session.sql"
         runtime.atomic_bytes(path, session_sql.encode())
         result = self.invoke_cli(["--catalog", catalog, "--schema", "default", "--output-format", "CSV", "--file", "/probe/session.sql"],
                                  "cli-session", mount=path)
         session_observations = cli_session_observations(result.stdout)
-        ddl = self.invoke_cli(["--catalog", catalog, "--schema", self.namespace, "--execute",
-            "CREATE TABLE cli_ddl (id INT)"], "cli-ddl")
-        if b"CREATE TABLE" not in ddl.stdout + ddl.stderr:
-            raise ProbeFailure("official CLI did not print DDL updateType")
-        for label, declaration, type_name in (
-            ("largeint", "LARGEINT", b"largeint"),
-            ("wide-decimal", "DECIMAL256(50,0)", b"decimal256"),
-        ):
-            result = self.invoke_cli(["--execute", f"SELECT CAST(1 AS {declaration})"], "cli-d13-" + label, check=False)
-            diagnostic = (
-                rb"Query \S+ failed: \[sql\.analyze\.type_mismatch\] Unknown type: "
-                + type_name + rb" at line 1 column 18"
-            )
-            if result.returncode <= 0 or not any(re.fullmatch(diagnostic, line) for line in result.stderr.splitlines()):
-                raise ProbeFailure(f"official CLI did not report the D13 type mismatch for {declaration}")
+        readback = csv_rows(result)[-3:]
+        if readback != [["7", "tést,雪"], ["9", "retained"], ["cli_ddl"]]:
+            raise ProbeFailure("official CLI did not read back the written values and SHOW the target table")
+        rejections = {}
+        for legacy_type in ("LARGEINT", "DECIMAL256(50,0)"):
+            name = legacy_type.split("(")[0]
+            sql = f"SELECT CAST(1 AS {legacy_type})"
+            result = self.invoke_cli(["--execute", sql], f"cli-reject-{name.lower()}", check=False)
+            diagnostic = re.compile(
+                rb"Query ([A-Za-z0-9_-]+) failed: \[sql\.analyze\.type_mismatch\] Unknown type: "
+                + name.lower().encode() + rb" at line 1 column 18")
+            failures = [match for line in result.stderr.splitlines() if (match := diagnostic.fullmatch(line))]
+            if result.returncode <= 0 or len(failures) != 1:
+                raise ProbeFailure(f"official CLI did not report the D13 type mismatch for {legacy_type}")
+            query_id = failures[0].group(1).decode("ascii")
+            observed = self.query(
+                "nova", f"""SELECT state, error_code, error_type, "query"
+                FROM system.runtime.queries WHERE query_id = '{query_id}'""",
+                f"cli-reject-{name.lower()}-original")
+            if observed["data"] != [["FAILED", "TYPE_MISMATCH", "USER_ERROR", sql]]:
+                raise ProbeFailure(f"official CLI's original query {query_id} did not retain the typed {name} rejection")
+            rejections[name] = query_id
         self.interrupt_cli()
         write_json(self.root / "official-cli.json", {
-            "status": "PASS",
-            "cases": ["multipage-catalog-schema", "execution-stats", "use-and-session-replay",
-                      "ddl-updateType", "d13-errors", "sigint-cancellation"],
-            "session": session_observations,
-            "execution": execution_observations,
+            "status": "PASS", "cases": ["multipage-catalog-schema", "execution-stats", "use-and-session-replay", "ddl-updateType",
+                                       "insert-count-and-readback", "show", "legacy-type-errors", "tab-and-ctrl-c"],
+            "multipage_rows": 96, "multipage_payload_bytes": 96 * len(payload),
+            "insert_count": 2, "readback": readback[:2], "show_table": readback[2],
+            "session": session_observations, "execution": execution_observations,
+            "rejected_queries": rejections,
         })
 
     def invoke_cli(self, arguments, label, check=True, mount=None):
         argv = [sys.executable, Path(__file__).with_name("trino_run.py"), "cli", "--env-file", self.env_file,
-                "--image", self.image, "--evidence-dir", self.root / (label + "-container"), "--metrics", self.args.metrics, "--"]
+                "--image", self.image, "--evidence-dir", self.root / (label + "-container"), "--"]
         if mount:
             argv += ["--probe-sql-file", str(mount)]
         argv += ["--server", self.args.nova, "--user", self.args.user, *arguments]
         return self.command(argv, label, check=check)
 
     def interrupt_cli(self):
-        # The helper below records the actual full container identity and delivered SIGINT.
-        # The scenario additionally observes the original cluster's resource convergence.
-        table = f"{self.nova_catalog}.{self.namespace}.cli_pages"
-        result = self.invoke_cli(["--probe-interrupt", "--execute",
-            f"SELECT COUNT(*) FROM {table} a CROSS JOIN {table} b CROSS JOIN {table} c CROSS JOIN {table} d CROSS JOIN {table} e CROSS JOIN {table} f"],
-            "cli-sigint", check=False)
-        if result.returncode == 0 or not any(word in (result.stdout + result.stderr).lower() for word in (b"cancel", b"interrupt", b"abort")):
-            raise ProbeFailure("official CLI did not report interruption/cancellation")
+        from trino_client_owner import interactive_cli
+
+        source = "trc9-cli-" + self.namespace
+        arguments = ["--server", self.args.nova, "--user", self.args.user, "--source", source,
+                     "--catalog", self.nova_catalog, "--schema", self.namespace]
+        # Use the same running scalar workload as the query-observation scenario.
+        interactive_cli(self.env_file, self.image, self.root / "cli-interactive-container",
+                        arguments, self.args.handoff, source, "SELECT sleep(60)")
 
     def invoke_jdbc(self, arguments, label):
         source = self.repository / "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
@@ -977,8 +1069,9 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
             if status != 200:
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
-            if state.get("schema_version") != 4:
-                raise ProbeFailure("unsupported cluster resource schema in JDBC admission observation")
+            schema_version = state.get("schema_version")
+            if schema_version != 5:
+                raise ProbeFailure(f"unsupported cluster resource schema in JDBC admission observation: {schema_version}")
             workload = state["workload"]
             governance = workload["governance"]
             observed = (workload["active"]["statement"], governance["admitted_queries"],
@@ -1058,11 +1151,22 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
         self.ledger()
         table = f"ice_rest.{self.namespace}.jdbc_prepared"
         scope = self.scope.replace("'", "''")
-        self.spark(f"CREATE NAMESPACE ice_rest.{self.namespace};\n"
-                   f"CREATE TABLE {table} (id BIGINT) USING iceberg LOCATION '{scope}/jdbc_prepared';\n",
-                   "prepare-jdbc-table")
+        order_tables = ("order_items", "orderXitems")
+        metadata_ddl = "".join(
+            f"CREATE TABLE ice_rest.{self.namespace}.{name} (id BIGINT NOT NULL, amount DECIMAL(8,2)) "
+            f"USING iceberg LOCATION '{scope}/{name}';\n" for name in order_tables
+        )
+        self.spark(f"CREATE NAMESPACE ice_rest.{self.namespace} LOCATION '{scope}';\n"
+                   f"CREATE TABLE {table} (id BIGINT) USING iceberg LOCATION '{scope}/jdbc_prepared';\n"
+                   + metadata_ddl, "prepare-jdbc-tables")
         nova_table = f"{self.nova_catalog}.{self.namespace}.jdbc_prepared"
-        result = self.invoke_jdbc([nova_table], "jdbc")
+        schema = f"{self.nova_catalog}.{self.namespace}"
+        self.register_jdbc_view()
+        view = self.query("nova", f"CREATE VIEW {schema}.jdbc_order_view AS SELECT id, amount FROM {schema}.order_items",
+                          "create-jdbc-view")
+        if "error" in view:
+            raise ProbeFailure(f"could not create original JDBC metadata view: {view['error']}")
+        result = self.invoke_jdbc([nova_table, self.nova_catalog, self.namespace], "jdbc")
         if not re.search(rb"^JDBC_PROBE_OK validated=true server_version=\S[^\r\n]*$", result.stdout, re.MULTILINE):
             raise ProbeFailure("JDBC probe did not confirm validated HEAD /v1/statement and /v1/info version")
         if b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true" not in result.stdout.splitlines():
@@ -1072,16 +1176,26 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
         show = ["catalogs", "filtered", "tables", "functions"]
         if ("JDBC_SHOW_OK " + " ".join(f"{name}=true" for name in show)).encode() not in result.stdout.splitlines():
             raise ProbeFailure("JDBC probe did not confirm the SHOW metadata and rows")
-        for mode in (b"true", b"false"):
+        for mode in (b"default", b"false"):
             if b"JDBC_PREPARED_OK explicitPrepare=" + mode not in result.stdout:
                 raise ProbeFailure("JDBC prepared mode did not finish: " + mode.decode())
+        for mode in (b"true", b"false"):
             timeout_evidence = (b"JDBC_SESSION_TIMEOUT_OK explicitPrepare=" + mode
                                 + b" configured=2s override=1s reset=2s fresh=2s prepared=true")
             if timeout_evidence not in result.stdout.splitlines():
                 raise ProbeFailure("JDBC session and statement timeouts were not proven: " + mode.decode())
+        markers = [
+            b"JDBC_DRIVER version=484",
+            b"JDBC_CATALOG_OK catalogs=true schemas=true tables=true columns=true escaped=true ordinal=2",
+            b"JDBC_TYPES_OK scalar=true temporal=true collections=true",
+            b"JDBC_WRITEBACK_OK default=51 immediate=52",
+        ]
+        for marker in markers:
+            if marker not in result.stdout.splitlines():
+                raise ProbeFailure("JDBC did not confirm: " + marker.decode())
         queue = self.jdbc_queued_timeouts()
         write_json(self.root / "jdbc-probe.json", {"status": "PASS", "jar": str(self.args.trino_jdbc_jar),
-                                                  "prepared_modes": ["explicit", "immediate"], "table": nova_table,
+                                                  "prepared_modes": ["default", "immediate"], "table": nova_table,
                                                   "session_timeout": {"configured": "2s", "override": "1s", "reset": "2s", "fresh": "2s"},
                                                   "queue": queue,
                                                   "json": ["direct", "nested", "sql_null", "json_null"],
@@ -1105,16 +1219,6 @@ def resume_cleanup(args):
     if probe.purpose not in SCRATCH_PURPOSES.values() or probe.namespace != probe.budget.identity.resource_name(probe.purpose) or probe.scope != probe.budget.identity.scope_root + "/rest/" + probe.namespace:
         raise ProbeFailure("cleanup resource location differs from the original run")
     probe.containers = ledger["containers"]
-    for record in probe.containers:
-        if not record.get("id") and record.get("cidfile"):
-            candidate = Path(record["cidfile"])
-            if candidate.parent.parent != probe.root:
-                raise ProbeFailure("cleanup CID file escaped its original retained root")
-            if candidate.is_file():
-                identity = candidate.read_text().strip()
-                if not re.fullmatch("[0-9a-f]{64}", identity):
-                    raise ProbeFailure("cleanup CID file does not contain an exact full ID")
-                record["id"] = identity
     probe.namespace_intent = ledger["namespace_intent"]
     # Ledgers from before static fixture setup used the fixed NovaRocks alias.
     probe.nova_catalog = ledger.get("nova_catalog", "ice_rest")
@@ -1132,15 +1236,16 @@ def resume_cleanup(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("encoding-conformance", "official-cli", "jdbc-probe", "cleanup"))
+    parser.add_argument("mode", choices=(*SCRATCH_PURPOSES, "cleanup"))
     parser.add_argument("--trino-image", help="exact image ID resolved by the run entry")
     parser.add_argument("--trino-jdbc-jar", type=Path, help="declared host JDBC driver path")
     parser.add_argument("--env-file", required=True)
     parser.add_argument("--nova", required=True)
+    parser.add_argument("--metrics", help="original coordinator management endpoint for JDBC admission observation")
     parser.add_argument("--nova-catalog", help="preconfigured alias from the original NovaRocks launch")
     parser.add_argument("--user", default="root")
     parser.add_argument("--output", required=True)
-    parser.add_argument("--metrics", required=True)
+    parser.add_argument("--handoff", type=Path)
     args = parser.parse_args(argv)
     if args.mode != "cleanup" and not args.trino_image:
         parser.error("--trino-image is required; resolve it with provision.sh --consumer image:trino --result <file>")
@@ -1150,6 +1255,10 @@ def main(argv=None):
         parser.error("--nova-catalog must be a lowercase unquoted SQL identifier")
     if args.mode == "jdbc-probe" and not args.trino_jdbc_jar:
         parser.error("jdbc-probe requires --trino-jdbc-jar from the run entry's declared reference inputs")
+    if args.mode == "jdbc-probe" and not args.metrics:
+        parser.error("jdbc-probe requires --metrics from the original coordinator")
+    if args.mode == "official-cli" and args.handoff is None:
+        parser.error("official-cli requires --handoff from its native cancellation observer")
     runtime.install_signal_handlers()
     probe = None
     primary = None
@@ -1160,7 +1269,8 @@ def main(argv=None):
         else:
             probe = Probe(args)
             probe.preflight()
-            {"encoding-conformance": probe.encoding, "official-cli": probe.cli, "jdbc-probe": probe.jdbc}[args.mode]()
+            {"encoding-conformance": probe.encoding, "official-cli": probe.cli, "jdbc-probe": probe.jdbc,
+             "iceberg-view-roundtrip": lambda: trino_view_roundtrip.run(probe)}[args.mode]()
     except ProbeBlocked as error:
         primary, code = str(error), 75
     except BaseException as error:

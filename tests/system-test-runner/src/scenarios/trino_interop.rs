@@ -30,6 +30,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
+#[cfg(unix)]
+mod cancellation;
+#[cfg(target_os = "linux")]
+mod mysql;
+
 const S3_CREDENTIAL_ENV: [ScenarioEnv; 2] = [
     ScenarioEnv::new(
         "AWS_S3_ACCESS_KEY_ID",
@@ -44,6 +49,10 @@ const S3_CREDENTIAL_ENV: [ScenarioEnv; 2] = [
         "static S3 secret key for the published warehouse",
     ),
 ];
+const PYTHON_ENVIRONMENT: &[ScenarioEnv] = &[
+    ScenarioEnv::optional_value("NOVA_FIXTURE_STORE", "fixture store override"),
+    ScenarioEnv::optional_value("XDG_CACHE_HOME", "fixture cache directory override"),
+];
 const CATALOG: &str = "ice_rest";
 
 #[derive(Clone, Copy)]
@@ -51,6 +60,9 @@ enum Mode {
     Encoding,
     Cli,
     Jdbc,
+    Python,
+    View,
+    Mysql,
 }
 impl Mode {
     const fn selector(self) -> &'static str {
@@ -58,6 +70,9 @@ impl Mode {
             Self::Encoding => "encoding-conformance",
             Self::Cli => "official-cli",
             Self::Jdbc => "jdbc-probe",
+            Self::Python => "python-dbapi",
+            Self::View => "iceberg-view-roundtrip",
+            Self::Mysql => "mysql-client-refusal",
         }
     }
     const fn name(self) -> &'static str {
@@ -65,22 +80,33 @@ impl Mode {
             Self::Encoding => "trino-interop/encoding-conformance",
             Self::Cli => "trino-interop/official-cli",
             Self::Jdbc => "trino-interop/jdbc-probe",
+            Self::Python => "trino-interop/python-dbapi",
+            Self::View => "trino-interop/iceberg-view-roundtrip",
+            Self::Mysql => "trino-interop/mysql-client-refusal",
         }
+    }
+
+    const fn uses_rest(self) -> bool {
+        !matches!(self, Self::Python | Self::Mysql)
     }
 }
 
 struct Prepared {
     budget: RunBudget,
+    catalog: Option<PreparedCatalog>,
+    probe: Option<ProbeOwner>,
+}
+struct PreparedCatalog {
     publication: PathBuf,
     storage: String,
-    probe: Option<ProbeOwner>,
 }
 struct ProbeOwner {
     reference: ResolvedReference,
     registration: Registration,
     root: PathBuf,
     nova: String,
-    metrics: String,
+    coordinator_metrics: String,
+    user: String,
 }
 struct TrinoInterop {
     mode: Mode,
@@ -95,10 +121,17 @@ impl TrinoInterop {
     }
 }
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    [Mode::Encoding, Mode::Cli, Mode::Jdbc]
-        .into_iter()
-        .map(|mode| Box::new(TrinoInterop::new(mode)) as Box<dyn Scenario>)
-        .collect()
+    [
+        Mode::Encoding,
+        Mode::Cli,
+        Mode::Jdbc,
+        Mode::Python,
+        Mode::View,
+        Mode::Mysql,
+    ]
+    .into_iter()
+    .map(|mode| Box::new(TrinoInterop::new(mode)) as Box<dyn Scenario>)
+    .collect()
 }
 
 struct PublishedInteropCatalog {
@@ -226,8 +259,10 @@ impl Scenario for TrinoInterop {
     }
     fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
         ensure!(cfg!(unix), "Trino probe process ownership requires Unix");
-        let (publication, _) = crate::scenario::supplied_rest_publication(budget)?;
-        published_interop_catalog(&publication)?;
+        if self.mode.uses_rest() {
+            let (publication, _) = crate::scenario::supplied_rest_publication(budget)?;
+            published_interop_catalog(&publication)?;
+        }
         Ok(())
     }
 
@@ -242,46 +277,80 @@ impl Scenario for TrinoInterop {
             Mode::Jdbc => {
                 "Requires the declared Trino reference image, its read-only JDBC driver, Linux Docker host networking, the original Spark/Iceberg REST fixture and 1FE+3BE."
             }
+            Mode::Python => {
+                "Requires the declared Trino DB-API interpreter on Linux amd64 and 1FE+3BE."
+            }
+            Mode::View => {
+                "Requires the declared Trino reference image, an ordinary Iceberg REST catalog with views, and 1FE+3BE."
+            }
+            Mode::Mysql => {
+                "Requires the declared MySQL client image, Linux Docker host networking, Linux listener observation, and 1FE+3BE."
+            }
         };
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PublishedRest)
-            .with_references(&[ReferenceInput::TrinoImage])
-            .with_environment(&[SUPPLIED_REST_PUBLICATION])
-            .with_environment(PUBLISHED_ROLE_DIRECTORIES)
-            .with_environment(&S3_CREDENTIAL_ENV)
-            .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::DuringExecution(
-                "released Trino client and independent fixture results",
+                "released client and independent scenario results",
             ))
             .with_heavy(ScenarioHeavyReason {
                 reason: "external-programs",
                 detail,
             });
-        declaration.owned_inputs.extend(
-            [
-                "docker/iceberg-rest/trino_client_protocol_probe.py",
-                "docker/iceberg-rest/trino_run.py",
-            ]
-            .map(|path| OwnedInput {
-                path: path.into(),
-                kind: InputKind::Container,
-            }),
-        );
-        let (declaration, source) = match self.mode {
-            Mode::Encoding => (
-                declaration,
-                "tests/system-test-runner/src/scenarios/trino_interop/supplemental.scala",
-            ),
-            Mode::Cli => return declaration.with_host(ScenarioHost::LINUX),
-            Mode::Jdbc => (
-                declaration
+
+        if self.mode.uses_rest() {
+            declaration = declaration
+                .with_fixture(ScenarioFixture::PublishedRest)
+                .with_references(&[ReferenceInput::TrinoImage])
+                .with_environment(&[SUPPLIED_REST_PUBLICATION])
+                .with_environment(PUBLISHED_ROLE_DIRECTORIES)
+                .with_environment(&S3_CREDENTIAL_ENV)
+                .with_environment(DOCKER_ENVIRONMENT);
+            declaration.owned_inputs.extend(
+                [
+                    "docker/iceberg-rest/trino_client_protocol_probe.py",
+                    "docker/iceberg-rest/trino_run.py",
+                ]
+                .map(|path| OwnedInput {
+                    path: path.into(),
+                    kind: InputKind::Container,
+                }),
+            );
+        }
+
+        let source = match self.mode {
+            Mode::Encoding => {
+                "tests/system-test-runner/src/scenarios/trino_interop/supplemental.scala"
+            }
+            Mode::Cli => {
+                declaration = declaration.with_host(ScenarioHost::LINUX);
+                "docker/iceberg-rest/trino_cli_terminal.py"
+            }
+            Mode::Jdbc => {
+                declaration = declaration
                     .with_host(ScenarioHost::LINUX)
-                    .with_references(&[ReferenceInput::TrinoJdbcDriver]),
-                "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java",
-            ),
+                    .with_references(&[ReferenceInput::TrinoJdbcDriver]);
+                "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
+            }
+            Mode::Python => {
+                declaration = declaration
+                    .with_host(ScenarioHost {
+                        os: "linux",
+                        architecture: Some("x86_64"),
+                    })
+                    .with_references(&[ReferenceInput::TrinoPythonClient])
+                    .with_environment(PYTHON_ENVIRONMENT);
+                "tests/system-test-runner/src/scenarios/trino_interop/python_dbapi.py"
+            }
+            Mode::View => "docker/iceberg-rest/trino_view_roundtrip.py",
+            Mode::Mysql => {
+                declaration = declaration
+                    .with_host(ScenarioHost::LINUX)
+                    .with_fixture(ScenarioFixture::Docker)
+                    .with_references(&[ReferenceInput::MysqlClientImage])
+                    .with_environment(DOCKER_ENVIRONMENT);
+                "tests/system-test-runner/src/scenarios/trino_interop/mysql_client_refusal.py"
+            }
         };
-        let mut declaration = declaration;
         declaration.owned_inputs.push(OwnedInput {
             path: source.into(),
             kind: InputKind::Member,
@@ -294,9 +363,19 @@ impl Scenario for TrinoInterop {
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         budget.check_work()?;
-        let (publication, storage) = crate::scenario::supplied_rest_publication(budget)?;
-        let storage = storage.to_json()?;
-        let mut launch = fixture_launch_config(&publication, root)?;
+        let (catalog, mut launch) = if self.mode.uses_rest() {
+            let (publication, storage) = crate::scenario::supplied_rest_publication(budget)?;
+            let launch = fixture_launch_config(&publication, root)?;
+            (
+                Some(PreparedCatalog {
+                    publication,
+                    storage: storage.to_json()?,
+                }),
+                launch,
+            )
+        } else {
+            (None, ScenarioLaunchConfig::default())
+        };
         if matches!(self.mode, Mode::Cli) {
             launch
                 .config_overlay
@@ -316,8 +395,7 @@ impl Scenario for TrinoInterop {
             .map_err(|_| anyhow::anyhow!("Trino interop preparation lock poisoned"))? =
             Some(Prepared {
                 budget: budget.clone(),
-                publication,
-                storage,
+                catalog,
                 probe: None,
             });
         Ok(launch)
@@ -328,7 +406,7 @@ impl Scenario for TrinoInterop {
         super::result_delivery_support::await_idle(context, "trino", "interop-before", epoch)?;
         let root = context.scenario_root().join("released-client-probe");
         let nova = format!("http://127.0.0.1:{}", context.trino_port());
-        let metrics = format!(
+        let coordinator_metrics = format!(
             "http://127.0.0.1:{}/metrics?type=json",
             context.fe_http_port()
         );
@@ -344,23 +422,21 @@ impl Scenario for TrinoInterop {
             context.scenario_root(),
             "trino-interop",
             self.mode.selector(),
-            "Released Trino image children and independent Spark REST tables; exact identities are in released-client-probe/resource-intents.json",
+            "Original client process and exact scenario-owned external resources in released-client-probe",
         )?;
         prepared.probe = Some(ProbeOwner {
             reference: context.reference().clone(),
             registration,
             root: root.clone(),
             nova,
-            metrics,
+            coordinator_metrics,
+            user: context.sql_user().to_owned(),
         });
         let owner = prepared.probe.as_ref().expect("original external owner");
-        let outcome = invoke(
-            self.mode.selector(),
-            prepared,
-            owner,
-            context.scenario_root(),
-            context.deadline(),
-        )?;
+        let outcome = run_client(self.mode, prepared, owner, context);
+        let convergence =
+            super::result_delivery_support::await_idle(context, "trino", "interop-after", epoch);
+        let outcome = outcome?;
         let code = outcome.output.status.code();
         let clean = read_cleanup(&root).is_ok();
         let primary =
@@ -446,15 +522,16 @@ impl Scenario for TrinoInterop {
                 })()
             };
         drop(slot);
-        let convergence =
-            super::result_delivery_support::await_idle(context, "trino", "interop-after", epoch);
         primary?;
         convergence?;
-        context.action(format!("{} completed with the declared Trino reference client/oracle; Variant applicability is retained in probe reports", self.mode.name()));
+        context.action(format!(
+            "{} passed the declared client assertions and independent convergence observation",
+            self.mode.name()
+        ));
         outcome.release_diagnostics()?;
         Ok(())
     }
-    fn teardown(&self) -> Result<()> {
+    fn teardown_with_cluster_exit(&self, cluster_exited: bool) -> Result<()> {
         let mut slot = self
             .prepared
             .lock()
@@ -467,15 +544,23 @@ impl Scenario for TrinoInterop {
         };
         let cleanup = if read_cleanup(&owner.root).is_ok() {
             Ok(())
-        } else if owner.root.join("resource-intents.json").is_file() {
+        } else if self.mode.uses_rest() && !cluster_exited {
+            Err(anyhow::anyhow!(
+                "catalog cleanup awaits actual exit of the original cluster"
+            ))
+        } else if owner.root.join("resource-intents.json").is_file()
+            || matches!(self.mode, Mode::Mysql)
+        {
             // The original deadline is reused, including its cleanup grace. A retry
             // preserves the earlier cleanup/result files as prior-* materials.
             let captured = invoke(
+                self.mode,
                 "cleanup",
                 prepared,
                 &owner,
                 owner.root.parent().context("probe retained parent")?,
                 prepared.budget.deadline(),
+                None,
             );
             captured.and_then(|captured| {
                 ensure!(
@@ -513,6 +598,60 @@ fn read_cleanup(root: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+fn run_client(
+    mode: Mode,
+    prepared: &Prepared,
+    owner: &ProbeOwner,
+    context: &mut ScenarioContext,
+) -> Result<novarocks_test_support::CapturedCommandOutcome> {
+    let artifacts = context.scenario_root().to_owned();
+    let deadline = context.deadline().min(prepared.budget.work_deadline());
+    let run = |handoff: Option<&Path>| {
+        invoke(
+            mode,
+            mode.selector(),
+            prepared,
+            owner,
+            &artifacts,
+            deadline,
+            handoff,
+        )
+    };
+    match mode {
+        Mode::Cli | Mode::Python => {
+            let path = artifacts.join("original-client-cancellation");
+            cancellation::run(
+                context,
+                &path,
+                deadline,
+                matches!(mode, Mode::Python),
+                || run(Some(&path)),
+            )
+        }
+        #[cfg(target_os = "linux")]
+        Mode::Mysql => mysql::run(context, deadline, || run(None)),
+        #[cfg(not(target_os = "linux"))]
+        Mode::Mysql => Err(novarocks_cluster_harness::fixture_run::rejected(
+            anyhow::anyhow!("MySQL listener observation requires native Linux"),
+        )),
+        _ => run(None),
+    }
+}
+
+#[cfg(not(unix))]
+fn run_client(
+    _: Mode,
+    _: &Prepared,
+    _: &ProbeOwner,
+    _: &mut ScenarioContext,
+) -> Result<novarocks_test_support::CapturedCommandOutcome> {
+    Err(novarocks_cluster_harness::fixture_run::rejected(
+        anyhow::anyhow!("official client scenarios require native process observation"),
+    ))
+}
+
 #[cfg(unix)]
 fn bind_probe_lifecycle(
     command: &mut ManagedCommand,
@@ -529,11 +668,13 @@ fn bind_probe_lifecycle(
 
 #[cfg(unix)]
 fn invoke(
+    scenario: Mode,
     mode: &str,
     prepared: &Prepared,
     owner: &ProbeOwner,
     artifacts: &Path,
     deadline: Instant,
+    handoff: Option<&Path>,
 ) -> Result<novarocks_test_support::CapturedCommandOutcome> {
     use std::os::unix::fs::OpenOptionsExt;
     let directory = artifacts.join(if mode == "cleanup" {
@@ -543,52 +684,137 @@ fn invoke(
     });
     fs::create_dir(&directory)?;
     let repository = repository()?;
-    let program = repository.join("docker/iceberg-rest/trino_client_protocol_probe.py");
-    let mut arguments = vec![
-        mode.to_owned(),
-        "--env-file".into(),
-        prepared.publication.display().to_string(),
+    let probe_dir = repository.join("docker/iceberg-rest");
+    let generic = repository.join("tests/system-test-runner/src/scenarios/trino_interop");
+    let interpreter = match scenario {
+        Mode::Python => owner
+            .reference
+            .trino_python_client
+            .as_ref()
+            .context("run entry omitted the declared Python interpreter")?
+            .path
+            .clone(),
+        _ => PathBuf::from("python3"),
+    };
+    let (program, mut arguments) = match scenario {
+        Mode::Python => {
+            let environment = owner
+                .reference
+                .trino_python_client
+                .as_ref()
+                .expect("checked interpreter");
+            (
+                generic.join("python_dbapi.py"),
+                vec![
+                    "--version".into(),
+                    environment.version.clone(),
+                    "--platform".into(),
+                    environment.platform.clone(),
+                    "--abi".into(),
+                    environment.abi.clone(),
+                    "--interpreter".into(),
+                    environment.path.display().to_string(),
+                ],
+            )
+        }
+        Mode::Mysql => {
+            let image = owner
+                .reference
+                .mysql_client_image
+                .as_ref()
+                .context("run entry omitted the declared MySQL client image")?;
+            (
+                generic.join("mysql_client_refusal.py"),
+                vec![
+                    mode.to_owned(),
+                    "--image".into(),
+                    image.image_id.clone(),
+                    "--image-alias".into(),
+                    image.alias.clone(),
+                ],
+            )
+        }
+        _ => {
+            let catalog = prepared
+                .catalog
+                .as_ref()
+                .context("catalog probe has no published role catalogs")?;
+            let mut arguments = vec![
+                mode.to_owned(),
+                "--env-file".into(),
+                catalog.publication.display().to_string(),
+                "--nova-catalog".into(),
+                CATALOG.into(),
+                "--metrics".into(),
+                owner.coordinator_metrics.clone(),
+            ];
+            if mode != "cleanup" {
+                let image = owner
+                    .reference
+                    .trino_image
+                    .as_ref()
+                    .context("run entry omitted the declared Trino image")?;
+                arguments.extend(["--trino-image".into(), image.image_id.clone()]);
+                if matches!(scenario, Mode::Jdbc) {
+                    let driver = owner
+                        .reference
+                        .trino_jdbc_driver
+                        .as_ref()
+                        .context("run entry omitted the declared Trino JDBC driver")?;
+                    arguments
+                        .extend(["--trino-jdbc-jar".into(), driver.path.display().to_string()]);
+                }
+            }
+            (probe_dir.join("trino_client_protocol_probe.py"), arguments)
+        }
+    };
+    arguments.extend([
         "--nova".into(),
         owner.nova.clone(),
-        "--nova-catalog".into(),
-        CATALOG.into(),
-        "--metrics".into(),
-        owner.metrics.clone(),
+        "--user".into(),
+        owner.user.clone(),
         "--output".into(),
         owner.root.display().to_string(),
-    ];
-    if mode != "cleanup" {
-        let image = owner
-            .reference
-            .trino_image
-            .as_ref()
-            .context("run entry omitted the declared Trino image")?;
-        arguments.extend(["--trino-image".into(), image.image_id.clone()]);
-        if mode == "jdbc-probe" {
-            let driver = owner
-                .reference
-                .trino_jdbc_driver
-                .as_ref()
-                .context("run entry omitted the declared Trino JDBC driver")?;
-            arguments.extend(["--trino-jdbc-jar".into(), driver.path.display().to_string()]);
-        }
+    ]);
+    if !scenario.uses_rest() {
+        let clock = if mode == "cleanup" {
+            prepared.budget.deadline()
+        } else {
+            deadline
+        };
+        arguments.extend([
+            "--remaining".into(),
+            clock
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                .to_string(),
+        ]);
     }
-    let mut recorded_arguments = vec![program.display().to_string()];
+    if let Some(handoff) = handoff {
+        arguments.extend(["--handoff".into(), handoff.display().to_string()]);
+    }
+    let mut recorded_arguments = Vec::new();
+    if matches!(scenario, Mode::Python) {
+        recorded_arguments.push("-I".into());
+    }
+    recorded_arguments.push(program.display().to_string());
     recorded_arguments.extend(arguments.clone());
     fs::write(
         directory.join("command.json"),
         serde_json::to_vec_pretty(
-            &json!({"program":"python3", "arguments":recorded_arguments, "original_run":prepared.budget.context()}),
+            &json!({"program":interpreter, "arguments":recorded_arguments, "original_run":prepared.budget.context()}),
         )?,
     )?;
-    let mut command = ManagedCommand::new("python3");
+    let mut command = ManagedCommand::new(interpreter);
     command
-        .arg(program)
-        .args(arguments)
-        .env("NOVA_ENV_REST_ENV_FILE", &prepared.publication)
+        .args(recorded_arguments)
         .env("NOVAROCKS_WORKSPACE_ROOT", &repository)
-        .env("NOVA_FIXTURE_RUN_CONTEXT", prepared.budget.to_json()?)
-        .env("NOVA_FIXTURE_RUN_STORAGE", &prepared.storage);
+        .env("NOVA_FIXTURE_RUN_CONTEXT", prepared.budget.to_json()?);
+    if let Some(catalog) = &prepared.catalog {
+        command
+            .env("NOVA_ENV_REST_ENV_FILE", &catalog.publication)
+            .env("NOVA_FIXTURE_RUN_STORAGE", &catalog.storage);
+    }
     if mode == "cleanup" {
         command.env("NOVA_FIXTURE_CLEANUP_MODE", "true");
     }
@@ -628,11 +854,13 @@ fn invoke(
 }
 #[cfg(not(unix))]
 fn invoke(
+    _: Mode,
     _: &str,
     _: &Prepared,
     _: &ProbeOwner,
     _: &Path,
     _: Instant,
+    _: Option<&Path>,
 ) -> Result<novarocks_test_support::CapturedCommandOutcome> {
     Err(novarocks_cluster_harness::fixture_run::rejected(
         anyhow::anyhow!("official client scenarios require Linux host-network execution"),

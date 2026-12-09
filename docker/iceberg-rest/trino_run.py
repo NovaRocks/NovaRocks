@@ -31,7 +31,7 @@ def image_command(info):
     return argv
 
 
-def start(env_file, image, name, config_directory, backend=None):
+def start(env_file, image, name, config_directory, backend=None, *, cidfile=None):
     values, manifest, budget = fixture_run.admit(env_file)
     backend = backend or runtime.Docker(timeout=90)
     if budget:
@@ -64,8 +64,9 @@ def start(env_file, image, name, config_directory, backend=None):
         if any("\n" in value or "\r" in value for value in credentials.values()):
             raise runtime.RuntimeFailure("InvalidConfiguration", "invalid private Trino environment")
         runtime.atomic_bytes(env, "".join(key + "=" + value + "\n" for key,value in credentials.items()).encode())
+        identity_arguments = ["--cidfile", str(cidfile)] if cidfile is not None else []
         identity = backend.command(["run", "--detach", "--rm", "--pull", "never", "--name", name,
-            "--label", "org.novarocks.test=trino-fixture", "--network", record["network"],
+            *identity_arguments, "--label", "org.novarocks.test=trino-fixture", "--network", record["network"],
             "--env-file", str(env), "--mount", "type=bind,src=" + str(config_directory) + ",dst=/etc/trino,readonly",
             "--entrypoint", argv[0], info["Id"], *argv[1:]])
     try:
@@ -398,7 +399,6 @@ def main(argv=None):
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--migrated-role-manifest")
     parser.add_argument("--evidence-dir", type=Path)
-    parser.add_argument("--metrics")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--jdbc-jar", help="declared host JDBC driver mounted read-only at /probe/trino-jdbc.jar")
     args, rest = parser.parse_known_args(argv)
@@ -411,7 +411,7 @@ def main(argv=None):
         if not args.image or args.evidence_dir is None:
             raise runtime.RuntimeFailure("InvalidConfiguration", "client operation requires exact image and new evidence directory")
         if args.operation == "cli":
-            result = trino_client_owner.cli(args.env_file, args.image, args.evidence_dir, rest, args.metrics)
+            result = trino_client_owner.cli(args.env_file, args.image, args.evidence_dir, rest)
         else:
             if args.source is None or not args.jdbc_jar:
                 raise runtime.RuntimeFailure("InvalidConfiguration", "JDBC operation requires declared host driver and saved source")

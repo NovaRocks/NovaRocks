@@ -23,7 +23,7 @@
 //! Every case requires a fresh 1FE+3BE harness. Catalog cases use a private REST
 //! service with a local warehouse. The Trino
 //! entrypoint owner maintains these cases with the default functional suite.
-mod query_observation;
+pub(super) mod query_observation;
 
 use super::result_delivery_support::{await_idle, metric};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};

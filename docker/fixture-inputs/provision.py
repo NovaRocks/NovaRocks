@@ -14,7 +14,8 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from fixture_inputs import (
-    FixtureInputError, CONSUMER_INPUT_ROOTS, canonical_bytes, fixture_store, fixture_store_lock,
+    FixtureInputError, CONSUMER_INPUT_ROOTS, canonical_bytes, definition_sha256,
+    fixture_store, fixture_store_lock,
     helm_configmaps, inspect_image, load_inputs, read_json, read_recommendations, resolve_inputs,
     require_relative, run, run_owned_check, sha256_bytes, sha256_file, validate_artifact,
     write_trino_helm_directories,
@@ -259,9 +260,18 @@ class InputBuilder:
     def python(self, name):
         if name in self.outputs["python_environments"]:
             return self.outputs["python_environments"][name]
-        from python_environment import prepare_environment
         item = self.inputs["python_environments"][name]
         directory = self.store / "python-environments" / require_relative(item.get("storage_name", name))
+        if "distribution" in item:
+            value = self.locked_python(item, directory)
+        else:
+            value = self.legacy_python(item, directory)
+        self.outputs["python_environments"][name] = value
+        return value
+
+    def legacy_python(self, item, directory):
+        from python_environment import prepare_environment
+
         pending = directory.with_name(f".{directory.name}.installing")
         # Venv scripts embed their final absolute path. Keep that path during
         # installation and reclaim only a creation interrupted under the store lock.
@@ -293,9 +303,40 @@ class InputBuilder:
             (directory / "bin/python").stat()
         except OSError as error:
             raise FixtureInputError(f"fixture Python interpreter is unavailable: {directory}") from error
-        value = {"path": str(directory / "bin/python")}
-        self.outputs["python_environments"][name] = value
-        return value
+        return {"path": str(directory / "bin/python")}
+
+    def locked_python(self, item, directory):
+        from python_environment import check_distribution, interpreter_identity, prepare_environment
+
+        executable, abi = interpreter_identity(item)
+        distribution = item["distribution"]
+        version = item["packages"][distribution]
+        identity = {
+            "abi": abi, "platform": item["platform"], "version": version,
+        }
+        recipe = {
+            **identity, "distribution": distribution, "packages": item["packages"],
+            "package_artifacts": item["package_artifacts"],
+            "bootstrap_artifacts": item["bootstrap_artifacts"], "pip_artifact": item["pip_artifact"],
+            "checksums": {name: self.inputs["artifacts"][name]["sha256"] for name in item["artifacts"]},
+            "definition": definition_sha256(self.repo, item["definition_files"]),
+        }
+        directory /= sha256_bytes(canonical_bytes(recipe))
+        python = directory / "bin/python"
+        incomplete = directory / "installation-incomplete"
+        complete = directory / "installation-complete"
+        if not directory.exists():
+            for artifact in item["artifacts"]:
+                self.artifact(artifact)
+            directory.mkdir(parents=True)
+            incomplete.touch(exist_ok=False)
+            report_input_action("python_create", directory.parent.name)
+            prepare_environment(item, self.inputs, self.store, directory, executable=executable)
+            check_distribution(python, distribution, version)
+            incomplete.replace(complete)
+        if incomplete.exists() or not complete.is_file() or not python.is_file():
+            raise FixtureInputError(f"fixture Python installation is incomplete: {directory}")
+        return {"path": str(python), **identity}
 
     def directory(self, name):
         outputs = self.outputs["derived_directories"]

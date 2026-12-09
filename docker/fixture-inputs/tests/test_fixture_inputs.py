@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import fixture_inputs as inputs
 import provision
+import python_environment
 
 
 class FixtureInputsTest(unittest.TestCase):
@@ -375,6 +376,18 @@ else: sys.exit(13)
                 self.assertEqual(Path(output['path']), root / 'python-environments' / location / 'bin/python')
                 create.assert_not_called()
 
+    def test_python_client_selection_needs_only_its_locked_wheels(self):
+        selected = inputs.load_inputs(
+            ROOT / 'versions.json', platform='linux/amd64', consumer='python:trino-client')
+        self.assertFalse(selected['images'])
+        self.assertFalse(selected['derived_images'])
+        self.assertEqual(set(selected['python_environments']), {'trino-client'})
+        environment = selected['python_environments']['trino-client']
+        self.assertEqual(set(selected['artifacts']), set(environment['package_artifacts'].values()))
+        self.assertTrue(all(name.endswith('.whl') for name in selected['artifacts']))
+        self.assertEqual({Path(name).parent.name for name in selected['artifacts']},
+                         {'oss-python', 'trino-python'})
+
     def test_recipe_cycle_is_an_input_error(self):
         recipe = {'images': {}, 'artifacts': {}, 'derived_images': {
             'one': {'bases': {}, 'derived_bases': {'BASE': 'two'}, 'artifacts': []},
@@ -498,6 +511,150 @@ else: sys.exit(13)
                 with self.assertRaisesRegex(inputs.FixtureInputError, 'interpreter is unavailable'):
                     builder.python('sdk')
             prepare.assert_not_called()
+
+    def locked_python_recipe(self):
+        wheel = 'example/example.whl'
+        return {
+            'platform': 'linux/amd64',
+            'artifacts': {wheel: {'sha256': 'wheel identity'}},
+            'python_environments': {'client': {
+                'python_version': '3.14', 'platform': 'linux/amd64', 'distribution': 'example',
+                'packages': {'example': '1.0'}, 'package_artifacts': {'example': wheel},
+                'definition_files': ['docker/fixture-inputs/python_environment.py'],
+                'artifacts': [wheel], 'bootstrap_artifacts': [wheel], 'pip_artifact': wheel,
+            }},
+        }
+
+    def test_locked_python_caches_exact_version_abi_and_dependency_recipe(self):
+        def prepare(item, inputs, store, directory, *, executable):
+            self.assertEqual(executable, '/source/python')
+            (directory / 'bin').mkdir()
+            (directory / 'bin/python').write_bytes(b'isolated interpreter')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            selected = self.locked_python_recipe()
+            environment = selected['python_environments']['client']
+            builder = self.builder(root, selected)
+            with mock.patch.object(python_environment, 'interpreter_identity') as identify, \
+                    mock.patch.object(python_environment, 'prepare_environment', side_effect=prepare) as build, \
+                    mock.patch.object(python_environment, 'check_distribution') as check, \
+                    mock.patch.object(builder, 'artifact') as artifact:
+                def resolve(abi, version):
+                    identify.return_value = ('/source/python', abi)
+                    environment['packages']['example'] = version
+                    builder.outputs['python_environments'].clear()
+                    return builder.python('client')
+
+                first = resolve('abi1', '1.0')
+                upgraded = resolve('abi1', '2.0')
+                abi_changed = resolve('abi2', '2.0')
+                selected['artifacts'][environment['pip_artifact']]['sha256'] = 'new wheel identity'
+                recipe_changed = resolve('abi2', '2.0')
+                warm = resolve('abi2', '2.0')
+                self.assertEqual(build.call_count, 4)
+                self.assertEqual(artifact.call_count, 4)
+                self.assertEqual(check.call_count, 4)
+
+            environments = [first, upgraded, abi_changed, recipe_changed]
+            self.assertEqual(len({value['path'] for value in environments}), 4)
+            self.assertTrue(all(Path(value['path']).is_file() for value in environments))
+            self.assertEqual(warm, recipe_changed)
+            self.assertEqual((warm['version'], warm['abi'], warm['platform']),
+                             ('2.0', 'abi2', 'linux/amd64'))
+
+    def test_interrupted_python_install_never_publishes_existing_interpreter(self):
+        def interrupted(item, selected, store, directory, *, executable):
+            (directory / 'bin').mkdir()
+            (directory / 'bin/python').touch()
+            raise inputs.FixtureInputError('offline install interrupted')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            builder = self.builder(Path(temporary), self.locked_python_recipe())
+            with mock.patch.object(python_environment, 'interpreter_identity', return_value=('/source/python', 'abi')), \
+                    mock.patch.object(builder, 'artifact'), \
+                    mock.patch.object(python_environment, 'prepare_environment', side_effect=interrupted) as build:
+                with self.assertRaisesRegex(inputs.FixtureInputError, 'offline install interrupted'):
+                    builder.python('client')
+                with self.assertRaisesRegex(inputs.FixtureInputError, 'installation is incomplete'):
+                    builder.python('client')
+                build.assert_called_once()
+                self.assertFalse(builder.outputs['python_environments'])
+
+    def test_python_install_passes_exact_local_parents_to_offline_pip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            builder = self.builder(root, self.locked_python_recipe())
+            recipe = builder.inputs['python_environments']['client']
+            environment = root / 'venv'
+            environment.mkdir()
+            for multiple in (False, True):
+                if multiple:
+                    other_wheel = 'vendor/second.whl'
+                    recipe['packages']['second'] = '2.0'
+                    recipe['package_artifacts']['second'] = other_wheel
+                    builder.inputs['artifacts'][other_wheel] = {'sha256': 'second identity'}
+                with mock.patch.object(python_environment, 'run', return_value='3.14\n') as run:
+                    python_environment.prepare_environment(recipe, builder.inputs, root, environment)
+                pip_call, = [
+                    call.args[0] for call in run.call_args_list if '--require-hashes' in call.args[0]
+                ]
+                self.assertIn('--no-index', pip_call)
+                self.assertIn('--require-hashes', pip_call)
+                parents = [pip_call[index + 1] for index, flag in enumerate(pip_call)
+                           if flag == '--find-links']
+                expected = ['example', 'vendor'] if multiple else ['example']
+                self.assertEqual(parents, [str(root / 'artifacts' / name) for name in expected])
+
+    def test_mysql_image_resolver_only_expands_service_and_inspects_local_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            owner = root / 'mysql-state-store'
+            owner.mkdir()
+            resolver = ROOT.parent / 'mysql-state-store/resolve-image.sh'
+            copied = owner / resolver.name
+            copied.write_bytes(resolver.read_bytes())
+            copied.chmod(0o755)
+            (owner / 'compose.yml').touch()
+            docker = root / 'docker'
+            docker.write_text(r"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ['MYSQL_FIXTURE_TEST_ROOT'])
+args = sys.argv[1:]
+with (root / 'commands').open('a') as log:
+    log.write(json.dumps(args) + '\n')
+if args[0] == 'compose':
+    assert args[1:] == ['--env-file', '/dev/null', '-f', str(root/'mysql-state-store/compose.yml'),
+                        'config', '--images', 'mysql']
+    assert os.environ['NOVA_MYSQL_PROVISIONER_PASSWORD'] == 'placeholder'
+    print('mysql:test@sha256:'+'a'*64)
+elif args[0:3] == ['image', 'inspect', '--format']:
+    assert args[3:] == ['{{.Id}}', 'mysql:test@sha256:'+'a'*64]
+    if (root / 'image-missing').exists():
+        sys.exit(1)
+    print('sha256:'+'b'*64)
+else:
+    sys.exit(99)
+""")
+            docker.chmod(0o755)
+            env = {**os.environ, 'PATH': f"{root}{os.pathsep}{os.environ['PATH']}",
+                   'MYSQL_FIXTURE_TEST_ROOT': str(root), 'NOVA_MYSQL_PROVISIONER_PASSWORD': 'from-caller'}
+            result = root / 'result.json'
+            completed = subprocess.run([str(copied), '--result', str(result)], env=env,
+                                       text=True, capture_output=True, check=True)
+            self.assertEqual(completed.stdout, '')
+            self.assertEqual(inputs.read_json(result),
+                             {'alias': 'mysql:test@sha256:'+'a'*64, 'image_id': 'sha256:'+'b'*64})
+            self.assertFalse((owner / 'runtime').exists())
+            self.assertEqual([row[0] for row in self.commands(root)], ['compose', 'image'])
+            (root / 'image-missing').touch()
+            missing = root / 'missing.json'
+            failed = subprocess.run([str(copied), '--result', str(missing)], env=env,
+                                    text=True, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('Unavailable local MySQL image', failed.stderr)
+            self.assertFalse(missing.exists())
 
     def test_build_context_keeps_declared_source_and_artifact_layout(self):
         with tempfile.TemporaryDirectory() as temporary:

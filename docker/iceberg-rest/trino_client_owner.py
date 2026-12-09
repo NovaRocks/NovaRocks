@@ -2,30 +2,17 @@
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements. See the NOTICE file for additional
 # information. Licensed under the Apache License, Version 2.0.
-"""TRC-1 client container owner invoked only by trino_run's explicit operations."""
-import json
+"""Own the original released client container and its local Docker process."""
 import os
 from pathlib import Path
 import re
 import signal
 import subprocess
 import time
-import urllib.request
 
 import fixture_run
 import fixture_runtime as runtime
 from private_deadline import command_guard
-
-
-def metric(uri, name, labels=None):
-    request = urllib.request.Request(uri, headers={"X-Trino-User": "fixture-metrics"})
-    with urllib.request.urlopen(request, timeout=2) as response:
-        values = json.load(response)
-    matches = [entry["value"] for entry in values if entry.get("tags", {}).get("metric") == name and
-               all(entry["tags"].get(key) == value for key, value in (labels or {}).items())]
-    if len(matches) != 1 or isinstance(matches[0], bool) or int(matches[0]) != matches[0] or matches[0] < 0:
-        raise runtime.RuntimeFailure("InvalidMetric", "missing, duplicate or invalid original metric " + name)
-    return int(matches[0])
 
 
 def _wait_for_container_id(cidfile, child, budget):
@@ -45,7 +32,7 @@ def _wait_for_container_id(cidfile, child, budget):
         time.sleep(0.025)
 
 
-def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=None):
+def run(env_file, image, directory, command, *, mounts=(), interact=None):
     """Own one exact child through actual exit; an original guard bounds lost parents."""
     _, _, budget = fixture_run.admit(env_file)
     if budget is None:
@@ -68,41 +55,29 @@ def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=Non
     backend = runtime.Docker(timeout=min(90, budget.remaining_seconds()))
     backend.operation_deadline = budget.deadline
     try:
-        if interrupt_metrics:
-            active_before = metric(interrupt_metrics, "novarocks_trino_queries_active")
-            cancelled_before = metric(interrupt_metrics, "novarocks_trino_query_settlements_total", {"outcome": "client_cancel"})
         with (directory / "stdout").open("xb") as stdout, (directory / "stderr").open("xb") as stderr:
             child = subprocess.Popen(argv, stdout=stdout, stderr=stderr, env=runtime.controlled_environment(), start_new_session=True)
             identity = _wait_for_container_id(cidfile, child, budget)
             intent.update(container_id=identity, state="created")
             runtime.atomic_json(directory / "owner.json", intent)
-            if interrupt_metrics:
-                while metric(interrupt_metrics, "novarocks_trino_queries_active") <= active_before:
+            if interact is None:
+                code = child.wait(timeout=budget.remaining_seconds(work=True))
+            else:
+                backend.operation_deadline = budget.deadline - budget.cleanup_grace_seconds
+                while True:
+                    budget.check()
+                    info = backend.inspect("container", identity, absent_ok=True)
+                    if info is not None:
+                        if info.get("Id") != identity or info.get("Image") != image:
+                            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "interactive CLI container changed identity")
+                        if info.get("State", {}).get("Running"):
+                            break
                     if child.poll() is not None:
-                        raise runtime.RuntimeFailure("ClientExitedEarly", "official CLI exited before its original statement became active")
-                    budget.check()
+                        raise runtime.RuntimeFailure("ClientExitedEarly", "original interactive container exited before its terminal started")
                     time.sleep(0.025)
-                # command wrapper records its own PID before exec; never guess a JVM PID or signal PID1's deadline guard.
-                result = fixture_run.communicate(["docker", "exec", identity, "/bin/sh", "-c",
-                    'read target </tmp/trc1-cli.pid; case "$target" in ""|*[!0-9]*) exit 1;; esac; kill -INT "$target"; printf "%s\\n" "$target"'],
-                    timeout=budget.remaining_seconds(work=True), capture=True, environment=runtime.controlled_environment())
-                runtime.atomic_bytes(directory / "sigint.stdout", result.stdout or b"")
-                runtime.atomic_bytes(directory / "sigint.stderr", result.stderr or b"")
-                runtime.atomic_json(directory / "sigint.json", {"container_id": identity, "signal": "SIGINT", "exit": result.returncode,
-                    "original_active_before": active_before, "original_cancelled_before": cancelled_before})
-                if result.returncode:
-                    raise runtime.RuntimeFailure("SignalDeliveryFailed", "official CLI SIGINT delivery failed")
-            code = child.wait(timeout=budget.remaining_seconds(work=True))
-            if interrupt_metrics:
-                while metric(interrupt_metrics, "novarocks_trino_queries_active") != active_before:
-                    budget.check()
-                    time.sleep(0.025)
-                cancelled = metric(interrupt_metrics, "novarocks_trino_query_settlements_total", {"outcome": "client_cancel"})
-                if cancelled != cancelled_before + 1:
-                    raise runtime.RuntimeFailure("CancellationNotObserved", "original query owner did not settle exactly one client cancellation")
-                runtime.atomic_json(directory / "cluster-cancellation.json", {"active_before": active_before, "active_after": active_before,
-                    "cancelled_before": cancelled_before, "cancelled_after": cancelled, "status": "PASS"})
+                interact(identity, directory, budget)
     finally:
+        backend.operation_deadline = budget.deadline
         identity = intent.get("container_id")
         if identity is None and cidfile.is_file():
             candidate = cidfile.read_text().strip()
@@ -113,7 +88,7 @@ def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=Non
             try:
                 info = backend.inspect("container", identity, absent_ok=True)
                 if info:
-                    if info.get("Id") != identity:
+                    if info.get("Id") != identity or info.get("Image") != image:
                         raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "client cleanup lost exact container identity")
                     backend.command(["container", "rm", "--force", identity])
                     if backend.inspect("container", identity, absent_ok=True):
@@ -136,32 +111,31 @@ def run(env_file, image, directory, command, *, mounts=(), interrupt_metrics=Non
                     pass
                 child.wait(timeout=budget.remaining_seconds())
         intent.update(state="cleanup_failed" if errors else "released", errors=errors,
-                      child_waited=child is not None and child.poll() is not None, exit=code)
+                      child_waited=child is not None and child.poll() is not None, exit=code,
+                      native_exit=child.returncode if child is not None else None)
         runtime.atomic_json(directory / "owner.json", intent)
         if errors:
             raise runtime.RuntimeFailure("ResourcesStillPresent", "; ".join(errors))
     return subprocess.CompletedProcess(argv, code, (directory / "stdout").read_bytes(), (directory / "stderr").read_bytes())
 
 
-def cli(env_file, image, directory, arguments, metrics):
+def cli(env_file, image, directory, arguments):
     arguments = list(arguments)
     mounts = []
     if "--probe-sql-file" in arguments:
         index = arguments.index("--probe-sql-file")
         mounts.append((arguments[index + 1], "/probe/session.sql"))
         del arguments[index:index + 2]
-    interrupt = "--probe-interrupt" in arguments
-    if interrupt and not metrics:
-        raise runtime.RuntimeFailure("InvalidConfiguration", "CLI interrupt requires its original FE metrics endpoint")
-    launcher = ["/usr/bin/trino"]
-    if interrupt:
-        arguments.remove("--probe-interrupt")
-        # The deadline guard's background child inherits SIGINT ignored. Reset it
-        # on exec so the CLI at the recorded PID can install its interrupt handler.
-        launcher = ["/usr/bin/env", "--default-signal=INT", "--", *launcher]
-    command = ["/bin/sh", "-c", 'printf "%s\\n" "$$" >/tmp/trc1-cli.pid; exec "$@"',
-               "trc1-cli", *launcher, *arguments]
-    return run(env_file, image, directory, command, mounts=mounts, interrupt_metrics=metrics if interrupt else None)
+    return run(env_file, image, directory, ["/usr/bin/trino", *arguments], mounts=mounts)
+
+
+def interactive_cli(env_file, image, directory, arguments, handoff, source, query):
+    from trino_cli_terminal import exercise
+
+    def interact(identity, evidence, budget):
+        exercise(identity, evidence / "terminal", budget, arguments, handoff, source, query)
+
+    run(env_file, image, directory, ["sleep", "infinity"], interact=interact)
 
 
 def jdbc(env_file, image, directory, source, driver, arguments):
