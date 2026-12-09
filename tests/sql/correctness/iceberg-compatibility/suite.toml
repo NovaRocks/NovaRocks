@@ -149,7 +149,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.spark_rest_minio_v3_timestamp_ns]
 catalogs = ["ice_rest_add_files"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_update_merge]
 catalogs = ["ice_rest_add_files"]

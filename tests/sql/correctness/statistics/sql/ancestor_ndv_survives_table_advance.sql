@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- Statistics are published against the snapshot they measured, and the table
 -- keeps moving. Previously that made them unreadable the moment a write landed.
 -- This case pins the whole shape: the distinct count survives the advance and

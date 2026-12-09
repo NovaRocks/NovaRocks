@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=false
 -- Test Objective: Validate saved view headers and types, definition contexts, recursion layers, and local and Iceberg view declarations.
 

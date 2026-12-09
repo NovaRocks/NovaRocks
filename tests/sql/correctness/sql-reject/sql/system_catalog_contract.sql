@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Correctness owner: sql-reject. Trino B14/B15/B17/B20/E03/E13/E17
 -- freeze the lookup and read-only errors. The accepted spec additionally

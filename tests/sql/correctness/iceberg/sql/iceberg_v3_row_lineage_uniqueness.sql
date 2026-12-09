@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point:
 --   Iceberg V3 row-lineage uniqueness invariants under realistic mutation

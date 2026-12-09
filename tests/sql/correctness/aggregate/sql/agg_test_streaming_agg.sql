@@ -22,7 +22,7 @@
 -- @skip_result_check=true
 USE ${case_db};
 
--- name: test_streaming_agg @sequential
+-- name: test_streaming_agg
 -- query 2
 -- @skip_result_check=true
 USE ${case_db};

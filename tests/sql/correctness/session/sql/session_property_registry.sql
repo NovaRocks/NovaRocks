@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Required typed session values, bounded evaluation and retired syntax.
 -- Expected rules come from fixed Trino source and approved NovaRocks differences.

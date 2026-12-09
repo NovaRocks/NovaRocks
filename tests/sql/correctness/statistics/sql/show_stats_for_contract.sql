@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Correctness owner: SHOW STATS FOR. Trino 484 E03/E04/X04/X06/X10/F09
 -- and plan1.4 independently define these deterministic fixed-width inputs.

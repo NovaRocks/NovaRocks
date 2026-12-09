@@ -91,14 +91,12 @@ catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_v3_branch_row_lineage]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_v3_expire_snapshots]
 catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_v3_optimize_compact_data_files]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_v3_optimize_row_lineage]
 catalogs = ["ice_rest"]
@@ -112,7 +110,6 @@ catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_v3_row_lineage_uniqueness]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_full_metadata_depth64]
 catalogs = ["ice_rest"]

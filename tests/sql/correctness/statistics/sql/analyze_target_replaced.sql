@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- This case proves the stable SQL-visible half of same-name replacement: a
 -- newly created physical table must not expose the predecessor's artifact.
 -- ANALYZE is synchronous, so one runner session cannot deterministically
