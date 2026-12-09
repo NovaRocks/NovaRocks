@@ -735,7 +735,7 @@ enum Finalization {
     #[default]
     Open,
     FinishedPending,
-    Frozen(StatementExecutionSnapshot),
+    Frozen(Box<StatementExecutionSnapshot>),
 }
 
 impl Finalization {
@@ -753,7 +753,7 @@ impl StatementExecutionInfo {
         state.finalization = if finished {
             Finalization::FinishedPending
         } else {
-            Finalization::Frozen(state.snapshot(true))
+            Finalization::Frozen(Box::new(state.snapshot(true)))
         };
         drop(state);
         self.changed.notify_waiters();
@@ -762,7 +762,7 @@ impl StatementExecutionInfo {
     pub(super) fn snapshot(&self) -> StatementExecutionSnapshot {
         let state = self.state.lock().unwrap();
         match &state.finalization {
-            Finalization::Frozen(snapshot) => snapshot.clone(),
+            Finalization::Frozen(snapshot) => snapshot.as_ref().clone(),
             other => state.snapshot(other.is_closed()),
         }
     }
@@ -896,7 +896,7 @@ impl StatementExecutionInfo {
             let next_deadline = {
                 let mut state = self.state.lock().unwrap();
                 if let Finalization::Frozen(snapshot) = &state.finalization {
-                    return snapshot.clone();
+                    return snapshot.as_ref().clone();
                 }
                 let now = tokio::time::Instant::now().into_std();
                 let mut pending = false;
@@ -914,7 +914,7 @@ impl StatementExecutionInfo {
                 }
                 if !pending {
                     let snapshot = state.snapshot(true);
-                    state.finalization = Finalization::Frozen(snapshot.clone());
+                    state.finalization = Finalization::Frozen(Box::new(snapshot.clone()));
                     let attempts = state.release_unneeded_attempts();
                     drop(state);
                     drop(attempts);
