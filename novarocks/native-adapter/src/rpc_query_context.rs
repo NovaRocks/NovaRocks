@@ -107,6 +107,7 @@ impl RpcQueryContextRuntime {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_node_query_limit(mut self, limit: Option<NonZeroU64>) -> Self {
         self.node_query_limit = limit;
         self

@@ -2852,7 +2852,6 @@ mod tests {
             current.regions[1].residual_r1_small_bytes = -19;
             current.ledger_blind_spot_bytes = -7;
             current.tagged_reconciliation_bytes = 8;
-            current.work_memory = None;
             current.observation_metadata_bytes = None;
             current.sampled_at_unix_millis = None;
         }
