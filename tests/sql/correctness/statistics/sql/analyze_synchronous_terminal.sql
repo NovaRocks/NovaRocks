@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- ANALYZE waits for its terminal durable observation before it returns. The
 -- following SHOW executes immediately, without runner retry polling, and its
 -- golden freezes the seven-column statistics presentation contract.

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @sequential=true
 -- Cross-engine nanosecond timestamp compatibility test.
 --
 -- DIRECTION A: NovaRocks writes a format-v3 TIMESTAMP(9) table into the shared

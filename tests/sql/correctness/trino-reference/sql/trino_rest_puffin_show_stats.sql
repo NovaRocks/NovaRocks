@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- The Trino reference creates and analyzes the nonempty parent through the
 -- real REST catalog. Nova then consumes that foreign Theta parent during a
 -- collect-on-write append. A fresh Trino process must resolve the new current

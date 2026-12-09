@@ -5,9 +5,6 @@ catalogs = ["ice_rest"]
 reference_inputs = ["trino-image"]
 heavy = { reason = "fixture", detail = "Requires the declared Trino reference image and an Iceberg REST fixture." }
 
-[case_conditions.trino_rest_puffin_show_stats]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
 [case_conditions.iceberg_table_changes_window]
 rest_isolation = "mv"
 heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, Spark, and an MV-capable Iceberg REST fixture." }

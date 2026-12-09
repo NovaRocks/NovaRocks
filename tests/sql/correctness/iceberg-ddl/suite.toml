@@ -172,7 +172,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.trino_view_schema_contract]
 catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.v3_default_add_column_existing_data]
 catalogs = ["ice_rest"]

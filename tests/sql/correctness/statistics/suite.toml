@@ -9,17 +9,14 @@ catalogs = ["ice_rest"]
 [case_conditions.analyze_synchronous_terminal]
 explicit_only = false
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.analyze_target_replaced]
 explicit_only = false
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.ancestor_ndv_survives_table_advance]
 explicit_only = false
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.collect_on_write_snapshot_truth]
 explicit_only = false
@@ -33,7 +30,6 @@ catalogs = ["ice_rest"]
 [case_conditions.optimize_retains_statistics]
 explicit_only = false
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.runtime_state_cut]
 explicit_only = true
@@ -45,7 +41,6 @@ sequential_reason = { kind = "derived" }
 [case_conditions.show_stats_for_contract]
 explicit_only = false
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.stats_aggregate_group_ndv]
 explicit_only = false

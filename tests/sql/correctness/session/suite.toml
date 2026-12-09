@@ -21,20 +21,12 @@ default_catalog = "default_catalog"
 
 [case_conditions.iceberg_read_block_session_properties]
 catalogs = ["ice_rest_parquet_session"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.session_client_compat_statements]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.session_property_registry]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.session_retired_syntax]
 sequential_reason = { kind = "none" }
 
 [case_conditions.trc5e_trino_session_semantics]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "sql.session"

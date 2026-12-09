@@ -21,9 +21,6 @@ selection_groups = ["cross-process-core"]
 explicit_only = false
 catalogs = ["ice_rest"]
 
-[case_conditions.canonical_view_retention]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
 [functional]
 primary = "sort"
 

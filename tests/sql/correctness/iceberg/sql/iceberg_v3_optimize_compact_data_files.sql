@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point:
 --   Iceberg v3 ALTER TABLE OPTIMIZE compacts visible rows from data + DV files
