@@ -964,7 +964,7 @@ async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit()
         plan,
         BTreeMap::new(),
         Arc::new(CountingWake::default()),
-        data_runtime,
+        data_runtime.clone(),
         Arc::default(),
     )
     .unwrap();
