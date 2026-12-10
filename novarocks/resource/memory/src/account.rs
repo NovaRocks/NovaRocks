@@ -16,13 +16,6 @@
 // under the License.
 
 //! Account-local balances and ordered hierarchical transactions.
-mod work;
-use work::WorkBudget;
-#[cfg(not(loom))]
-pub use work::{
-    ActiveWorkScope, ScopeGrowth, StepBoundary, WorkCleanupBinding, WorkPublicationError,
-};
-
 use crate::sync::{
     Arc, AtomicU64, Mutex, MutexGuard, Ordering, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
@@ -54,7 +47,6 @@ pub(crate) struct Ledger {
 }
 #[derive(Debug)]
 pub(crate) struct AccountState {
-    pub work: Option<WorkBudget>,
     pub members: crate::membership::Membership,
     pub membership: Mutex<Option<Arc<crate::membership::MemberNode>>>,
     pub retired: AtomicU64,
@@ -171,13 +163,6 @@ impl Path {
     pub fn node(&self, i: usize) -> &Account {
         self.nodes[i].as_ref().unwrap()
     }
-    pub(crate) fn work(&self) -> Option<(usize, &Account, &WorkBudget)> {
-        self.nodes
-            .iter()
-            .flatten()
-            .enumerate()
-            .find_map(|(index, account)| account.0.work.as_ref().map(|work| (index, account, work)))
-    }
     pub fn growth_locks(&self, bytes: u64) -> [Option<LedgerGuard<'_>>; MAX_DEPTH] {
         self.demand_locks(bytes, false)
     }
@@ -266,7 +251,6 @@ impl Account {
     }
     pub(crate) fn new_root(shared: Arc<Shared>) -> Self {
         Self(Arc::new(AccountState {
-            work: None,
             members: crate::membership::Membership::default(),
             membership: Mutex::new(None),
             retired: AtomicU64::new(0),
@@ -302,24 +286,6 @@ impl Account {
         kind: AccountKind,
         external: ExternalRef,
     ) -> Result<Self, CapacityError> {
-        self.create_child_with_budget(kind, external, None)
-    }
-
-    pub(crate) fn create_governed_work(
-        &self,
-        external: ExternalRef,
-        limit: std::num::NonZeroU64,
-    ) -> Result<Self, CapacityError> {
-        let _assembly = self.0.shared.assembly.lock().unwrap();
-        self.create_child_with_budget(AccountKind::Work, external, Some(limit))
-    }
-
-    fn create_child_with_budget(
-        &self,
-        kind: AccountKind,
-        external: ExternalRef,
-        work: Option<std::num::NonZeroU64>,
-    ) -> Result<Self, CapacityError> {
         if kind == AccountKind::Process || self.0.path_len == MAX_DEPTH {
             return Err(CapacityError::Invalid {
                 detail: "invalid account kind or tree depth",
@@ -328,11 +294,7 @@ impl Account {
         // Allocation precedes admission locks. Only a weak entry is published
         // while the parent lifecycle gate prevents closing underneath it.
         let id = AccountId::new(self.0.shared.next_identity()?);
-        let work = work
-            .map(|limit| WorkBudget::new(id, &self.0.shared, limit))
-            .transpose()?;
         let child = Self(Arc::new(AccountState {
-            work,
             members: crate::membership::Membership::default(),
             membership: Mutex::new(None),
             retired: AtomicU64::new(0),
@@ -430,9 +392,6 @@ impl Account {
             let mut s = self.0.ledger.lock().unwrap();
             s.closed = true;
             s.revision += 1;
-            if let Some(work) = &self.0.work {
-                work.close(self);
-            }
             self.0.closed.store(1, Ordering::Release);
         }
         // Publication excludes new subtree admission before collection; no
@@ -458,9 +417,6 @@ impl Account {
             if !s.closed {
                 s.closed = true;
                 s.revision += 1;
-            }
-            if let Some(work) = &account.0.work {
-                work.close(account);
             }
             account.0.closed.store(1, Ordering::Release);
         }
@@ -612,9 +568,6 @@ pub(crate) fn grow_locked(
             demand -= consumed[i + 1];
         }
     }
-    if let Some((index, owner, work)) = path.work() {
-        work.authorize_funded(owner, request.id(), bytes, increments[index])?;
-    }
     for i in 0..path.len {
         if increments[i] != 0 || consumed[i] != 0 {
             let s = states[i].as_mut().unwrap();
@@ -649,9 +602,6 @@ pub(crate) fn release_locked(
     // Returning backing never manufactures root slack. The configured target
     // remains an independent ceiling even after unbacked allocation is freed.
     states[0].as_mut().unwrap().slack -= bytes;
-    if let Some((_, _, work)) = path.work() {
-        work.refund_funded(bytes);
-    }
     for (i, s) in states.iter_mut().enumerate().take(path.len) {
         let s = s.as_mut().unwrap();
         s.committed -= bytes;
@@ -719,10 +669,7 @@ impl Drop for AccountState {
             let path = Path::new(parent);
             let _gates = path.exclusive_gates();
             let mut states = path.locks();
-            let _ = crate::settlement::adjust_commitment(&path, &mut states, amount, 0);
-            if let Some(work) = &self.work {
-                work.mark_retired();
-            }
+            crate::settlement::adjust_commitment(&path, &mut states, amount, 0);
             if self.storage_backed.load(Ordering::Acquire) != 0 {
                 let root_index = path.len - 1;
                 let root = states[root_index].as_mut().unwrap();

@@ -53,7 +53,6 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
         order: novarocks_execution_contract::ExchangeInputOrder,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
         if memory.memory_scope().is_some()
-            || memory.delivery_account().is_some()
             || order != novarocks_execution_contract::ExchangeInputOrder::Unordered
         {
             return Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable());

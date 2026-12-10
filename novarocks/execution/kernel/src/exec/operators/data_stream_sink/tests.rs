@@ -131,7 +131,6 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         pending_chunks_mem_tracker: None,
         pending_payload_mem_tracker: None,
         retained_payload_mem_tracker: None,
-        delivery_account: None,
         memory_scope: None,
         send_buffer: fixture
             .state()

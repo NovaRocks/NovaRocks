@@ -567,13 +567,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/worker/src/result_buffer.rs`
   BE-local result buffering, retained budget and fetch behavior.
 
-- `novarocks/execution/kernel/src/runtime/query_context.rs` 与
-  `novarocks/native-adapter/src/{rpc_query_context.rs,backend_task_execution/participation_host.rs}`
-  原 `RpcParticipationInstance` 拥有本次尝试的 `QueryContext`；Task 只取得原资源引用，
-  不按键重建、不由全局管理器或过期线程回收。`QueryTaskGuard` 随 Execution
-  `runtime/task/resources.rs` 的真实资源退出，在 `CompletionExited` 前放下原上下文引用；
-  active_tasks 只作诊断，不决定参与寿命。参与工作由原 registry 退休/reap，
-  `ExecutionCustodyRetired` 仍以实际 Scope 移除为前提。见 ADR-0218。
+- `novarocks/native-adapter/src/{rpc_query_context.rs,worker_task_execution/participation_host.rs}`
+  `InstalledParticipation` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
+  Task 准备打开原 `MemoryScope`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
+  释放 Task 引用。结果别名按实际寿命持原 scope。`active_tasks` 只作诊断，
+  `ExecutionCustodyRetired` 仍以原执行 Scope 实际移除为前提。见 ADR-0218、ADR-0315。
 
 - `novarocks/native-adapter/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
   `novarocks/execution/kernel/src/runtime/execution_services.rs`
@@ -1386,7 +1384,7 @@ the guide differ.
   `novarocks/control-runtime/src/{exit_work.rs,exit_custody.rs,obligation.rs}`、
   `novarocks/worker/src/host.rs`、
   `novarocks/worker/src/control_runtime/participation_host/work_issuer.rs` 与
-  `novarocks/native-adapter/src/backend_task_execution/participation_host.rs`。
+  `novarocks/native-adapter/src/worker_task_execution/participation_host.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
   sink、RF、exchange 与 scan 分别沿自身受控入口和原 join owner。
   裸启动禁令查根 `clippy.toml`，近邻配置不合并；先确认实际 owner 与生命周期，

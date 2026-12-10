@@ -2263,7 +2263,6 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_chunks_mem_tracker: None,
             pending_payload_mem_tracker: None,
             retained_payload_mem_tracker: None,
-            delivery_account: None,
             memory_scope: None,
             send_buffer: self.send_buffer.clone(),
             edge_gates: self.edge_gates.clone(),
@@ -2361,7 +2360,6 @@ struct DataStreamSinkOperator {
     pending_chunks_mem_tracker: Option<Arc<MemTracker>>,
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
     retained_payload_mem_tracker: Option<Arc<MemTracker>>,
-    delivery_account: Option<novarocks_memory::Account>,
     memory_scope: Option<novarocks_memory::MemoryScope>,
     send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
@@ -2431,7 +2429,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 .execution_measurements()
                 .and_then(|task| task.multicast_measurement());
         }
-        self.delivery_account = state.query_delivery_account().cloned();
         self.memory_scope = state
             .query_memory()
             .and_then(|memory| memory.memory_scope())
@@ -2487,7 +2484,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             runtime.exchange_unit_scheduler(),
             gates,
             state.memory_observation(),
-            self.delivery_account.as_ref(),
             self.memory_scope.as_ref(),
             Some(&self.send_buffer),
         )?;
@@ -3364,21 +3360,15 @@ impl DataStreamSinkOperator {
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let control = RuntimeKernelControl::new(error_state.clone());
-        let delivery_account = self.delivery_account.clone();
-        let payload =
-            crate::exec::pipeline::driver_step::run_work(delivery_account.as_ref(), || {
-                crate::runtime::exchange::online_unit::encode(
-                    self.recipe.as_deref().ok_or_else(|| {
-                        stream_contract(
-                            "exchange sender recipe was not installed during preparation",
-                        )
-                    })?,
-                    chunk,
-                    factory.as_ref(),
-                    &control,
-                )
-                .map_err(|error| error.into_execution())
-            })?;
+        let payload = crate::runtime::exchange::online_unit::encode(
+            self.recipe.as_deref().ok_or_else(|| {
+                stream_contract("exchange sender recipe was not installed during preparation")
+            })?,
+            chunk,
+            factory.as_ref(),
+            &control,
+        )
+        .map_err(|error| error.into_execution())?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
         if payload_bytes > self.max_unit_payload_bytes {
@@ -3453,8 +3443,6 @@ impl DataStreamSinkOperator {
                     scope.check_limit().map_err(|cause| {
                         crate::runtime::task::ExecutionFailure::task_memory_limit(scope, cause)
                     })?;
-                } else {
-                    crate::exec::pipeline::driver_step::check_work(delivery_account.as_ref())?;
                 }
                 Ok(PayloadEnqueue::NoCapacity(payload))
             }

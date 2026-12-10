@@ -327,9 +327,7 @@ impl OutputBatchBuilder {
         if self.tail.len() < capacity {
             return Ok(true);
         }
-        let Some(memory) = memory.filter(|binding| {
-            binding.memory_scope().is_some() || binding.delivery_account().is_some()
-        }) else {
+        let Some(memory) = memory.filter(|binding| binding.memory_scope().is_some()) else {
             return Ok(if capacity == 0 {
                 self.tail.try_reserve_exact(1).is_ok()
             } else {
@@ -789,9 +787,7 @@ fn optional_composition_refusal(cause: &ExecutionFailure) -> bool {
 }
 
 fn memory_failure(cause: CapacityError) -> ExecutionFailure {
-    ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(
-        cause.into(),
-    ))
+    ExecutionFailure::from_domain(novarocks_memory_failure::CapacityFailure(cause))
 }
 
 fn concat_failure(cause: ConcatStructureFailure<ConstructionFailure>) -> ExecutionFailure {

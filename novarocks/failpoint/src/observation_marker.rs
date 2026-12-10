@@ -104,7 +104,6 @@ use ObservationAction::{
 pub const EXCHANGE_CUSTODY_COMMITTED: &str = "unit_custody_committed";
 pub const EXCHANGE_DECODE_BEGIN: &str = "unit_decode_begin";
 pub const EXCHANGE_DECODE_EXITED: &str = "unit_decode_exited";
-pub const EXCHANGE_WORK_PUBLISH_REFUSED: &str = "unit_work_publish_refused";
 pub const EXCHANGE_NODE_QUERY_PUBLISH_REFUSED: &str = "unit_node_query_publish_refused";
 pub const EXCHANGE_QUERY_MEMORY_REFUSED: &str = "unit_query_memory_refused";
 pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";

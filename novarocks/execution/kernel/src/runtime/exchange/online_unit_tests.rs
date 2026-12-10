@@ -69,19 +69,11 @@ fn consumed_unit_observes_driver_cancellation_and_preserves_fixed_values() {
     let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe, None).unwrap();
     assert_eq!(wire.as_slice(), bytes);
     assert_ne!(wire.as_slice().as_ptr(), bytes.as_ptr());
-    let cancelled = decode_aligned(
-        &recipe,
-        &wire,
-        &schema,
-        factory.as_ref(),
-        &Control::new(4),
-        None,
-    )
-    .unwrap_err();
+    let cancelled =
+        decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &Control::new(4)).unwrap_err();
     assert_eq!(cancelled.failure_fact().class(), FailureClass::Control);
 
-    let decoded =
-        decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control, None).unwrap();
+    let decoded = decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control).unwrap();
     let column = decoded.chunk.record_batch().column(0);
     let values = column.as_any().downcast_ref::<Int64Array>().unwrap();
     assert_eq!(
@@ -99,8 +91,7 @@ fn aligned_unit_decodes_nonzero_rows_without_columns() {
     let control = Control::new(usize::MAX);
     let bytes = encode(&recipe, &input, factory.as_ref(), &control).unwrap();
     let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe, None).unwrap();
-    let decoded =
-        decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control, None).unwrap();
+    let decoded = decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control).unwrap();
     assert_eq!(decoded.chunk.record_batch().num_columns(), 0);
     assert_eq!(decoded.chunk.record_batch().num_rows(), 3);
 }
@@ -155,7 +146,7 @@ fn independent_units_let_a_binary_value_slice_outlive_transport_and_decoding() {
     assert!(exited.load(Ordering::Acquire));
 
     let decode = |wire| {
-        decode_aligned(&recipe, wire, &schema, factory.as_ref(), &control, None)
+        decode_aligned(&recipe, wire, &schema, factory.as_ref(), &control)
             .unwrap()
             .chunk
     };

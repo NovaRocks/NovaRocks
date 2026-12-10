@@ -199,26 +199,6 @@ impl novarocks_functions::KernelEvaluationControl for StepKernelControl<'_> {
     }
 }
 
-/// Bind the original Work when a producer runs outside the driver turn.
-pub(crate) fn run_work<T>(
-    account: Option<&novarocks_memory::Account>,
-    step: impl FnOnce() -> ExecutionResult<T>,
-) -> ExecutionResult<T> {
-    match account {
-        Some(account) => account.run_work_scope(step).map_err(work_failure)?,
-        None => step(),
-    }
-}
-
-pub(crate) fn check_work(account: Option<&novarocks_memory::Account>) -> ExecutionResult<()> {
-    if let Some(account) = account {
-        account
-            .check_work_publication()
-            .map_err(|cause| work_failure(cause.into()))?;
-    }
-    Ok(())
-}
-
 /// The caller holds the original queue lock and has checked closure. Any
 /// replacement storage must be ready before deciding first visibility.
 pub(crate) fn publish_to_queue<T>(
@@ -230,12 +210,10 @@ pub(crate) fn publish_to_queue<T>(
     if queue.len() == queue.capacity() {
         let mut next = std::collections::VecDeque::new();
         let capacity = queue.len().saturating_mul(2).max(4);
-        run_work(step.and_then(DriverStep::delivery_account), || {
-            next.try_reserve_exact(capacity).map_err(|source| {
-                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
-                    requested: capacity.saturating_mul(size_of::<T>()),
-                    source,
-                })
+        next.try_reserve_exact(capacity).map_err(|source| {
+            ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                requested: capacity.saturating_mul(size_of::<T>()),
+                source,
             })
         })?;
         replacement = Some(next);
@@ -251,24 +229,16 @@ pub(crate) fn publish_to_queue<T>(
     Ok(())
 }
 
-pub(crate) fn work_failure(failure: novarocks_memory::WorkPublicationError) -> ExecutionFailure {
-    ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(failure))
-}
-
 /// The original Task's memory check carried to the point of publication.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PublicationMemory<'a> {
     scope: Option<&'a novarocks_memory::MemoryScope>,
-    account: Option<&'a novarocks_memory::Account>,
 }
 
 impl<'a> PublicationMemory<'a> {
     #[cfg(test)]
     pub(crate) fn for_task(scope: &'a novarocks_memory::MemoryScope) -> Self {
-        Self {
-            scope: Some(scope),
-            account: None,
-        }
+        Self { scope: Some(scope) }
     }
 
     pub(crate) fn check(self) -> ExecutionResult<()> {
@@ -276,12 +246,17 @@ impl<'a> PublicationMemory<'a> {
             Some(scope) => scope
                 .check_limit()
                 .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause)),
-            None => check_work(self.account),
+            None => Ok(()),
         }
     }
 
     pub(crate) fn run<T>(self, run: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
-        run_work(self.account, run)
+        match self.scope {
+            Some(scope) => scope
+                .run(run)
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()))?,
+            None => run(),
+        }
     }
 }
 
@@ -290,7 +265,6 @@ pub struct DriverStep<'a> {
     work: &'a mut DriverTurn,
     value_conversions: &'a mut ValueConversionContext,
     site: Option<OperatorFailureSite>,
-    delivery_account: Option<&'a novarocks_memory::Account>,
     memory_scope: Option<&'a novarocks_memory::MemoryScope>,
     control_page_allowed: bool,
     draining_source: bool,
@@ -307,7 +281,6 @@ impl<'a> DriverStep<'a> {
             work,
             value_conversions,
             site: None,
-            delivery_account: None,
             memory_scope: None,
             control_page_allowed: true,
             draining_source: false,
@@ -326,14 +299,6 @@ impl<'a> DriverStep<'a> {
     pub(crate) fn take_control_visit(&mut self) -> bool {
         let limit = self.pages().rows();
         self.control_page_allowed && self.step_work().take(limit, 1) != 0
-    }
-
-    pub(crate) fn with_delivery_account(
-        mut self,
-        account: Option<&'a novarocks_memory::Account>,
-    ) -> Self {
-        self.delivery_account = account;
-        self
     }
 
     pub(crate) fn with_memory_scope(
@@ -355,14 +320,9 @@ impl<'a> DriverStep<'a> {
         self.draining_source
     }
 
-    pub(crate) fn delivery_account(&self) -> Option<&'a novarocks_memory::Account> {
-        self.delivery_account
-    }
-
     pub(crate) fn publication_memory(&self) -> PublicationMemory<'a> {
         PublicationMemory {
             scope: self.memory_scope,
-            account: self.delivery_account,
         }
     }
 
@@ -387,8 +347,9 @@ impl<'a> DriverStep<'a> {
             .and_then(|site| self.work.funding.holder(site.operator_ordinal))
             .ok_or_else(missing_funding_context)?;
         let scope = self.memory_scope.ok_or_else(missing_funding_context)?;
-        FundingRequest::new_pooled(node.clone(), scope.clone(), holder, operation)
-            .map_err(|cause| work_failure(cause.into()))
+        FundingRequest::new_pooled(node.clone(), scope.clone(), holder, operation).map_err(
+            |cause| ExecutionFailure::from_domain(novarocks_memory_failure::CapacityFailure(cause)),
+        )
     }
 
     /// The original driver retries outside the Task memory scope. The operator still owns custody of its input and result.
@@ -431,7 +392,6 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
-            delivery_account: self.delivery_account,
             memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
@@ -451,7 +411,6 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut ValueConversionContext::default(),
-            delivery_account: self.delivery_account,
             memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
@@ -470,7 +429,6 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
-            delivery_account: self.delivery_account,
             memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,

@@ -32,10 +32,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
 use novarocks_execution_contract::{
     CancelReason, ExchangeInputOrder, FragmentNodeId, TaskConclusion, TerminationDetail,
 };
-#[cfg(novarocks_dev_controls)]
-use novarocks_memory::CapacityError;
-use novarocks_memory::{Account, WorkPublicationError, lane::LaneShards};
-use novarocks_memory_failure::WorkPublicationFailure;
+use novarocks_memory::lane::LaneShards;
 
 #[derive(Clone)]
 pub(super) struct UnitReceiverOwner {
@@ -43,15 +40,8 @@ pub(super) struct UnitReceiverOwner {
     control: Arc<RuntimeErrorState>,
     measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     streams: Vec<ExchangeStreamIdentity>,
-    delivery: Option<Account>,
     expected: ExpectedReceiverSchema,
     local_eof: Arc<std::sync::OnceLock<Result<(), crate::runtime::task::ExecutionFailure>>>,
-}
-
-fn publication_failure(error: impl Into<WorkPublicationError>) -> ExchangeFailure {
-    ExchangeFailure::Execution(crate::runtime::task::ExecutionFailure::from_domain(
-        WorkPublicationFailure(error.into()),
-    ))
 }
 
 impl UnitReceiverOwner {
@@ -122,44 +112,6 @@ impl Receiver {
                 destination.task_id().get(),
                 stream.destination_node().get(),
                 details(),
-            )
-        });
-    }
-
-    #[cfg(novarocks_dev_controls)]
-    fn observe_consumer_work_refusal(
-        &self,
-        stream: ExchangeStreamIdentity,
-        sequence: ExchangeUnitSequence,
-        account: &Account,
-        error: &CapacityError,
-    ) {
-        let CapacityError::QueryLimit(refusal) = error else {
-            return;
-        };
-        let observer = self
-            .mu
-            .lock()
-            .expect("exchange receiver lock")
-            .test_observer
-            .clone();
-        let task = stream.destination();
-        let execution = task.query_execution_id();
-        let event = novarocks_failpoint::observation_marker::EXCHANGE_WORK_PUBLISH_REFUSED;
-        emit_exchange_snapshot_marker(observer.as_deref(), || {
-            format!(
-                "event={event} execution_id={}:{}:{} destination_stage={} destination_task={} node_id={} sender_task_key={} sequence={} work_account={} work_limit={} work_committed={}",
-                execution.query_id().high(),
-                execution.query_id().low(),
-                execution.attempt_id().get(),
-                task.stage_id().get(),
-                task.task_id().get(),
-                stream.destination_node().get(),
-                stream.source().task_key(),
-                sequence.get(),
-                account.id().get(),
-                refusal.limit,
-                refusal.committed,
             )
         });
     }
@@ -320,10 +272,6 @@ impl ExecutionExchangeRegistry {
                 .clone()
                 .ok_or_else(|| exchange_contract("exchange Unit roster has no frozen recipe"))?
         };
-        let delivery = memory
-            .as_ref()
-            .and_then(QueryMemoryBinding::delivery_account)
-            .cloned();
         let scope = memory
             .as_ref()
             .and_then(QueryMemoryBinding::memory_scope)
@@ -347,10 +295,6 @@ impl ExecutionExchangeRegistry {
             scope
                 .run(install)
                 .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()))?
-        } else if let Some(account) = delivery.as_ref() {
-            account
-                .run_work_scope(install)
-                .map_err(publication_failure)?
         } else {
             install()
         }?;
@@ -362,7 +306,6 @@ impl ExecutionExchangeRegistry {
             control,
             measurement,
             streams,
-            delivery: delivery.clone(),
             expected,
             local_eof: Arc::default(),
         });
@@ -372,10 +315,7 @@ impl ExecutionExchangeRegistry {
                 .check_limit()
                 .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause).into())
         } else {
-            delivery
-                .as_ref()
-                .map_or(Ok(()), |account| account.check_work_publication())
-                .map_err(publication_failure)
+            Ok(())
         };
         if let Err(failure) = publication {
             receiver.retire_units(true)?;
@@ -773,21 +713,9 @@ impl ExchangeReceiverPin {
                 &owner.expected.chunk_schema,
                 owner.expected.creation_factory.as_ref(),
                 control,
-                owner.delivery.as_ref(),
             )
         };
-        let decoded = owner
-            .slots
-            .in_work(decode)
-            .and_then(|result| result)
-            .and_then(|unit| {
-                if let Some(account) = &owner.delivery {
-                    account
-                        .check_work_publication()
-                        .map_err(publication_failure)?;
-                }
-                Ok(unit)
-            });
+        let decoded = owner.slots.in_task_memory(decode).and_then(|result| result);
         let decode_ns = started.elapsed().as_nanos();
         drop(payload);
         drop(actual_decode);
@@ -808,13 +736,6 @@ impl ExchangeReceiverPin {
         let mut decoded = match decoded {
             Ok(unit) => unit,
             Err(failure) => {
-                #[cfg(novarocks_dev_controls)]
-                if let Some(account) = &owner.delivery
-                    && let Some(error) = account.work_terminal_failure()
-                {
-                    self.receiver
-                        .observe_consumer_work_refusal(stream, sequence, account, &error);
-                }
                 let original = owner
                     .control
                     .error()
@@ -858,9 +779,7 @@ impl ExchangeReceiverPin {
         if state.canceled {
             return Err(exchange_stopped());
         }
-        if owner.delivery.is_none()
-            && let Some(tracker) = state.mem_tracker.clone()
-        {
+        if let Some(tracker) = state.mem_tracker.clone() {
             drop(state);
             decoded.chunk.transfer_to(&tracker);
             state = self.receiver.mu.lock().expect("exchange receiver");
@@ -900,11 +819,7 @@ impl ExchangeReceiverPin {
                     .check_limit()
                     .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause));
             }
-            owner
-                .delivery
-                .as_ref()
-                .map_or(Ok(()), |work| work.check_work_publication())
-                .map_err(|error| publication_failure(error).into_execution())
+            Ok(())
         });
         if let Err(failure) = eof {
             drop(state);
@@ -936,9 +851,6 @@ impl ExchangeReceiverPin {
             .0
         {
             ExchangeUnitPoll::Unit(unit) => {
-                if let Some(work) = &owner.delivery {
-                    work.check_work_publication().map_err(publication_failure)?;
-                }
                 self.handoff(vec![(unit.stream, unit.sequence)])?
                     .publish()
                     .map_err(ExchangeFailure::Execution)?;

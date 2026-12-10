@@ -137,9 +137,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
             self.counters.tagged.record_failure();
             return;
         };
-        let valid = global_store()
-            .resolve_hook(owner.split_footer().0)
-            .is_some();
+        let valid = global_store().resolve_hook(owner).is_some();
         // SAFETY: exactly the layout used to allocate this pointer.
         unsafe { self.inner.dealloc(p, extended) };
         if valid {
@@ -193,9 +191,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
         };
         let owner = old_owner.unwrap_or_else(Self::owner);
         let valid = if old_tagged {
-            global_store()
-                .resolve_hook(owner.split_footer().0)
-                .is_some()
+            global_store().resolve_hook(owner).is_some()
         } else {
             true
         };

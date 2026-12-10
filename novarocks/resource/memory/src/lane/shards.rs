@@ -184,9 +184,7 @@ impl LaneShards {
     /// owner should use this boundary.
     #[cfg(not(loom))]
     pub fn run_service<T>(&self, step: impl FnOnce() -> T) -> T {
-        crate::attribution::tls::without_memory(|| {
-            crate::attribution::tls::without_work(|| self.run(step))
-        })
+        crate::attribution::tls::without_memory(|| self.run(step))
     }
     #[cfg(not(loom))]
     pub fn run_observed<T>(

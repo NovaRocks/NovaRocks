@@ -43,10 +43,6 @@ mod query_pool;
 pub mod snapshot;
 mod sync;
 pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot};
-#[cfg(not(loom))]
-pub use account::{
-    ActiveWorkScope, ScopeGrowth, StepBoundary, WorkCleanupBinding, WorkPublicationError,
-};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
 pub use domain::pooled::{PooledFundingDomain, PooledFundingError, PooledFundingTurn};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};

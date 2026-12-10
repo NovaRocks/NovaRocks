@@ -29,7 +29,7 @@ use novarocks_memory::{
     CapacityError, MemoryScope,
     attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES},
 };
-use novarocks_memory_failure::{WorkPublicationFailure, WorkPublicationFailureProjection};
+use novarocks_memory_failure::{CapacityFailure, CapacityFailureProjection};
 use std::ops::Deref;
 
 #[derive(Debug)]
@@ -64,14 +64,12 @@ impl FailureProjection for ExchangeFundingUnavailable {
                 novarocks_functions::KernelFailure::ResourceExhausted.failure_fact()
             }
             Self::PooledRefused(cause) => cause.failure_fact(),
-            Self::Refused(cause) => {
-                WorkPublicationFailureProjection::new(&cause.clone().into()).failure_fact()
-            }
+            Self::Refused(cause) => CapacityFailureProjection::new(cause).failure_fact(),
         }
     }
 }
 pub(super) fn capacity_failure(cause: CapacityError) -> ExchangeFailure {
-    ExecutionFailure::from_domain(WorkPublicationFailure(cause.into())).into()
+    ExecutionFailure::from_domain(CapacityFailure(cause)).into()
 }
 
 impl From<ExchangeFundingUnavailable> for ExchangeFailure {

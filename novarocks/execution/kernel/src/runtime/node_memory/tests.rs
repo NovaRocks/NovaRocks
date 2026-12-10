@@ -88,9 +88,9 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     };
     let local = work(&inside);
     let remote = work(&outside);
-    let (_, cpu) = node.observe_driver(local.id(), 0);
+    let (_, cpu) = node.observe_driver(MemoryWaitOwner::Account(local.id()), 0);
     cpu.set_state(MemoryActivityState::Running);
-    let (_, other_release) = node.observe_driver(remote.id(), 0);
+    let (_, other_release) = node.observe_driver(MemoryWaitOwner::Account(remote.id()), 0);
     other_release.set_state(MemoryActivityState::Queued);
     other_release.observe_progress(
         vec![ReleaseDependency::InputEdge {
@@ -105,7 +105,7 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     assert!(
         node.release_activities()
             .iter()
-            .all(|observed| observed.work == remote.id())
+            .all(|observed| observed.owner == MemoryWaitOwner::Account(remote.id()))
     );
 
     let participation = ParticipationRef::new(
@@ -122,10 +122,10 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     let associated: Vec<_> = node
         .release_activities()
         .into_iter()
-        .filter(|observed| observed.work == local.id())
+        .filter(|observed| observed.owner == MemoryWaitOwner::Account(local.id()))
         .collect();
     assert_eq!(associated.len(), 1);
-    assert_eq!(associated[0].work, local.id());
+    assert_eq!(associated[0].owner, MemoryWaitOwner::Account(local.id()));
     assert_eq!(
         associated[0].holder,
         MemoryWaitHolder::Participation(participation)
@@ -135,7 +135,7 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     assert!(
         node.release_activities()
             .iter()
-            .all(|observed| observed.work == remote.id())
+            .all(|observed| observed.owner == MemoryWaitOwner::Account(remote.id()))
     );
     assert_eq!(node.release_activities().len(), 1);
 }

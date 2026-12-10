@@ -543,7 +543,6 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
         scheduler(4096),
         Arc::new(Observable::new()),
         None,
-        None,
         Some(ExchangeCallMemory {
             scope: scope.clone(),
             control: Arc::new(RuntimeErrorState::default()),

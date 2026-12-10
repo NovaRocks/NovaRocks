@@ -575,3 +575,66 @@ fn cleanup_keeps_attribution_and_the_original_limit_cause_after_crossing() {
     assert_eq!(task.check_limit(), Err(cause));
     assert_eq!(pool.accounted_bytes(), 0);
 }
+
+#[test]
+fn exact_thread_growth_is_read_only_and_restores_nested_task_bindings() {
+    let manager = LocalMemoryManager::for_worker(8 * MIB, MIB, 4 * MIB).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let original = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let other = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+        .unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let ordinary = Layout::from_size_align(768, 8).unwrap();
+    let bytes = ordinary.size() as i128 + 8;
+    let small = Layout::from_size_align(32, 8).unwrap();
+    let foreign = other.run(|| unsafe { allocator.alloc(ordinary) }).unwrap();
+    assert!(!foreign.is_null());
+    original
+        .run_with_boundaries(|outer| {
+            assert_eq!(outer.take_step_growth(), 0);
+            let owned = unsafe { allocator.alloc(ordinary) };
+            let untagged = unsafe { allocator.alloc(small) };
+            assert!(!owned.is_null() && !untagged.is_null());
+            assert_eq!(pool.accounted_bytes(), bytes as i64);
+            assert_eq!(outer.take_step_growth(), bytes);
+            assert_eq!(outer.take_step_growth(), 0);
+            assert_eq!(pool.accounted_bytes(), bytes as i64);
+            let nested = original
+                .run_with_boundaries(|inner| {
+                    let pointer = unsafe { allocator.alloc(ordinary) };
+                    assert!(!pointer.is_null());
+                    assert_eq!(inner.take_step_growth(), bytes);
+                    pointer
+                })
+                .unwrap();
+            assert_eq!(outer.take_step_growth(), bytes);
+            other
+                .run_with_boundaries(|inner| {
+                    let temporary = unsafe { allocator.alloc(ordinary) };
+                    assert!(!temporary.is_null());
+                    unsafe { allocator.dealloc(temporary, ordinary) };
+                    assert_eq!(inner.take_step_growth(), 0);
+                })
+                .unwrap();
+            assert_eq!(outer.take_step_growth(), 0);
+            unsafe {
+                allocator.dealloc(owned, ordinary);
+                allocator.dealloc(nested, ordinary);
+                allocator.dealloc(foreign, ordinary);
+                allocator.dealloc(untagged, small);
+            }
+            assert_eq!(outer.take_step_growth(), -2 * bytes);
+        })
+        .unwrap();
+    original
+        .run_with_boundaries(|turn| assert_eq!(turn.take_step_growth(), 0))
+        .unwrap();
+    assert_eq!(original.accounted_bytes(), 0);
+    assert_eq!(other.accounted_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
+}

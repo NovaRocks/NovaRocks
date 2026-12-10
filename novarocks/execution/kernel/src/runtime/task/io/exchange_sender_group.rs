@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
-use novarocks_memory::{Account, AccountId};
 
 use crate::runtime::observable::{Observable, ObserverSubscription};
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
@@ -83,9 +82,6 @@ pub(crate) enum GroupPublication {
 
 fn sender_error(error: ExchangeUnitSenderError) -> ExecutionFailure {
     match error {
-        ExchangeUnitSenderError::Publication(refusal) => {
-            ExecutionFailure::from_domain(refusal.into_failure())
-        }
         ExchangeUnitSenderError::TaskMemory(error) => error,
         other => ExecutionFailure::from_domain(other),
     }
@@ -106,7 +102,6 @@ struct Binding {
     scheduler: Arc<ExchangeUnitSendScheduler>,
     gates: Arc<ExchangeEdgeGates>,
     entries: BTreeMap<ExchangeStreamIdentity, Arc<Entry>>,
-    work: Option<AccountId>,
     memory_record: Option<novarocks_memory::lane::RecordRef>,
     send_buffer: Option<(Arc<ExchangeSendBuffer>, ObserverSubscription)>,
 }
@@ -197,7 +192,6 @@ impl ExchangeSenderGroup {
             observation,
             None,
             None,
-            None,
         )
     }
 
@@ -209,7 +203,6 @@ impl ExchangeSenderGroup {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         gates: Arc<ExchangeEdgeGates>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
-        work: Option<&Account>,
         task_memory: Option<&novarocks_memory::MemoryScope>,
         send_buffer: Option<&Arc<ExchangeSendBuffer>>,
     ) -> ExecutionResult<()> {
@@ -222,7 +215,6 @@ impl ExchangeSenderGroup {
                 || !Arc::ptr_eq(&bound.transmitter, &transmitter)
                 || !Arc::ptr_eq(&bound.scheduler, &scheduler)
                 || !Arc::ptr_eq(&bound.gates, &gates)
-                || bound.work != work.map(Account::id)
                 || bound.memory_record != task_memory.map(novarocks_memory::MemoryScope::record_ref)
                 || bound
                     .send_buffer
@@ -269,7 +261,6 @@ impl ExchangeSenderGroup {
                 scheduler.clone(),
                 sender_observable.clone(),
                 observation.cloned(),
-                work,
                 task_memory
                     .cloned()
                     .map(|scope| super::exchange_unit::ExchangeCallMemory {
@@ -332,7 +323,6 @@ impl ExchangeSenderGroup {
             scheduler,
             gates,
             entries,
-            work: work.map(Account::id),
             memory_record: task_memory.map(novarocks_memory::MemoryScope::record_ref),
             send_buffer,
         });

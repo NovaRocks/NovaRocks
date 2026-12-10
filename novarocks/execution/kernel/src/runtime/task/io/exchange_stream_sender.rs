@@ -38,12 +38,10 @@ use novarocks_execution_contract::ordered_retained_stream::{
     PublishedStreamRange, RetainedStreamSnapshot, StreamError,
 };
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
-use novarocks_memory::{Account, WorkPublicationError};
 use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::endpoint::RuntimeEndpoint;
-use crate::runtime::exchange_slots::ExchangePublicationRefusal;
 use crate::runtime::observable::Observable;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, SharedDomainFailure};
 
@@ -68,7 +66,6 @@ pub enum ExchangeUnitSenderError {
     Stopped,
     AfterEnd,
     RetentionBacking(SharedDomainFailure),
-    Publication(ExchangePublicationRefusal),
     TaskMemory(ExecutionFailure),
     Kernel(StreamError),
 }
@@ -87,7 +84,6 @@ impl fmt::Display for ExchangeUnitSenderError {
             Self::Stopped => f.write_str("exchange stream sender has stopped"),
             Self::AfterEnd => f.write_str("exchange stream cannot publish after End"),
             Self::RetentionBacking(error) => error.fmt(f),
-            Self::Publication(error) => error.fmt(f),
             Self::TaskMemory(error) => error.fmt(f),
             Self::Kernel(error) => error.fmt(f),
         }
@@ -100,7 +96,6 @@ impl FailureProjection for ExchangeUnitSenderError {
             Self::Kernel(error) => return error.failure_fact(),
             Self::RetentionBacking(error) => return error.failure_fact(),
             Self::TaskMemory(error) => return error.failure_fact(),
-            Self::Publication(error) => return error.clone().into_failure().failure_fact(),
             _ => {}
         }
         let class = match self {
@@ -625,17 +620,7 @@ pub struct ExchangeStreamSender {
     stop_cancellation: CancellationToken,
     state: Mutex<SenderState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
-    work: Option<Account>,
     task_memory: Option<ExchangeCallMemory>,
-}
-
-fn publication_error(error: WorkPublicationError) -> ExchangeUnitSenderError {
-    ExchangeUnitSenderError::Publication(error.into())
-}
-
-fn check_publication(work: &Account) -> Result<(), ExchangeUnitSenderError> {
-    work.check_work_publication()
-        .map_err(|cause| publication_error(cause.into()))
 }
 
 impl ExchangeStreamSender {
@@ -653,7 +638,6 @@ impl ExchangeStreamSender {
             observable,
             observation,
             None,
-            None,
         )
     }
 
@@ -663,7 +647,6 @@ impl ExchangeStreamSender {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
-        work: Option<&Account>,
         task_memory: Option<ExchangeCallMemory>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
         let build = || {
@@ -673,7 +656,6 @@ impl ExchangeStreamSender {
                 scheduler,
                 observable,
                 observation,
-                work.cloned(),
                 task_memory.clone(),
             )
         };
@@ -687,12 +669,7 @@ impl ExchangeStreamSender {
             sender.check_memory_publication()?;
             return Ok(sender);
         }
-        let Some(work) = work else {
-            return build();
-        };
-        let sender = work.run_work_scope(build).map_err(publication_error)??;
-        check_publication(work)?;
-        Ok(sender)
+        build()
     }
 
     fn build(
@@ -701,7 +678,6 @@ impl ExchangeStreamSender {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
-        work: Option<Account>,
         task_memory: Option<ExchangeCallMemory>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
         if config.sender_count == 0
@@ -723,7 +699,6 @@ impl ExchangeStreamSender {
             cancellation: CancellationToken::new(),
             stop_cancellation: CancellationToken::new(),
             observation,
-            work,
             task_memory,
             state: Mutex::new(SenderState {
                 payloads: VecDeque::new(),
@@ -773,9 +748,6 @@ impl ExchangeStreamSender {
                     cause,
                 ))
             });
-        }
-        if let Some(work) = &self.work {
-            check_publication(work)?;
         }
         Ok(())
     }
@@ -883,12 +855,7 @@ impl ExchangeStreamSender {
             if !self.delivery_fits(&[range], None, None) {
                 return Err(ExchangeUnitSenderError::UnitTooLarge);
             }
-            let mut reserve = || state.payloads.try_reserve(1);
-            let reserved = match &self.work {
-                Some(work) => work.run_work_scope(reserve).map_err(publication_error)?,
-                None => reserve(),
-            };
-            reserved.map_err(|error| {
+            state.payloads.try_reserve(1).map_err(|error| {
                 ExchangeUnitSenderError::RetentionBacking(SharedDomainFailure::new(
                     novarocks_functions::allocation_failure::AllocationRefusal::new(
                         "reserve exchange sender payload record",
@@ -1794,13 +1761,7 @@ impl ExchangeStreamSender {
         let Some((start, replay)) = state.candidate() else {
             return Ok(None);
         };
-        let prepare = || self.make_batch(&state, start, replay);
-        let receiver = match &self.work {
-            Some(work) => work
-                .run_work_scope(prepare)
-                .map_err(|error| publication_error(error).failure_fact())??,
-            None => prepare()?,
-        };
+        let receiver = self.make_batch(&state, start, replay)?;
         self.check_memory_publication()
             .map_err(|error| error.failure_fact())?;
         let range = receiver.request_range().expect("nonempty batch");

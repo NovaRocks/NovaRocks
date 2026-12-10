@@ -25,10 +25,6 @@ pub struct RecordRef {
     pub index: u32,
     pub generation: u32,
 }
-#[cfg(not(loom))]
-const ORDINARY_WORK: u32 = 1 << 28;
-#[cfg(not(loom))]
-const _: () = assert!(super::MAX_RECORDS <= ORDINARY_WORK);
 
 impl RecordRef {
     pub const NONE: Self = Self {
@@ -48,25 +44,6 @@ impl RecordRef {
     }
     pub const fn is_none(self) -> bool {
         self.index == u32::MAX
-    }
-    #[cfg(not(loom))]
-    pub(crate) const fn work_footer(self) -> Self {
-        Self {
-            index: self.index | ORDINARY_WORK,
-            generation: self.generation,
-        }
-    }
-
-    #[cfg(not(loom))]
-    pub(crate) const fn split_footer(self) -> (Self, bool) {
-        let work = self.index & ORDINARY_WORK != 0;
-        (
-            Self {
-                index: self.index & !ORDINARY_WORK,
-                generation: self.generation,
-            },
-            work,
-        )
     }
     pub const fn to_bytes(self) -> [u8; 8] {
         let i = self.index.to_ne_bytes();
@@ -101,7 +78,7 @@ impl RecordRef {
     #[doc(hidden)]
     pub unsafe fn read_allocation_owner(tail: *const u8) -> Self {
         // SAFETY: the caller supplies the original initialized footer bytes.
-        unsafe { Self::read(tail) }.split_footer().0
+        unsafe { Self::read(tail) }
     }
 }
 const _: () = assert!(std::mem::size_of::<RecordRef>() == 8);

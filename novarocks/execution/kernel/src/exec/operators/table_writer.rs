@@ -677,7 +677,7 @@ impl OperatorLifecycle for TableWriterOperator {
         let scope = state
             .query_memory()
             .and_then(|memory| memory.memory_scope());
-        if scope.is_some() || state.query_delivery_account().is_some() {
+        if scope.is_some() {
             // The finish actor accounts for actual encoded backing before
             // the Provider releases deletion authority.
             self.result_tracker
@@ -693,7 +693,6 @@ impl OperatorLifecycle for TableWriterOperator {
                     executor,
                     state.error_state(),
                     state.memory_observation(),
-                    state.query_delivery_account(),
                     scope,
                 )
             });

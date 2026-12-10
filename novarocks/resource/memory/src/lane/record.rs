@@ -20,7 +20,7 @@
 use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::cell::UnsafeCell;
 
-use super::work::{RecordAccounting, WorkCommitment, WorkCommitmentRef};
+use super::accounting::RecordAccounting;
 
 pub(crate) const COUNT_BITS: u32 = 40;
 pub(crate) const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
@@ -125,11 +125,6 @@ macro_rules! record_initializer {
 }
 impl LaneRecord {
     /// The caller exclusively owns this generation and has not exposed it.
-    pub(crate) unsafe fn install_work(&self, work: WorkCommitmentRef) {
-        unsafe { self.install_accounting(Arc::new(RecordAccounting::Work(work))) };
-    }
-
-    /// The caller exclusively owns this generation and has not exposed it.
     pub(crate) unsafe fn install_accounting(&self, accounting: Arc<RecordAccounting>) {
         let flags = if matches!(&*accounting, RecordAccounting::Live(_)) {
             ACCOUNTING_ORIGIN | LIVE_ROUTE
@@ -140,19 +135,10 @@ impl LaneRecord {
         self.flags.fetch_or(flags, Ordering::Release);
     }
 
-    /// The caller protects this exact generation with its owner or backing.
-    /// A store observation may also read it while excluding reclamation.
-    pub(crate) unsafe fn work_commitment(&self) -> Option<&WorkCommitment> {
-        match unsafe { self.accounting() }? {
-            RecordAccounting::Work(work) => Some(work.get()),
-            RecordAccounting::Live(_) | RecordAccounting::Prepaid(_) => None,
-        }
-    }
-
-    /// Same exact generation and lifetime requirement as `work_commitment`.
+    /// The caller protects the generation with its original owner or backing.
     pub(crate) unsafe fn funded_origin(&self) -> Option<&crate::domain::pooled::PoolFundingOrigin> {
         match unsafe { self.accounting() }? {
-            RecordAccounting::Work(_) | RecordAccounting::Live(_) => None,
+            RecordAccounting::Live(_) => None,
             RecordAccounting::Prepaid(origin) => Some(origin),
         }
     }
@@ -186,26 +172,6 @@ impl LaneRecord {
 
     pub(crate) fn bump_sequence(&self) {
         self.sequence.fetch_add(1, Ordering::Release);
-    }
-
-    /// Caller holds the original known record generation through its final
-    /// use. A count-neutral operation retains that backing throughout.
-    #[cfg(not(loom))]
-    pub(crate) unsafe fn adjust_ordinary_direct(&self, bytes: i64, count: i64) {
-        // SAFETY: the caller keeps this exact record alive.
-        let Some(work) = (unsafe { self.work_commitment() }) else {
-            return;
-        };
-        if bytes < 0 {
-            work.refund(bytes.unsigned_abs());
-        } else {
-            work.record_growth(bytes as u64);
-        }
-        self.tagged.fetch_add(bytes, Ordering::AcqRel);
-        self.sequence.fetch_add(1, Ordering::Release);
-        // Last use of the record. Its final backing may have just exited.
-        self.state
-            .fetch_add(LifetimeState::delta(count, 0), Ordering::Release);
     }
 
     #[cfg(not(loom))]

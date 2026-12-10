@@ -93,7 +93,7 @@ impl MemoryAuthority {
                 "no allocations retain live bytes"
             );
             let final_payload = state.committed;
-            let _ = crate::settlement::adjust_commitment(&path, &mut states, final_payload, 0);
+            crate::settlement::adjust_commitment(&path, &mut states, final_payload, 0);
             state.authorized = 0;
             state.committed = 0;
             state.settled_live = 0;
@@ -126,7 +126,7 @@ impl MemoryAuthority {
             );
             // All affiliation lifecycle gates remain pinned and exclusive.
             // Real stable-record storage is freed before its charge is returned.
-            let _ = crate::settlement::adjust_commitment(&path, &mut states, metadata, 0);
+            crate::settlement::adjust_commitment(&path, &mut states, metadata, 0);
             return;
         }
     }
@@ -178,7 +178,7 @@ impl FundingDomain {
             let idle = s.authorized - retained_authorization;
             let desired = retained_authorization.max(obligation);
             let mut states = path.locks();
-            let _ = crate::settlement::adjust_commitment(&path, &mut states, s.committed, desired);
+            crate::settlement::adjust_commitment(&path, &mut states, s.committed, desired);
             s.authorized = retained_authorization;
             s.committed = desired;
             s.settled_live = live;

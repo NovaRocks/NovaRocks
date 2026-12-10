@@ -2639,15 +2639,11 @@ impl LocalTaskPrepareContext {
             ConstructionFailure, try_task_input_construction_factory,
             try_task_receiver_input_construction_factory,
         };
-        let tracker = if runtime_state.query_delivery_account().is_some() {
-            None
-        } else {
-            Some(
-                runtime_state
-                    .mem_tracker()
-                    .ok_or(ConstructionFailure::MissingOwner)?,
-            )
-        };
+        let tracker = Some(
+            runtime_state
+                .mem_tracker()
+                .ok_or(ConstructionFailure::MissingOwner)?,
+        );
         let profile = crate::exec::pipeline::pipeline::representation_construction_profile()?;
         match self.receiver_construction_lifetime {
             ReceiverConstructionLifetime::KernelBound => {

@@ -26,9 +26,7 @@ use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
     ResourceScope, domain, memory_reason,
 };
-use novarocks_memory::{
-    CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal, WorkPublicationError,
-};
+use novarocks_memory::{CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal};
 use std::num::NonZeroU16;
 
 /// A borrowed projection, not a new failure occurrence or a capacity grant.
@@ -39,51 +37,19 @@ impl<'a> CapacityFailureProjection<'a> {
         Self(cause)
     }
 }
-/// A post-production decision has no requested allocation size or
-/// simultaneously observed physical live total.
-#[derive(Clone, Copy, Debug)]
-pub struct WorkPublicationFailureProjection<'a>(&'a WorkPublicationError);
-impl<'a> WorkPublicationFailureProjection<'a> {
-    pub const fn new(cause: &'a WorkPublicationError) -> Self {
-        Self(cause)
-    }
-}
-
-/// Keeps the typed cause with the original Task or independent Work owner.
+/// Retains the original generic capacity refusal at a caller boundary.
 #[derive(Debug)]
-pub struct WorkPublicationFailure(pub WorkPublicationError);
+pub struct CapacityFailure(pub CapacityError);
 
-impl std::fmt::Display for WorkPublicationFailure {
+impl std::fmt::Display for CapacityFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
     }
 }
-impl std::error::Error for WorkPublicationFailure {}
-
-impl FailureProjection for WorkPublicationFailure {
+impl std::error::Error for CapacityFailure {}
+impl FailureProjection for CapacityFailure {
     fn failure_fact(&self) -> FailureFact {
-        WorkPublicationFailureProjection::new(&self.0).failure_fact()
-    }
-}
-
-impl FailureProjection for WorkPublicationFailureProjection<'_> {
-    fn failure_fact(&self) -> FailureFact {
-        match self.0 {
-            WorkPublicationError::Capacity(CapacityError::QueryLimit(refusal)) => {
-                let mut resources = refusal_facts(refusal);
-                resources.request_scope = Some(ResourceScope::Query);
-                resources.constraint_scope = Some(ResourceScope::Query);
-                if refusal.requested == 0 {
-                    resources.requested = None;
-                    resources.required_growth = None;
-                }
-                fact(FailureClass::Resource, 1).with_resource(resources)
-            }
-            WorkPublicationError::Capacity(error) => {
-                CapacityFailureProjection::new(error).failure_fact()
-            }
-            WorkPublicationError::BindingUnavailable => fact(FailureClass::Invariant, 6),
-        }
+        CapacityFailureProjection::new(&self.0).failure_fact()
     }
 }
 

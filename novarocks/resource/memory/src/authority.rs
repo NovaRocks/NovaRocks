@@ -266,19 +266,6 @@ impl MemoryAuthority {
     ) -> Result<Account, CapacityError> {
         self.root.create_child(kind, external)
     }
-    pub fn create_governed_work(
-        &self,
-        external: ExternalRef,
-        limit: std::num::NonZeroU64,
-    ) -> Result<Account, CapacityError> {
-        if limit.get() > self.config.capacity_bytes {
-            return Err(CapacityError::Invalid {
-                detail: "Work limit exceeds configured node capacity",
-            });
-        }
-        self.root.create_governed_work(external, limit)
-    }
-
     pub fn take_capacity_writer(&self) -> Result<CapacityWriter, CapacityError> {
         let mut taken = self.shared.writer_taken.lock().unwrap();
         if *taken {

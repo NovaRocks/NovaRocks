@@ -20,7 +20,7 @@ use std::{cell::UnsafeCell, collections::BTreeMap};
 use crate::{
     lane::{
         CoverageError, RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass,
-        work::RecordAccounting,
+        accounting::RecordAccounting,
     },
     sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
 };
@@ -433,6 +433,7 @@ impl MemoryScope {
         Ok(ActiveMemoryScope {
             scope: self,
             binding,
+            step_start: 0,
             thread: std::marker::PhantomData,
         })
     }
@@ -442,6 +443,17 @@ impl MemoryScope {
     pub fn run<T>(&self, run: impl FnOnce() -> T) -> Result<T, CoverageError> {
         let _binding = self.enter()?;
         Ok(run())
+    }
+
+    /// Runs one turn with a cursor for the calling thread's ordinary growth.
+    #[cfg(not(loom))]
+    pub fn run_with_boundaries<T>(
+        &self,
+        run: impl FnOnce(&mut ActiveMemoryScope<'_>) -> T,
+    ) -> Result<T, CoverageError> {
+        let mut binding = self.enter()?;
+        binding.step_start = crate::attribution::tls::memory_growth(self.record_ref());
+        Ok(run(&mut binding))
     }
 
     #[cfg(not(loom))]
@@ -476,12 +488,22 @@ pub struct ActiveMemoryScope<'a> {
     scope: &'a MemoryScope,
     #[cfg(not(loom))]
     binding: crate::attribution::tls::RestoreMemory,
+    #[cfg(not(loom))]
+    step_start: i128,
     thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl ActiveMemoryScope<'_> {
     pub fn scope(&self) -> &MemoryScope {
         self.scope
+    }
+
+    /// Reads the signed ordinary growth since the previous step boundary.
+    /// The cursor never publishes a pool delta.
+    #[cfg(not(loom))]
+    pub fn take_step_growth(&mut self) -> i128 {
+        let current = crate::attribution::tls::memory_growth(self.scope.record_ref());
+        current - std::mem::replace(&mut self.step_start, current)
     }
 }
 

@@ -275,12 +275,12 @@ impl NodeMemory {
 
     pub(crate) fn observe_driver(
         self: &Arc<Self>,
-        work: AccountId,
+        owner: MemoryWaitOwner,
         driver: i32,
     ) -> (u64, MemoryActivityObservation) {
         let instance = self.allocate_identity();
         let holder = MemoryWaitHolder::Driver { instance, driver };
-        (instance, self.register_activity(instance, work, holder))
+        (instance, self.register_activity(instance, owner, holder))
     }
 
     #[cfg(test)]
@@ -291,7 +291,7 @@ impl NodeMemory {
     ) -> MemoryActivityObservation {
         self.register_activity(
             self.allocate_identity(),
-            work,
+            MemoryWaitOwner::Account(work),
             MemoryWaitHolder::Participation(participation),
         )
     }
@@ -299,12 +299,12 @@ impl NodeMemory {
     fn register_activity(
         self: &Arc<Self>,
         id: u64,
-        work: AccountId,
+        owner: MemoryWaitOwner,
         holder: MemoryWaitHolder,
     ) -> MemoryActivityObservation {
         let current = MemoryActivity {
             holder,
-            work,
+            owner,
             state: MemoryActivityState::Prepared,
             dependency: Vec::new(),
             progress: MemoryDrainProgress::default(),
@@ -341,22 +341,7 @@ impl NodeMemory {
             .collect()
     }
 
-    pub(crate) fn register_wait(
-        self: &Arc<Self>,
-        work: AccountId,
-        holder: MemoryWaitHolder,
-        requested_growth: Option<u64>,
-        phase: MemoryWaitPhase,
-    ) -> MemoryWaitRegistration {
-        self.register_memory_wait(
-            MemoryWaitOwner::Account(work),
-            holder,
-            requested_growth,
-            phase,
-        )
-    }
-
-    pub(super) fn register_memory_wait(
+    pub(crate) fn register_memory_wait(
         self: &Arc<Self>,
         owner: MemoryWaitOwner,
         holder: MemoryWaitHolder,

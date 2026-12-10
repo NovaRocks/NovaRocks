@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::MemoryWaitOwner;
 use super::{MemoryDrainProgress, MemoryWaitHolder, NodeMemory};
-use novarocks_memory::AccountId;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,7 +39,7 @@ pub enum ReleaseDependency {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemoryActivity {
     pub holder: MemoryWaitHolder,
-    pub work: AccountId,
+    pub owner: MemoryWaitOwner,
     pub state: MemoryActivityState,
     pub dependency: Vec<ReleaseDependency>,
     pub progress: MemoryDrainProgress,

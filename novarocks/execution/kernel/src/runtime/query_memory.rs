@@ -19,12 +19,11 @@ use super::execution_runtime::ExecutionRuntime;
 use super::task::{ExecutionFailure, ExecutionResult};
 use novarocks_execution_contract::TaskIdentity;
 #[cfg(test)]
-use novarocks_memory::MemoryAuthority;
+use novarocks_memory::{Account, MemoryAuthority};
 use novarocks_memory::{
-    Account, CapacityError, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope,
+    CapacityError, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope,
     lane::CoverageError,
 };
-use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::identity::QueryExecutionId;
 #[cfg(test)]
 use std::sync::Arc;
@@ -93,20 +92,6 @@ impl QueryMemoryBinding {
             .validate_account(&account)
             .map_err(QueryMemoryBindingError::Authority)?;
         let observation = account.create_lane_shards();
-        if account.work_limit_bytes().is_some() {
-            use novarocks_memory::lane::CoverageGap;
-            observation.coverage().map_err(|gap| {
-                QueryMemoryBindingError::Authority(match gap {
-                    CoverageGap::ObservationExhausted => CapacityError::MetadataExhausted {
-                        registry: novarocks_memory::MetadataRegistryLabel::ObservationRecords,
-                        limit: u64::from(authority.observation_record_capacity()),
-                    },
-                    CoverageGap::AccountClosed => CapacityError::Closed {
-                        account: account.id(),
-                    },
-                })
-            })?;
-        }
         Ok(Self {
             execution,
             owner: QueryMemoryOwner::Fixture { authority, account },
@@ -192,59 +177,30 @@ impl QueryMemoryBinding {
         };
         account
     }
-    /// This authority comes from the already-bound original Work. It is
-    /// never recovered from an attempt ID or current thread.
-    pub fn delivery_account(&self) -> Option<&Account> {
-        match &self.owner {
-            #[cfg(test)]
-            QueryMemoryOwner::Fixture { account, .. } => {
-                account.work_limit_bytes().map(|_| account)
-            }
-            QueryMemoryOwner::Worker(_) => None,
-        }
-    }
-
-    /// Binds the original Task memory to a synchronous execution step.
+    /// Bind the original Task memory for a synchronous execution step.
     pub fn run_attributed<T>(&self, run: impl FnOnce() -> T) -> ExecutionResult<T> {
         if let Some(scope) = self.memory_scope() {
             return scope
                 .run(run)
                 .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
         }
-        match self.delivery_account() {
-            Some(work) => work
-                .run_work_scope(|| self.observation.run(run))
-                .map_err(|cause| ExecutionFailure::from_domain(WorkPublicationFailure(cause))),
-            None => Ok(self.observation.run(run)),
-        }
+        Ok(self.observation.run(run))
     }
 
-    /// Deliver the original area's non-escaping boundary view to the driver.
     pub(crate) fn run_attributed_with_boundaries<T>(
         &self,
-        run: impl FnOnce(Option<&mut novarocks_memory::ActiveWorkScope<'_>>) -> T,
+        run: impl FnOnce(Option<&mut novarocks_memory::ActiveMemoryScope<'_>>) -> T,
     ) -> ExecutionResult<T> {
         if let Some(scope) = self.memory_scope() {
             return scope
-                .run(|| run(None))
+                .run_with_boundaries(|active| run(Some(active)))
                 .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
         }
-        match self.delivery_account() {
-            Some(work) => work
-                .run_work_scope_with_boundaries(|scope| self.observation.run(|| run(Some(scope))))
-                .map(|(result, _)| result)
-                .map_err(|cause| ExecutionFailure::from_domain(WorkPublicationFailure(cause))),
-            None => Ok(self.observation.run(|| run(None))),
-        }
+        Ok(self.observation.run(|| run(None)))
     }
 
-    /// Checks the original memory limit at a publication boundary.
+    /// Check the original memory limit at a publication boundary.
     pub fn check_publication(&self) -> ExecutionResult<()> {
-        if let Some(work) = self.delivery_account() {
-            work.check_work_publication().map_err(|cause| {
-                ExecutionFailure::from_domain(WorkPublicationFailure(cause.into()))
-            })?;
-        }
         self.check_live_limit()
     }
 

@@ -20,7 +20,7 @@
 
 use crate::lane::{
     CoverageError, RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass,
-    work::RecordAccounting,
+    accounting::RecordAccounting,
 };
 use crate::query_pool::RecordRoute;
 use crate::sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering};

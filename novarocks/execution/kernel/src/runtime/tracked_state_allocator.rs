@@ -292,11 +292,6 @@ impl std::error::Error for FundedRefusal {
 }
 impl novarocks_failure_types::FailureProjection for FundedRefusal {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        if matches!(self.0, CapacityError::QueryLimit(_)) {
-            let cause = novarocks_memory::WorkPublicationError::Capacity(self.0.clone());
-            return novarocks_memory_failure::WorkPublicationFailureProjection::new(&cause)
-                .failure_fact();
-        }
         novarocks_memory_failure::CapacityFailureProjection::new(&self.0).failure_fact()
     }
 }

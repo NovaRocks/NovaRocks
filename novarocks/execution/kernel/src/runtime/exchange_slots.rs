@@ -32,10 +32,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
 use novarocks_execution_contract::{
     ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
 };
-use novarocks_memory::{
-    Account, CapacityError, PoolDecreaseWait, WorkPublicationError, lane::LaneShards,
-};
-use novarocks_memory_failure::WorkPublicationFailure;
+use novarocks_memory::{PoolDecreaseWait, lane::LaneShards};
 use novarocks_types::{UniqueId, WorkerProcessId};
 
 use super::exchange::ExchangeFailure;
@@ -56,44 +53,7 @@ pub enum ExchangeSlotError {
     UnknownStream(ExchangeStreamIdentity),
     ListenerAlreadyInstalled,
     Receipt(ExchangeReceiptError),
-    Publication(ExchangePublicationRefusal),
 }
-
-/// First Work outcome retained without allocating in the slot transaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ExchangePublicationRefusal {
-    Capacity(CapacityError),
-    BindingUnavailable,
-}
-
-impl From<WorkPublicationError> for ExchangePublicationRefusal {
-    fn from(error: WorkPublicationError) -> Self {
-        match error {
-            WorkPublicationError::Capacity(error) => Self::Capacity(error),
-            WorkPublicationError::BindingUnavailable => Self::BindingUnavailable,
-        }
-    }
-}
-
-impl ExchangePublicationRefusal {
-    pub(crate) fn into_failure(self) -> WorkPublicationFailure {
-        WorkPublicationFailure(match self {
-            Self::Capacity(error) => WorkPublicationError::Capacity(error),
-            Self::BindingUnavailable => WorkPublicationError::BindingUnavailable,
-        })
-    }
-}
-
-impl fmt::Display for ExchangePublicationRefusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Capacity(error) => error.fmt(f),
-            Self::BindingUnavailable => WorkPublicationError::BindingUnavailable.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for ExchangePublicationRefusal {}
 
 impl From<ExchangeReceiptError> for ExchangeSlotError {
     fn from(error: ExchangeReceiptError) -> Self {
@@ -118,7 +78,6 @@ impl fmt::Display for ExchangeSlotError {
                 f.write_str("exchange slot state listener is already installed")
             }
             Self::Receipt(error) => error.fmt(f),
-            Self::Publication(error) => error.fmt(f),
         }
     }
 }
@@ -126,7 +85,6 @@ impl std::error::Error for ExchangeSlotError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Receipt(source) => Some(source),
-            Self::Publication(source) => Some(source),
             _ => None,
         }
     }
@@ -136,7 +94,6 @@ impl novarocks_failure_types::FailureProjection for ExchangeSlotError {
         use novarocks_failure_types::{FailureClass, FailureFact};
         match self {
             Self::Receipt(source) => source.failure_fact(),
-            Self::Publication(source) => source.clone().into_failure().failure_fact(),
             _ => FailureFact::new(
                 FailureClass::Invariant,
                 super::task::ExecutionReason::ExchangeStreamContract.reason(),
@@ -904,14 +861,7 @@ impl ExchangeSlotInstance {
         self.instance.observable.defer_notify().arm();
     }
 
-    fn delivery_account(&self) -> Option<&Account> {
-        self.instance
-            .binding
-            .as_ref()
-            .and_then(QueryMemoryBinding::delivery_account)
-    }
-
-    pub(super) fn in_work<T>(&self, step: impl FnOnce() -> T) -> Result<T, ExchangeFailure> {
+    pub(super) fn in_task_memory<T>(&self, step: impl FnOnce() -> T) -> Result<T, ExchangeFailure> {
         if let Some(binding) = &self.instance.binding
             && binding.memory_scope().is_some()
         {
@@ -921,12 +871,7 @@ impl ExchangeSlotInstance {
                 .map(|()| value)
                 .map_err(Into::into);
         }
-        match self.delivery_account() {
-            Some(work) => work.run_work_scope(step).map_err(|source| {
-                ExchangeFailure::from(ExchangeSlotError::Publication(source.into()))
-            }),
-            None => Ok(step()),
-        }
+        Ok(step())
     }
 
     fn funding(
@@ -951,7 +896,7 @@ impl ExchangeSlotInstance {
             })
         })?;
         let mut records = VecDeque::new();
-        let allocated = self.in_work(|| records.try_reserve_exact(capacity).is_ok())?;
+        let allocated = self.in_task_memory(|| records.try_reserve_exact(capacity).is_ok())?;
         if !allocated {
             return Err(ExchangeSlotError::Receipt(
                 ExchangeReceiptError::RecordStorageAllocation {
@@ -1316,7 +1261,7 @@ impl ExchangeSlotInstance {
         stream: ExchangeStreamIdentity,
         backlog: ExchangeBacklog,
     ) -> Result<ExchangeStreamFacts, ExchangeFailure> {
-        self.in_work(|| {
+        self.in_task_memory(|| {
             let mut state = self.state();
             if let Some(failure) = &state.refused {
                 return Err(ExchangeFailure::Execution(failure.clone()));
@@ -1469,7 +1414,9 @@ impl ExchangeSlotInstance {
             settled: false,
         };
         let backing = self
-            .in_work(|| AlignedExchangeUnit::copy_from(payload, &self.instance.recipe, funding))
+            .in_task_memory(|| {
+                AlignedExchangeUnit::copy_from(payload, &self.instance.recipe, funding)
+            })
             .and_then(|result| result);
         obligation.complete(backing, measurements)
     }
