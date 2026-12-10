@@ -275,6 +275,29 @@ pub(crate) struct WorkerNodeHost {
 }
 impl WorkerNodeHost {
     #[cfg(test)]
+    pub(crate) fn set_status_handoff_hold_for_test(
+        &self,
+        participation: ParticipationRef,
+        task: Option<novarocks_execution_contract::TaskIdentity>,
+    ) -> Option<()> {
+        if let Some(task) = task {
+            task.verify_participation(participation).ok()?;
+        }
+        let address = self.directory.participation(participation)?;
+        address.lock()?.set_status_handoff_hold_for_test(task);
+        Some(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_and_fence_waiting_for_test(
+        &self,
+        participation: ParticipationRef,
+    ) -> Option<(bool, bool, Option<u64>)> {
+        let address = self.directory.participation(participation)?;
+        let host = address.lock()?;
+        Some(host.status_and_fence_waiting_for_test())
+    }
+    #[cfg(test)]
     pub(crate) fn hold_normal_retire_handoff_for_test(
         &self,
         participation: ParticipationRef,

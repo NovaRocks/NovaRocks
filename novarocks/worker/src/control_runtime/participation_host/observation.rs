@@ -553,12 +553,24 @@ impl super::ParticipationHostRecord {
         fact: CoveredObservationFact,
         bytes: usize,
     ) -> Result<(), ParticipationObservationError> {
+        #[cfg(test)]
+        let watched_status = matches!(&fact, CoveredObservationFact::Status(status)
+            if self.resources.pending_host_jobs.hold_status_for_test
+                .is_some_and(|(task, _)| task == status.identity()));
         self.resources
             .observation
             .as_mut()
             .ok_or(ParticipationObservationError::MissingProjection)?
             .publish(fact, bytes)
-            .map(|_| ())
+            .map(|_revision| {
+                #[cfg(test)]
+                if watched_status {
+                    self.resources
+                        .pending_host_jobs
+                        .first_status_revision_for_test
+                        .get_or_insert(_revision);
+                }
+            })
             .map_err(|(error, _)| error)
     }
     pub(super) fn advance_observation_publication(

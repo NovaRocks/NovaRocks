@@ -1345,6 +1345,15 @@ fn submit_compiled_root_create(
     participation: ParticipationRef,
     task: TaskIdentity,
 ) -> Result<(), Failure> {
+    submit_compiled_root_create_then(scene, participation, task, || Ok(()))
+}
+
+fn submit_compiled_root_create_then(
+    scene: &Scenario<TaskResources>,
+    participation: ParticipationRef,
+    task: TaskIdentity,
+    after_submit: impl FnOnce() -> Result<(), Failure>,
+) -> Result<(), Failure> {
     *scene.diagnostic_task.lock().unwrap() = Some((participation, task));
     let descriptor = TaskDescriptor::try_new(
         task,
@@ -1391,6 +1400,7 @@ fn submit_compiled_root_create(
             )));
         }
     };
+    after_submit()?;
     let Some(delivery) = wait_delivery(&mut handle) else {
         return Err(Box::new(("Create delivery timeout", handle)));
     };

@@ -597,6 +597,30 @@ impl ParticipationHostRecord {
     /// `budget` bounds each independent class. A complete committed batch costs
     /// one index record plus up to sixteen actions; budget one must still be
     /// able to index that batch. Zero budget never claims or changes an owner.
+    #[cfg(test)]
+    pub(crate) fn set_status_handoff_hold_for_test(
+        &mut self,
+        task: Option<novarocks_execution_contract::TaskIdentity>,
+    ) {
+        let held = &mut self.resources.pending_host_jobs.hold_status_for_test;
+        if let Some(task) = task {
+            *held = Some((task, true));
+        } else if let Some((_, blocked)) = held {
+            *blocked = false;
+        }
+        self.notify_host_progress();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_and_fence_waiting_for_test(&self) -> (bool, bool, Option<u64>) {
+        let pending = &self.resources.pending_host_jobs;
+        (
+            pending.delayed_status_for_test.is_some(),
+            pending.fence_wait.is_some(),
+            pending.first_status_revision_for_test,
+        )
+    }
+
     pub(crate) fn advance_io_handoff(
         &mut self,
         handles: &ParticipationExecutorHandles,
@@ -749,7 +773,24 @@ impl ParticipationHostRecord {
                 self.resources.pending_host_jobs.effect_scan_version = Some(revision);
             }
             for _ in 0..budget {
-                let original = match self.resources.pending_host_jobs.actor_effect.take() {
+                let saved = self.resources.pending_host_jobs.actor_effect.take();
+                #[cfg(test)]
+                let saved = saved.or_else(|| {
+                    if self
+                        .resources
+                        .pending_host_jobs
+                        .hold_status_for_test
+                        .is_none()
+                    {
+                        self.resources
+                            .pending_host_jobs
+                            .delayed_status_for_test
+                            .take()
+                    } else {
+                        None
+                    }
+                });
+                let original = match saved {
                     Some(original) => Some(original),
                     None => {
                         let allowance = self
@@ -775,6 +816,21 @@ impl ParticipationHostRecord {
                 let Some(original) = original else {
                     break;
                 };
+                #[cfg(test)]
+                if matches!(&original.effect, WorkerAction::Participation(ParticipationEffect::PublishTask { task, .. })
+                    if self.resources.pending_host_jobs.hold_status_for_test == Some((*task, true)))
+                {
+                    // Keep the original Published-lane head. Other effect
+                    // lanes still run before this Task's status reaches the source.
+                    assert!(
+                        self.resources
+                            .pending_host_jobs
+                            .delayed_status_for_test
+                            .replace(original)
+                            .is_none()
+                    );
+                    continue;
+                }
                 #[cfg(test)]
                 if self.normal_retire_handoff_held_for_test(&original) {
                     // Delay only this actual ticket's handoff. Finalize's

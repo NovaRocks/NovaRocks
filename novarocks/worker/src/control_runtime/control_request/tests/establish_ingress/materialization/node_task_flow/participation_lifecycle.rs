@@ -273,6 +273,107 @@ fn full_participation_observation_output_does_not_hold_original_retirement() {
 }
 
 #[test]
+fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs() {
+    use novarocks_execution_contract::QuiesceParticipation;
+
+    run_node_lifecycle_with_task(
+        1,
+        NodeClose::Abort,
+        compiled_task_geometry(),
+        |root| start_tasks_with_bundle(root, Some(true)),
+        |scene, participation, resources| {
+            let task = compiled_root_task(participation);
+            let bundle = resources.host.bundle.as_ref().expect("real preparation");
+            let _preparation_release = ReleasePreparationGate(bundle.prepare.clone());
+            scene
+                .node
+                .set_status_handoff_hold_for_test(participation, Some(task))
+                .expect("original Participation");
+            let mut original_quiesce = None;
+            let created = submit_compiled_root_create_then(scene, participation, task, || {
+                if !wait_until(|| {
+                    scene.node.status_and_fence_waiting_for_test(participation)
+                        == Some((true, false, None))
+                }) {
+                    return Err(Box::new(
+                        "the original first Task status did not occupy its lane",
+                    ));
+                }
+                let control = scene.task_control(participation);
+                let reply = resources._async_runtime.spawn(async move {
+                    control
+                        .quiesce(
+                            QuiesceParticipation::new(operation_number(162), participation),
+                            MonotonicInstant::from_origin(Duration::from_secs(100)),
+                        )
+                        .await
+                });
+                let parked_after_close = wait_until(|| {
+                    scene.node.status_and_fence_waiting_for_test(participation)
+                        == Some((true, true, None))
+                        && scene
+                            .node
+                            .ordinary_participation_admission_closed_for_test(participation)
+                });
+                let reply_already_sent = reply.is_finished();
+                original_quiesce = Some(reply);
+                scene
+                    .node
+                    .set_status_handoff_hold_for_test(participation, None)
+                    .expect("original status handoff is still owned");
+                if !parked_after_close || reply_already_sent {
+                    return Err(Box::new((
+                        "the fence did not wait while the admission effect progressed",
+                        parked_after_close,
+                        reply_already_sent,
+                    )));
+                }
+                Ok(())
+            });
+            // Also unblock the same lane if setup declined before advancing it.
+            scene
+                .node
+                .set_status_handoff_hold_for_test(participation, None)
+                .expect("original Participation");
+            created?;
+            let reply = resources._async_runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    original_quiesce.expect("the original Quiesce future"),
+                )
+                .await
+            });
+            let delivery = match reply {
+                Ok(Ok(Ok(delivery))) => delivery,
+                original => {
+                    return Err(Box::new(("the original Quiesce did not answer", original)));
+                }
+            };
+            let Some((false, false, Some(first_status))) =
+                scene.node.status_and_fence_waiting_for_test(participation)
+            else {
+                return Err(Box::new(
+                    "both physical handoffs must retire after the Task status commits",
+                ));
+            };
+            if !matches!(delivery.body(), ParticipationReplyBody::Quiesce { receipt, .. }
+                if receipt.accepted_count() == 1
+                    && receipt.fence_revision().is_some_and(|fence| fence.get() > first_status))
+            {
+                return Err(Box::new((
+                    "Quiesce must follow the original accepted Task revision",
+                    first_status,
+                    delivery,
+                )));
+            }
+            drop(delivery);
+            Ok(None)
+        },
+        shutdown,
+    );
+}
+
+#[test]
 fn external_lease_expired_abort_and_normal_release_keep_their_own_observations() {
     for (close, expected) in [
         (

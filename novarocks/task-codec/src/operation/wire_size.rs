@@ -858,6 +858,114 @@ mod tests {
     }
 
     #[test]
+    fn release_profile_bound_matches_prost_for_all_retained_sections() {
+        use novarocks_proto::novarocks as wire;
+        use wire::query_terminal_profile_contribution_telemetry::Telemetry;
+
+        let max = u64::MAX;
+        let small = u32::MAX;
+        let identity = || {
+            Some(novarocks_proto::common::UniqueId {
+                hi: i64::MIN,
+                lo: i64::MIN,
+            })
+        };
+        let telemetry = wire::QueryTerminalProfileContributionTelemetry {
+            telemetry: Some(Telemetry::Available(
+                wire::QueryTerminalProfileContributionV1 {
+                    version: 1,
+                    channels: vec![wire::QueryTerminalRuntimeFilterChannelV1 {
+                        channel_binding_id: small,
+                        channel_id: small,
+                        install_state: 1,
+                        terminal_state: 2,
+                        latest_published_logical_version: Some(max),
+                        published_count: max,
+                        completed_count: max,
+                        unavailable_count: max,
+                        cancelled_count: max,
+                    }],
+                    producer_streams: vec![wire::QueryTerminalRuntimeFilterProducerStreamV1 {
+                        channel_binding_id: small,
+                        channel_id: small,
+                        producer_task_key: identity(),
+                        partition_id: small,
+                        latest_accepted_sequence: Some(max),
+                        accepted_count: max,
+                        duplicate_count: max,
+                        stale_count: max,
+                        conflict_count: max,
+                        resource_limit_count: max,
+                    }],
+                    transport_routes: vec![wire::QueryTerminalRuntimeFilterTransportRouteV1 {
+                        channel_binding_id: small,
+                        channel_id: small,
+                        route_edge_id: max,
+                        sent_count: max,
+                        sent_bytes: max,
+                        retried_count: max,
+                        retried_bytes: max,
+                        acked_count: max,
+                        acked_bytes: max,
+                        fail_open_count: max,
+                        fail_open_bytes: max,
+                    }],
+                    consumers: vec![wire::QueryTerminalRuntimeFilterConsumerV1 {
+                        channel_binding_id: small,
+                        channel_id: small,
+                        consumer_binding_id: small,
+                        task_key: identity(),
+                        latest_delivered_logical_version: Some(max),
+                        latest_applied_logical_version: Some(max),
+                        subscription_terminal: 2,
+                        row_evaluations: max,
+                        input_rows: max,
+                        output_rows: max,
+                    }],
+                },
+            )),
+        };
+        let size = terminal_runtime_filter_reply_bound(1, 1, 1, 1, 32, 32).unwrap();
+        assert_eq!(telemetry.encode_to_vec().len(), size);
+
+        let (participation, _) = super::super::covered_wire_tests::participation_and_task();
+        let receipt = encode_receipt(
+            TaskOperationId::new_v7(),
+            OperationResult::Verdict {
+                outcome: OperationOutcome::Accepted,
+                detail: None,
+                acknowledgement: Some(wire::task_operation_verdict::Ack::ReleaseParticipation(
+                    wire::ReleaseParticipationAck {
+                        participation: Some(encode_participation_ref(participation)),
+                        outcome: wire::ReleaseParticipationOutcome::Released as i32,
+                        state: wire::ParticipationState::TerminalRetained as i32,
+                        termination_cause: Some(wire::ParticipationAbortCause::QueryFailed as i32),
+                        runtime_filter: Some(telemetry),
+                    },
+                )),
+            },
+        );
+        let response = wire::ApplyTaskOperationsResponse {
+            receipts: vec![receipt],
+        };
+        let ack_bound = release_ack_body_bound(participation, Some(size)).unwrap();
+        assert!(
+            response.encode_to_vec().len() <= release_operation_reply_bound(ack_bound).unwrap()
+        );
+
+        let unavailable = wire::QueryTerminalProfileContributionTelemetry {
+            telemetry: Some(Telemetry::Unavailable(wire::TerminalTelemetryUnavailable {
+                stage: "s".repeat(128),
+                code: "c".repeat(128),
+            })),
+        };
+        assert_eq!(
+            unavailable.encode_to_vec().len(),
+            terminal_runtime_filter_reply_bound(0, 0, 0, 0, 128, 128).unwrap()
+        );
+    }
+
+    #[test]
     fn borrowed_create_uses_the_original_codec_at_length_prefix_boundaries() {
         let envelope = OperationEnvelope::with_default_wait(
             TaskOperationId::new_v7(),
