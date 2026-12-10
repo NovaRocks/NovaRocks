@@ -6066,7 +6066,9 @@ pub(crate) mod tests {
 
     #[test]
     fn preparation_keeps_the_original_local_memory_detail_in_the_task_source() {
-        use novarocks_execution::runtime::task::{LocalTaskLaunchErrorKind, LocalTaskLaunchStage};
+        use novarocks_execution::runtime::task::{
+            LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
+        };
         use novarocks_execution_contract::failure::FailureProjection;
         use novarocks_execution_contract::local_memory::{
             LocalMemoryConsumers, LocalMemoryLimitFacts,
