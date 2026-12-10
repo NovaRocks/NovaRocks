@@ -27,7 +27,6 @@ pub mod wire_size;
 use novarocks_execution_contract::operation::{
     DomainFailureOutcome, OperationDomainFailure, OperationResult,
 };
-use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
