@@ -35,7 +35,7 @@ fn adopted_metadata_participation() -> Harness {
     fixture
 }
 
-fn bank_charges(fixture: &Harness) -> [u64; 4] {
+fn bank_charges(fixture: &Harness) -> [u64; 3] {
     actual_admission_usage(fixture)
 }
 

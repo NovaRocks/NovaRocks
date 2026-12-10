@@ -962,7 +962,6 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     f.drain(create);
     let resources = host.into_resources();
     let task_work = resources.lifetime.work().reference();
-    let reservation = resources.active.id();
     assert_ne!(task_work, request_work);
     assert!(resources.source_partials.is_empty());
     assert!(resources.loader.is_none());

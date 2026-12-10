@@ -1302,7 +1302,7 @@ mod tests {
             u64::try_from(root.storage + child.map_or(0, |s| s.storage)).unwrap(),
         ]
     }
-    fn actual_admission_usage(fixture: &Harness) -> [u64; 4] {
+    fn actual_admission_usage(fixture: &Harness) -> [u64; 3] {
         [
             Dimension::Requests,
             Dimension::PreparingTasks,

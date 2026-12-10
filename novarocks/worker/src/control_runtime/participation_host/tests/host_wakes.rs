@@ -20,7 +20,7 @@
 
 use super::*;
 
-fn charges(fixture: &Harness) -> [u64; 4] {
+fn charges(fixture: &Harness) -> [u64; 3] {
     actual_admission_usage(fixture)
 }
 

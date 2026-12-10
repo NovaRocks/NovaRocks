@@ -172,7 +172,7 @@ fn finish_failed_accepted_task_fixture(
         "the original Participation holders must retire through their actual fixture exits"
     );
 }
-fn usage(ledger: &RuntimeLedger) -> [u64; 4] {
+fn usage(ledger: &RuntimeLedger) -> [u64; 3] {
     [
         Dimension::PreparingTasks,
         Dimension::PreparingBytes,
