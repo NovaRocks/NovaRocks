@@ -101,6 +101,7 @@ pub(super) struct DeferredRootRequest {
     pub(super) binding_refusal: Option<super::requests::TaskRequestBindPartial>,
     pub(super) direct_outer: Option<novarocks_control_runtime::obligation::ReservationObligation>,
 }
+#[derive(Default)]
 struct RootSlot {
     // Installation transfers this original channel; task_retired separately
     // proves that its Task causal prefix may be bypassed for EOF replay.
@@ -133,21 +134,7 @@ impl RootReadState {
         task: TaskIdentity,
         work: ScopedWorkRef,
     ) -> Result<(), RootReadError> {
-        if !self.roots.contains_key(&task) {
-            self.roots.insert(
-                task,
-                RootSlot {
-                    retained: None,
-                    task_retired: false,
-                    readers: BTreeSet::new(),
-                    cut_waiters: BTreeSet::new(),
-                    cut_after: None,
-                    cut_until: None,
-                    cut_notified_again: false,
-                },
-            );
-        }
-        let row = self.roots.get_mut(&task).expect("same original Root slot");
+        let row = self.roots.entry(task).or_default();
         if row.readers.len() >= self.per_root {
             return Err(root_position_capacity(
                 self.per_root,
@@ -286,21 +273,7 @@ impl RootReadState {
         if root.participation() != participation || !root.matches_scope(scope) {
             return Err((RootReadError::WrongOwner, root));
         }
-        if !self.roots.contains_key(&task) {
-            self.roots.insert(
-                task,
-                RootSlot {
-                    retained: None,
-                    task_retired: false,
-                    readers: BTreeSet::new(),
-                    cut_waiters: BTreeSet::new(),
-                    cut_after: None,
-                    cut_until: None,
-                    cut_notified_again: false,
-                },
-            );
-        }
-        let row = self.roots.get_mut(&task).expect("same actual retired Root");
+        let row = self.roots.entry(task).or_default();
         if row.retained.is_some() {
             return Err((RootReadError::WrongOwner, root));
         }
