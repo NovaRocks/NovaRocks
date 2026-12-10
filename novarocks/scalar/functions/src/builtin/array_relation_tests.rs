@@ -314,7 +314,7 @@ fn array_relation_map_identity_ignores_entry_order_and_releases_comparison_scrat
 
 #[test]
 fn array_lookup_broadcast_combinations_preserve_resource_lifetimes() {
-    use crate::builtin::array_invocation_test_support::assert_broadcast_combinations_preserve_resources;
+    use crate::builtin::array_invocation_test_support::assert_scalar_broadcast_equivalent;
 
     let wide: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>([
         Some(vec![Some(0)]),
@@ -342,13 +342,14 @@ fn array_lookup_broadcast_combinations_preserve_resource_lifetimes() {
     let row_probe = row(array(vec![Some(11), Some(12), Some(13)]));
 
     for name in ["contains", "array_position"] {
-        assert_broadcast_combinations_preserve_resources(name, &[(&wide, 1), (&wanted, 1)], false);
-        assert_broadcast_combinations_preserve_resources(name, &[(&wide, 1), (&wanted, 2)], false);
-        assert_broadcast_combinations_preserve_resources(name, &[(&wide, 2), (&wanted, 1)], false);
-        assert_broadcast_combinations_preserve_resources(
-            name,
-            &[(&row_list, 1), (&row_probe, 1)],
-            true,
-        );
+        for (arguments, expect_row_error) in [
+            ([(&wide, 1), (&wanted, 1)], false),
+            ([(&wide, 1), (&wanted, 2)], false),
+            ([(&wide, 2), (&wanted, 1)], false),
+            ([(&row_list, 1), (&row_probe, 1)], true),
+        ] {
+            let retained = assert_scalar_broadcast_equivalent(name, &arguments, expect_row_error);
+            assert!(retained > 0);
+        }
     }
 }

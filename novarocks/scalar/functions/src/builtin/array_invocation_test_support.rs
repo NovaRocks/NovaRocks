@@ -174,13 +174,13 @@ impl Host {
     }
 }
 
-/// Compare every array lookup broadcast combination while observing its original
-/// source copy, scalar host, and retained output through the final alias drop.
-pub(super) fn assert_broadcast_combinations_preserve_resources(
+/// Compare broadcast combinations through the real scalar wrapper and source
+/// allocator. Return the opaque bytes retained by the baseline output.
+pub(super) fn assert_scalar_broadcast_equivalent(
     name: &str,
     inputs: &[(&arrow_array::ArrayRef, usize)],
     expect_row_error: bool,
-) {
+) -> usize {
     use crate::selected_copy::{CopyIndices, CopyOperationError, take_copy_in};
     use crate::{
         CallArgumentUses, CallEffectInput, EvaluatedArgument, FunctionArgument,
@@ -350,7 +350,6 @@ pub(super) fn assert_broadcast_combinations_preserve_resources(
         assert!(baseline.is_null(ordinal));
     }
     let retained = baseline_host.opaque_bytes();
-    assert!(retained > 0);
     for mask in 1..(1 << arguments.len()) {
         let (host, output, errors, copy_host, copied_bytes) = invoke(mask);
         assert_eq!(
@@ -380,4 +379,5 @@ pub(super) fn assert_broadcast_combinations_preserve_resources(
     drop(baseline_errors);
     baseline_host.released();
     baseline_copy_host.released();
+    retained
 }
