@@ -549,6 +549,7 @@ struct ProducerState {
     /// Accepted rows for a root with a single-record contract.
     single_record_rows: u8,
     sealed: bool,
+    channel_sealed: bool,
     /// The producer published its normal End. Its terminal is final: a later
     /// cancel (for example a pool shutdown racing the job's removal) cannot
     /// turn a completed producer into a failed one.
@@ -576,7 +577,7 @@ impl ProducerState {
         }
         let terminal = if self.completed {
             "finished"
-        } else if self.failed.is_some() && !self.abort_is_rollback {
+        } else if (self.failed.is_some() || self.channel_sealed) && !self.abort_is_rollback {
             "aborted"
         } else {
             return None;
@@ -902,6 +903,7 @@ impl RpcRootResultSession {
                     write_totals: WriteCommitTotals::default(),
                     single_record_rows: 0,
                     sealed: false,
+                    channel_sealed: false,
                     completed: false,
                     cleanup_started: false,
                     abort_is_rollback: false,
@@ -1231,7 +1233,8 @@ impl RootSessionState {
             return Ok(RootProducerTurn::Complete);
         }
         if self.channel.is_closed() {
-            return Err(RootSessionFailure::ObservedStop.into());
+            state.channel_sealed = true;
+            return Ok(RootProducerTurn::Complete);
         }
         if self
             .channel
@@ -1846,8 +1849,14 @@ impl RootProducerJob for RpcRootWork {
         turn
     }
     fn cancel(&self) {
-        self.shared
-            .request_abort(ResultAbort::Cancelled(String::new()));
+        // A sealed channel supplies a local terminal observation. Its cleanup
+        // must not propose a separate conclusion for the original Task.
+        if self.shared.channel.is_closed() {
+            self.shared.state().channel_sealed = true;
+        } else {
+            self.shared
+                .request_abort(ResultAbort::Cancelled(String::new()));
+        }
     }
     fn cleanup_step(
         &self,
@@ -2801,6 +2810,7 @@ pub(crate) mod terminal_observation_tests {
     #[test]
     fn sealing_an_installed_root_retires_its_dormant_producer() {
         let (fixture, task, _) = actual_task_fixture_with_gate(true);
+        assert!(task.status().accepted().is_none());
         assert!(fixture.session.state().producer.is_none());
         assert_eq!(
             fixture.session.producer_exit_progress(),
@@ -2826,6 +2836,7 @@ pub(crate) mod terminal_observation_tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(task.status().accepted().is_none());
+        assert_eq!(fixture.observations(), ["aborted"]);
     }
 
     // Runtime-origin reentry is covered by the actual adopted scalar
