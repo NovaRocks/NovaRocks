@@ -1367,7 +1367,6 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
                 Err(failure)
             }
         };
-        drop(delivery);
         if let Err(error) = &binding {
             self.shared.report(&control, error.clone());
         }

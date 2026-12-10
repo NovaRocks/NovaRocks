@@ -1796,7 +1796,6 @@ async fn run_writer_actor<O: Send + 'static>(
             return None;
         }
     };
-    drop(delivery);
     let mut writer = ProviderWriter {
         writer,
         shared: shared.clone(),

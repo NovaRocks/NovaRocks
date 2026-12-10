@@ -161,7 +161,7 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
         let (pending, binding) = selected.arm_pending(context, pending, &selected.sql)?;
         let result: Result<()> = (|| {
             let healthy = limit == HIGH_JOIN_LIMIT;
-            if healthy {
+            let wire_error = if healthy {
                 let observed = run_original_pending(&mut session, pending, deadline)?;
                 ensure!(
                     observed.rows.as_slice()
@@ -171,6 +171,7 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
                         ]],
                     "distributed JOIN changed its aggregate result"
                 );
+                None
             } else {
                 let actor = TrinoClient::new(
                     context.trino_port(),
@@ -189,16 +190,22 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
                     check_join_columns,
                 )?;
                 let error: TrinoError = serde_json::from_value(observed["error"].clone())?;
-                assert_node_query_memory_error(&error)?;
                 write_artifact(context, "rejection-join-error.json", &observed)?;
-            }
+                Some(error)
+            };
             let terminal = context
                 .handle()
                 .await_query_lifecycle_statement_observation(&binding, healthy, deadline)?;
-            if healthy {
-                assert_healthy_terminal(&terminal)?;
-            } else {
+            if let Some(error) = wire_error {
+                write_artifact(
+                    context,
+                    "rejection-join-original-terminal.json",
+                    &terminal_json(&terminal),
+                )?;
+                assert_node_query_memory_error(&error)?;
                 assert_node_query_memory_terminal(&terminal, limit)?;
+            } else {
+                assert_healthy_terminal(&terminal)?;
             }
             let inventory = prepared_join_tasks(context, &selected, &terminal)?;
             write_artifact(
