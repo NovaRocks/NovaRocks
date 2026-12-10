@@ -19,11 +19,9 @@ use super::*;
 use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
     drive, finish, fixture,
 };
+use crate::state_store::executor::StateStoreExecutor;
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_query::{
-    api::ReservedExecutionIdentity,
-    cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner},
-};
+use novarocks_query::api::ReservedExecutionIdentity;
 use novarocks_state_store::{
     InstanceScope, StateStoreBlockingExit as Exit, StateStoreBlockingOrigin as Origin,
     StateStoreBlockingOriginal as Original, StateStoreBlockingPhase as Phase,
@@ -34,7 +32,7 @@ use novarocks_state_store::{
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_workload_control::{ResultWindowClass, RootWork, WorkClass, WorkOwner, WorkRequest};
 use std::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroU64,
     sync::{
         Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -44,7 +42,7 @@ use std::{
 };
 use tokio::sync::Notify;
 
-// This probe uses the real ordinary QB result/footer. Its only operation is a
+// This probe uses the real StateStore worker result and footer. Its only operation is a
 // rescueable physical gate; it does not synthesize a SQLite transaction result
 // or copy a provider's adjudication algorithm.
 pub(crate) struct Gate {
@@ -114,9 +112,8 @@ impl Wake for PauseResultWake {
             self.caller_wakes.fetch_add(1, Ordering::AcqRel);
             return;
         }
-        // The worker can notify queue capacity before running the call. Only
-        // the first worker notification after this Get has returned can hold
-        // completion.send, whose stable result precedes exit.publish.
+        // Hold the first worker notification after this Get has returned.
+        // Completion sends the stable result before publishing actual exit.
         if self.read_returned.load(Ordering::Acquire) && !self.once.swap(true, Ordering::AcqRel) {
             self.footer.wait();
         }
@@ -254,11 +251,7 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
     let scope = root.owner.scope();
     let cancellation = scope.cancellation().unwrap();
     let mut work = Some(root.owner);
-    let mut workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    ))
-    .unwrap();
+    let mut workers = StateStoreExecutor::new();
     let instance = InstanceScope::new();
     let original_owner = StateStoreOriginalOwner::for_root(
         &workers.executor(),
@@ -351,11 +344,8 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
         [1, 0, 0, 0],
         "only the original Stage now retains the Client position"
     );
-    let planning_cpu = CoordinatorPlanningCpuSource::new(
-        crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor::new(
-            tokio::runtime::Handle::current(),
-        ),
-    );
+    let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+    let planning_cpu = CoordinatorPlanningCpuSource::new(dispatcher.executor());
     let mut action = ReadStatementAction {
         planning_cpu: planning_cpu.clone(),
         preparation_health: None,

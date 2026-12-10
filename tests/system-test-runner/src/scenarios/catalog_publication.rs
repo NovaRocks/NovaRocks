@@ -155,18 +155,6 @@ impl Scenario for PublicationScenario {
                 path.to_string_lossy().into_owned(),
             );
         }
-        // Let both SQL actors enter while the publication is held.
-        if matches!(
-            self.property,
-            Property::ExpiryConcurrency | Property::ManifestReprepare
-        ) {
-            launch.config_overlay.set(
-                RoleTarget::Fe,
-                RoleFile::Sidecar,
-                "novarocks.runtime.query-blocking-worker-threads",
-                "2",
-            );
-        }
         let catalogs = self
             .property
             .catalogs()

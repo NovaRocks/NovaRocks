@@ -170,6 +170,9 @@ pub(crate) enum SplitAssignmentDriverError {
         fact: novarocks_execution_contract::failure::FailureFact,
         detail: novarocks_execution_contract::SafeDetail,
     },
+    /// The original executor refused or lost its worker. Preserve the same
+    /// typed thread creation, source contract, or worker failure.
+    Executor(novarocks_failure_types::SharedFailureCause),
     /// No admitted task exists for this plan node, so a split has nowhere to
     /// go. Failing closed is required: silently dropping it would produce a
     /// query that returns fewer rows than it should.
@@ -217,6 +220,7 @@ impl fmt::Display for SplitAssignmentDriverError {
                 "closing split source at {scan}: {}",
                 detail.as_str()
             ),
+            Self::Executor(cause) => write!(formatter, "split executor: {cause}"),
             Self::Closed => formatter.write_str("split assignment driver is closed"),
             Self::DeliveryInProgress => {
                 formatter.write_str("a split assignment delivery is already in progress")
@@ -255,6 +259,7 @@ impl std::error::Error for SplitAssignmentDriverError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::DeferredOpen { cause, .. } => Some(cause),
+            Self::Executor(cause) => Some(cause),
             _ => None,
         }
     }
@@ -267,6 +272,14 @@ impl SplitAssignmentDriverError {
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         match self {
             Self::DeferredOpen { cause, .. } => Some(cause.clone().into_execution_failure_input()),
+            Self::Executor(cause) => {
+                use novarocks_failure_types::FailureProjection;
+                Some(ExecutionFailureInput::new(
+                    cause.failure_fact(),
+                    novarocks_execution_contract::SafeDetail::truncating(cause.detail()),
+                    ExecutionFailureSite::Coordinator,
+                ))
+            }
             Self::SourceClose { fact, detail, .. }
             | Self::SourceEnumeration { fact, detail, .. } => Some(ExecutionFailureInput::new(
                 *fact,

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original exact NodeControl source shared by blocking and async actions.
+//! The original exact NodeControl source shared by async actions and retained payloads.
 
 use super::*;
 use std::num::NonZeroU64;
@@ -101,7 +101,6 @@ fn source_facts(
 }
 #[derive(Clone, Copy)]
 pub(super) enum ControlActionKind {
-    Blocking,
     Async,
     Payload,
 }
@@ -178,9 +177,6 @@ pub(in crate::joint_admission::ledger) fn validate_control_action(
     };
     let amounts = change.claim.amounts;
     let expected = match fence.kind {
-        ControlActionKind::Blocking => JointResources::ZERO
-            .with(JointResource::BlockingJobs, 1)
-            .with(JointResource::PhysicalQueueRecords, 1),
         ControlActionKind::Async => {
             JointResources::ZERO.with(JointResource::AsyncIo, amounts.get(JointResource::AsyncIo))
         }
@@ -203,7 +199,6 @@ pub(in crate::joint_admission::ledger) fn validate_control_action(
         || amounts != expected
         || amounts.get(JointResource::MetadataBytes) == 0
         || match fence.kind {
-            ControlActionKind::Blocking => amounts.get(JointResource::PhysicalQueueBytes) == 0,
             ControlActionKind::Async => {
                 amounts.get(JointResource::AsyncIo) == 0
                     || amounts.get(JointResource::PhysicalQueueBytes) != 0
@@ -299,13 +294,6 @@ impl ControlActionSource {
         };
         proposal.control_action = Some(self.fence);
         let amounts = match self.fence.kind {
-            ControlActionKind::Blocking => JointResources::ZERO
-                .with(JointResource::BlockingJobs, 1)
-                .with(JointResource::PhysicalQueueRecords, 1)
-                .with(
-                    JointResource::PhysicalQueueBytes,
-                    position_or_queue_bytes.get(),
-                ),
             ControlActionKind::Async => {
                 JointResources::ZERO.with(JointResource::AsyncIo, position_or_queue_bytes.get())
             }
@@ -322,11 +310,11 @@ impl ControlActionSource {
         let current = proposal
             .current
             .as_mut()
-            .expect("one original blocking action");
+            .expect("one original control action");
         current
             .selected
             .try_reserve(facts.dependencies.len())
-            .map_err(|_| WorkError::Capacity("blocking action dependency allocation"))?;
+            .map_err(|_| WorkError::Capacity("control action dependency allocation"))?;
         current.origin = facts.key.origin;
         current.selected.extend(facts.dependencies.iter().cloned());
         proposal.end_change()?;

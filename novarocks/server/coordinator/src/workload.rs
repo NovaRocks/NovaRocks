@@ -24,7 +24,7 @@ use crate::query_execution::internal_result_cpu::{
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::rpc::transport_capacity::TransportCapacityFacts;
-use novarocks_query::cpu::{QueryBlockingExecutor, QueryBlockingExecutorConfig};
+use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_workload_control::{WorkError, WorkloadConfig};
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -67,25 +67,25 @@ impl CoordinatorWorkloadCapacityConfig {
 #[derive(Clone, Debug)]
 pub struct CoordinatorCapacityInputs {
     policy: CoordinatorWorkloadCapacityConfig,
-    query_blocking: QueryBlockingExecutorConfig,
+    cpu_capacity: CoordinatorCpuExecutorConfig,
     rpc: Option<ProcessCapacitySources>,
 }
 impl CoordinatorCapacityInputs {
     pub fn try_new(
         policy: CoordinatorWorkloadCapacityConfig,
-        query_blocking: QueryBlockingExecutorConfig,
+        cpu_capacity: CoordinatorCpuExecutorConfig,
     ) -> Result<Self, WorkError> {
         Ok(Self {
             policy,
-            query_blocking,
+            cpu_capacity,
             rpc: None,
         })
     }
     pub const fn policy(&self) -> &CoordinatorWorkloadCapacityConfig {
         &self.policy
     }
-    pub const fn query_blocking_capacity(&self) -> QueryBlockingExecutorConfig {
-        self.query_blocking
+    pub const fn cpu_capacity(&self) -> CoordinatorCpuExecutorConfig {
+        self.cpu_capacity
     }
     pub(crate) fn with_sources(mut self, rpc: &CoordinatorDataRuntime) -> Result<Self, WorkError> {
         self.rpc = Some(rpc.installed_runtime_sources()?);
@@ -94,10 +94,10 @@ impl CoordinatorCapacityInputs {
     pub(crate) fn validate_pool_declarations(
         &self,
         workload: &WorkloadConfig,
-        query_blocking: QueryBlockingExecutorConfig,
+        cpu_capacity: CoordinatorCpuExecutorConfig,
     ) -> Result<(), WorkError> {
         if workload.scope_records_limit != self.policy.scope_limit()
-            || query_blocking != self.query_blocking
+            || cpu_capacity != self.cpu_capacity
         {
             return Err(WorkError::InvalidConfig(
                 "coordinator actual source configuration",
@@ -109,13 +109,12 @@ impl CoordinatorCapacityInputs {
         &self,
         workload: &WorkloadConfig,
         result: CoordinatorResultCapacityProfile,
-        query_blocking: &QueryBlockingExecutor,
         internal_cpu: &InternalResultCpu,
     ) -> Result<CoordinatorCapacitySources, WorkError> {
-        self.validate_pool_declarations(workload, query_blocking.configured_capacity())?;
+        self.validate_pool_declarations(workload, internal_cpu.configured_capacity())?;
         Ok(CoordinatorCapacitySources {
             rpc: self.rpc,
-            query_blocking: query_blocking.configured_capacity(),
+            cpu_capacity: internal_cpu.configured_capacity(),
             result: result.declared(),
             internal_cpu: internal_cpu.clone(),
         })
@@ -125,7 +124,7 @@ impl CoordinatorCapacityInputs {
 /// These original-owner observations are neither a capacity grant nor a byte quote.
 pub(crate) struct CoordinatorCapacitySources {
     pub(crate) rpc: Option<ProcessCapacitySources>,
-    pub(crate) query_blocking: QueryBlockingExecutorConfig,
+    pub(crate) cpu_capacity: CoordinatorCpuExecutorConfig,
     pub(crate) result: novarocks_workload_control::ResultCapacityConfig,
     pub(crate) internal_cpu: InternalResultCpu,
 }
@@ -156,11 +155,8 @@ mod tests {
         assert!(CoordinatorWorkloadCapacityConfig::try_new(8192, budget, Duration::ZERO).is_err());
     }
     #[test]
-    fn one_worker_retains_its_actual_independent_queue_configuration() {
-        let config = QueryBlockingExecutorConfig::new(
-            NonZeroUsize::new(1).unwrap(),
-            NonZeroUsize::new(32).unwrap(),
-        );
+    fn one_cpu_worker_has_one_physical_queue_position() {
+        let config = CoordinatorCpuExecutorConfig::for_workers(NonZeroUsize::new(1).unwrap());
         let policy = CoordinatorWorkloadCapacityConfig::try_new(
             8192,
             NonZeroUsize::new(7).unwrap(),
@@ -168,7 +164,8 @@ mod tests {
         )
         .unwrap();
         let inputs = CoordinatorCapacityInputs::try_new(policy, config).unwrap();
-        assert_eq!(inputs.query_blocking_capacity(), config);
+        assert_eq!(inputs.cpu_capacity(), config);
+        assert_eq!(inputs.cpu_capacity().queue_capacity().get(), 1);
     }
 }
 mod installation;

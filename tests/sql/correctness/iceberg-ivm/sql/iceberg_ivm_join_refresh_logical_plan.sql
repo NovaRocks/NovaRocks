@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Join projection/filter IMV refresh uses logical apply-key plans for both full and incremental refresh.
 -- Method: Refresh an Iceberg-backed two-base join MV, mutate both bases, refresh again, and compare target rows.

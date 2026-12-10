@@ -21,8 +21,8 @@
 use super::{
     CpuWorkControl, ExecutionFailureInput, InternalCpuActionSource, InternalCpuRetired,
     InternalCpuRetirement, InternalDomainFailure, InternalDomainSlot, InternalResultCpuJob,
-    InternalResultOperation, InternalResultValue, OperationResult, QueryBlockingExecutor,
-    QueryBlockingFailure, StatusIntakeWake, make_cpu_work, make_operation_forwarder, oneshot,
+    InternalResultOperation, InternalResultValue, OperationResult, CoordinatorCpuExecutor,
+    ExecutorJobFailure, StatusIntakeWake, make_cpu_work, make_operation_forwarder, oneshot,
 };
 use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::{
@@ -145,7 +145,7 @@ impl InternalCpuMetadataGeometry {
 }
 
 type OperationForwarderFactory<F> = fn(
-    QueryBlockingExecutor,
+    CoordinatorCpuExecutor,
     Option<super::InternalCpuFactoryBinding>,
     Option<InternalCpuActionSource>,
     CpuWorkControl,
@@ -168,7 +168,7 @@ pub(super) fn operation_call_layout() -> Layout {
     fn of<F: FnOnce() -> OperationResult + Send + 'static>(
         _: fn(Weak<InternalCpuRetirement<Output>>, CpuWorkControl) -> F,
     ) -> Layout {
-        QueryBlockingExecutor::preserving_call_layout::<OperationResult, F>()
+        CoordinatorCpuExecutor::preserving_call_layout::<OperationResult, F>()
     }
     of(make_cpu_work)
 }
@@ -182,7 +182,7 @@ pub struct InternalCpuActionQuote {
     pub(crate) physical_queue_bytes: std::num::NonZeroU64,
 }
 pub(super) fn operation_action_quote(
-    executor: &QueryBlockingExecutor,
+    executor: &CoordinatorCpuExecutor,
 ) -> Result<InternalCpuActionQuote, super::WorkError> {
     action_quote_from_geometry(
         executor
@@ -194,7 +194,7 @@ pub(super) fn operation_action_quote(
 pub(super) fn operation_action_quote_for_composition()
 -> Result<InternalCpuActionQuote, super::WorkError> {
     action_quote_from_geometry(
-        QueryBlockingExecutor::queue_geometry_for_composition()
+        CoordinatorCpuExecutor::queue_geometry_for_composition()
             .map_err(|_| super::WorkError::ArithmeticOverflow)?,
     )
 }
@@ -209,7 +209,7 @@ impl InternalCpuActionQuote {
 }
 
 fn action_quote_from_geometry(
-    geometry: novarocks_query::cpu::QueryBlockingQueueGeometry,
+    geometry: novarocks_query::cpu::CpuQueueGeometry,
 ) -> Result<InternalCpuActionQuote, super::WorkError> {
     let queue_bytes = geometry
         .queue_record_inline
@@ -235,7 +235,7 @@ pub(super) fn geometry() -> Result<InternalCpuMetadataGeometry, LayoutResourceEr
         forwarder_frame: forwarder_layout(make_operation_forwarder),
         worker_call: operation_call_layout(),
         retired: Layout::new::<InternalCpuRetired<Output>>(),
-        opaque_carrier: QueryBlockingFailure::payload_holder_layout()?,
+        opaque_carrier: ExecutorJobFailure::payload_holder_layout()?,
         forwarder_failure: arc_layout(Layout::new::<tokio::task::JoinError>())?,
         domain_slot: Layout::new::<InternalDomainSlot>(),
         operation: Layout::new::<InternalResultOperation>(),
@@ -283,10 +283,10 @@ mod tests {
         assert_eq!(actual.maximum_opaque_carriers_per_job(), 7);
         assert_eq!(
             actual.opaque_carrier_layout(),
-            QueryBlockingFailure::payload_holder_layout().unwrap()
+            ExecutorJobFailure::payload_holder_layout().unwrap()
         );
         assert!(
-            actual.opaque_carrier_layout().size() >= std::mem::size_of::<QueryBlockingFailure>()
+            actual.opaque_carrier_layout().size() >= std::mem::size_of::<ExecutorJobFailure>()
         );
         // Opaque Box payload extents are deliberately not inferred from the
         // small carrier, even though the carrier layout itself is known.

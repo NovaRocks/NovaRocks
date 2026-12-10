@@ -49,6 +49,7 @@ type TopologyFuture =
 type Completion = Result<StatementCommandCompletion, QueryServiceError>;
 
 pub(super) struct ChoiceStart {
+    pub(super) dispatcher: novarocks_query::cpu::DispatchExecutor,
     pub(super) kernel: DmlExecutionKernel,
     pub(super) input: DeleteStatementInput,
     pub(super) target: TargetBackend,
@@ -61,6 +62,7 @@ pub(super) struct ChoiceStart {
 pub(super) fn prepare(start: ChoiceStart) -> Box<dyn GovernedStatementAction> {
     Box::new(DeleteChoice {
         kernel: start.kernel,
+        dispatcher: start.dispatcher,
         original: Some(start.input),
         target: start.target,
         reference: start.reference,
@@ -86,6 +88,7 @@ pub(super) fn prepare(start: ChoiceStart) -> Box<dyn GovernedStatementAction> {
 }
 
 struct DeleteChoice {
+    dispatcher: novarocks_query::cpu::DispatchExecutor,
     kernel: DmlExecutionKernel,
     original: Option<DeleteStatementInput>,
     target: TargetBackend,
@@ -194,20 +197,22 @@ impl DeleteChoice {
                 responsibility
                     .map_err(statement_work_error)
                     .and_then(|responsibility| {
-                        let (blocking, _) = self.kernel.write_runtime().map_err(internal_error)?;
                         self.responsibility = Some(responsibility);
-                        blocking
-                            .prepare_blocking_owned_in(
-                                self.responsibility.as_ref().unwrap(),
-                                &mut self.commit_input,
-                                DeleteCommitInput::run,
-                                &mut self.job,
-                            )
-                            .map_err(statement_work_error)
+                        ConnectorOperationJob::prepare_metadata_delete_in(
+                            &self.dispatcher,
+                            self.responsibility
+                                .as_ref()
+                                .expect("installed paid DELETE child"),
+                            &mut self.commit_input,
+                            DeleteCommitInput::run,
+                            &mut self.job,
+                        )
+                        .map_err(statement_work_error)
                     });
             if let Err(error) = prepared {
                 drop(self.commit_input.take());
                 self.answer = Some(Err(error));
+                self.responsibility = None;
                 return Poll::Ready(());
             }
         }
@@ -231,7 +236,7 @@ impl DeleteChoice {
                 let closed = if job.actual_exit_observed() {
                     !job.source_drop_unproven() && !job.input_or_value_retained()
                 } else {
-                    job.withdraw_unpublished_blocking()
+                    job.withdraw_unpublished()
                 };
                 if !closed {
                     self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
@@ -241,7 +246,11 @@ impl DeleteChoice {
                     return Poll::Pending;
                 }
                 let error = cause.admission_refusal().map_or_else(
-                    || internal_error(cause.to_string()),
+                    || {
+                        QueryServiceError::from_failure_cause(
+                            novarocks_failure_types::SharedFailureCause::new(cause.clone()),
+                        )
+                    },
                     |error| statement_work_error(error.clone()),
                 );
                 self.answer = Some(Err(completed.and_then(Result::err).unwrap_or(error)));

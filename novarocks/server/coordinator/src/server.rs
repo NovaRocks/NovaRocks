@@ -379,6 +379,7 @@ async fn build_coordinator_role_products(
             unified_statistics.clone(),
             mv_candidate_reader.clone(),
             mv_storage_observation.clone(),
+            host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
@@ -403,6 +404,7 @@ async fn build_coordinator_role_products(
                 unified_statistics.clone(),
                 mv_candidate_reader.clone(),
                 mv_storage_observation.clone(),
+                host.dispatch_executor(),
                 host.connector_blocking_io_supervisor(),
                 view_service.clone(),
                 system_relations.clone(),
@@ -453,6 +455,7 @@ async fn build_coordinator_role_products(
             unified_statistics.clone(),
             mv_candidate_reader.clone(),
             mv_storage_observation.clone(),
+            host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
@@ -530,6 +533,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&mv_readiness),
             mv_candidate_reader,
             Arc::clone(&mv_storage_observation),
+            host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
             host.constant_policy(),
             host.static_plan_carrier(),
@@ -598,7 +602,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         view_command_executor.clone(),
         iceberg_ref_command_executor.clone(),
         statistics_command_executor.clone(),
-        host.query_blocking_executor(),
+        host.dispatch_executor(),
         host.state_store_original_binding(),
     );
     let alter_mv_guard = crate::query::table_mutation_action::AlterTableMvGuard::new(
@@ -626,6 +630,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         .with_write_runtime(
             host.connector_blocking_io_supervisor(),
             host.write_data_runtime(),
+            host.dispatch_executor(),
         ),
     );
     let query_service = crate::query::CoordinatorQueryService::new(
@@ -652,7 +657,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         dml_engines.add_files,
         dml_engines.ctas,
         dml_engines.truncate,
-        host.query_blocking_executor(),
+        host.dispatch_executor(),
         host.optimizer_query_mem_limit_bytes(),
         host.statement_clock(),
         host.serving_lifecycle().admission(),
@@ -804,6 +809,8 @@ pub fn start_coordinator_management_server(
         Some(&host.attempt_runtime()),
     )
     .map_err(CoordinatorApplicationError::server)?;
+    host.install_executor_observations(&metrics_registry)
+        .map_err(CoordinatorApplicationError::server)?;
     let lifecycle = host.serving_lifecycle();
     let admission = lifecycle.admission();
     let work = ManagementWork::default().with_role_stop(shutdown.clone(), move || {

@@ -1471,6 +1471,35 @@ mod add_files_projection_tests {
     }
 
     #[test]
+    fn executor_thread_spawn_refusal_projects_insufficient_resources() {
+        let fact = QueryFailureReason::ExecutorThreadSpawnFailed.failure_fact();
+        assert_eq!(fact.reason().code(), 182);
+        let input = ExecutionFailureInput::new(
+            fact,
+            SafeDetail::truncating("create dispatcher executor thread"),
+            ExecutionFailureSite::Coordinator,
+        );
+        let execution = novarocks_query::api::QueryExecutionError::from_execution(input.clone());
+        assert_eq!(execution.kind(), QueryExecutionErrorKind::Rejected);
+        let service = QueryServiceError::from_execution_failure(input);
+        for source in [
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql: "",
+            },
+            TrinoErrorSource::Service {
+                error: &service,
+                sql: "",
+            },
+        ] {
+            let error = query_error(source);
+            assert_eq!(error.error_code, 131072);
+            assert_eq!(error.error_name, "GENERIC_INSUFFICIENT_RESOURCES");
+            assert_eq!(error.error_type, "INSUFFICIENT_RESOURCES");
+        }
+    }
+
+    #[test]
     fn add_files_reason_preserves_the_original_resource_class() {
         let input = ExecutionFailureInput::new(
             FailureFact::new(FailureClass::Resource, ICEBERG_COMMIT_ERROR),

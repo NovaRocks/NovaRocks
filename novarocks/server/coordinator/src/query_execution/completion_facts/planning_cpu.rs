@@ -22,8 +22,7 @@ use crate::query_execution::{
     provider_read_facts::FrozenProviderRead,
 };
 use crate::task_execution::blocking_io::{
-    ConnectorBlockingIoError, ConnectorBlockingIoSupervisor, ConnectorOperationJob,
-    ConnectorSourceCloseResult,
+    ConnectorBlockingIoError, ConnectorOperationJob, ConnectorSourceCloseResult,
 };
 use async_trait::async_trait;
 use novarocks_query::{
@@ -780,6 +779,40 @@ impl PlanningCpuOriginal {
         })
     }
 }
+struct PlanningSubmissionFailure(novarocks_failure_types::SharedFailureCause);
+
+impl From<PlanningSubmissionFailure> for SqlCompileError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        Self::CompilationSource(error.0)
+    }
+}
+
+impl From<PlanningSubmissionFailure> for FinalPlanCompletionError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        Self::Source { source: error.0 }
+    }
+}
+
+impl From<PlanningSubmissionFailure> for CoordinatorQueryCompilerError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        Self::Source(error.0)
+    }
+}
+
+impl From<PlanningSubmissionFailure> for novarocks_query::session_error::QueryServiceError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        Self::from_failure_cause(error.0)
+    }
+}
+
+impl From<PlanningSubmissionFailure> for novarocks_query::system_tables::SystemTableError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        crate::system_tables::control_error(novarocks_type_contract::CompileControlError::Source(
+            error.0,
+        ))
+    }
+}
+
 struct PlanningCpuDriver {
     job: Option<ConnectorOperationJob<()>>,
     response: Option<Result<(), ConnectorBlockingIoError>>,
@@ -787,7 +820,7 @@ struct PlanningCpuDriver {
     closing: bool,
 }
 pub(crate) struct CoordinatorPlanningCpuSource {
-    executor: ConnectorBlockingIoSupervisor,
+    executor: novarocks_query::cpu::DispatchExecutor,
     original: Arc<PlanningCpuOriginal>,
     driver: Mutex<Option<PlanningCpuDriver>>,
 }
@@ -810,7 +843,7 @@ fn run_planning_original(
     Some(())
 }
 impl CoordinatorPlanningCpuSource {
-    pub(crate) fn new(executor: ConnectorBlockingIoSupervisor) -> Arc<Self> {
+    pub(crate) fn new(executor: novarocks_query::cpu::DispatchExecutor) -> Arc<Self> {
         Arc::new(Self {
             executor,
             original: Arc::new(PlanningCpuOriginal {
@@ -895,8 +928,8 @@ impl CoordinatorPlanningCpuSource {
         body.input = Some(input);
         body.started = false;
         drop(loan);
-        driver.job = Some(self.executor.prepare_cpu_owned(
-            Vec::new(),
+        driver.job = Some(ConnectorOperationJob::prepare_planning_round(
+            &self.executor,
             Arc::clone(&self.original),
             run_planning_original,
         ));
@@ -940,8 +973,8 @@ impl CoordinatorPlanningCpuSource {
         body.input = Some(PlanningCpuInput::Completed(input.take().unwrap()));
         body.started = false;
         drop(loan);
-        driver.job = Some(self.executor.prepare_cpu_owned(
-            Vec::new(),
+        driver.job = Some(ConnectorOperationJob::prepare_planning_round(
+            &self.executor,
             Arc::clone(&self.original),
             run_planning_original,
         ));
@@ -967,6 +1000,10 @@ impl CoordinatorPlanningCpuSource {
             Poll::Ready(r) => r,
         };
         if let Err(error) = &result {
+            if job.withdraw_unpublished() {
+                driver.response = Some(result);
+                return Poll::Ready(Ok(()));
+            }
             let health = StatementBackendHealthFailure::actual_exit_unproven(
                 "original planning CPU turn is unhealthy",
                 error.health_cause(),
@@ -1003,8 +1040,48 @@ impl CoordinatorPlanningCpuSource {
         // No foreign input/result destructor runs under the driver lock.
         drop(retired);
     }
-    async fn receive(&self) -> Result<PlanningCpuOutput, StatementBackendHealthFailure> {
+    fn retire_submission_failure(&self) -> Option<PlanningSubmissionFailure> {
+        let (job, error) = {
+            let mut loan = self.driver_loan();
+            let driver = loan.body.as_mut().expect("original planning driver");
+            if !matches!(driver.response, Some(Err(_))) {
+                return None;
+            }
+            assert!(
+                driver.health.is_none(),
+                "unproven exits remain in their original owner"
+            );
+            let Some(Err(error)) = driver.response.take() else {
+                unreachable!()
+            };
+            (driver.job.take(), error)
+        };
+        let input = self
+            .original
+            .loan()
+            .body
+            .as_mut()
+            .expect("original planning body")
+            .input
+            .take();
+        drop(input);
+        drop(job);
+        Some(PlanningSubmissionFailure(
+            novarocks_failure_types::SharedFailureCause::new(error),
+        ))
+    }
+
+    async fn receive<T, E>(
+        &self,
+        unpack: impl FnOnce(PlanningCpuOutput) -> Result<T, E>,
+    ) -> Result<Result<T, E>, StatementBackendHealthFailure>
+    where
+        E: From<PlanningSubmissionFailure>,
+    {
         self.drive().await?;
+        if let Some(refusal) = self.retire_submission_failure() {
+            return Ok(Err(refusal.into()));
+        }
         assert!(
             !self.original.in_foreign.load(Ordering::Acquire),
             "foreign planning exit is unproven"
@@ -1019,12 +1096,15 @@ impl CoordinatorPlanningCpuSource {
             .take()
             .expect("same original planning output");
         self.retire_received();
-        Ok(output)
+        Ok(unpack(output))
     }
     pub(crate) async fn prepare_read_in(
         &self,
     ) -> Result<Result<(), CoordinatorQueryCompilerError>, StatementBackendHealthFailure> {
         self.drive().await?;
+        if let Some(refusal) = self.retire_submission_failure() {
+            return Ok(Err(refusal.into()));
+        }
         assert!(
             !self.original.in_foreign.load(Ordering::Acquire),
             "original encoding exit is unproven"
@@ -1087,6 +1167,9 @@ impl CoordinatorPlanningCpuSource {
         &self,
     ) -> Result<Result<(), CoordinatorQueryCompilerError>, StatementBackendHealthFailure> {
         self.drive().await?;
+        if let Some(refusal) = self.retire_submission_failure() {
+            return Ok(Err(refusal.into()));
+        }
         assert!(
             !self.original.in_foreign.load(Ordering::Acquire),
             "original Profile encoding exit is unproven"
@@ -1161,12 +1244,12 @@ impl CoordinatorPlanningCpuSource {
         Ok(())
     }
     pub(crate) async fn explain_render(&self) -> SqlCompletionCpuResult<Vec<String>> {
-        let output = self.receive().await?;
-        let PlanningCpuOutput::Rendered(result) = output else {
-            panic!("original explain returned another phase")
-        };
         // The original candidate/access remain in this Source through its close.
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::Rendered(result) => result,
+            _ => panic!("original explain returned another phase"),
+        })
+        .await
     }
     #[cfg(test)]
     pub(crate) fn system_snapshot_field_for_test(
@@ -1289,10 +1372,11 @@ impl CoordinatorPlanningCpuSource {
                 needs,
             },
         )));
-        let PlanningCpuOutput::TableSequenceArguments(result) = self.receive().await? else {
-            panic!("table sequence arguments returned another CPU phase");
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::TableSequenceArguments(result) => result,
+            _ => panic!("table sequence arguments returned another CPU phase"),
+        })
+        .await
     }
 
     pub(super) async fn table_changes_arguments(
@@ -1311,10 +1395,11 @@ impl CoordinatorPlanningCpuSource {
                 need,
             },
         )));
-        let PlanningCpuOutput::TableChangesArguments(result) = self.receive().await? else {
-            panic!("table_changes arguments returned another CPU phase");
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::TableChangesArguments(result) => result,
+            _ => panic!("table_changes arguments returned another CPU phase"),
+        })
+        .await
     }
 
     pub(crate) async fn prepare_table_changes(
@@ -1325,10 +1410,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TableChangesPreparation(Box::new(input)));
-        let PlanningCpuOutput::TableChangesPreparation(result) = self.receive().await? else {
-            panic!("table_changes preparation returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::TableChangesPreparation(result) => *result,
+            _ => panic!("table_changes preparation returned another CPU phase"),
+        })
+        .await
     }
 
     pub(super) async fn table_changes_description(
@@ -1339,10 +1425,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TableChangesDescription(Box::new(input)));
-        let PlanningCpuOutput::TableChangesDescription(result) = self.receive().await? else {
-            panic!("table_changes description returned another CPU phase");
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::TableChangesDescription(result) => result,
+            _ => panic!("table_changes description returned another CPU phase"),
+        })
+        .await
     }
 
     pub(crate) async fn materialize_system_batch(
@@ -1352,10 +1439,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SystemTableBatch);
-        let PlanningCpuOutput::SystemTableBatch(result) = self.receive().await? else {
-            panic!("system table batch returned another CPU phase");
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::SystemTableBatch(result) => result,
+            _ => panic!("system table batch returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn finish_system_snapshot(
         &self,
@@ -1367,10 +1455,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SystemTableFinish);
-        let PlanningCpuOutput::SystemTableSnapshot(result) = self.receive().await? else {
-            panic!("system table snapshot returned another CPU phase");
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::SystemTableSnapshot(result) => result,
+            _ => panic!("system table snapshot returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn analyze_properties(
         &self,
@@ -1383,10 +1472,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::AnalyzeProperties(Box::new(input)));
-        let PlanningCpuOutput::AnalyzeColumns(result) = self.receive().await? else {
-            panic!("ANALYZE properties returned another CPU phase");
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::AnalyzeColumns(result) => result,
+            _ => panic!("ANALYZE properties returned another CPU phase"),
+        })
+        .await
     }
 
     pub(crate) async fn catalog_properties(
@@ -1400,10 +1490,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::CatalogProperties(Box::new(input)));
-        let PlanningCpuOutput::CatalogProperties(result) = self.receive().await? else {
-            panic!("catalog properties returned another CPU phase")
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::CatalogProperties(result) => *result,
+            _ => panic!("catalog properties returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn trino_table_properties(
         &self,
@@ -1416,10 +1507,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TrinoTableProperties(Box::new(input)));
-        let PlanningCpuOutput::TrinoTableProperties(result) = self.receive().await? else {
-            panic!("typed table properties returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::TrinoTableProperties(result) => *result,
+            _ => panic!("typed table properties returned another CPU phase"),
+        })
+        .await
     }
 
     pub(crate) async fn finish_trino_table_like(
@@ -1434,10 +1526,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::FinishTrinoTableLike { table, columns });
-        let PlanningCpuOutput::TableProperties(result) = self.receive().await? else {
-            panic!("typed table LIKE returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::TableProperties(result) => *result,
+            _ => panic!("typed table LIKE returned another CPU phase"),
+        })
+        .await
     }
 
     pub(crate) async fn schema_properties(
@@ -1451,10 +1544,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SchemaProperties(Box::new(input)));
-        let PlanningCpuOutput::SchemaProperties(result) = self.receive().await? else {
-            panic!("schema properties returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::SchemaProperties(result) => *result,
+            _ => panic!("schema properties returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn mv_properties(
         &self,
@@ -1467,10 +1561,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::MvProperties(Box::new(input)));
-        let PlanningCpuOutput::MvProperties(result) = self.receive().await? else {
-            panic!("MV properties returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::MvProperties(result) => *result,
+            _ => panic!("MV properties returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn ctas_properties(
         &self,
@@ -1483,10 +1578,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::CtasProperties(Box::new(input)));
-        let PlanningCpuOutput::CtasProperties(result) = self.receive().await? else {
-            panic!("CTAS properties returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::CtasProperties(result) => *result,
+            _ => panic!("CTAS properties returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn like_columns(
         &self,
@@ -1499,10 +1595,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::LikeColumns(Box::new(input)));
-        let PlanningCpuOutput::LikeColumns(result) = self.receive().await? else {
-            panic!("LIKE columns returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::LikeColumns(result) => *result,
+            _ => panic!("LIKE columns returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn describe_prepared(
         &self,
@@ -1515,10 +1612,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::PreparedDescription(Box::new(input)));
-        let PlanningCpuOutput::PreparedDescription(result) = self.receive().await? else {
-            panic!("Prepared description returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::PreparedDescription(result) => *result,
+            _ => panic!("Prepared description returned another CPU phase"),
+        })
+        .await
     }
 
     pub(crate) async fn query_contexts(
@@ -1532,10 +1630,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::QueryContexts(Box::new(input)));
-        let PlanningCpuOutput::QuerySessionProperties(result) = self.receive().await? else {
-            panic!("Prepared query contexts returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::QuerySessionProperties(result) => *result,
+            _ => panic!("Prepared query contexts returned another CPU phase"),
+        })
+        .await
     }
 
     pub(crate) async fn query_session_properties(
@@ -1549,10 +1648,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::QuerySessionProperties(Box::new(input)));
-        let PlanningCpuOutput::QuerySessionProperties(result) = self.receive().await? else {
-            panic!("query session properties returned another CPU phase");
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::QuerySessionProperties(result) => *result,
+            _ => panic!("query session properties returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn session_properties(
         &self,
@@ -1565,10 +1665,11 @@ impl CoordinatorPlanningCpuSource {
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::SessionProperties(Box::new(input)));
-        let PlanningCpuOutput::SessionProperties(result) = self.receive().await? else {
-            panic!("session properties returned another CPU phase")
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::SessionProperties(result) => *result,
+            _ => panic!("session properties returned another CPU phase"),
+        })
+        .await
     }
     pub(crate) async fn logical_catalog_for_input(
         &self,
@@ -1584,10 +1685,11 @@ impl CoordinatorPlanningCpuSource {
                 control,
             },
         )));
-        let PlanningCpuOutput::LogicalCatalog(result) = self.receive().await? else {
-            panic!("logical catalog returned another phase")
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::LogicalCatalog(result) => *result,
+            _ => panic!("logical catalog returned another phase"),
+        })
+        .await
     }
     pub(crate) async fn logical_continue(
         &self,
@@ -1599,20 +1701,22 @@ impl CoordinatorPlanningCpuSource {
             logical: Box::new(logical),
             facts,
         });
-        let PlanningCpuOutput::LogicalCatalog(result) = self.receive().await? else {
-            panic!("logical continuation returned another phase")
-        };
-        Ok(*result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::LogicalCatalog(result) => *result,
+            _ => panic!("logical continuation returned another phase"),
+        })
+        .await
     }
     pub(crate) async fn logical_finish(
         &self,
         input: LogicalFinishInput,
     ) -> Result<Result<Vec<String>, SqlCompileError>, StatementBackendHealthFailure> {
         self.install(PlanningCpuInput::LogicalFinish(Box::new(input)));
-        let PlanningCpuOutput::LogicalLines(result) = self.receive().await? else {
-            panic!("logical finish returned another phase")
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::LogicalLines(result) => result,
+            _ => panic!("logical finish returned another phase"),
+        })
+        .await
     }
     pub(crate) fn poll_closed(
         &self,
@@ -1638,10 +1742,11 @@ impl SqlCompletionCpuPort for CoordinatorPlanningCpuSource {
         request: SqlFinalPlanCompileRequest,
     ) -> SqlCompletionCpuResult<SqlCompileProgress> {
         self.install(PlanningCpuInput::Start(Box::new(request)));
-        let PlanningCpuOutput::Progress(result) = self.receive().await? else {
-            panic!("planning start returned another phase")
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::Progress(result) => result,
+            _ => panic!("planning start returned another phase"),
+        })
+        .await
     }
     async fn finish(
         &self,
@@ -1654,10 +1759,11 @@ impl SqlCompletionCpuPort for CoordinatorPlanningCpuSource {
             facts,
             control,
         });
-        let PlanningCpuOutput::Progress(result) = self.receive().await? else {
-            panic!("planning finish returned another phase")
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::Progress(result) => result,
+            _ => panic!("planning finish returned another phase"),
+        })
+        .await
     }
     async fn completed_candidate(
         &self,
@@ -1665,10 +1771,11 @@ impl SqlCompletionCpuPort for CoordinatorPlanningCpuSource {
         control: SqlCompileControl,
     ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
         self.install(PlanningCpuInput::Candidate { completed, control });
-        let PlanningCpuOutput::Candidate(result) = self.receive().await? else {
-            panic!("planning candidate returned another phase")
-        };
-        Ok(result)
+        self.receive(|output| match output {
+            PlanningCpuOutput::Candidate(result) => result,
+            _ => panic!("planning candidate returned another phase"),
+        })
+        .await
     }
 }
 
@@ -1837,6 +1944,12 @@ mod map64_planning_worker_tests {
         assert!(
             std::thread::current()
                 .name()
+                .expect("named dispatcher")
+                .starts_with("dispatcher-query-")
+        );
+        assert!(
+            std::thread::current()
+                .name()
                 .is_some_and(|name| name.starts_with("novarocks-query-planning-"))
         );
         let SqlCompileProgress::Complete(completed) =
@@ -1884,11 +1997,27 @@ mod map64_planning_worker_tests {
 
     #[tokio::test]
     async fn public_sql_derived_map64_preserves_the_original_worker_and_type_depth_limits() {
-        let (mut owners, supervisor) =
+        let (mut owners, _supervisor) =
             crate::task_execution::blocking_io::tests::original_executors(
                 tokio::runtime::Handle::current(),
             );
-        let planning = CoordinatorPlanningCpuSource::new(supervisor.clone());
+        let planning = CoordinatorPlanningCpuSource::new(owners.dispatcher());
+        owners
+            .dispatcher()
+            .submitter()
+            .fail_next_thread_spawn_for_test(std::io::Error::from_raw_os_error(35));
+        let Err(FinalPlanCompletionError::Source { source: error }) =
+            planning.start(request()).await.unwrap()
+        else {
+            panic!("thread spawn refusal belongs to the original SQL planning result");
+        };
+        use novarocks_failure_types::FailureProjection;
+        assert_eq!(
+            error.failure_fact(),
+            novarocks_query::execution_error::QueryFailureReason::ExecutorThreadSpawnFailed
+                .failure_fact()
+        );
+        assert!(planning.local_health_failure().is_none());
         // This is the real FE SqlCompletionCpuPort implementation and its
         // preserving CPU receipt, using the production 16MiB worker factory.
         let progress = planning
@@ -1896,8 +2025,11 @@ mod map64_planning_worker_tests {
             .await
             .expect("original planning worker health")
             .expect("public SQL completion");
-        let mut validation =
-            supervisor.prepare_cpu_owned(Vec::new(), Some(progress), verify_on_original_cpu);
+        let mut validation = ConnectorOperationJob::prepare_planning_round(
+            &owners.dispatcher(),
+            Some(progress),
+            verify_on_original_cpu,
+        );
         let mut result = None;
         validation.finish_in(&mut result).await;
         result

@@ -107,6 +107,7 @@ pub(crate) struct CompletionFactOwners {
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     view_read_functions: Option<view_storage::ViewReadFunctions>,
+    dispatch_executor: novarocks_query::cpu::DispatchExecutor,
     blocking: ConnectorBlockingIoSupervisor,
     required_constants: Arc<crate::RequiredConstantInterpreter>,
 }
@@ -161,6 +162,7 @@ impl CompletionFactOwners {
         statistics: Arc<UnifiedStatisticsResolver>,
         materialized_views: MvCandidateReader,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
+        dispatch_executor: novarocks_query::cpu::DispatchExecutor,
         blocking: ConnectorBlockingIoSupervisor,
         view_service: Arc<dyn novarocks_query::view::ViewService>,
         system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
@@ -181,6 +183,7 @@ impl CompletionFactOwners {
             required_constants,
             mv_storage_observation,
             view_read_functions: None,
+            dispatch_executor,
             blocking,
         }
     }
@@ -667,7 +670,7 @@ pub(crate) fn install_coordinator_fact_source(
         if input.cpu.is_some() {
             return None;
         }
-        let cpu = CoordinatorPlanningCpuSource::new(owners.blocking.clone());
+        let cpu = CoordinatorPlanningCpuSource::new(owners.dispatch_executor.clone());
         input.cpu = Some(Arc::clone(&cpu));
         Some(cpu)
     });

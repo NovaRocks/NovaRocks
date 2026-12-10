@@ -36,8 +36,8 @@ use crate::query_execution::attempt_initialization::{
 };
 use crate::query_execution::split_assignment::{
     AssignmentTarget, RoundSplitAssignment, RoundSplitAssignmentStop, RoundSplitEnumeration,
-    RoundSplitEnumerationResult, RoundSplitSource, ScanNodeKey, SplitAssignmentDriverError,
-    SupervisedSplitSource, TaskUpdateTransport,
+    RoundSplitEnumerationRequest, RoundSplitEnumerationResult, RoundSplitSource, ScanNodeKey,
+    SplitAssignmentDriverError, SupervisedSplitSource, TaskUpdateTransport,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
@@ -446,7 +446,7 @@ fn start_source_close_in(
         )
         .collect();
     let sources = std::mem::take(sources);
-    *job = Some(blocking_io.prepare_cpu_retirement(
+    *job = Some(blocking_io.prepare_split_source_close(
         pins,
         SourceCloseInput {
             sources,
@@ -548,6 +548,7 @@ impl Drop for RoundSplitAssignmentPlan {
 
 #[derive(Default)]
 struct SplitUnresolved {
+    close_joined: bool,
     deferred_open: Option<Arc<DeferredOpenHealth>>,
     provider_close: Option<Arc<ConnectorError>>,
     enumeration: Option<Arc<crate::task_execution::blocking_io::ConnectorBlockingIoError>>,
@@ -586,7 +587,7 @@ struct SplitAssignmentPump {
     stop: RoundSplitAssignmentStop,
     data_runtime: CoordinatorDataRuntime,
     wake: Arc<dyn StatusIntakeWake>,
-    enumeration: Option<ConnectorBlockingIoJob<RoundSplitEnumerationResult>>,
+    enumeration: Option<ConnectorBlockingIoJob<EnumerationCallOutcome>>,
     enumeration_result: Option<RoundSplitEnumerationResult>,
     enumeration_in_flight: bool,
     close_job:
@@ -599,7 +600,6 @@ struct SplitAssignmentPump {
     failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
     outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentDriverError>>>>,
     closing: bool,
-    close_joined: bool,
     #[cfg(test)]
     cleanup_failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
     #[cfg(test)]
@@ -636,14 +636,27 @@ fn close_assignment(
     drop(unused);
     Some(closed)
 }
+enum EnumerationCallOutcome {
+    Completed(RoundSplitEnumerationResult),
+    Unpublished(RoundSplitEnumerationRequest),
+}
+
 fn enumerate_input(
-    input: &mut Option<crate::query_execution::split_assignment::RoundSplitEnumerationRequest>,
+    input: &mut Option<RoundSplitEnumerationRequest>,
     result: &ConnectorSourceCloseResult<'_>,
-) -> Option<RoundSplitEnumerationResult> {
-    Some(RoundSplitAssignment::enumerate_source_retained(
-        input.take().expect("one original enumeration request"),
-        result,
+) -> Option<EnumerationCallOutcome> {
+    Some(EnumerationCallOutcome::Completed(
+        RoundSplitAssignment::enumerate_source_retained(
+            input.take().expect("one original enumeration request"),
+            result,
+        ),
     ))
+}
+
+fn return_unpublished_enumeration(
+    input: &mut Option<RoundSplitEnumerationRequest>,
+) -> Option<EnumerationCallOutcome> {
+    input.take().map(EnumerationCallOutcome::Unpublished)
 }
 impl SplitAssignmentPump {
     const PUMP_NAME: &'static str = "split_assignment";
@@ -710,11 +723,16 @@ impl SplitAssignmentPump {
             "same source has one in-flight original call"
         );
         let pins = request.join_pin().into_iter().collect();
-        self.enumeration = Some(self.data_runtime.connector_blocking_io().prepare_cpu_owned(
-            pins,
-            Some(request),
-            enumerate_input,
-        ));
+        self.enumeration = Some(
+            self.data_runtime
+                .connector_blocking_io()
+                .prepare_lent_split_enumeration(
+                    pins,
+                    Some(request),
+                    enumerate_input,
+                    return_unpublished_enumeration,
+                ),
+        );
         self.enumeration_in_flight = true;
     }
     fn retire_deferred(&mut self, scan: ScanNodeKey) {
@@ -881,6 +899,9 @@ impl SplitAssignmentPump {
                         .try_take()
                         .expect("original enumeration result")
                         .expect("successful worker result");
+                    let EnumerationCallOutcome::Completed(result) = result else {
+                        unreachable!("a worker cannot return an unpublished source");
+                    };
                     self.enumeration_result = Some(result);
                     self.enumeration_in_flight = false;
                     // Actual result is already stable before the original receipt Drop.
@@ -888,18 +909,34 @@ impl SplitAssignmentPump {
                     changed += 1;
                 }
                 Poll::Ready(Err(error)) => {
-                    job.take_completed_value_in(&mut self.enumeration_result);
-                    let detail = error.to_string();
-                    self.unresolved
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .enumeration = Some(Arc::new(error));
+                    let mut outcome = None;
+                    job.take_completed_value_in(&mut outcome);
+                    let withdrawn = job.withdraw_unpublished_in(&mut outcome);
+                    match outcome {
+                        Some(EnumerationCallOutcome::Completed(result)) => {
+                            self.enumeration_result = Some(result);
+                        }
+                        Some(EnumerationCallOutcome::Unpublished(request)) => {
+                            self.assignment
+                                .as_mut()
+                                .expect("the original split assignment")
+                                .restore_unpublished_enumeration(request);
+                        }
+                        None => {}
+                    }
+                    if !withdrawn {
+                        self.unresolved
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .enumeration = Some(Arc::new(error.clone()));
+                    }
                     self.enumeration_in_flight = false;
-                    self.start_close(Some(SplitAssignmentDriverError::SplitSource {
-                        scan: None,
-                        detail,
-                    }));
-                    // Keep the failed original job and its call/input/cause.
+                    let cause = novarocks_failure_types::SharedFailureCause::new(error);
+                    self.start_close(Some(SplitAssignmentDriverError::Executor(cause)));
+                    if withdrawn {
+                        drop(self.enumeration.take());
+                    }
+                    // Published failures retain their original job and input.
                     changed += 1;
                 }
             }
@@ -933,7 +970,7 @@ impl SplitAssignmentPump {
             self.close_job = Some(
                 self.data_runtime
                     .connector_blocking_io()
-                    .prepare_cpu_retirement(pins, input, close_assignment),
+                    .prepare_split_assignment_close(pins, input, close_assignment),
             );
             changed += 1;
         }
@@ -945,12 +982,14 @@ impl SplitAssignmentPump {
                         .try_take()
                         .expect("original close output")
                         .expect("successful close worker");
-                    self.close_joined = true;
-                    if let Some(primary) = job.source_close_failure() {
-                        self.unresolved
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .provider_close = Some(primary);
+                    let primary = job.source_close_failure();
+                    {
+                        let mut observation =
+                            self.unresolved.lock().unwrap_or_else(|e| e.into_inner());
+                        observation.close_joined = true;
+                        if let Some(primary) = primary {
+                            observation.provider_close = Some(primary);
+                        }
                     }
                     let result = self.closing_reason.clone().map_or(closed, Err);
                     #[cfg(test)]
@@ -978,30 +1017,30 @@ impl SplitAssignmentPump {
                 Poll::Ready(Err(error)) => {
                     let mut completed = None;
                     job.take_completed_value_in(&mut completed);
-                    if let Some(primary) = job.source_close_failure() {
-                        self.unresolved
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .provider_close = Some(primary);
-                    }
-                    let detail = error.to_string();
+                    let primary = job.source_close_failure();
+                    let joined = job.actual_exit_observed()
+                        && !job.source_drop_unproven()
+                        && !job.input_or_value_retained();
                     let mut unresolved = self.unresolved.lock().unwrap_or_else(|e| e.into_inner());
                     let first = unresolved.close.is_none();
                     if first {
-                        unresolved.close = Some(Arc::new(error));
+                        unresolved.close = Some(Arc::new(error.clone()));
+                        unresolved.close_joined = joined;
+                        unresolved.provider_close = primary;
                     }
                     drop(unresolved);
                     if first {
+                        let executor_failure = || {
+                            self.closing_reason.clone().unwrap_or_else(|| {
+                                SplitAssignmentDriverError::Executor(
+                                    novarocks_failure_types::SharedFailureCause::new(error),
+                                )
+                            })
+                        };
                         let result = match completed {
-                            Some(Ok(_)) if job.source_drop_unproven() => {
-                                Err(self.closing_reason.clone().unwrap_or(
-                                    SplitAssignmentDriverError::SplitSource { scan: None, detail },
-                                ))
-                            }
+                            Some(Ok(_)) if job.source_drop_unproven() => Err(executor_failure()),
                             Some(closed) => self.closing_reason.clone().map_or(closed, Err),
-                            None => Err(self.closing_reason.clone().unwrap_or(
-                                SplitAssignmentDriverError::SplitSource { scan: None, detail },
-                            )),
+                            None => Err(executor_failure()),
                         };
                         #[cfg(test)]
                         if let Err(error) = &result {
@@ -1010,9 +1049,6 @@ impl SplitAssignmentPump {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner()) = Some(error.clone());
                         }
-                        self.close_joined = job.actual_exit_observed()
-                            && !job.source_drop_unproven()
-                            && !job.input_or_value_retained();
                         let old = self
                             .outcome
                             .lock()
@@ -1031,7 +1067,12 @@ impl SplitAssignmentPump {
 
 impl SplitAssignmentPump {
     fn actual_close_complete(&self) -> bool {
-        self.close_joined
+        let close_joined = self
+            .unresolved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close_joined;
+        close_joined
             && self.deferred.is_empty()
             && self
                 .outcome
@@ -1062,24 +1103,6 @@ impl SplitAssignmentPump {
             return Ok(changed);
         }
         if let Some(result) = self.enumeration_result.take() {
-            let result: Result<_, crate::task_execution::blocking_io::ConnectorBlockingIoError> =
-                Ok(result);
-            let result = match result {
-                Ok(result) => result,
-                Err(error) => {
-                    let error = Arc::new(error);
-                    let detail = error.to_string();
-                    self.unresolved
-                        .lock()
-                        .unwrap_or_else(|lock| lock.into_inner())
-                        .enumeration = Some(error);
-                    self.start_close(Some(SplitAssignmentDriverError::SplitSource {
-                        scan: None,
-                        detail,
-                    }));
-                    return Ok(1);
-                }
-            };
             if self.stop.is_stopped() {
                 self.start_close_with_enumeration(None, Some(result));
                 return Ok(1);
@@ -1203,7 +1226,7 @@ impl SplitAssignmentPump {
                 cause.clone()
             } else if let Some(cause) = fault.enumeration.as_ref().or(fault.close.as_ref()) {
                 cause.clone()
-            } else if !self.close_joined {
+            } else if !fault.close_joined {
                 fault.provider_close.as_ref()?.clone()
             } else {
                 // A typed Provider close error with a genuinely joined job
@@ -1345,7 +1368,6 @@ impl SplitAssignmentSourceGuard {
             failure: Arc::clone(&failure),
             outcome: Arc::clone(&outcome),
             closing: false,
-            close_joined: false,
             cleanup_failure: Arc::new(Mutex::new(None)),
             cleanup_failure_reported: false,
             unresolved: Arc::new(Mutex::new(SplitUnresolved::default())),
@@ -2188,6 +2210,12 @@ mod tests {
             self.closes
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(started) = self.started.take() {
+                assert!(
+                    std::thread::current()
+                        .name()
+                        .unwrap()
+                        .starts_with("connector-io-")
+                );
                 started.send(()).expect("close entered");
             }
             if let Some(release) = self.release.take() {
@@ -2583,7 +2611,7 @@ mod tests {
             input.opened.send(()).expect("original open returned");
             Some(outcome)
         }
-        let mut job = supervisor.prepare_cpu_owned(
+        let mut job = supervisor.prepare_split_enumeration(
             vec![pin],
             OpenOriginalSource {
                 source: Some(source),
@@ -2738,7 +2766,7 @@ mod tests {
         let (release, released) = mpsc::channel();
         let (started, ordinary_started) = mpsc::channel();
         let mut ordinary =
-            supervisor.prepare_cpu_owned(Vec::new(), (started, released), |input, _| {
+            supervisor.prepare_split_enumeration(Vec::new(), (started, released), |input, _| {
                 input.0.send(()).expect("publish ordinary start");
                 input.1.recv().expect("release ordinary call");
                 Some(())
@@ -2951,12 +2979,8 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let data_runtime = CoordinatorDataRuntime::new(runtime.handle().clone());
+        let mut data_runtime = CoordinatorDataRuntime::new(runtime.handle().clone());
         let supervisor = data_runtime.connector_blocking_io().clone();
-        let mut executors =
-            crate::task_execution::blocking_io::tests::OriginalExecutorsFixture::install(
-                &supervisor,
-            );
         let (control, root, window) = admitted();
         let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3086,7 +3110,6 @@ mod tests {
         // End the borrow, then drop the original component below.
         let _ = pump;
         drop(component);
-        drop(data_runtime);
         until(|| control.snapshot().scopes.is_empty());
         control.close_admission();
         let shutdown = control.shutdown();
@@ -3155,7 +3178,11 @@ mod tests {
             assert!(close_error.is_none());
         }
         assert!(shutdown.is_ok());
-        runtime.block_on(executors.shutdown());
+        runtime
+            .block_on(
+                data_runtime.shutdown_connector_io_until(Instant::now() + Duration::from_secs(5)),
+            )
+            .unwrap();
     }
 
     #[test]
@@ -3233,12 +3260,8 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let data_runtime = CoordinatorDataRuntime::new(runtime.handle().clone());
+        let mut data_runtime = CoordinatorDataRuntime::new(runtime.handle().clone());
         let supervisor = data_runtime.connector_blocking_io().clone();
-        let mut executors =
-            crate::task_execution::blocking_io::tests::OriginalExecutorsFixture::install(
-                &supervisor,
-            );
         let (control, root, window) = admitted();
         let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3310,7 +3333,6 @@ mod tests {
         drop(health);
         let _ = pump;
         drop(component);
-        drop(data_runtime);
         // Fixture teardown is explicit protected retirement of its known
         // static payload, not production permission to finish an unknown T.
         drop(captured);
@@ -3336,7 +3358,11 @@ mod tests {
             (1, 1)
         );
         assert!(shutdown.is_ok());
-        runtime.block_on(executors.shutdown());
+        runtime
+            .block_on(
+                data_runtime.shutdown_connector_io_until(Instant::now() + Duration::from_secs(5)),
+            )
+            .unwrap();
     }
 
     struct EnumeratingGateSource {
@@ -3353,6 +3379,12 @@ mod tests {
             _: usize,
             _: &ConnectorReadDynamicFilterSnapshot,
         ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
+            assert!(
+                std::thread::current()
+                    .name()
+                    .unwrap()
+                    .starts_with("connector-io-")
+            );
             self.started
                 .take()
                 .unwrap()
@@ -3371,6 +3403,95 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn split_spawn_refusal_returns_the_unstarted_source_for_original_assignment_close() {
+        use crate::task_execution::blocking_io::tests::{admitted, until};
+        use crate::wake::CountingWake;
+        use novarocks_failure_types::FailureProjection;
+        use novarocks_query::execution_error::QueryFailureReason;
+
+        let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+        let supervisor = runtime.connector_blocking_io().clone();
+        supervisor
+            .executor_for_test()
+            .fail_next_thread_spawn_for_test(std::io::Error::from_raw_os_error(35));
+        let (control, root, window) = admitted();
+        let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let responsibility =
+            ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+                .unwrap();
+        let mut source = owned_round_source(
+            ObservedSource {
+                closes: closes.clone(),
+                drops: drops.clone(),
+                started: None,
+                release: None,
+                panic_close: false,
+                panic_profile: false,
+            },
+            responsibility,
+            supervisor.clone(),
+        );
+        source.initial_wait_initialized = true;
+        let tasks = BTreeMap::from([(
+            source.scan,
+            vec![AssignmentTarget {
+                backend_idx: 0,
+                task_key: novarocks_types::UniqueId::new(17, 19),
+            }],
+        )]);
+        let plan = RoundSplitAssignmentPlan::new(
+            tasks,
+            vec![source],
+            TaskUpdateRetryPolicy::default(),
+            Duration::ZERO,
+            supervisor,
+        );
+        let identity = crate::task_execution::graph_manifest_tests::split_component_chain_graph()
+            .root_identity();
+        let mut component = None;
+        let guard = SplitAssignmentSourceGuard::install(
+            &mut component,
+            identity.query_execution_id(),
+            plan,
+            Arc::new(NoCloseTaskUpdates),
+            runtime.clone(),
+            Arc::new(CountingWake::default()),
+        )
+        .unwrap();
+        let pump = component.as_mut().unwrap();
+        until(|| {
+            pump.advance().unwrap();
+            guard.is_finished()
+        });
+        let original = guard.failure_source().failure().unwrap();
+        let typed = original.execution_failure().unwrap();
+        assert_eq!(
+            typed.fact(),
+            QueryFailureReason::ExecutorThreadSpawnFailed.failure_fact()
+        );
+        assert!(pump.is_closed());
+        assert!(pump.take_close_unresolved().is_none());
+        assert_eq!(
+            (closes.load(Ordering::SeqCst), drops.load(Ordering::SeqCst)),
+            (1, 1)
+        );
+        drop(original);
+        drop(guard);
+        drop(component);
+        root.owner.complete();
+        root.business.release();
+        drop(window);
+        until(|| control.snapshot().scopes.is_empty());
+        control.close_admission();
+        assert!(control.shutdown().is_ok());
+        runtime
+            .shutdown_connector_io_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn closing_waits_for_the_original_enumeration_before_its_gated_source_close() {
         use crate::task_execution::blocking_io::tests::{admitted, until};
@@ -3380,12 +3501,8 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let data_runtime = CoordinatorDataRuntime::new(runtime.handle().clone());
+        let mut data_runtime = CoordinatorDataRuntime::new(runtime.handle().clone());
         let supervisor = data_runtime.connector_blocking_io().clone();
-        let mut executors =
-            crate::task_execution::blocking_io::tests::OriginalExecutorsFixture::install(
-                &supervisor,
-            );
         let (control, root, window) = admitted();
         let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3481,7 +3598,6 @@ mod tests {
         drop(guard);
         let _ = pump;
         drop(component);
-        drop(data_runtime);
         until(|| control.snapshot().scopes.is_empty());
         control.close_admission();
         let shutdown = control.shutdown();
@@ -3510,7 +3626,11 @@ mod tests {
             (1, 1)
         );
         assert!(shutdown.is_ok());
-        runtime.block_on(executors.shutdown());
+        runtime
+            .block_on(
+                data_runtime.shutdown_connector_io_until(Instant::now() + Duration::from_secs(5)),
+            )
+            .unwrap();
     }
 }
 

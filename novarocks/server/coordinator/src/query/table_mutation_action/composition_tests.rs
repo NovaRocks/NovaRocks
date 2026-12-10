@@ -246,7 +246,7 @@ impl Fixture {
         supervisor
             .install_provider_creator_cpu(creator.runtime())
             .unwrap();
-        let planning = CoordinatorPlanningCpuSource::new(supervisor);
+        let planning = CoordinatorPlanningCpuSource::new(physical.dispatcher());
         Self {
             catalog,
             host,

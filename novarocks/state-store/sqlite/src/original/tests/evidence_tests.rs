@@ -31,7 +31,6 @@ async fn publish_evidence(rig: &Rig, phase: Phase) -> Arc<Cell> {
     let request = cell.original.requested().expect("same evidence request");
     assert_eq!(request.phase, phase);
     rig.prepare_selected(cell.clone(), request)
-        .await
         .publish(&rig.executor)
         .await;
     cell
@@ -59,7 +58,7 @@ async fn standalone_read_delivers_committed_value_only_after_its_close_footer() 
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
-    let prepared = rig.prepare_next().await;
+    let prepared = rig.prepare_next();
     assert_eq!(prepared.request.phase, Phase::Commit);
     prepared.publish(&rig.executor).await;
     // The actual commit exited, but its own settlement tail has not run yet.
@@ -126,7 +125,7 @@ async fn cancelled_evidence_borrower_retains_same_file_until_worker_close() {
     assert!(!cell.original.is_complete());
     assert!(lifetime.upgrade().is_some());
     assert!(crate::acquire_owner_lock(&path).is_err());
-    let close = rig.prepare_next().await;
+    let close = rig.prepare_next();
     assert_eq!(close.request.phase, Phase::Close);
     close.withdraw();
     assert!(!cell.original.is_complete());
@@ -188,7 +187,7 @@ async fn evidence_physical_panic_keeps_exact_cause_and_original_file() {
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
-    let prepared = rig.prepare_next().await;
+    let prepared = rig.prepare_next();
     let cell = prepared.cell.clone();
     assert_eq!(prepared.request.phase, Phase::EvidenceRead);
     prepared
@@ -200,7 +199,7 @@ async fn evidence_physical_panic_keeps_exact_cause_and_original_file() {
     assert_eq!(raw, cell.original.local_failure().unwrap());
     assert_eq!(lock(&cell.health).as_ref().unwrap(), &raw);
     assert!(
-        raw.downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
+        raw.downcast_ref::<novarocks_query::cpu::ExecutorJobFailure>()
             .is_some()
     );
     assert!(!cell.original.is_complete());

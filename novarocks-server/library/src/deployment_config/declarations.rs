@@ -703,8 +703,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.old-attempts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
     Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-age-ms", Fe, Policy::Unsupported(Impact::Result), Unavailable,
         "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
     Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-bytes", Fe, Policy::Unsupported(Impact::Result), Unavailable,
@@ -781,10 +779,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.prefetch-rearm-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.query-blocking-queue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.query-blocking-worker-threads", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.query-control-pre-start-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.query-control-task-update-retry-error-duration-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -1007,10 +1001,6 @@ pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
     (
         "novarocks.runtime.frontend-workload.old-attempts-per-work",
         "novarocks.runtime.coordinator-workload.old-attempts-per-work",
-    ),
-    (
-        "novarocks.runtime.frontend-workload.planning-idle-keepalive-ms",
-        "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms",
     ),
     (
         "novarocks.runtime.frontend-workload.restarts-per-work",

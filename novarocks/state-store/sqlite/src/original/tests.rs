@@ -17,9 +17,8 @@
 
 use super::*;
 use novarocks_query::cpu::{
-    QueryBlockingExecutorConfig, QueryBlockingExecutorOwner, QueryBlockingOriginal,
-    QueryBlockingOriginalExecutor, QueryBlockingPreparedJob, QueryBlockingReceipt,
-    QueryBlockingReservation,
+    ElasticExecutorOwner, ElasticPreparedJob, ExecutorJobReceipt, ExecutorKind,
+    ExecutorOriginalJob, JobExitFailure, OriginalJobSubmitter, WorkerClaim,
 };
 use novarocks_state_store::{
     AttemptOutcome, CommitOutcome, Key, Precondition, StateStore, StateStoreBlockingOrigin,
@@ -28,14 +27,13 @@ use novarocks_state_store::{
 };
 use std::{
     future::Future,
-    num::NonZeroUsize,
     pin::pin,
     task::Waker,
     time::{Duration, Instant},
 };
 
 // This is a test-only receiving fixture, not the production Root/Host port.
-// Each phase uses the real existing QB reservation, prepared call and actual
+// Each phase uses a real elastic worker claim, prepared call and actual
 // exit receipt. No test thread, alternate worker, exit timer or grant is made.
 struct Call {
     original: Arc<dyn Original>,
@@ -43,9 +41,11 @@ struct Call {
     panic_after_run: std::sync::atomic::AtomicBool,
     ran_on: Mutex<Option<std::thread::ThreadId>>,
 }
-impl QueryBlockingOriginal for Call {
+impl ExecutorOriginalJob for Call {
     fn run_original(&self) {
-        *lock(&self.ran_on) = Some(std::thread::current().id());
+        let thread = std::thread::current();
+        assert!(thread.name().unwrap().starts_with("state-store-"));
+        *lock(&self.ran_on) = Some(thread.id());
         self.original.run_original_phase(self.request);
         assert!(
             !self
@@ -122,39 +122,37 @@ struct Prepared {
     cell: Arc<Cell>,
     request: Request,
     call: Arc<Call>,
-    reservation: Option<QueryBlockingReservation>,
-    prepared: Option<QueryBlockingPreparedJob>,
-    receipt: Option<QueryBlockingReceipt<()>>,
+    claim: WorkerClaim,
+    prepared: Option<ElasticPreparedJob>,
+    receipt: Option<ExecutorJobReceipt<()>>,
 }
 impl Prepared {
-    fn record(&self, result: Result<(), Failure>, exit: Exit) {
+    fn withdraw(mut self) {
+        // The original call never ran. Return the claim before delivering
+        // the normal unpublished return to SQLite's owner.
+        drop(self.prepared.take());
+        drop(self.claim);
+        let result = Err(error(
+            StateStoreErrorKind::Cancelled,
+            "test original was withdrawn before publication",
+        ));
         lock(&self.cell.observation).result = Some((self.request, result.clone()));
         self.cell.original.receive_result(self.request, result);
-        lock(&self.cell.observation).exit = Some((self.request, exit));
-        self.cell.original.receive_exit(self.request, Ok(exit));
-    }
-    fn withdraw(mut self) {
-        // The same unpublished physical input/reservation really return here.
-        drop(self.prepared.take());
-        drop(self.reservation.take());
-        self.record(
-            Err(error(
-                StateStoreErrorKind::Cancelled,
-                "test original was withdrawn before publication",
-            )),
-            Exit::NeverPublishedReturned,
-        );
+        lock(&self.cell.observation).exit = Some((self.request, Exit::NeverPublishedReturned));
+        self.cell
+            .original
+            .receive_exit(self.request, Ok(Exit::NeverPublishedReturned));
         assert!(matches!(
             self.receipt
                 .as_ref()
                 .unwrap()
                 .poll_actual_exit(&mut Context::from_waker(Waker::noop())),
-            Poll::Pending
+            Poll::Ready(Err(JobExitFailure::FailedUnproven))
         ));
     }
-    async fn publish(mut self, executor: &QueryBlockingOriginalExecutor<Call>) {
+    async fn publish(mut self, executor: &OriginalJobSubmitter<Call>) {
         executor
-            .publish_in(&mut self.reservation, &mut self.prepared)
+            .publish_in(&mut self.claim, &mut self.prepared)
             .expect("same original publication")
             .notify();
         let result = std::future::poll_fn(|cx| self.receipt.as_mut().unwrap().poll_result(cx))
@@ -183,21 +181,14 @@ impl Prepared {
     }
 }
 struct Rig {
-    owner: QueryBlockingExecutorOwner,
-    executor: QueryBlockingOriginalExecutor<Call>,
+    owner: ElasticExecutorOwner,
+    executor: OriginalJobSubmitter<Call>,
     receiving: Arc<Receiving>,
 }
 impl Rig {
     fn new(origin: StateStoreBlockingOrigin) -> Self {
-        let owner = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-            NonZeroUsize::new(1).unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-        ))
-        .expect("same ordinary QB");
-        let executor = owner
-            .executor()
-            .original_executor::<Call>()
-            .expect("closed test purpose");
+        let owner = ElasticExecutorOwner::new(ExecutorKind::StateStore, "state-store");
+        let executor = owner.executor().original_submitter();
         Self {
             owner,
             executor,
@@ -212,7 +203,7 @@ impl Rig {
         let port: Arc<dyn StateStoreExecutionPort> = self.receiving.clone();
         Execution::new(&port, deadline)
     }
-    async fn prepare_next(&self) -> Prepared {
+    fn prepare_next(&self) -> Prepared {
         let (cell, request) = lock(&self.receiving.cells)
             .iter()
             .find_map(|cell| {
@@ -221,10 +212,10 @@ impl Rig {
                     .map(|request| (cell.clone(), request))
             })
             .expect("one original request is pending");
-        self.prepare_selected(cell, request).await
+        self.prepare_selected(cell, request)
     }
-    async fn prepare_selected(&self, cell: Arc<Cell>, request: Request) -> Prepared {
-        let reservation = self.executor.reserve().await.expect("real queue slot");
+    fn prepare_selected(&self, cell: Arc<Cell>, request: Request) -> Prepared {
+        let claim = self.executor.claim_worker().expect("real worker claim");
         let call = Arc::new(Call {
             original: cell.original.clone(),
             request,
@@ -234,7 +225,7 @@ impl Rig {
         let mut receipt = None;
         let prepared = self
             .executor
-            .prepare_in(&reservation, &call, &mut receipt)
+            .prepare_in(&claim, &call, &mut receipt)
             .expect("stable receiver before mark");
         cell.original
             .before_publish(request)
@@ -243,7 +234,7 @@ impl Rig {
             cell,
             request,
             call,
-            reservation: Some(reservation),
+            claim,
             prepared: Some(prepared),
             receipt,
         }
@@ -257,7 +248,7 @@ impl Rig {
             {
                 return result;
             }
-            self.prepare_next().await.publish(&self.executor).await;
+            self.prepare_next().publish(&self.executor).await;
         }
     }
     async fn drain(&self) {
@@ -265,7 +256,7 @@ impl Rig {
             .iter()
             .any(|cell| !cell.original.is_complete())
         {
-            self.prepare_next().await.publish(&self.executor).await;
+            self.prepare_next().publish(&self.executor).await;
         }
     }
     async fn stop_workers_with_retained_health(mut self) {
@@ -275,7 +266,7 @@ impl Rig {
             assert!(!cell.original.is_complete());
             assert!(cell.original.local_failure().is_some());
             assert!(lock(&cell.health).is_some());
-            // No positive Source close is invented: only this original QB
+            // No positive Source close is invented: only this original worker
             // footer is proven, and the failed Source remains in receiving.
             assert!(matches!(
                 lock(&cell.observation).exit,
@@ -342,7 +333,7 @@ async fn undelivered_open_remains_in_original_until_same_worker_close_exits() {
     factory
         .prepare_open_in(request, &context, &mut opening)
         .unwrap();
-    rig.prepare_next().await.publish(&rig.executor).await;
+    rig.prepare_next().publish(&rig.executor).await;
     assert!(matches!(
         opening
             .as_mut()
@@ -385,7 +376,7 @@ async fn original_open_moves_instance_only_after_real_exit_into_original_target(
             .is_err()
     );
     assert!(instance.is_none());
-    rig.prepare_next().await.publish(&rig.executor).await;
+    rig.prepare_next().publish(&rig.executor).await;
     opening
         .as_mut()
         .unwrap()
@@ -425,7 +416,7 @@ async fn withdrawn_begin_retains_its_original_refusal_after_actual_close() {
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
-    let prepared = rig.prepare_next().await;
+    let prepared = rig.prepare_next();
     let cell = prepared.cell.clone();
     assert_eq!(prepared.request.phase, Phase::BeginRead);
     prepared.withdraw();
@@ -476,7 +467,7 @@ async fn withdrawn_get_retains_its_original_refusal_after_actual_close() {
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
-    let prepared = rig.prepare_next().await;
+    let prepared = rig.prepare_next();
     let cell = prepared.cell.clone();
     assert_eq!(prepared.request.phase, Phase::Get);
     prepared.withdraw();
@@ -527,7 +518,7 @@ async fn marked_never_published_commit_settles_only_after_same_rollback_actual_e
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
-    let prepared = rig.prepare_next().await;
+    let prepared = rig.prepare_next();
     assert_eq!(prepared.request.phase, Phase::Commit);
     assert_eq!(
         observation.outcome().await.unwrap(),
@@ -539,7 +530,7 @@ async fn marked_never_published_commit_settles_only_after_same_rollback_actual_e
         observation.outcome().await.unwrap(),
         AttemptOutcome::Unresolved
     );
-    let close = rig.prepare_next().await;
+    let close = rig.prepare_next();
     assert_eq!(close.request.phase, Phase::Close);
     close.publish(&rig.executor).await;
     assert_eq!(
@@ -618,7 +609,7 @@ async fn original_commit_retains_same_physical_panic_while_actual_evidence_keeps
         .expect("original physical panic");
     assert!(
         first
-            .downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
+            .downcast_ref::<novarocks_query::cpu::ExecutorJobFailure>()
             .is_some()
     );
     assert_eq!(first, transaction.original_failure().unwrap());
@@ -681,7 +672,7 @@ async fn withdrawn_cancel_cannot_hide_later_close_or_evidence_physical_panic() {
                 .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
-        let withdrawn = rig.prepare_next().await;
+        let withdrawn = rig.prepare_next();
         assert_eq!(withdrawn.request.phase, Phase::Commit);
         withdrawn.withdraw();
         drop(commit);
@@ -693,11 +684,11 @@ async fn withdrawn_cancel_cannot_hide_later_close_or_evidence_physical_panic() {
         let cell = lock(&rig.receiving.cells)[0].clone();
         assert!(cell.original.local_failure().is_none());
         if phase == Phase::EvidenceRelease {
-            let close = rig.prepare_next().await;
+            let close = rig.prepare_next();
             assert_eq!(close.request.phase, Phase::Close);
             close.publish(&rig.executor).await;
         }
-        let failed = rig.prepare_next().await;
+        let failed = rig.prepare_next();
         assert_eq!(failed.request.phase, phase);
         failed
             .call
@@ -710,7 +701,7 @@ async fn withdrawn_cancel_cannot_hide_later_close_or_evidence_physical_panic() {
             .expect("settlement raw health is mandatory");
         assert!(
             health
-                .downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
+                .downcast_ref::<novarocks_query::cpu::ExecutorJobFailure>()
                 .is_some()
         );
         assert_eq!(
@@ -758,7 +749,7 @@ async fn release_failure_is_idle_retained_until_explicit_same_source_close_retry
         observation.outcome().await.unwrap(),
         AttemptOutcome::Committed(receipt)
     );
-    let release = rig.prepare_next().await;
+    let release = rig.prepare_next();
     assert_eq!(release.request.phase, Phase::EvidenceRelease);
     release.publish(&rig.executor).await;
     let source = lock(&rig.receiving.cells)[0].original.clone();
@@ -781,7 +772,7 @@ async fn release_failure_is_idle_retained_until_explicit_same_source_close_retry
 }
 
 #[tokio::test]
-async fn dropped_method_exposes_original_stop_while_real_same_queue_is_full() {
+async fn dropped_method_exposes_original_stop_before_worker_claim() {
     let temp = tempfile::tempdir().unwrap();
     let store = store(temp.path().join("store.sqlite")).await;
     let rig = Rig::new(StateStoreBlockingOrigin::Instance(store.attempts.scope()));
@@ -797,17 +788,6 @@ async fn dropped_method_exposes_original_stop_while_real_same_queue_is_full() {
         .run(store.begin_original_read_in(&execution))
         .await
         .unwrap();
-    let held = rig
-        .executor
-        .try_reserve()
-        .expect("fill same original queue");
-    let mut queue_wait = Box::pin(rig.executor.reserve());
-    assert!(
-        queue_wait
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
     let item = key();
     let mut get = Box::pin(transaction.get_in(&item));
     assert!(
@@ -829,9 +809,8 @@ async fn dropped_method_exposes_original_stop_while_real_same_queue_is_full() {
             .kind(),
         StateStoreErrorKind::Cancelled
     );
-    // This exact reservation F never acquired a permit or constructed a call.
-    // Only its normal return is reported as unpublished, never actual worker exit.
-    drop(queue_wait);
+    // The pending request never claimed a receiver or constructed a physical
+    // call. Only its normal unpublished return is reported to SQLite.
     let refusal = cell.original.publication_refusal(request).unwrap();
     lock(&cell.observation).result = Some((request, Err(refusal.clone())));
     cell.original.receive_result(request, Err(refusal));
@@ -845,7 +824,6 @@ async fn dropped_method_exposes_original_stop_while_real_same_queue_is_full() {
         "stop does not disable settlement"
     );
     assert!(!cell.original.is_complete());
-    drop(held);
     drop(transaction);
     rig.drain().await;
     rig.stop().await;
@@ -941,7 +919,7 @@ async fn instance_close_fixture() -> (
 ) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("instance-close.sqlite");
-    // Explicit legacy setup only; every close phase below uses the same QB.
+    // Explicit legacy setup only; every close phase below uses the same executor.
     let store = store(path.clone()).await;
     let lifetime = Arc::downgrade(&store.lifetime);
     let descriptor = novarocks_state_store::StateStoreProviderDescriptor::new(
@@ -988,7 +966,7 @@ async fn instance_close_drops_store_evidence_and_file_in_three_actual_close_phas
     );
     assert!(crate::acquire_owner_lock(&path).is_err());
     drop(external);
-    let close_store = rig.prepare_next().await;
+    let close_store = rig.prepare_next();
     assert_eq!(close_store.request.phase, Phase::Close);
     let first_revision = close_store.request.revision;
     close_store.publish(&rig.executor).await;
@@ -1000,7 +978,7 @@ async fn instance_close_drops_store_evidence_and_file_in_three_actual_close_phas
     assert!(!cell.original.is_complete());
     assert_eq!(instance.lifecycle(), StateStoreProviderLifecycle::Draining);
     assert!(crate::acquire_owner_lock(&path).is_err());
-    let close_evidence = rig.prepare_next().await;
+    let close_evidence = rig.prepare_next();
     assert_eq!(close_evidence.request.phase, Phase::Close);
     assert!(close_evidence.request.revision > first_revision);
     let evidence_revision = close_evidence.request.revision;
@@ -1008,7 +986,7 @@ async fn instance_close_drops_store_evidence_and_file_in_three_actual_close_phas
     assert!(!cell.original.is_complete());
     assert!(lifetime.upgrade().is_some());
     assert!(crate::acquire_owner_lock(&path).is_err());
-    let close_file = rig.prepare_next().await;
+    let close_file = rig.prepare_next();
     assert_eq!(close_file.request.phase, Phase::Close);
     assert!(close_file.request.revision > evidence_revision);
     close_file.publish(&rig.executor).await;
@@ -1056,7 +1034,7 @@ async fn external_observation_cannot_drop_evidence_connection_outside_close_work
     let mut closing = None;
     instance.prepare_close_in(&execution, &mut closing).unwrap();
     drop(external);
-    let close_store = rig.prepare_next().await;
+    let close_store = rig.prepare_next();
     let store_revision = close_store.request.revision;
     close_store.publish(&rig.executor).await;
     let source = lock(&rig.receiving.cells)[0].original.clone();
@@ -1081,7 +1059,7 @@ async fn external_observation_cannot_drop_evidence_connection_outside_close_work
     // This marker drops AFTER the real Connection field, not at Drop entry.
     assert!(lock(&connection_exit).is_none());
     assert!(weak_evidence.upgrade().is_some());
-    let selected = rig.prepare_next().await;
+    let selected = rig.prepare_next();
     assert_eq!(selected.request.phase, Phase::Close);
     assert!(selected.request.revision > store_revision);
     let selected_revision = selected.request.revision;
@@ -1104,7 +1082,7 @@ async fn external_observation_cannot_drop_evidence_connection_outside_close_work
     assert!(lock(&connection_exit).is_none());
     drop(raced);
     assert!(lock(&connection_exit).is_none());
-    let close_evidence = rig.prepare_next().await;
+    let close_evidence = rig.prepare_next();
     assert!(close_evidence.request.revision > selected_revision);
     let evidence_revision = close_evidence.request.revision;
     let physical = close_evidence.call.clone();
@@ -1116,7 +1094,7 @@ async fn external_observation_cannot_drop_evidence_connection_outside_close_work
     assert!(!source.is_complete());
     assert!(lifetime.upgrade().is_some());
     assert!(crate::acquire_owner_lock(&path).is_err());
-    let close_file = rig.prepare_next().await;
+    let close_file = rig.prepare_next();
     assert_eq!(close_file.request.phase, Phase::Close);
     assert!(close_file.request.revision > evidence_revision);
     close_file.publish(&rig.executor).await;
@@ -1154,7 +1132,7 @@ async fn unpublished_instance_close_and_dropped_handle_keep_the_same_source_for_
             .is_pending()
     );
     let source = lock(&rig.receiving.cells)[0].original.clone();
-    let withdrawn = rig.prepare_next().await;
+    let withdrawn = rig.prepare_next();
     assert_eq!(withdrawn.request.phase, Phase::Close);
     withdrawn.withdraw();
     assert!(!source.is_complete());
@@ -1207,7 +1185,7 @@ async fn instance_close_physical_panic_keeps_raw_health_and_cannot_report_stoppe
     let execution = rig.context(request().deadline);
     let mut closing = None;
     instance.prepare_close_in(&execution, &mut closing).unwrap();
-    let failed = rig.prepare_next().await;
+    let failed = rig.prepare_next();
     failed
         .call
         .panic_after_run
@@ -1217,7 +1195,7 @@ async fn instance_close_physical_panic_keeps_raw_health_and_cannot_report_stoppe
     let original = cell.original.local_failure().unwrap();
     assert!(
         original
-            .downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>()
+            .downcast_ref::<novarocks_query::cpu::ExecutorJobFailure>()
             .is_some()
     );
     let Poll::Ready(Err(error)) = closing
@@ -1251,7 +1229,7 @@ async fn weak_upgrade_after_close_selection_restores_same_store_without_self_ret
     let mut closing = None;
     instance.prepare_close_in(&execution, &mut closing).unwrap();
     drop(external);
-    let selected = rig.prepare_next().await;
+    let selected = rig.prepare_next();
     assert_eq!(selected.request.phase, Phase::Close);
     // Select at strong==1, then introduce a genuine alias through Weak before
     // the selected physical worker runs. A count is not a last-drop proof.
@@ -1326,7 +1304,7 @@ async fn cancelled_legacy_evidence_workers_keep_actual_connection_and_file_until
                 .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
-        let applied = rig.prepare_next().await;
+        let applied = rig.prepare_next();
         assert_eq!(applied.request.phase, Phase::Commit);
         applied.publish(&rig.executor).await;
         // There is a real finished commit worker, not a fabricated liveness guard.
@@ -1379,8 +1357,8 @@ async fn cancelled_legacy_evidence_workers_keep_actual_connection_and_file_until
         drop(evidence);
         let mut closing = None;
         instance.prepare_close_in(&execution, &mut closing).unwrap();
-        rig.prepare_next().await.publish(&rig.executor).await;
-        let close_evidence = rig.prepare_next().await;
+        rig.prepare_next().publish(&rig.executor).await;
+        let close_evidence = rig.prepare_next();
         assert_eq!(close_evidence.request.phase, Phase::Close);
         close_evidence.publish(&rig.executor).await;
         let source = lock(&rig.receiving.cells).last().unwrap().original.clone();
@@ -1408,7 +1386,7 @@ async fn cancelled_legacy_evidence_workers_keep_actual_connection_and_file_until
         })
         .await
         .expect("original File pin actually leaves the legacy worker");
-        rig.prepare_next().await.publish(&rig.executor).await;
+        rig.prepare_next().publish(&rig.executor).await;
         assert!(matches!(
             closing
                 .as_mut()
