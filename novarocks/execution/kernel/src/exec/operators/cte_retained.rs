@@ -33,7 +33,7 @@ use crate::{
     exec::{
         chunk::Chunk,
         pipeline::{
-            driver_step::{DriverStep, check_work, run_work},
+            driver_step::{DriverStep, run_work},
             operator::InputConstructionFactory,
         },
     },
@@ -356,11 +356,16 @@ impl RetainedLane {
             super::retained_views::compact_growing_chunk(projected, factory, &step.kernel_control())
         })
         .map_err(|error| step.locate(error))?;
-        self.append_prepared(chunk, account)
+        self.append_prepared(chunk, account, || step.check_publication())
             .map_err(|error| step.locate(error))
     }
 
-    fn append_prepared(&self, chunk: Chunk, account: Option<&Account>) -> ExecutionResult<bool> {
+    fn append_prepared(
+        &self,
+        chunk: Chunk,
+        account: Option<&Account>,
+        check_publication: impl FnOnce() -> ExecutionResult<()>,
+    ) -> ExecutionResult<bool> {
         // Prepared values and replaced storage outlive the lock guard, even
         // if the Work refuses publication or a reader withdraws concurrently.
         let mut segment = None;
@@ -396,9 +401,9 @@ impl RetainedLane {
                 })?);
             }
         }
-        // Visibility, including a projection with no new backing, requires
-        // the original Work's synchronous publication decision.
-        check_work(account)?;
+        // Check the original Task after preparing new storage and before
+        // changing the published prefix, even for a zero-copy projection.
+        check_publication()?;
         if let Some(directory) = replacement.as_mut() {
             std::mem::swap(&mut state.segments, directory);
             state.segments.append(directory);

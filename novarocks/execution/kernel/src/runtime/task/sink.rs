@@ -217,7 +217,7 @@ struct MulticastRetention<'a> {
     output: &'a StaticRetainedOutput,
     dop: NonZeroUsize,
     pages: WorkPages,
-    account: Option<&'a novarocks_memory::Account>,
+    memory: Option<&'a crate::runtime::query_memory::QueryMemoryBinding>,
 }
 
 /// Exercise the production retention allocation and publication boundary in
@@ -260,12 +260,21 @@ fn materialize_multicast(
     let state = retention
         .as_ref()
         .map(|retention| {
-            RetainedMulticast::prepare(
-                retention.dop,
-                retained_reader_count,
-                retention.pages,
-                retention.account,
-            )
+            let prepare = || {
+                RetainedMulticast::prepare(
+                    retention.dop,
+                    retained_reader_count,
+                    retention.pages,
+                    None,
+                )
+            };
+            if let Some(memory) = retention.memory {
+                let state = memory.run_attributed(prepare)??;
+                memory.check_publication()?;
+                Ok(state)
+            } else {
+                prepare()
+            }
         })
         .transpose()
         .map_err(materialization_error)?;
@@ -497,7 +506,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                     output,
                     dop: actual_root_dop,
                     pages: work_pages,
-                    account: runtime_state.query_delivery_account(),
+                    memory: runtime_state.query_memory(),
                 }),
                 runtime,
             )?;

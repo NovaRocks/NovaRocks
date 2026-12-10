@@ -46,7 +46,10 @@ use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex},
 };
-use support::{batch_for_arguments, program_for_arguments, runtime_for_names, site, task};
+use support::{
+    batch_for_arguments, pooled_runtime_for_names, program_for_arguments, runtime_for_names, site,
+    task,
+};
 
 static JSON_TEST_OWNER: Mutex<()> = Mutex::new(());
 
@@ -783,6 +786,7 @@ fn static_path_package(
 
 fn observe_preparation(
     binding: &QueryMemoryBinding,
+    memory: Arc<novarocks_memory::LocalMemoryManager>,
     package: Vec<u8>,
     topology: novarocks_execution_contract::ExchangeTopology,
     functions: &[&str],
@@ -805,38 +809,64 @@ fn observe_preparation(
         novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
         Arc::new(providers),
     ));
-    let runtime = runtime_for_names(binding, functions);
-    let minted = binding.authority().funding_domains_created();
-    let observation =
-        observe_original_native_preparation(binding, runtime.clone(), compiler, package, topology);
-    assert_eq!(binding.authority().funding_domains_created(), minted);
+    let (runtime, _pump) = pooled_runtime_for_names(memory.clone(), functions);
+    let observation = observe_original_native_preparation(
+        binding,
+        memory,
+        runtime.clone(),
+        compiler,
+        package,
+        topology,
+    );
     runtime.shutdown_driver_execution().unwrap();
     observation
 }
 
 #[test]
-fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias() {
+fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _allocator = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding_with_work_limit(414, true);
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+    let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 0, 12 << 20).unwrap());
+    let query = manager
+        .open_query(ExternalRef::new(414, 415), None)
+        .unwrap();
+    let owner = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Named("RuntimeFilter"),
+        )
+        .unwrap();
+    let execution = novarocks_types::QueryExecutionId::new(
+        novarocks_types::QueryId::new(414, 415),
+        novarocks_types::AttemptId::new(1).unwrap(),
+    )
+    .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, owner).unwrap();
     let pattern = "a".repeat(1024);
     let sql = format!(
         r#"SELECT JSON_EXISTS(doc, 'strict $.x ? (@ like_regex "^{pattern}$")' ERROR ON ERROR)
         FROM (VALUES ('{{"x":"a"}}'), ('{{"x":"b"}}')) AS t(doc)"#
     );
     let (package, topology) = static_path_package(&sql, binding.execution());
-    let result = observe_preparation(&binding, package, topology, &["__json_path_exists"]);
+    let result = observe_preparation(
+        &binding,
+        manager.clone(),
+        package,
+        topology,
+        &["__json_path_exists"],
+    );
     assert!(result.installed);
     assert!(result.refusal.is_none());
     let program = result
         .program
         .expect("the original operator's published compiled program");
-    let work = binding.account();
-    assert!(result.committed_at_return >= (pattern.len() * size_of::<char>()) as u64);
-    let retained = work.work_committed_bytes().unwrap();
-    assert!(retained >= (pattern.len() * size_of::<char>()) as u64);
+    let pool = manager.pool().unwrap();
+    let regex_storage = (pattern.len() * size_of::<char>()) as i64;
+    assert!(result.accounted_at_return >= regex_storage);
+    assert!(pool.accounted_bytes() >= regex_storage);
     let site = novarocks_test_compile_to_execute::programs::compiled_roots(&program)
         .find_map(|(site, unit, root)| {
             (unit
@@ -860,7 +890,8 @@ fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias(
         )],
     )
     .unwrap();
-    let runtime = runtime_for_names(&binding, &["__json_path_exists"]);
+    let (runtime, _pump) = pooled_runtime_for_names(manager.clone(), &["__json_path_exists"]);
+    let binding = binding.for_task(1).unwrap();
     let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
         program.clone(),
         site,
@@ -886,12 +917,14 @@ fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias(
     runtime.shutdown_driver_execution().unwrap();
     let alias = Arc::clone(&program);
     drop(program);
-    binding.account().retire_after_owner_exit().unwrap();
-    assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
+    drop(binding);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert!(pool.residual_bytes() >= regex_storage);
     std::thread::spawn(move || drop(alias)).join().unwrap();
     // The expression unit retains the compiled path and regex after the
     // entire program and all other compiled operators have been destroyed.
-    assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
+    assert!(pool.residual_bytes() >= regex_storage);
     std::thread::spawn(move || drop(path_unit)).join().unwrap();
-    assert_eq!(work.work_committed_bytes(), Some(0));
+    assert_eq!(pool.residual_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
 }

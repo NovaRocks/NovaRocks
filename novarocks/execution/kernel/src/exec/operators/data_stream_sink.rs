@@ -2474,7 +2474,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 })
             })
             .collect::<ExecutionResult<Vec<_>>>()?;
-        self.send_group.bind_with_work(
+        self.send_group.bind_with_memory(
             state.error_state(),
             configs,
             self.transmitter.clone(),
@@ -2482,6 +2482,9 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             gates,
             state.memory_observation(),
             self.delivery_account.as_ref(),
+            state
+                .query_memory()
+                .and_then(|memory| memory.memory_scope()),
             Some(&self.send_buffer),
         )?;
         Ok(())

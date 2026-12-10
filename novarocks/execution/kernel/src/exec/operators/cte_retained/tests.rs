@@ -17,7 +17,10 @@
 
 use super::*;
 use crate::{
-    exec::{chunk::typed_fixture, pipeline::driver_step::DriverTurn},
+    exec::{
+        chunk::typed_fixture,
+        pipeline::driver_step::{DriverTurn, check_work},
+    },
     runtime::runtime_state::RuntimeErrorState,
 };
 use arrow::{
@@ -285,7 +288,11 @@ fn last_withdrawal_wins_a_prepared_append_without_a_publication() {
     assert_eq!(allocator.snapshot().live_bytes, WIDE_CHARGE);
     lane.withdraw(0).unwrap();
     let generation = lane.events().generation();
-    assert!(!lane.append_prepared(chunk, Some(&work)).unwrap());
+    assert!(
+        !lane
+            .append_prepared(chunk, Some(&work), || check_work(Some(&work)))
+            .unwrap()
+    );
     assert_eq!(lane.events().generation(), generation);
     assert_eq!(lane.snapshot(None).unwrap().queued_batches, 0);
     assert_eq!(allocator.snapshot().live_bytes, 0);
@@ -302,7 +309,10 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     let allocator = Arc::new(AttributingAllocator::new(System));
 
     let old = prepared_chunk(&work, || vec![column(buffer(&allocator, NARROW_BYTES))]);
-    assert!(lane.append_prepared(old.clone(), Some(&work)).unwrap());
+    assert!(
+        lane.append_prepared(old.clone(), Some(&work), || check_work(Some(&work)))
+            .unwrap()
+    );
     for _ in 0..TEST_CLEANUP_ROWS.get() {
         assert!(append(&lane, &old, &[0], &work));
     }
@@ -313,7 +323,9 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     let generation = lane.events().generation();
 
     let unpublished = prepared_chunk(&work, || vec![column(buffer(&allocator, WIDE_BYTES))]);
-    let cause = lane.append_prepared(unpublished, Some(&work)).unwrap_err();
+    let cause = lane
+        .append_prepared(unpublished, Some(&work), || check_work(Some(&work)))
+        .unwrap_err();
     let fact = cause.failure_fact();
     assert_eq!(fact.class(), FailureClass::Resource);
     assert_eq!((fact.reason().domain(), fact.reason().code()), (3, 1));
@@ -353,6 +365,53 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     drop(held);
     assert_eq!(allocator.snapshot().live_bytes, 0);
     assert_eq!(work.work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn original_task_refusal_preserves_the_published_prefix() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(128 * 1024, 0, NARROW_CHARGE).unwrap();
+    let query = manager.open_query(ExternalRef::new(29, 30), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let allocator = Arc::new(AttributingAllocator::new(System));
+    let lane = RetainedLane::new(1, TEST_CLEANUP_ROWS).unwrap();
+    let control = RuntimeErrorState::default();
+    let mut turn = DriverTurn::new(NonZeroU64::MIN);
+    let mut conversions = Default::default();
+    let mut step =
+        DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
+    let narrow = scope
+        .run(|| fixture_chunk(vec![column(buffer(&allocator, NARROW_BYTES))]))
+        .unwrap();
+    assert!(lane.append(&narrow, &[0], None, &mut step).unwrap());
+    let snapshot = lane.snapshot(Some(0)).unwrap();
+    let generation = lane.events().generation();
+    let wide = scope
+        .run(|| fixture_chunk(vec![column(buffer(&allocator, WIDE_BYTES))]))
+        .unwrap();
+    let failure = lane.append(&wide, &[0], None, &mut step).unwrap_err();
+    let facts = failure.failure_fact().resource().unwrap();
+    assert_eq!(facts.limit, Some(NARROW_CHARGE));
+    assert_eq!(facts.committed, Some(NARROW_CHARGE));
+    assert_eq!(facts.requested, Some(WIDE_CHARGE));
+    assert_eq!(lane.snapshot(Some(0)).unwrap(), snapshot);
+    assert_eq!(lane.events().generation(), generation);
+
+    let (position, retained) = borrow(&lane, 0);
+    lane.acknowledge(0, position).unwrap();
+    lane.withdraw(0).unwrap();
+    lane.cleanup_turn();
+    drop(wide);
+    drop(narrow);
+    assert_eq!(query.accounted_bytes(), NARROW_CHARGE as i64);
+    drop(retained);
+    assert_eq!(query.accounted_bytes(), 0);
 }
 
 #[test]

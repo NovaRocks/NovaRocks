@@ -284,6 +284,8 @@ pub struct RpcTaskExecutionHost {
     tasks: Mutex<HashMap<TaskIdentity, Arc<TaskRuntime>>>,
     /// The process's exact compiled interpreter. A task cannot select another path.
     compiler: Arc<dyn CompiledPackageCompiler>,
+    #[cfg(test)]
+    test_pool_pump: Option<novarocks_execution::runtime::node_memory::PoolNotificationPump>,
     #[cfg(novarocks_dev_controls)]
     test_prepared_program: Option<Arc<std::sync::OnceLock<Arc<LocalProgram>>>>,
     #[cfg(novarocks_dev_controls)]
@@ -710,6 +712,8 @@ impl RpcTaskExecutionHost {
             split_queues: Arc::new(SplitQueueRegistry::new()),
             tasks: Mutex::new(HashMap::new()),
             compiler,
+            #[cfg(test)]
+            test_pool_pump: None,
             #[cfg(novarocks_dev_controls)]
             test_prepared_program: None,
             #[cfg(novarocks_dev_controls)]
@@ -3833,7 +3837,7 @@ pub(crate) mod tests {
     /// A participation host that answers every query-scoped question with the
     /// smallest legal value, and counts what it was asked.
     struct StubParticipationFacts {
-        memory_authority: Arc<novarocks_memory::MemoryAuthority>,
+        local_memory: Arc<novarocks_memory::LocalMemoryManager>,
         query_manager: Arc<TestParticipationResources>,
         query_options: Mutex<QueryOptions>,
         query_options_fingerprint: Mutex<ContentFingerprint>,
@@ -3857,8 +3861,7 @@ pub(crate) mod tests {
                 ..proto::QueryOptions::default()
             };
             Self {
-                memory_authority:
-                    novarocks_native_adapter::worker_test_support::test_memory_authority(),
+                local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
                 query_manager: Arc::new(TestParticipationResources::default()),
                 query_options: Mutex::new(QueryOptions {
                     pipeline_dop: Some(1),
@@ -4064,7 +4067,7 @@ pub(crate) mod tests {
     }
 
     fn test_execution_runtime(
-        memory_authority: Arc<novarocks_memory::MemoryAuthority>,
+        local_memory: Arc<novarocks_memory::LocalMemoryManager>,
     ) -> Arc<ExecutionRuntime> {
         let mut function_set =
             novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
@@ -4072,7 +4075,7 @@ pub(crate) mod tests {
             .expect("builtin function metadata");
         let function_set = Arc::new(function_set.seal().expect("builtin execution function set"));
         Arc::new(
-            ExecutionRuntime::new(
+            ExecutionRuntime::new_worker(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
                     driver_time_slice:
@@ -4088,10 +4091,24 @@ pub(crate) mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 function_set,
-                memory_authority,
+                local_memory,
+                novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
             )
             .expect("test execution runtime"),
         )
+    }
+
+    impl RpcTaskExecutionHost {
+        fn with_test_pool(mut self, manager: &novarocks_memory::LocalMemoryManager) -> Self {
+            // Keep the pool receiver alive through the fixture's actual Task exits.
+            self.test_pool_pump = Some(
+                self.execution_runtime
+                    .node_memory()
+                    .attach_pool(manager.pool_handle().expect("fixture Worker memory pool"))
+                    .expect("install the same pool the fixture uses for Participation"),
+            );
+            self
+        }
     }
 
     fn host(facts: Arc<StubParticipationFacts>) -> RpcTaskExecutionHost {
@@ -4102,7 +4119,8 @@ pub(crate) mod tests {
         .expect("valid root test limits");
         let budget =
             novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
-        let runtime = test_execution_runtime(Arc::clone(&facts.memory_authority));
+        let memory = facts.local_memory.clone();
+        let runtime = test_execution_runtime(memory.clone());
         let pool = RootProducerPool::try_new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(64).unwrap(),
@@ -4119,7 +4137,7 @@ pub(crate) mod tests {
         let inbound_capabilities = TaskInboundCapabilities::new();
         RpcTaskExecutionHost::new(
             Arc::new(compiled_package_host::interpreter()),
-            RpcQueryContextRuntime::new_fixture(Arc::clone(&facts.memory_authority)),
+            RpcQueryContextRuntime::new(memory.clone()),
             facts,
             Arc::clone(&inbound_capabilities),
             novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -4141,10 +4159,11 @@ pub(crate) mod tests {
             novarocks_worker::ScanStreamHost::new(
                 novarocks_worker::ScanPreparationConfig::default(),
                 novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                runtime.memory_authority().root().create_lane_shards(),
+                memory.create_service_observation(),
             ),
             completion_supervisor,
         )
+        .with_test_pool(&memory)
     }
 
     // ---------------------------------------------- inbound capability tests
@@ -6294,6 +6313,18 @@ pub(crate) mod tests {
             self.inner
                 .bind_unit_receiver(key, streams, control, max_bytes, observation)
         }
+        fn bind_unit_receiver_with_memory(
+            &self,
+            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
+            streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+            control: Arc<novarocks_execution::runtime::runtime_state::RuntimeErrorState>,
+            max_bytes: u64,
+            memory: novarocks_execution::runtime::query_memory::QueryMemoryBinding,
+            order: novarocks_execution_contract::ExchangeInputOrder,
+        ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
+            self.inner
+                .bind_unit_receiver_with_memory(key, streams, control, max_bytes, memory, order)
+        }
         fn register_unit_demand(
             &self,
             key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
@@ -6589,8 +6620,7 @@ pub(crate) mod tests {
             }
         }
         for data in [false, true] {
-            let execution =
-                test_execution_runtime(crate::worker_test_support::test_memory_authority());
+            let execution = test_execution_runtime(crate::worker_test_support::test_local_memory());
             let port = Arc::new(
                 novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(
                     execution,
@@ -10773,7 +10803,8 @@ pub(crate) mod tests {
             .expect("valid root test limits");
             let budget =
                 novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
-            let runtime = test_execution_runtime(Arc::clone(&facts.0.memory_authority));
+            let memory = facts.0.local_memory.clone();
+            let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(64).unwrap(),
@@ -10786,7 +10817,7 @@ pub(crate) mod tests {
             let inbound_capabilities = TaskInboundCapabilities::new();
             RpcTaskExecutionHost::new(
                 Arc::new(interpreter()),
-                RpcQueryContextRuntime::new_fixture(Arc::clone(&facts.0.memory_authority)),
+                RpcQueryContextRuntime::new(memory.clone()),
                 facts,
                 Arc::clone(&inbound_capabilities),
                 novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -10808,10 +10839,11 @@ pub(crate) mod tests {
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),
                     novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                    runtime.memory_authority().root().create_lane_shards(),
+                    memory.create_service_observation(),
                 ),
                 completion_supervisor,
             )
+            .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),
@@ -11319,7 +11351,8 @@ pub(crate) mod tests {
             .expect("valid root test limits");
             let budget =
                 novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
-            let runtime = test_execution_runtime(Arc::clone(&facts.stub.memory_authority));
+            let memory = facts.stub.local_memory.clone();
+            let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(64).unwrap(),
@@ -11332,7 +11365,7 @@ pub(crate) mod tests {
             let inbound_capabilities = TaskInboundCapabilities::new();
             RpcTaskExecutionHost::new(
                 Arc::new(interpreter()),
-                RpcQueryContextRuntime::new_fixture(Arc::clone(&facts.stub.memory_authority)),
+                RpcQueryContextRuntime::new(memory.clone()),
                 facts,
                 Arc::clone(&inbound_capabilities),
                 novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -11354,10 +11387,11 @@ pub(crate) mod tests {
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),
                     novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                    runtime.memory_authority().root().create_lane_shards(),
+                    memory.create_service_observation(),
                 ),
                 completion_supervisor,
             )
+            .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),

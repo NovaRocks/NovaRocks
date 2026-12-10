@@ -184,13 +184,26 @@ impl<F> ExchangeCallFuture<F> {
         // If capture destruction panics, retain the original activity instead
         // of authoring a false exit while unwinding the remaining fields.
         let activity = ManuallyDrop::new(self.activity.take());
-        let future = self.future.take();
-        match activity
+        let mut future = self.future.take();
+        if let Some(owner) = activity
             .as_ref()
-            .and_then(ExchangeCallActivity::memory_observation)
+            .and_then(ExchangeCallActivity::task_memory)
         {
-            Some(observation) => observation.run(|| drop(future)),
-            None => drop(future),
+            if let Err(cause) = owner.run(|| drop(future.take())) {
+                activity
+                    .as_ref()
+                    .unwrap()
+                    .report_memory_binding_failure(cause);
+                drop(future.take());
+            }
+        } else {
+            match activity
+                .as_ref()
+                .and_then(ExchangeCallActivity::memory_observation)
+            {
+                Some(observation) => observation.run(|| drop(future)),
+                None => drop(future),
+            }
         }
         drop(ManuallyDrop::into_inner(activity));
     }
@@ -201,13 +214,25 @@ impl<F: Future<Output = ()>> Future for ExchangeCallFuture<F> {
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
         let future = this.future.as_mut().expect("live exchange call");
-        let result = match this
-            .activity
-            .as_ref()
-            .and_then(ExchangeCallActivity::memory_observation)
-        {
-            Some(observation) => observation.run(|| future.as_mut().poll(context)),
-            None => future.as_mut().poll(context),
+        let result = if let Some(activity) = this.activity.as_ref() {
+            if let Some(memory) = activity.task_memory() {
+                match memory.run(|| future.as_mut().poll(context)) {
+                    Ok(result) => {
+                        activity.report_memory_limit();
+                        result
+                    }
+                    Err(cause) => {
+                        activity.report_memory_binding_failure(cause);
+                        Poll::Ready(())
+                    }
+                }
+            } else if let Some(observation) = activity.memory_observation() {
+                observation.run(|| future.as_mut().poll(context))
+            } else {
+                future.as_mut().poll(context)
+            }
+        } else {
+            future.as_mut().poll(context)
         };
         if result.is_ready() {
             this.finish();
@@ -1031,7 +1056,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pending_exchange_call_restores_outer_owner_and_destroys_capture_under_original_owner() {
+    fn exchange_poll_and_capture_drop_use_the_original_task_scope() {
         use novarocks_memory::attribution::AttributingAllocator;
         use novarocks_memory::lane::RecordRef;
         use std::alloc::{GlobalAlloc, Layout, System};
@@ -1070,25 +1095,29 @@ pub(crate) mod tests {
             }
         }
 
-        let authority = crate::worker_test_support::test_memory_authority();
-        let account = authority
-            .create_account(
-                novarocks_memory::AccountKind::Work,
-                novarocks_memory::ExternalRef::NONE,
-            )
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
+
+        let manager = LocalMemoryManager::for_worker(1 << 20, 0, 1 << 19).unwrap();
+        let query = manager.open_query(ExternalRef::new(81, 93), None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let owner = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
-        let owner = account.create_lane_shards();
-        let outer = account.create_lane_shards();
-        let expected_owner = owner.explicit_owner().reference().unwrap();
-        let expected_outer = outer.explicit_owner().reference().unwrap();
+        let outer = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+            .unwrap();
+        let expected_owner = owner.record_ref();
+        let expected_outer = outer.record_ref();
 
         for attempted_poll in [true, false] {
             let facts = Arc::new(std::sync::Mutex::new(WorkFacts::default()));
             let activity_facts = facts.clone();
             let mut call = ExchangeCallFuture {
                 future: Some(Box::pin(PendingCall(facts.clone()))),
-                activity: Some(ExchangeCallActivity::for_test_with_observation(
-                    &owner,
+                activity: Some(ExchangeCallActivity::for_test_with_task_memory(
+                    owner.clone(),
                     move || {
                         let mut facts = activity_facts.lock().unwrap();
                         assert_eq!(facts.capture, Some(expected_owner));
@@ -1096,15 +1125,18 @@ pub(crate) mod tests {
                     },
                 )),
             };
-            outer.run(|| {
-                if attempted_poll {
-                    let mut context = Context::from_waker(std::task::Waker::noop());
-                    assert_eq!(Pin::new(&mut call).poll(&mut context), Poll::Pending);
+            outer
+                .run(|| {
+                    if attempted_poll {
+                        let mut context = Context::from_waker(std::task::Waker::noop());
+                        assert_eq!(Pin::new(&mut call).poll(&mut context), Poll::Pending);
+                        assert_eq!(origin(), expected_outer);
+                    }
+                    drop(call);
                     assert_eq!(origin(), expected_outer);
-                }
-                drop(call);
-                assert_eq!(origin(), expected_outer);
-            });
+                })
+                .unwrap();
+            assert_eq!(query.accounted_bytes(), 0);
             let facts = facts.lock().unwrap();
             assert_eq!(facts.polls.len(), usize::from(attempted_poll));
             assert!(facts.polls.iter().all(|record| *record == expected_owner));

@@ -18,73 +18,14 @@
 //! expiry thread, task-key routing, or count-driven context removal here.
 
 use super::{
-    mem_tracker::{MemTracker, MemTrackerLimitInstallError},
+    mem_tracker::MemTracker,
     query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
 };
-use novarocks_memory::{Account, CapacityError};
 use novarocks_types::QueryExecutionId;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-
-/// Exact account ownership carried by the Participation's original resource owner.
-#[derive(Clone, Debug)]
-pub struct QueryMemoryAccount {
-    execution: QueryExecutionId,
-    account: Account,
-}
-impl QueryMemoryAccount {
-    pub fn new(execution: QueryExecutionId, account: Account) -> Self {
-        Self { execution, account }
-    }
-    pub const fn execution(&self) -> QueryExecutionId {
-        self.execution
-    }
-    pub fn account(&self) -> &Account {
-        &self.account
-    }
-    pub fn into_account(self) -> Account {
-        self.account
-    }
-    pub fn bind(
-        self,
-        execution: QueryExecutionId,
-        authority: Arc<novarocks_memory::MemoryAuthority>,
-    ) -> Result<QueryMemoryBinding, QueryMemoryBindingError> {
-        if self.execution != execution {
-            return Err(QueryMemoryBindingError::OwnerAttemptMismatch);
-        }
-        QueryMemoryBinding::try_new(execution, authority, self.account)
-    }
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum QueryMemoryAccountError {
-    Capacity(CapacityError),
-}
-impl std::fmt::Display for QueryMemoryAccountError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Capacity(error) => write!(f, "create query memory account: {error}"),
-        }
-    }
-}
-impl std::error::Error for QueryMemoryAccountError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Capacity(error) => Some(error),
-        }
-    }
-}
-impl novarocks_failure_types::FailureProjection for QueryMemoryAccountError {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        match self {
-            Self::Capacity(error) => {
-                novarocks_memory_failure::CapacityFailureProjection::new(error).failure_fact()
-            }
-        }
-    }
-}
 
 pub struct ParticipationResources {
     execution: QueryExecutionId,
@@ -120,53 +61,61 @@ impl ParticipationResources {
     pub fn active_tasks(&self) -> usize {
         self.active_tasks.load(Ordering::Acquire)
     }
-    pub fn validate_task_limit(
-        &self,
-        limit: Option<i64>,
-    ) -> Result<(), MemTrackerLimitInstallError> {
-        if let Some(limit) = limit {
-            self.tracker.install_limit_once(limit)?;
-        }
-        Ok(())
-    }
     pub fn task_guard(self: &Arc<Self>) -> ParticipationTaskGuard {
+        self.guard(ParticipationTaskMemory::Participation(self.clone()))
+    }
+
+    pub fn prepare_task_memory(
+        self: &Arc<Self>,
+        stage: u32,
+    ) -> Result<(QueryMemoryBinding, ParticipationTaskGuard), novarocks_memory::lane::CoverageError>
+    {
+        let binding = self.memory.clone().for_task(stage)?;
+        let owner = match binding.memory_scope() {
+            Some(scope) => ParticipationTaskMemory::Task(scope.clone()),
+            None => ParticipationTaskMemory::Participation(self.clone()),
+        };
+        Ok((binding, self.guard(owner)))
+    }
+
+    fn guard(&self, memory: ParticipationTaskMemory) -> ParticipationTaskGuard {
         self.active_tasks
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_add(1)
             })
             .expect("actual query Task count fits usize");
         ParticipationTaskGuard {
-            context: Some(self.clone()),
+            memory: Some(memory),
             active_tasks: self.active_tasks.clone(),
         }
     }
 }
 
+enum ParticipationTaskMemory {
+    Task(novarocks_memory::MemoryScope),
+    Participation(Arc<ParticipationResources>),
+}
+
 /// One Task's actual resource reference. Completion owns this guard, rather
 /// than terminal publication, a task-key directory, or a runtime alias.
 pub struct ParticipationTaskGuard {
-    context: Option<Arc<ParticipationResources>>,
+    memory: Option<ParticipationTaskMemory>,
     active_tasks: Arc<AtomicUsize>,
 }
 impl ParticipationTaskGuard {
-    pub fn tracker(&self) -> Arc<MemTracker> {
-        self.context
-            .as_ref()
-            .expect("live query Task guard")
-            .tracker()
-    }
-    pub fn memory_binding(&self) -> &QueryMemoryBinding {
-        self.context
-            .as_ref()
-            .expect("live query Task guard")
-            .memory_binding()
+    pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
+        match self.memory.as_ref().expect("live query Task guard") {
+            ParticipationTaskMemory::Task(scope) => Some(scope),
+            ParticipationTaskMemory::Participation(context) => {
+                context.memory_binding().memory_scope()
+            }
+        }
     }
 }
 impl Drop for ParticipationTaskGuard {
     fn drop(&mut self) {
-        // Drop this Task's original context reference before publishing the
-        // diagnostic decrement. The counter survives independently for that order.
-        drop(self.context.take());
+        // The original memory reference exits before publishing the diagnostic decrement.
+        drop(self.memory.take());
         self.active_tasks
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_sub(1)
@@ -212,11 +161,6 @@ mod tests {
         let first = context.task_guard();
         let second = context.task_guard();
         assert_eq!(context.active_tasks(), 2);
-        assert!(Arc::ptr_eq(&first.tracker(), &context.tracker()));
-        assert_eq!(
-            first.memory_binding().account().id(),
-            second.memory_binding().account().id()
-        );
         drop(first);
         assert_eq!(context.active_tasks(), 1);
         drop(second);
@@ -248,13 +192,8 @@ mod tests {
     }
 
     #[test]
-    fn task_limit_drift_and_other_attempt_binding_cannot_replace_the_owner() {
+    fn other_attempt_binding_cannot_replace_the_owner() {
         let context = context();
-        context.validate_task_limit(Some(1024)).unwrap();
-        context.validate_task_limit(Some(1024)).unwrap();
-        context.validate_task_limit(None).unwrap();
-        assert!(context.validate_task_limit(Some(2048)).is_err());
-        assert_eq!(context.tracker().limit(), 1024);
         assert_eq!(context.active_tasks(), 0);
         let other =
             QueryExecutionId::new(context.execution().query_id(), AttemptId::new(2).unwrap())

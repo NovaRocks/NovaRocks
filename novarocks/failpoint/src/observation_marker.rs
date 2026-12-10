@@ -121,7 +121,6 @@ marker_registry! {
     TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT => ("NOVAROCKS_TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT", Fixture, FaultInjection, ["activation", "fault"]),
     MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),
     MEM_1_M07_HELD_LIVE_LOG_OWNER => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_LOG_OWNER", Fixture, Unconditional, ["role", "dev", "ino"]),
-    QUERY_WORK_RETIREMENT => ("NOVAROCKS_QUERY_WORK_RETIREMENT", Participation, Unconditional, ["account", "attempt", "backend", "committed_bytes", "limit_bytes", "peak_committed_bytes", "query"]),
     QUERY_MEMORY_RELEASED => ("NOVAROCKS_QUERY_MEMORY_RELEASED", Participation, Unconditional, ["accounted_bytes", "attempt", "backend", "limit_bytes", "peak_bytes", "query", "query_generation"]),
     REPLACEMENT_QUERY_BACKING => ("NOVAROCKS_REPLACEMENT_QUERY_BACKING", Participation, FaultInjection, ["attempt", "backend", "bytes", "event", "ownership", "query_high", "query_low", "scope", "token"]),
     CATALOG_INSTALL_FAILED => ("NOVAROCKS_CATALOG_INSTALL_FAILED", Catalog, Observation(CatalogLifecycle), ["execution_id"]),

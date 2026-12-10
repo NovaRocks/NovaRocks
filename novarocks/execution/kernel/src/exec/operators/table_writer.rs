@@ -674,9 +674,12 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
-        if state.query_delivery_account().is_some() {
-            // The finish actor settles actual encoded backing in the original
-            // Work before the Provider releases deletion authority.
+        let scope = state
+            .query_memory()
+            .and_then(|memory| memory.memory_scope());
+        if scope.is_some() || state.query_delivery_account().is_some() {
+            // The finish actor accounts for actual encoded backing before
+            // the Provider releases deletion authority.
             self.result_tracker
                 .lock()
                 .expect("table writer result tracker lock")
@@ -691,9 +694,7 @@ impl OperatorLifecycle for TableWriterOperator {
                     state.error_state(),
                     state.memory_observation(),
                     state.query_delivery_account(),
-                    state
-                        .query_memory()
-                        .and_then(|memory| memory.memory_scope()),
+                    scope,
                 )
             });
         if result.is_err() {

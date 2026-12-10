@@ -296,7 +296,8 @@ impl SinkKernel for RetainedAppend {
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }
 
-    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+    fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+        ctx.check_publication()?;
         self.lane.seal();
         self.diagnostics.record(&self.lane, "seal", None);
         self.sealed = true;

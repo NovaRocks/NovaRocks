@@ -80,6 +80,7 @@ impl<T> Sender<T> {
     pub(crate) fn prepare(
         &self,
         account: Option<&novarocks_memory::Account>,
+        memory: Option<&novarocks_memory::MemoryScope>,
     ) -> ExecutionResult<()> {
         if self.0.state.lock().unwrap().ready {
             return Ok(());
@@ -87,15 +88,25 @@ impl<T> Sender<T> {
         let mut state = self.0.state.lock().unwrap();
         if !state.ready {
             let mut values = VecDeque::new();
-            run_work(account, || {
+            let allocate = || {
                 values.try_reserve_exact(self.0.capacity).map_err(|source| {
                     ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
                         requested: self.0.capacity.saturating_mul(size_of::<T>()),
                         source,
                     })
                 })
-            })?;
-            check_work(account)?;
+            };
+            if let Some(scope) = memory {
+                scope.run(allocate).map_err(|cause| {
+                    ExecutionFailure::pooled_memory_refusal(scope, cause.into())
+                })??;
+                scope
+                    .check_limit()
+                    .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause))?;
+            } else {
+                run_work(account, allocate)?;
+                check_work(account)?;
+            }
             state.values = values;
             state.ready = true;
         }
@@ -227,7 +238,7 @@ mod tests {
     #[test]
     fn refused_publication_hides_value_and_returns_reserved_position() {
         let (sender, mut receiver) = channel(1);
-        sender.prepare(None).unwrap();
+        sender.prepare(None, None).unwrap();
         let permit = sender.clone().try_reserve_owned().ok().unwrap();
         assert_eq!(sender.capacity(), 0);
         assert_eq!(permit.publish(7, || Err("refused")), Err("refused"));
@@ -270,7 +281,7 @@ mod tests {
             .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1024).unwrap())
             .unwrap();
         let (sender, mut receiver) = channel(2);
-        sender.prepare(Some(&work)).unwrap();
+        sender.prepare(Some(&work), None).unwrap();
         let (available, observed) = signal();
         let (release, read) = signal();
         let waker = waker(Arc::new(PublicationObserver {
@@ -320,7 +331,7 @@ mod tests {
     #[test]
     fn receiver_close_wins_before_original_publication_callback() {
         let (sender, mut receiver) = channel(1);
-        sender.prepare(None).unwrap();
+        sender.prepare(None, None).unwrap();
         let permit = sender.clone().try_reserve_owned().ok().unwrap();
         receiver.close();
         assert_eq!(

@@ -32,7 +32,6 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
     RuntimeFilterSessionRef,
 };
-use novarocks_execution_contract::failure::SharedFailureCause;
 use novarocks_proto_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
 use novarocks_types::UniqueId;
 
@@ -120,7 +119,6 @@ impl WorkerRuntimeFilterParticipantFactory {
                 "invalid runtime filter transport policy: {error:?}"
             ))
         })?;
-        let observation = sender_work.observation().cloned();
         let delivery = sender_work
             .memory_scope()
             .cloned()
@@ -140,7 +138,6 @@ impl WorkerRuntimeFilterParticipantFactory {
                 Arc::new(state),
                 transport_policy,
                 transport.sink.clone(),
-                observation,
             )?;
             let reporter = reporting.then(|| sender_work.delivery_failure_reporter());
             Ok::<_, RuntimeFilterContractError>((participant, transport, reporter))
@@ -165,7 +162,6 @@ pub struct RuntimeFilterParticipant {
     state: Arc<WorkerRuntimeFilterParticipant>,
     outbound: Arc<BackendParticipantOutbound>,
     dispatch_closed: Arc<RwLock<bool>>,
-    observation: Option<novarocks_memory::LaneShards>,
     close_hook: RuntimeFilterParticipantCloseHook,
     #[cfg(novarocks_dev_controls)]
     accepted_contribution_retry_rendezvous: AcceptedContributionRetryRendezvous,
@@ -279,7 +275,6 @@ impl RuntimeFilterParticipant {
         state: Arc<WorkerRuntimeFilterParticipant>,
         transport_policy: WorkerRuntimeFilterRetryPolicy,
         transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
-        observation: Option<novarocks_memory::LaneShards>,
     ) -> Result<Arc<Self>, RuntimeFilterContractError> {
         let outbound = Arc::new(BackendParticipantOutbound::new(
             install.clone(),
@@ -295,15 +290,10 @@ impl RuntimeFilterParticipant {
             state,
             outbound,
             dispatch_closed: Arc::new(RwLock::new(false)),
-            observation,
             close_hook: Arc::new(|_, _| Ok(())),
             #[cfg(novarocks_dev_controls)]
             accepted_contribution_retry_rendezvous: AcceptedContributionRetryRendezvous::new(),
         }))
-    }
-
-    pub fn work_publication_failure(&self) -> Option<SharedFailureCause> {
-        self.state.memory_delivery()?.failure()
     }
 
     pub fn session_for_task(
@@ -401,10 +391,7 @@ impl RuntimeFilterParticipant {
         {
             return rejected(QUERY_UNAVAILABLE_REJECTION);
         }
-        match &self.observation {
-            Some(owner) => owner.run(|| self.dispatch_admitted_envelope(envelope)),
-            None => self.dispatch_admitted_envelope(envelope),
-        }
+        self.dispatch_admitted_envelope(envelope)
     }
 
     fn dispatch_admitted_envelope(
@@ -590,7 +577,6 @@ impl RuntimeFilterParticipant {
             state: Arc::clone(&self.state),
             outbound: Arc::clone(&self.outbound),
             dispatch_closed: Arc::clone(&self.dispatch_closed),
-            observation: self.observation.clone(),
             close_hook,
             #[cfg(novarocks_dev_controls)]
             accepted_contribution_retry_rendezvous: AcceptedContributionRetryRendezvous::new(),
@@ -1140,7 +1126,6 @@ mod tests {
                 state,
                 transport_policy,
                 transport_sink,
-                None,
             )
         }
     }

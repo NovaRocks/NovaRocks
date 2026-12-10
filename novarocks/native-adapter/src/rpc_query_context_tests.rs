@@ -158,12 +158,22 @@ mod tests {
         let context = runtime
             .establish_query_resources(execution(id, 1), request(Some(4096)))
             .unwrap();
+        let original_scope = memory(&context).record_ref();
         let generation = memory(&context).query().generation();
         let weak = Arc::downgrade(&context);
-        let guard = context.task_guard();
+        let (task_memory, guard) = context.prepare_task_memory(3).unwrap();
+        let task_scope = task_memory.memory_scope().unwrap().record_ref();
+        assert_ne!(task_scope, original_scope);
+        assert_eq!(guard.memory_scope().unwrap().record_ref(), task_scope);
+        assert_eq!(context.active_tasks(), 1);
+        drop(task_memory);
         drop(context);
+        assert!(weak.upgrade().is_none());
 
-        assert_eq!(weak.upgrade().unwrap().active_tasks(), 1);
+        assert_eq!(
+            guard.memory_scope().unwrap().query().generation(),
+            generation
+        );
         assert!(
             runtime
                 .establish_query_resources(execution(id, 2), request(Some(8192)))

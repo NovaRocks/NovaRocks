@@ -334,13 +334,14 @@ impl<O> WriterShared<O> {
         &self,
         output: O,
         work: Option<&novarocks_memory::Account>,
+        memory: Option<&novarocks_memory::MemoryScope>,
     ) -> ExecutionResult<()> {
         let mut result = self.result.lock().expect("async writer result lock");
         debug_assert!(
             result.is_none(),
             "async writer publishes one terminal result"
         );
-        check_work(work)?;
+        ActorProducerDelivery::for_owner(work, memory).publish()?;
         *result = Some(output);
         // Result and semantic completion form one monotonic terminal
         // publication. The result slot is consumer-owned afterwards and can
@@ -448,7 +449,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         finish_mapper: FinishMapper<O>,
     ) -> Self {
         let owner = Self::new_dormant(execution, request, config, finish_mapper);
-        owner.sender.as_ref().unwrap().prepare(None).unwrap();
+        owner.sender.as_ref().unwrap().prepare(None, None).unwrap();
         owner
     }
 
@@ -507,7 +508,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             return Ok(());
         }
         if let Some(sender) = &self.sender {
-            sender.prepare(delivery)?;
+            sender.prepare(delivery, memory)?;
         }
         if let Some(work) = delivery {
             let cleanup = work
@@ -536,8 +537,14 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         // Install the original guard before the executor can cancel an unpolled
         // task. Its receiver already owns every accepted queued command.
         self.join = Some(executor.spawn_task_actor(task, memory, observation, || {
-            let frame =
-                WriterActorFrame::new(start, shared, config, runtime_error.clone(), actor_delivery);
+            let frame = WriterActorFrame::new(
+                start,
+                shared,
+                config,
+                runtime_error.clone(),
+                actor_delivery,
+                memory.cloned(),
+            );
             supervise_actor(frame)
         })?);
         Ok(())
@@ -1232,6 +1239,7 @@ struct WriterActorFrame<O> {
     shared: Arc<WriterShared<O>>,
     signal: Arc<RuntimeErrorState>,
     work: Option<novarocks_memory::Account>,
+    memory: Option<novarocks_memory::MemoryScope>,
     completed: bool,
 }
 impl<O> Drop for WriterActorFrame<O> {
@@ -1287,6 +1295,7 @@ impl<O: Send + 'static> WriterActorFrame<O> {
         config: AsyncWriterQueueConfig,
         signal: Arc<RuntimeErrorState>,
         account: Option<novarocks_memory::Account>,
+        memory: Option<novarocks_memory::MemoryScope>,
     ) -> Self {
         Self {
             future: Some(std::mem::ManuallyDrop::new(Box::pin(run_writer_actor(
@@ -1295,10 +1304,12 @@ impl<O: Send + 'static> WriterActorFrame<O> {
                 config,
                 signal.clone(),
                 account.clone(),
+                memory.clone(),
             )))),
             shared,
             signal,
             work: account,
+            memory,
             completed: false,
         }
     }
@@ -1307,6 +1318,7 @@ async fn supervise_actor<O: Send + 'static>(mut frame: WriterActorFrame<O>) {
     let shared = frame.shared.clone();
     let signal = frame.signal.clone();
     let work = frame.work.clone();
+    let memory = frame.memory.clone();
     let outcome = futures::future::poll_fn(|cx| {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             frame.future.as_mut().unwrap().as_mut().poll(cx)
@@ -1342,7 +1354,9 @@ async fn supervise_actor<O: Send + 'static>(mut frame: WriterActorFrame<O>) {
     shared.phase(WriterPhase::Publish);
     match outcome.and_then(std::mem::ManuallyDrop::into_inner) {
         Some(output) => {
-            if let Err(error) = shared.publish_terminal_success(output, work.as_ref()) {
+            if let Err(error) =
+                shared.publish_terminal_success(output, work.as_ref(), memory.as_ref())
+            {
                 shared.set_error(error, &signal);
                 shared.set_done();
             }
@@ -1523,10 +1537,12 @@ async fn await_lifecycle<
     signal: &RuntimeErrorState,
     phase: WriterPhase,
     account: Option<&novarocks_memory::Account>,
+    memory: Option<&novarocks_memory::MemoryScope>,
 ) -> Result<ExecutionResult<T>, ExecutionFailure> {
-    let mut delivery = match account {
-        Some(_) => ActorProducerDelivery::new(account),
-        None => ActorProducerDelivery::cleanup_only(shared.cleanup_work.get()),
+    let mut delivery = if account.is_some() || memory.is_some() {
+        ActorProducerDelivery::for_owner(account, memory)
+    } else {
+        ActorProducerDelivery::cleanup_only(shared.cleanup_work.get())
     };
     match await_supervised(
         construct,
@@ -1571,6 +1587,7 @@ async fn abort_writer<O: Send>(
         shared,
         runtime_error,
         WriterPhase::Abort,
+        None,
         None,
     );
     tokio::pin!(abort);
@@ -1658,11 +1675,10 @@ async fn prepare_governed_writer_finish<O: Send>(
     writer: &mut dyn ConnectorBatchWriter,
     shared: &WriterShared<O>,
     signal: &RuntimeErrorState,
-    account: &novarocks_memory::Account,
+    mut delivery: ActorProducerDelivery<'_>,
     accepted_rows: u64,
     mapper: &mut Option<ManuallyDrop<FinishMapper<O>>>,
 ) -> GovernedWriterFinish<O> {
-    let mut delivery = ActorProducerDelivery::new(Some(account));
     let prepared = match await_supervised(
         move || writer.prepare_finish(),
         shared,
@@ -1711,7 +1727,7 @@ async fn prepare_governed_writer_finish<O: Send>(
         }
         if output.is_some() && may_seal_writer(shared) {
             // The prepared inventory and encoded output are both still
-            // owned at the Work decision that precedes the Provider seal.
+            // owned when the Task decides whether the Provider may seal.
             match delivery.publish() {
                 Ok(()) => {
                     shared.phase(WriterPhase::Finish);
@@ -1769,6 +1785,7 @@ async fn run_writer_actor<O: Send + 'static>(
     config: AsyncWriterQueueConfig,
     runtime_error: Arc<RuntimeErrorState>,
     account: Option<novarocks_memory::Account>,
+    memory: Option<novarocks_memory::MemoryScope>,
 ) -> Option<O> {
     let WriterStart {
         execution,
@@ -1777,7 +1794,7 @@ async fn run_writer_actor<O: Send + 'static>(
         finish_mapper,
     } = start;
     let execution_ref = execution.as_ref();
-    let mut delivery = ActorProducerDelivery::new(account.as_ref());
+    let mut delivery = ActorProducerDelivery::for_owner(account.as_ref(), memory.as_ref());
     let writer = match await_supervised(
         move || execution_ref.open_writer(request),
         shared.as_ref(),
@@ -1872,6 +1889,7 @@ async fn run_writer_actor<O: Send + 'static>(
                     &runtime_error,
                     WriterPhase::Append,
                     account.as_ref(),
+                    memory.as_ref(),
                 )
                 .await;
                 if shared.unresolved.load(Ordering::Acquire) {
@@ -1937,7 +1955,7 @@ async fn run_writer_actor<O: Send + 'static>(
                 }
             }
             WriterCommand::Finish => {
-                if let Some(account) = account.as_ref() {
+                if account.is_some() || memory.is_some() {
                     let mut mapper = Some(ManuallyDrop::new(
                         finish_mapper.take().expect("one original finish mapper"),
                     ));
@@ -1945,7 +1963,7 @@ async fn run_writer_actor<O: Send + 'static>(
                         writer.as_mut(),
                         shared.as_ref(),
                         &runtime_error,
-                        account,
+                        ActorProducerDelivery::for_owner(account.as_ref(), memory.as_ref()),
                         accepted_rows,
                         &mut mapper,
                     )
@@ -2010,6 +2028,7 @@ async fn run_writer_actor<O: Send + 'static>(
                     shared.as_ref(),
                     &runtime_error,
                     WriterPhase::Finish,
+                    None,
                     None,
                 )
                 .await
@@ -2565,7 +2584,7 @@ pub(crate) mod tests {
         let empty = owner.take_output();
         let shared = Arc::clone(&owner.shared);
         let publisher =
-            std::thread::spawn(move || shared.publish_terminal_success(17, None).unwrap());
+            std::thread::spawn(move || shared.publish_terminal_success(17, None, None).unwrap());
         let publication = publisher.join();
         // The real publication has actually completed between the old two
         // consumer reads. The old branch would report missing despite the
@@ -2617,7 +2636,7 @@ pub(crate) mod tests {
         let publisher = std::thread::spawn(move || {
             let blocked = matches!(shared.result.try_lock(), Err(TryLockError::WouldBlock));
             let _ = blocked_tx.send(blocked);
-            shared.publish_terminal_success(17, None).unwrap();
+            shared.publish_terminal_success(17, None, None).unwrap();
         });
         let blocked = blocked_rx.recv_timeout(Duration::from_secs(5));
         let _ = release_tx.send(());
@@ -2665,7 +2684,10 @@ pub(crate) mod tests {
         assert!(is_missing_terminal(&missing.poll_output().unwrap_err()));
 
         let produced = terminal_observation_owner();
-        produced.shared.publish_terminal_success(17, None).unwrap();
+        produced
+            .shared
+            .publish_terminal_success(17, None, None)
+            .unwrap();
         assert_eq!(produced.poll_output().unwrap(), Poll::Ready(17));
         assert!(is_missing_terminal(&produced.poll_output().unwrap_err()));
         let runtime_error = RuntimeErrorState::default();
@@ -2681,7 +2703,7 @@ pub(crate) mod tests {
         let shared = WriterShared::<u64>::new();
         let runtime_error = RuntimeErrorState::default();
 
-        shared.publish_terminal_success(17, None).unwrap();
+        shared.publish_terminal_success(17, None, None).unwrap();
         assert_eq!(shared.result.lock().expect("result lock").take(), Some(17));
 
         // The sink-I/O task runs this check only after the actor future exits.
@@ -2967,9 +2989,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn governed_writer_maps_and_checks_original_backing_before_preseal_commit() {
+    fn task_writer_checks_original_pooled_backing_before_provider_seals() {
         use novarocks_failure_types::FailureProjection;
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
         use novarocks_spi::connector::write_stack::ConnectorPreparedWriterFinish;
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::ptr::NonNull;
@@ -3027,7 +3052,6 @@ pub(crate) mod tests {
             events: Arc<Events>,
             allocator: Arc<AttributingAllocator<System>>,
             layout: Layout,
-            work: novarocks_memory::Account,
             backing: Option<Backing>,
             fragments: Vec<ConnectorCommitFragment>,
         }
@@ -3039,8 +3063,8 @@ pub(crate) mod tests {
             fn seal(self: Box<Self>) -> Vec<ConnectorCommitFragment> {
                 let writer = self.0;
                 assert_eq!(
-                    writer.work.work_committed_bytes(),
-                    Some(writer.allocator.snapshot().live_bytes)
+                    writer.events.encoded_live_bytes.load(Ordering::SeqCst),
+                    writer.allocator.snapshot().live_bytes
                 );
                 assert_eq!(writer.events.mapped.load(Ordering::SeqCst), 1);
                 assert_eq!(writer.events.sealed.fetch_add(1, Ordering::SeqCst), 0);
@@ -3066,8 +3090,8 @@ pub(crate) mod tests {
                     .as_mut()
                     .expect("original retained Append backing");
                 assert_eq!(
-                    self.work.work_committed_bytes(),
-                    Some(self.allocator.snapshot().live_bytes)
+                    self.allocator.snapshot().live_bytes,
+                    (self.layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64
                 );
                 backing.grow();
                 self.fragments.push(
@@ -3113,11 +3137,12 @@ pub(crate) mod tests {
         let charge = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
         for (limit, accepted) in [(4 * charge, true), (2 * charge + charge / 2, false)] {
             let runtime = runtime();
-            let work = runtime
-                .memory_authority()
-                .create_governed_work(
-                    novarocks_memory::ExternalRef::NONE,
-                    std::num::NonZeroU64::new(limit).unwrap(),
+            let manager = LocalMemoryManager::for_worker(1 << 20, 0, limit).unwrap();
+            let query = manager.open_query(ExternalRef::new(65, 3), None).unwrap();
+            let scope = query
+                .open_memory_scope(
+                    &Arc::new(AttemptMemoryLimit::new()),
+                    MemoryConsumer::Stage(4),
                 )
                 .unwrap();
             let allocated = Arc::new(AttributingAllocator::new(System));
@@ -3128,7 +3153,6 @@ pub(crate) mod tests {
                     events: events.clone(),
                     allocator: allocated.clone(),
                     layout,
-                    work: work.clone(),
                     backing: None,
                     fragments: Vec::new(),
                 })),
@@ -3157,13 +3181,14 @@ pub(crate) mod tests {
                     runtime.services().sink_io().clone(),
                     signal.clone(),
                     None,
-                    Some(&work),
                     None,
+                    Some(&scope),
                 )
                 .unwrap();
             owner.enqueue(batch(1), layout.size()).unwrap();
             owner.request_finish().unwrap();
-            wait_until(|| owner.is_done());
+            wait_until(|| owner.actor_exited());
+            assert!(owner.is_done());
             assert_eq!(events.mapped.load(Ordering::SeqCst), 1);
             assert_eq!(events.sealed.load(Ordering::SeqCst), usize::from(accepted));
             assert_eq!(
@@ -3176,25 +3201,22 @@ pub(crate) mod tests {
             );
             if accepted {
                 let output = owner.take_output().expect("authorized encoded backing");
-                assert_eq!(work.work_committed_bytes(), Some(charge));
                 assert!(signal.error().is_none());
                 drop(output);
             } else {
                 assert!(owner.take_output().is_none());
-                let refusal = work.work_terminal_failure().unwrap();
-                assert!(matches!(
-                    &refusal,
-                    novarocks_memory::CapacityError::QueryLimit(facts)
-                    if facts.committed == events.encoded_live_bytes.load(Ordering::SeqCst)
-                        && facts.limit == limit
-                ));
-                let original = novarocks_memory_failure::WorkPublicationFailure(refusal.into());
+                let refusal = scope.check_limit().unwrap_err();
+                assert_eq!(refusal.limit_bytes, limit);
+                assert_eq!(
+                    i128::from(refusal.allocated_bytes) + i128::from(refusal.delta_bytes),
+                    i128::from(events.encoded_live_bytes.load(Ordering::SeqCst))
+                );
                 assert_eq!(
                     signal.error().unwrap().failure_fact(),
-                    original.failure_fact()
+                    novarocks_memory_failure::ExceededMemoryLimitFailure(refusal).failure_fact()
                 );
             }
-            assert_eq!(work.work_committed_bytes(), Some(0));
+            assert_eq!(query.accounted_bytes(), 0);
             assert_eq!(allocated.snapshot().live_bytes, 0);
         }
     }
@@ -4185,7 +4207,7 @@ pub(crate) mod tests {
         let tracker = MemTracker::new_root("full-writer-mailbox");
         owner.set_mem_tracker(Arc::clone(&tracker));
         let (full_sender, _full_receiver) = mpsc::channel(1);
-        full_sender.prepare(None).unwrap();
+        full_sender.prepare(None, None).unwrap();
         full_sender
             .try_send(WriterCommand::Finish)
             .expect("prefill test mailbox");
@@ -5186,6 +5208,7 @@ pub(crate) mod tests {
                 &shared,
                 &signal,
                 WriterPhase::Append,
+                None,
                 None,
             )
             .await;

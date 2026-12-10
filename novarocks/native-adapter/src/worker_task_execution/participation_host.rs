@@ -739,8 +739,6 @@ impl RpcParticipationHost {
             .establish_participation_query_resources(
                 execution_id,
                 (&options).into(),
-                #[cfg(any(test, novarocks_dev_controls))]
-                issuer,
                 installed
                     .memory_limit
                     .get_or_init(|| Arc::new(novarocks_memory::AttemptMemoryLimit::new())),
@@ -894,12 +892,11 @@ impl RpcParticipationHost {
         let Some(scope) = memory.memory_scope() else {
             return decode();
         };
-        let contribution = scope.run(decode).map_err(|_| {
+        let contribution = scope.run(decode).map_err(|cause| {
             super::execution_host::execution_rejection(
-                novarocks_execution::runtime::task::ExecutionFailure::from_domain(
-                    novarocks_memory_failure::WorkPublicationFailure(
-                        novarocks_memory::WorkPublicationError::BindingUnavailable,
-                    ),
+                novarocks_execution::runtime::task::ExecutionFailure::pooled_memory_refusal(
+                    scope,
+                    cause.into(),
                 ),
             )
         })??;
@@ -2572,8 +2569,8 @@ mod tests {
                     )
                     .unwrap(),
                 )),
-                None => crate::rpc_query_context::RpcQueryContextRuntime::new_fixture(
-                    crate::worker_test_support::test_memory_authority(),
+                None => crate::rpc_query_context::RpcQueryContextRuntime::new(
+                    crate::worker_test_support::test_local_memory(),
                 ),
             };
             let host = Arc::new(RpcParticipationHost::new(
@@ -3143,24 +3140,31 @@ mod tests {
                 &credential(1, ANNOUNCED_SCOPE, live_until()),
             )
             .expect("admitted participation initializes its real execution resources");
+        let context = fixture
+            .host
+            .query_context(participation.query_execution_id())
+            .unwrap();
+        let memory = context.memory_binding().memory_scope().unwrap();
         let tracker = fixture
             .host
             .queries
-            .type_construction_tracker(
-                &fixture
-                    .host
-                    .query_context(participation.query_execution_id())
-                    .unwrap(),
-                None,
-            )
+            .type_construction_tracker(&context, None)
             .expect("the first task can borrow the already-established tracker");
         let installed = fixture.host.active_participation(participation).unwrap();
         let control = super::ParticipationTypeConstructionControl(&installed);
         let creator =
-            crate::type_construction::TypeConstruction::try_with_control(tracker.clone(), &control)
+            crate::type_construction::TypeConstruction::try_with_control(tracker, &control)
                 .unwrap();
-        let held = tracker.current();
-        assert!(held > 0);
+        let backing = memory
+            .run(|| {
+                creator
+                    .request_layout(std::alloc::Layout::new::<[u8; 1024]>())
+                    .unwrap();
+                Box::new([0_u8; 1024])
+            })
+            .unwrap();
+        let held = memory.accounted_bytes();
+        assert!(held >= 1024);
         fixture.release(participation);
         assert!(matches!(
             creator.request_layout(std::alloc::Layout::new::<u64>()),
@@ -3169,12 +3173,13 @@ mod tests {
             ))
         ));
         assert_eq!(
-            tracker.current(),
+            memory.accounted_bytes(),
             held,
             "release does not manufacture construction exit"
         );
         drop(creator);
-        assert_eq!(tracker.current(), 0);
+        drop(backing);
+        assert_eq!(memory.accounted_bytes(), 0);
         assert!(
             fixture
                 .host

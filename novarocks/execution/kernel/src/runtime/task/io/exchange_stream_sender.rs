@@ -45,7 +45,7 @@ use tokio_util::sync::CancellationToken;
 use crate::runtime::endpoint::RuntimeEndpoint;
 use crate::runtime::exchange_slots::ExchangePublicationRefusal;
 use crate::runtime::observable::Observable;
-use crate::runtime::task::{ExecutionReason, SharedDomainFailure};
+use crate::runtime::task::{ExecutionFailure, ExecutionReason, SharedDomainFailure};
 
 use super::ExchangeFrameTransmitter;
 #[cfg(novarocks_dev_controls)]
@@ -53,9 +53,10 @@ use super::exchange::ExchangeDispatchTestPhase;
 use super::exchange::ExchangeNormalCloseAccepted;
 use super::exchange_retained_payload::{ExchangeRetainedPayload, SendBufferObligation};
 use super::exchange_unit::{
-    EXCHANGE_ROUTE_FAILURE_STOP, ExchangeCallActivity, ExchangeCallOutcome, ExchangeDeliverySizing,
-    ExchangeDemandCallOutcome, ExchangeDemandEntry, ExchangeDemandOperation, ExchangeGrantNotice,
-    ExchangeUnitFrame, ExchangeUnitPayload, ExchangeUnitReceiverFrame,
+    EXCHANGE_ROUTE_FAILURE_STOP, ExchangeCallActivity, ExchangeCallMemory, ExchangeCallOutcome,
+    ExchangeDeliverySizing, ExchangeDemandCallOutcome, ExchangeDemandEntry,
+    ExchangeDemandOperation, ExchangeGrantNotice, ExchangeUnitFrame, ExchangeUnitPayload,
+    ExchangeUnitReceiverFrame,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,6 +69,7 @@ pub enum ExchangeUnitSenderError {
     AfterEnd,
     RetentionBacking(SharedDomainFailure),
     Publication(ExchangePublicationRefusal),
+    TaskMemory(ExecutionFailure),
     Kernel(StreamError),
 }
 
@@ -86,6 +88,7 @@ impl fmt::Display for ExchangeUnitSenderError {
             Self::AfterEnd => f.write_str("exchange stream cannot publish after End"),
             Self::RetentionBacking(error) => error.fmt(f),
             Self::Publication(error) => error.fmt(f),
+            Self::TaskMemory(error) => error.fmt(f),
             Self::Kernel(error) => error.fmt(f),
         }
     }
@@ -96,6 +99,7 @@ impl FailureProjection for ExchangeUnitSenderError {
         match self {
             Self::Kernel(error) => return error.failure_fact(),
             Self::RetentionBacking(error) => return error.failure_fact(),
+            Self::TaskMemory(error) => return error.failure_fact(),
             Self::Publication(error) => return error.clone().into_failure().failure_fact(),
             _ => {}
         }
@@ -622,6 +626,7 @@ pub struct ExchangeStreamSender {
     state: Mutex<SenderState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
     work: Option<Account>,
+    task_memory: Option<ExchangeCallMemory>,
 }
 
 fn publication_error(error: WorkPublicationError) -> ExchangeUnitSenderError {
@@ -641,23 +646,25 @@ impl ExchangeStreamSender {
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
-        Self::try_new_with_work(
+        Self::try_new_with_memory(
             config,
             transmitter,
             scheduler,
             observable,
             observation,
             None,
+            None,
         )
     }
 
-    pub(super) fn try_new_with_work(
+    pub(super) fn try_new_with_memory(
         config: ExchangeStreamSenderConfig,
         transmitter: Arc<dyn ExchangeFrameTransmitter>,
         scheduler: Arc<ExchangeUnitSendScheduler>,
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
         work: Option<&Account>,
+        task_memory: Option<ExchangeCallMemory>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
         let build = || {
             Self::build(
@@ -667,8 +674,19 @@ impl ExchangeStreamSender {
                 observable,
                 observation,
                 work.cloned(),
+                task_memory.clone(),
             )
         };
+        if let Some(binding) = task_memory.as_ref() {
+            let sender = binding.scope.run(build).map_err(|cause| {
+                ExchangeUnitSenderError::TaskMemory(ExecutionFailure::pooled_memory_refusal(
+                    &binding.scope,
+                    cause.into(),
+                ))
+            })??;
+            sender.check_memory_publication()?;
+            return Ok(sender);
+        }
         let Some(work) = work else {
             return build();
         };
@@ -684,6 +702,7 @@ impl ExchangeStreamSender {
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
         work: Option<Account>,
+        task_memory: Option<ExchangeCallMemory>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
         if config.sender_count == 0
             || config.stream.source().sender_ordinal() >= config.sender_count
@@ -705,6 +724,7 @@ impl ExchangeStreamSender {
             stop_cancellation: CancellationToken::new(),
             observation,
             work,
+            task_memory,
             state: Mutex::new(SenderState {
                 payloads: VecDeque::new(),
                 produced_through: 0,
@@ -743,6 +763,21 @@ impl ExchangeStreamSender {
 
     pub fn observable(&self) -> &Arc<Observable> {
         &self.observable
+    }
+
+    fn check_memory_publication(&self) -> Result<(), ExchangeUnitSenderError> {
+        if let Some(binding) = &self.task_memory {
+            return binding.scope.check_limit().map_err(|cause| {
+                ExchangeUnitSenderError::TaskMemory(ExecutionFailure::task_memory_limit(
+                    &binding.scope,
+                    cause,
+                ))
+            });
+        }
+        if let Some(work) = &self.work {
+            check_publication(work)?;
+        }
+        Ok(())
     }
 
     fn run_observed<T>(&self, step: impl FnOnce() -> T) -> T {
@@ -861,9 +896,7 @@ impl ExchangeStreamSender {
                     ),
                 ))
             })?;
-            if let Some(work) = &self.work {
-                check_publication(work)?;
-            }
+            self.check_memory_publication()?;
             state.payloads.push_back(RetainedPayload {
                 range,
                 bytes: payload.clone(),
@@ -902,9 +935,7 @@ impl ExchangeStreamSender {
                 let sequence = state.produced_through.checked_add(1).ok_or(
                     ExchangeUnitSenderError::Kernel(StreamError::SequenceOverflow),
                 )?;
-                if let Some(work) = &self.work {
-                    check_publication(work)?;
-                }
+                self.check_memory_publication()?;
                 state.produced_through = sequence;
                 state.end = Some(ExchangeEnd {
                     sequence: ExchangeUnitSequence::try_new(sequence)
@@ -1044,6 +1075,7 @@ impl ExchangeStreamSender {
             }
             sender.notify();
         })
+        .with_task_memory(self.task_memory.as_ref())
     }
 
     // Retry timers count as control activity, but must not retain the sender.
@@ -1062,6 +1094,7 @@ impl ExchangeStreamSender {
                 sender.notify();
             }
         })
+        .with_task_memory(self.task_memory.as_ref())
     }
 
     fn stop_outcome(self: &Arc<Self>, outcome: ExchangeDemandCallOutcome) {
@@ -1768,9 +1801,8 @@ impl ExchangeStreamSender {
                 .map_err(|error| publication_error(error).failure_fact())??,
             None => prepare()?,
         };
-        if let Some(work) = &self.work {
-            check_publication(work).map_err(|error| error.failure_fact())?;
-        }
+        self.check_memory_publication()
+            .map_err(|error| error.failure_fact())?;
         let range = receiver.request_range().expect("nonempty batch");
         let first = range.first.get();
         let last = range.last.get();
@@ -1812,7 +1844,16 @@ impl ExchangeStreamSender {
 
     fn dispatch(self: &Arc<Self>, permit: SendPermit) {
         // The shared scheduler can drive another query on the current stack.
-        self.run_observed(|| self.dispatch_observed(permit));
+        if let Some(binding) = &self.task_memory {
+            if let Err(cause) = binding.scope.run(|| self.dispatch_observed(permit)) {
+                let failure = ExecutionFailure::pooled_memory_refusal(&binding.scope, cause.into());
+                let fact = failure.failure_fact();
+                binding.control.set_error(failure);
+                self.fail(fact);
+            }
+        } else {
+            self.run_observed(|| self.dispatch_observed(permit));
+        }
     }
 
     fn dispatch_observed(self: &Arc<Self>, mut permit: SendPermit) {
@@ -1825,6 +1866,13 @@ impl ExchangeStreamSender {
             Ok(Some(dispatch)) => dispatch,
             Ok(None) => return,
             Err(failure) => {
+                if let Some(binding) = &self.task_memory
+                    && let Err(ExchangeUnitSenderError::TaskMemory(error)) =
+                        self.check_memory_publication()
+                    && error.failure_fact() == failure
+                {
+                    binding.control.set_error(error);
+                }
                 self.fail(failure);
                 return;
             }
@@ -1852,7 +1900,8 @@ impl ExchangeStreamSender {
             sender.notify();
             sender.refresh();
             drop(permit);
-        });
+        })
+        .with_task_memory(self.task_memory.as_ref());
         let sender = Arc::clone(self);
         self.transmitter.deliver_unit(
             frame,

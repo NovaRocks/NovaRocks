@@ -29,6 +29,8 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::Generation;
 use novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate;
+#[cfg(test)]
+use novarocks_memory::ExternalRef;
 use novarocks_types::{
     AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
 };
@@ -120,8 +122,6 @@ impl ParticipationWorkTestOwner {
                 scan_requested: false,
                 scan_upper: None,
                 scan_after: None,
-                query_memory: None,
-                query_binding: None,
                 delivery_failure: None,
                 delivery_failure_reported: false,
             }),
@@ -219,10 +219,6 @@ impl ParticipationWorkTestOwner {
             .0
             .ledger
             .remove_scope(self.registry.0.scope.id())?;
-        self.registry.retire_memory_after_scope_exit(
-            novarocks_worker_decisions::lease::MonotonicInstant::from_origin(Duration::ZERO),
-        );
-        assert!(!self.registry.has_unsettled_query_memory());
         self.finished = true;
         assert!(self.registry.0.ledger.is_empty());
         Ok(true)

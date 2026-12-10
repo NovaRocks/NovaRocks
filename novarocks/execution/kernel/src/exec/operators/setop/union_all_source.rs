@@ -203,41 +203,53 @@ mod tests {
     }
 
     #[test]
-    fn zero_growth_union_end_checks_work_before_declaring_normal_exhaustion() {
+    fn zero_growth_union_end_checks_task_memory_before_declaring_normal_exhaustion() {
+        use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
+        use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
         use novarocks_memory::attribution::AttributingAllocator;
-        use novarocks_memory::{CapacityError, ExternalRef};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
+        use novarocks_value_arrays::decode::ValueConversionContext;
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::num::NonZeroU64;
 
-        let authority = crate::runtime::execution_runtime::test_memory_authority();
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1024).unwrap())
+        let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
+        let query = manager.open_query(ExternalRef::new(5, 3), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
             .unwrap();
+        let control = crate::runtime::runtime_state::RuntimeErrorState::default();
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
+        let mut conversions = ValueConversionContext::default();
+        let step =
+            DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
         let state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(1, 7, 1024, 1024);
         let tracker = shared.queue_mem_tracker(&state);
         shared
-            .publish_chunk(tracker.as_ref(), one_row_chunk(), Some(&work))
+            .publish_chunk(tracker.as_ref(), one_row_chunk(), Some(&step))
             .unwrap();
 
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(1024, 8).unwrap();
-        let backing = work
-            .run_work_scope(|| unsafe { allocator.alloc(layout) })
-            .unwrap();
+        let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
         assert!(!backing.is_null());
-        assert!(shared.producer_finished_with_work(Some(&work)).is_err());
-        assert!(matches!(
-            work.work_terminal_failure(),
-            Some(CapacityError::QueryLimit(_))
-        ));
+        let error = shared.publish_producer_finished(Some(&step)).unwrap_err();
+        assert_eq!(
+            error.failure_fact().reason(),
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+        );
         assert!(matches!(shared.next_chunk(), SourceRead::Chunk(chunk) if chunk.len() == 1));
         assert!(matches!(shared.next_chunk(), SourceRead::Pending));
         assert!(!shared.normal_input_exhausted());
         shared.producer_abandoned();
         assert!(!shared.normal_input_exhausted());
         unsafe { allocator.dealloc(backing, layout) };
-        assert_eq!(work.work_committed_bytes(), Some(0));
+        assert_eq!(query.accounted_bytes(), 0);
     }
 
     #[test]

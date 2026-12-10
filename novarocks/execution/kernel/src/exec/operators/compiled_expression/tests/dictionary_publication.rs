@@ -43,7 +43,7 @@ use novarocks_expression::{
 };
 use novarocks_expression_types::{RootOrdinal, ValueId};
 use novarocks_local_program::*;
-use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionArgumentType,
     FunctionValueType, SemanticParameters, ValueTypeStorageLifetime,
@@ -52,11 +52,7 @@ use novarocks_types::{
     QueryId, SlotId,
     identity::{AttemptId, QueryExecutionId},
 };
-use std::{
-    collections::BTreeSet,
-    num::{NonZeroU64, NonZeroUsize},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, num::NonZeroUsize, sync::Arc};
 
 fn unit(text: &str, input: FunctionValueType) -> (Arc<CompiledExprSet>, FunctionValueType) {
     let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
@@ -258,16 +254,16 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
     use novarocks_spi::connector::read_stack::ConnectorTurnControl;
 
     let program = adjacent_projects();
-    let mut config = AuthorityConfig::new(128 << 20, 128 << 20, 0);
-    config.max_accounts = 16;
-    config.max_active_owners = 16;
-    config.metadata_budget_bytes = 64 << 10;
-    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 << 20).unwrap())
-        .unwrap();
     let identity = QueryExecutionId::new(QueryId::new(23, 24), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(identity, authority, work).unwrap();
+    let manager = LocalMemoryManager::for_worker(128 << 20, 0, 16 << 20).unwrap();
+    let query = manager.open_query(ExternalRef::new(23, 24), None).unwrap();
+    let memory = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(identity, &manager, memory).unwrap();
     let state = RuntimeState::default().with_query_memory(Some(binding));
     let mut first = install(&program, 1, &state);
     let mut second = install(&program, 2, &state);

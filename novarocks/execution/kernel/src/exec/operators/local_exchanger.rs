@@ -35,7 +35,7 @@ use crate::exec::chunk::Chunk;
 #[cfg(test)]
 use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays;
 use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager;
-use crate::exec::pipeline::driver_step::publish_to_queue;
+use crate::exec::pipeline::driver_step::{DriverStep, publish_to_queue};
 use crate::exec::pipeline::operator::InputConstructionOwner;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::mem_tracker::MemTracker;
@@ -445,7 +445,7 @@ impl LocalExchanger {
             if let Some(tracker) = queue_tracker {
                 chunk.transfer_to(tracker);
             }
-            return self.publish_partition(0, chunk, ctx.delivery_account());
+            return self.publish_partition(0, chunk, Some(ctx));
         }
         for (index, mut part) in
             self.partition_chunk_created(&chunk, factory, ctx, bypass_cursor)?
@@ -456,7 +456,7 @@ impl LocalExchanger {
             if let Some(tracker) = queue_tracker {
                 part.transfer_to(tracker);
             }
-            self.publish_partition(index, part, ctx.delivery_account())?;
+            self.publish_partition(index, part, Some(ctx))?;
         }
         Ok(())
     }
@@ -980,7 +980,7 @@ impl LocalExchanger {
         &self,
         partition: usize,
         chunk: Chunk,
-        account: Option<&novarocks_memory::Account>,
+        step: Option<&DriverStep<'_>>,
     ) -> ExecutionResult<()> {
         let notify = self.source_observable.defer_notify();
         let row_count = chunk.len();
@@ -999,7 +999,7 @@ impl LocalExchanger {
                 .get_mut(partition)
                 .expect("local exchanger partition");
             let was_empty = queue.is_empty();
-            publish_to_queue(account, queue, chunk)?;
+            publish_to_queue(step, queue, chunk)?;
             self.queued_chunks.fetch_add(1, Ordering::AcqRel);
             self.memory_manager.update_memory_usage(bytes, rows);
             (was_empty, queue.len())
@@ -1132,16 +1132,27 @@ mod tests {
     }
 
     #[test]
-    fn closed_partition_does_not_spend_the_open_siblings_first_work_decision() {
+    fn closed_partition_leaves_the_existing_delta_for_the_open_partition_to_check() {
+        use crate::exec::pipeline::driver_step::DriverTurn;
         use novarocks_memory::attribution::AttributingAllocator;
-        use novarocks_memory::{CapacityError, ExternalRef};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
+        };
+        use novarocks_value_arrays::decode::ValueConversionContext;
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::num::NonZeroU64;
 
-        let authority = crate::runtime::execution_runtime::test_memory_authority();
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1024).unwrap())
+        let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
+        let query = manager.open_query(ExternalRef::new(4, 3), None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let scope = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
+        let control = crate::runtime::runtime_state::RuntimeErrorState::default();
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
+        let mut conversions = ValueConversionContext::default();
+        let step =
+            DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
         let exchanger = LocalExchanger::new_with_limits(
             2,
             1,
@@ -1150,29 +1161,31 @@ mod tests {
             -1,
         );
         exchanger
-            .publish_partition(0, int_chunk(17), Some(&work))
+            .publish_partition(0, int_chunk(17), Some(&step))
             .unwrap();
         exchanger.close_consumer(1);
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(1024, 8).unwrap();
-        let backing = work
-            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+        scope
+            .run(|| {
+                let backing = unsafe { allocator.alloc(layout) };
+                assert!(!backing.is_null());
+                exchanger
+                    .publish_partition(1, int_chunk(19), Some(&step))
+                    .unwrap();
+                assert_eq!(attempt.status(), MemoryLimitStatus::Open);
+                assert_eq!(query.accounted_bytes(), 0);
+                let failure = exchanger
+                    .publish_partition(0, int_chunk(23), Some(&step))
+                    .unwrap_err();
+                use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
+                assert_eq!(
+                    failure.failure_fact().reason(),
+                    memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+                );
+                unsafe { allocator.dealloc(backing, layout) };
+            })
             .unwrap();
-        assert!(!backing.is_null());
-
-        exchanger
-            .publish_partition(1, int_chunk(19), Some(&work))
-            .unwrap();
-        assert_eq!(work.work_terminal_failure(), None);
-        assert!(
-            exchanger
-                .publish_partition(0, int_chunk(23), Some(&work))
-                .is_err()
-        );
-        assert!(matches!(
-            work.work_terminal_failure(),
-            Some(CapacityError::QueryLimit(_))
-        ));
         let first = exchanger.pop_chunk(0).unwrap();
         assert_eq!(
             first.columns()[0]
@@ -1184,8 +1197,7 @@ mod tests {
         );
         assert!(exchanger.pop_chunk(0).is_none());
         assert!(exchanger.pop_chunk(1).is_none());
-        unsafe { allocator.dealloc(backing, layout) };
-        assert_eq!(work.work_committed_bytes(), Some(0));
+        assert_eq!(query.accounted_bytes(), 0);
     }
 
     #[test]

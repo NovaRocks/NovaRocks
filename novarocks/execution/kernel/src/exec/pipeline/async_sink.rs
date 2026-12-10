@@ -935,6 +935,7 @@ async fn park_actor<O>(shared: &SinkShared<O>) {
 /// can still be polled to actual exit without starting another Work step.
 pub(super) struct ActorProducerDelivery<'a> {
     account: Option<&'a novarocks_memory::Account>,
+    memory: Option<&'a novarocks_memory::MemoryScope>,
     cleanup: Option<novarocks_memory::WorkCleanupBinding>,
     started: bool,
     stopped: bool,
@@ -944,9 +945,20 @@ impl<'a> ActorProducerDelivery<'a> {
     pub(super) fn new(account: Option<&'a novarocks_memory::Account>) -> Self {
         Self {
             account,
+            memory: None,
             cleanup: None,
             started: false,
             stopped: false,
+        }
+    }
+
+    pub(super) fn for_owner(
+        account: Option<&'a novarocks_memory::Account>,
+        memory: Option<&'a novarocks_memory::MemoryScope>,
+    ) -> Self {
+        Self {
+            memory,
+            ..Self::new(account)
         }
     }
 
@@ -970,6 +982,14 @@ impl<'a> ActorProducerDelivery<'a> {
         if self.is_cleanup_only() {
             return self.cleanup(produce);
         }
+        if let Some(scope) = self.memory {
+            scope
+                .check_limit()
+                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause))?;
+            return scope
+                .run(produce)
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
+        }
         if self.cleanup.is_none()
             && let Some(account) = self.account
         {
@@ -983,6 +1003,11 @@ impl<'a> ActorProducerDelivery<'a> {
     }
 
     pub(super) fn cleanup<T>(&self, run: impl FnOnce() -> T) -> ExecutionResult<T> {
+        if let Some(scope) = self.memory {
+            return scope
+                .run(run)
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
+        }
         match &self.cleanup {
             Some(cleanup) => cleanup.run(run).map_err(work_failure),
             None => Ok(run()),
@@ -993,7 +1018,12 @@ impl<'a> ActorProducerDelivery<'a> {
         if self.stopped {
             return Ok(());
         }
-        check_work(self.account)
+        match self.memory {
+            Some(scope) => scope
+                .check_limit()
+                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause)),
+            None => check_work(self.account),
+        }
     }
 
     pub(super) fn poll<T>(
@@ -1035,12 +1065,14 @@ async fn backend_call<T, F: std::future::Future<Output = ExecutionResult<T>>>(
     shared: &Arc<SinkShared<impl Sized>>,
     control: &RuntimeErrorState,
     account: Option<&novarocks_memory::Account>,
+    memory: Option<&novarocks_memory::MemoryScope>,
     construct: impl FnOnce() -> F,
 ) -> ExecutionResult<T> {
     shared.phase(phase);
-    let mut delivery = match account {
-        Some(_) => ActorProducerDelivery::new(account),
-        None => ActorProducerDelivery::cleanup_only(shared.cleanup_work.get()),
+    let mut delivery = if phase.required() {
+        ActorProducerDelivery::for_owner(account, memory)
+    } else {
+        ActorProducerDelivery::cleanup_only(shared.cleanup_work.get())
     };
     let future = match delivery.run(|| catch_unwind(AssertUnwindSafe(|| Box::pin(construct())))) {
         Ok(Ok(future)) => future,
@@ -1141,6 +1173,7 @@ async fn drain_loop<B: AsyncSinkBackend>(
     control: Arc<RuntimeErrorState>,
     bind_unknown: bool,
     account: Option<novarocks_memory::Account>,
+    memory: Option<novarocks_memory::MemoryScope>,
 ) {
     if bind_unknown {
         // A synchronous bind unwind never supplied a normally returned borrow.
@@ -1176,6 +1209,7 @@ async fn drain_loop<B: AsyncSinkBackend>(
                 &shared,
                 &control,
                 account.as_ref(),
+                memory.as_ref(),
                 || start.backend.as_mut().unwrap().write_chunk(current.chunk()),
             )
             .await;
@@ -1210,6 +1244,7 @@ async fn drain_loop<B: AsyncSinkBackend>(
             &shared,
             &control,
             account.as_ref(),
+            memory.as_ref(),
             || start.backend.as_mut().unwrap().finish(),
         )
         .await
@@ -1221,14 +1256,14 @@ async fn drain_loop<B: AsyncSinkBackend>(
         || shared.stop.load(Ordering::Acquire)
         || shared.unresolved.load(Ordering::Acquire);
     if aborted
-        && let Err(_error) = backend_call(SinkPhase::Abort, &shared, &control, None, || {
+        && let Err(_error) = backend_call(SinkPhase::Abort, &shared, &control, None, None, || {
             start.backend.as_mut().unwrap().abort()
         })
         .await
     {
         // The same backend operation already reported this cleanup event.
     }
-    if let Err(_error) = backend_call(SinkPhase::Close, &shared, &control, None, || {
+    if let Err(_error) = backend_call(SinkPhase::Close, &shared, &control, None, None, || {
         start.backend.as_mut().unwrap().close()
     })
     .await
@@ -1243,10 +1278,12 @@ async fn drain_loop<B: AsyncSinkBackend>(
     {
         let publication = {
             let mut result = shared.result.lock().unwrap_or_else(|p| p.into_inner());
-            check_work(account.as_ref()).map(|()| {
-                *result = output.take();
-                shared.finished.store(true, Ordering::Release);
-            })
+            ActorProducerDelivery::for_owner(account.as_ref(), memory.as_ref())
+                .publish()
+                .map(|()| {
+                    *result = output.take();
+                    shared.finished.store(true, Ordering::Release);
+                })
         };
         if let Err(error) = publication {
             // Close can suspend after the Provider returns its output. Keep
@@ -1255,17 +1292,19 @@ async fn drain_loop<B: AsyncSinkBackend>(
         }
     }
     if !aborted && (shared.stop.load(Ordering::Acquire) || shared.failure().is_some()) {
-        if let Err(_error) = backend_call(SinkPhase::LateAbort, &shared, &control, None, || {
-            start.backend.as_mut().unwrap().abort()
-        })
-        .await
+        if let Err(_error) =
+            backend_call(SinkPhase::LateAbort, &shared, &control, None, None, || {
+                start.backend.as_mut().unwrap().abort()
+            })
+            .await
         {
             // The same backend operation already reported this cleanup event.
         }
-        if let Err(_error) = backend_call(SinkPhase::LateClose, &shared, &control, None, || {
-            start.backend.as_mut().unwrap().close()
-        })
-        .await
+        if let Err(_error) =
+            backend_call(SinkPhase::LateClose, &shared, &control, None, None, || {
+                start.backend.as_mut().unwrap().close()
+            })
+            .await
         {
             // The same backend operation already reported this cleanup event.
         }
@@ -1354,10 +1393,14 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
         let task = task.ok_or_else(|| {
             ExecutionFailure::from_domain(crate::runtime::task_control::MissingTaskExecutionControl)
         })?;
+        let memory = state
+            .query_memory()
+            .and_then(|binding| binding.memory_scope())
+            .cloned();
         self.sender
             .as_ref()
             .ok_or_else(|| fault(AsyncSinkFailure::NotActivated))?
-            .prepare(state.query_delivery_account())?;
+            .prepare(state.query_delivery_account(), memory.as_ref())?;
         self.shared.phase(SinkPhase::Bind);
         let backend = self
             .backend
@@ -1370,7 +1413,7 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
                 .map_err(|cause| work_failure(cause.into()))?;
             self.shared.cleanup_work.get_or_init(|| cleanup);
         }
-        let mut delivery = ActorProducerDelivery::new(account.as_ref());
+        let mut delivery = ActorProducerDelivery::for_owner(account.as_ref(), memory.as_ref());
         let mut bind_unknown = false;
         let binding = match delivery
             .run(|| catch_unwind(AssertUnwindSafe(|| backend.bind_runtime_state(state))))
@@ -1403,26 +1446,23 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
             shared: self.shared.clone(),
             control: self.error_state.as_ref().unwrap().clone(),
         }));
-        self.join = Some(
-            executor.spawn_task_actor(
-                task,
-                state
-                    .query_memory()
-                    .and_then(|memory| memory.memory_scope()),
-                state.memory_observation(),
-                || SinkActorFrame {
-                    future: Some(ManuallyDrop::new(Box::pin(drain_loop(
-                        start,
-                        shared.clone(),
-                        control.clone(),
-                        bind_unknown,
-                        account,
-                    )))),
-                    shared,
-                    control: control.clone(),
-                },
-            )?,
-        );
+        self.join = Some(executor.spawn_task_actor(
+            task,
+            memory.as_ref(),
+            state.memory_observation(),
+            || SinkActorFrame {
+                future: Some(ManuallyDrop::new(Box::pin(drain_loop(
+                    start,
+                    shared.clone(),
+                    control.clone(),
+                    bind_unknown,
+                    account,
+                    memory.clone(),
+                )))),
+                shared,
+                control: control.clone(),
+            },
+        )?);
         binding
     }
     fn begin_exit(&mut self) -> ExecutionResult<()> {

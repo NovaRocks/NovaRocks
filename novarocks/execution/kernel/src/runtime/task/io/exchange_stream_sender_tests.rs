@@ -490,8 +490,10 @@ fn publishes_several_units_before_grant_and_offers_only_complete_credited_ranges
 }
 
 #[test]
-fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
-    use novarocks_memory::attribution::AttributingAllocator;
+fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
+    use crate::runtime::runtime_state::RuntimeErrorState;
+    use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::ptr::NonNull;
 
@@ -517,15 +519,16 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
     }
 
     let limit = 16 * 1024 * 1024;
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let work = authority
-        .create_governed_work(
-            novarocks_memory::ExternalRef::NONE,
-            std::num::NonZeroU64::new(limit).unwrap(),
+    let manager = LocalMemoryManager::for_worker(64 << 20, 0, limit).unwrap();
+    let query = manager.open_query(ExternalRef::new(2, 3), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
         )
         .unwrap();
     let transport = Scripted::granting();
-    let sender = ExchangeStreamSender::try_new_with_work(
+    let sender = ExchangeStreamSender::try_new_with_memory(
         ExchangeStreamSenderConfig {
             stream: stream_in_query(1, 1),
             destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
@@ -540,19 +543,22 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
         scheduler(4096),
         Arc::new(Observable::new()),
         None,
-        Some(&work),
+        None,
+        Some(ExchangeCallMemory {
+            scope: scope.clone(),
+            control: Arc::new(RuntimeErrorState::default()),
+        }),
     )
     .unwrap();
     let first = Bytes::from_static(b"existing");
     let range = sender.publish(&first, false).unwrap();
     assert_eq!(range.data_sequence, Some(1));
 
-    work.prefund(limit - work.work_committed_bytes().unwrap())
-        .unwrap();
+    let prior = scope.try_prepaid(limit).unwrap();
     let layout = Layout::from_size_align(1024, 8).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    let payload = work
-        .run_work_scope(|| {
+    let payload = scope
+        .run(|| {
             // SAFETY: initialize all bytes; Payload takes the sole release.
             let data = NonNull::new(unsafe { allocator.alloc_zeroed(layout) }).unwrap();
             Bytes::from_owner(Payload {
@@ -565,20 +571,25 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
     let in_flight = transport.take();
     let before = sender.snapshot();
     let refusal = sender.publish(&payload, true).unwrap_err();
-    assert!(matches!(refusal, ExchangeUnitSenderError::Publication(_)));
+    let ExchangeUnitSenderError::TaskMemory(refusal) = refusal else {
+        panic!("the original Task memory check must refuse publication");
+    };
     assert_eq!(sender.snapshot(), before);
+    let refusal_fact = refusal.failure_fact();
+    let bytes = refusal_fact.resource().unwrap();
+    assert_eq!(bytes.committed, Some(limit));
     assert_eq!(
-        ExchangeUnitSenderError::Publication(
-            novarocks_memory::WorkPublicationError::from(work.work_terminal_failure().unwrap())
-                .into(),
-        ),
-        refusal
+        bytes.requested,
+        Some((1024 + ATTRIBUTION_TOKEN_BYTES) as u64)
     );
-    assert_eq!(sender.finish(), Err(refusal));
+    let end = sender.finish().unwrap_err();
+    assert_eq!(end.failure_fact(), refusal_fact);
     assert_eq!(sender.snapshot(), before);
     assert_eq!(transport.queued(), 0);
     drop(payload);
     assert_eq!(allocator.snapshot().live_bytes, 0);
+    drop(prior);
+    assert_eq!(query.accounted_bytes(), 0);
     in_flight.complete(1);
     sender.stop();
 }

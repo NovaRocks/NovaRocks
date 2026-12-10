@@ -222,7 +222,7 @@ pub(crate) fn check_work(account: Option<&novarocks_memory::Account>) -> Executi
 /// The caller holds the original queue lock and has checked closure. Any
 /// replacement storage must be ready before deciding first visibility.
 pub(crate) fn publish_to_queue<T>(
-    account: Option<&novarocks_memory::Account>,
+    step: Option<&DriverStep<'_>>,
     queue: &mut std::collections::VecDeque<T>,
     value: T,
 ) -> ExecutionResult<()> {
@@ -230,7 +230,7 @@ pub(crate) fn publish_to_queue<T>(
     if queue.len() == queue.capacity() {
         let mut next = std::collections::VecDeque::new();
         let capacity = queue.len().saturating_mul(2).max(4);
-        run_work(account, || {
+        run_work(step.and_then(DriverStep::delivery_account), || {
             next.try_reserve_exact(capacity).map_err(|source| {
                 ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
                     requested: capacity.saturating_mul(size_of::<T>()),
@@ -240,7 +240,9 @@ pub(crate) fn publish_to_queue<T>(
         })?;
         replacement = Some(next);
     }
-    check_work(account)?;
+    if let Some(step) = step {
+        step.check_publication()?;
+    }
     if let Some(mut next) = replacement {
         next.append(queue);
         *queue = next;

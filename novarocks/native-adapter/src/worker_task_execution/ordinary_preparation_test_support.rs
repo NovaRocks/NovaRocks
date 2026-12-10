@@ -28,7 +28,7 @@ use novarocks_execution::runtime::{
     task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
 };
 use novarocks_execution_contract::{ExchangeTopology, FrozenBytes, ParticipationDomainUpdate};
-use novarocks_memory::WorkPublicationError;
+use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ResolvedVendedS3Access, StorageAccessRequest,
@@ -39,7 +39,7 @@ use novarocks_worker::{
     WorkerResultRetainedLimits,
 };
 use prost::Message;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 struct ClosedPreparationFacts(Arc<ParticipationResources>);
@@ -188,8 +188,8 @@ impl ParticipationHost for ClosedPreparationFacts {
 pub struct NativePreparationMemoryObservation {
     pub installed: bool,
     pub program: Option<Arc<LocalProgram>>,
-    pub refusal: Option<WorkPublicationError>,
-    pub committed_at_return: u64,
+    pub refusal: Option<novarocks_execution_contract::failure::FailureFact>,
+    pub accounted_at_return: i64,
 }
 
 /// Runs Worker admission and Native installation for a locally computable
@@ -197,19 +197,13 @@ pub struct NativePreparationMemoryObservation {
 /// program. The fixture stops the dormant task before submission.
 pub fn observe_original_native_preparation(
     binding: &QueryMemoryBinding,
+    memory: Arc<LocalMemoryManager>,
     runtime: Arc<ExecutionRuntime>,
     compiler: Arc<dyn CompiledPackageCompiler>,
     package: Vec<u8>,
     topology: ExchangeTopology,
 ) -> NativePreparationMemoryObservation {
-    let authority = Arc::clone(binding.authority());
-    let work_limit = binding
-        .account()
-        .work_limit_bytes()
-        .and_then(NonZeroU64::new)
-        .unwrap();
-    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new_fixture(authority)
-        .with_query_work_limit(Some(work_limit));
+    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(memory.clone());
     let context = Arc::new(
         ParticipationResources::try_new(
             binding.execution(),
@@ -253,7 +247,7 @@ pub fn observe_original_native_preparation(
         novarocks_worker::ScanStreamHost::new(
             novarocks_worker::ScanPreparationConfig::default(),
             crate::worker_test_support::test_scan_stream_runtime(),
-            runtime.memory_authority().root().create_lane_shards(),
+            memory.create_service_observation(),
         ),
         completion,
     );
@@ -295,7 +289,7 @@ pub fn observe_original_native_preparation(
     let observed_outcome = Arc::new(Mutex::new(None));
     let write = observed_outcome.clone();
     let inspecting = host.clone();
-    let work = binding.account().clone();
+    let query = binding.memory_scope().unwrap().query().clone();
     inspect_install(
         host,
         factory_from_host(facts),
@@ -304,27 +298,22 @@ pub fn observe_original_native_preparation(
         TaskCreationInput::new(carrier, Box::new(assignment)),
         None,
         move |original| {
-            let typed_failure = original.as_ref().err().map(|rejection| {
-                crate::worker_test_support::find_source::<
-                    novarocks_memory_failure::WorkPublicationFailure,
-                >(rejection)
-                .map(|cause| cause.0.clone())
-                .ok_or_else(|| format!("original installation refused: {rejection}"))
-            });
+            use novarocks_execution_contract::failure::FailureProjection;
+            let refusal = original.as_ref().err().map(FailureProjection::failure_fact);
             *write.lock().unwrap() = Some((
                 inspecting.task_runtime(identity).is_some(),
-                typed_failure,
-                work.work_committed_bytes().unwrap(),
+                refusal,
+                query.accounted_bytes(),
             ));
         },
     );
-    let (installed, refusal, committed_at_return) =
+    let (installed, refusal, accounted_at_return) =
         observed_outcome.lock().unwrap().take().unwrap();
     let program = observed_program.get().cloned();
     NativePreparationMemoryObservation {
         installed,
         program,
-        refusal: refusal.map(Result::unwrap),
-        committed_at_return,
+        refusal,
+        accounted_at_return,
     }
 }

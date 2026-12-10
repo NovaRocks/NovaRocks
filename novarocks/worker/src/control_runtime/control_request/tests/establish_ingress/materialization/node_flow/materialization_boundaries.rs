@@ -18,11 +18,10 @@
 //! The original three M/R properties share the fresh production Node fixture.
 //! Only foreign materialization is held; protocol, rows and cleanup stay real.
 use super::*;
-use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_memory::{
-    AuthorityConfig, MemoryAuthority,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope, QueryContext,
     attribution::{AttributingAllocator, binding},
-    lane::{RecordRef, ResponsibilityClass},
+    lane::RecordRef,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
@@ -555,8 +554,8 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
 
 struct SenderExitBoundary {
     runtime: tokio::runtime::Handle,
-    memory_authority: Arc<MemoryAuthority>,
-    retained_query_bytes: Mutex<Option<(QueryMemoryBinding, Arc<RetainedQueryBytes>)>>,
+    memory: LocalMemoryManager,
+    retained_query_bytes: Mutex<Option<(QueryContext, Arc<RetainedQueryBytes>)>>,
     polled: AtomicBool,
     drop_entered: AtomicBool,
     dropped: AtomicBool,
@@ -622,6 +621,7 @@ impl Drop for SenderExitCapture {
 struct PendingOriginalSender {
     boundary: Arc<SenderExitBoundary>,
     _capture: SenderExitCapture,
+    _memory: MemoryScope,
 }
 impl std::future::Future for PendingOriginalSender {
     type Output = ();
@@ -711,24 +711,33 @@ impl ParticipationHostInstance for SenderInstance {
             .calls
             .materializations
             .fetch_add(1, Ordering::SeqCst);
-        let binding = captures
-            .issuer
-            .open_query_memory_binding(
-                &captures.boundary.memory_authority,
-                std::num::NonZeroU64::new(1 << 20),
+        let execution = captures.participation.query_execution_id();
+        let query_id = execution.query_id();
+        let query = captures
+            .boundary
+            .memory
+            .open_query(
+                ExternalRef::new(query_id.high() as u64, query_id.low() as u64),
+                None,
             )
-            .expect("the original materialization creates its query account");
-        assert_eq!(binding.account().work_limit_bytes(), Some(1 << 20));
-        let retained = binding
-            .observation()
-            .run(|| Arc::new(RetainedQueryBytes::allocate()));
+            .unwrap();
+        let memory = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("RuntimeFilter"),
+            )
+            .unwrap();
+        let retained = memory
+            .run(|| Arc::new(RetainedQueryBytes::allocate()))
+            .unwrap();
+        assert_eq!(retained.origin, memory.record_ref());
         assert!(
             captures
                 .boundary
                 .retained_query_bytes
                 .lock()
                 .unwrap()
-                .replace((binding, retained))
+                .replace((query, retained))
                 .is_none()
         );
         let (work, panic, wake) = captures
@@ -739,6 +748,7 @@ impl ParticipationHostInstance for SenderInstance {
         let sender = PendingOriginalSender {
             boundary: captures.boundary.clone(),
             _capture: SenderExitCapture(captures.boundary.clone()),
+            _memory: memory,
         };
         let future = novarocks_control_runtime::exit_work::run_future(work, sender, panic);
         let worker = captures.boundary.runtime.spawn(OriginalSenderFuture {
@@ -787,9 +797,7 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             .unwrap();
         let boundary = Arc::new(SenderExitBoundary {
             runtime: runtime.handle().clone(),
-            memory_authority: Arc::new(
-                MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap(),
-            ),
+            memory: LocalMemoryManager::for_worker(1 << 30, 1 << 29, 1 << 20).unwrap(),
             retained_query_bytes: Mutex::new(None),
             polled: AtomicBool::new(false),
             drop_entered: AtomicBool::new(false),
@@ -936,38 +944,24 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
         assert!(!boundary.dropped.load(Ordering::Acquire));
         assert!(scope.gates().is_ok());
         assert_eq!(scene.clock.now(), clock_origin);
-        let (binding, backing) = boundary
+        let (query, backing) = boundary
             .retained_query_bytes
             .lock()
             .unwrap()
             .take()
             .unwrap();
-        assert_eq!(binding.execution(), participation.query_execution_id());
-        let source = backing.origin;
-        let source_shard = || {
-            binding
-                .observation()
-                .snapshot()
-                .records
-                .into_iter()
-                .flatten()
-                .find(|shard| shard.reference == source)
-                .expect("the backing uses the original Work account's exact shard")
-        };
         let late_alias = backing.clone();
-        assert!(!binding.account().is_closed_to_growth());
-        assert_eq!(source_shard().class, ResponsibilityClass::Query);
-        assert_eq!(
-            source_shard().record.tagged_bytes,
-            RetainedQueryBytes::TAGGED_BYTES
-        );
+        let pool = boundary.memory.pool().unwrap();
+        assert_eq!(query.accounted_bytes(), RetainedQueryBytes::TAGGED_BYTES);
+        assert_eq!(pool.residual_bytes(), 0);
 
         // Critical boundary: no more RPC, manual host/ledger progress, clock
         // advance or notify_pollers. Only the actual sender Drop can emit its
         // original header readiness and WorkWake to the original Node Actor.
         boundary.open_drop();
         if !wait_until(|| {
-            binding.account().is_retired()
+            query.accounted_bytes() == 0
+                && pool.residual_bytes() == RetainedQueryBytes::TAGGED_BYTES
                 && matches!(
                     scope.gates(),
                     Err(novarocks_control_runtime::transaction::RuntimeError::UnknownScope)
@@ -980,16 +974,14 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
         }
         assert!(boundary.dropped.load(Ordering::Acquire));
         assert_eq!(scene.clock.now(), clock_origin);
-        assert_eq!(source_shard().class, ResponsibilityClass::Residual);
+        drop(query);
+        assert_eq!(boundary.memory.live_queries(), 0);
         drop(backing);
-        assert_eq!(
-            source_shard().record.tagged_bytes,
-            RetainedQueryBytes::TAGGED_BYTES
-        );
-        drop(late_alias);
+        assert_eq!(pool.residual_bytes(), RetainedQueryBytes::TAGGED_BYTES);
+        std::thread::spawn(move || drop(late_alias)).join().unwrap();
         binding::flush_current();
-        assert_eq!(source_shard().record.tagged_bytes, 0);
-        assert_eq!(source_shard().record.outstanding, 0);
+        assert_eq!(pool.residual_bytes(), 0);
+        assert_eq!(pool.accounted_bytes(), 0);
         if !wait_until(|| {
             scene
                 .node
