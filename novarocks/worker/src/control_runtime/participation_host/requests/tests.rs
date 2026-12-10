@@ -1680,7 +1680,10 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
         )
         .unwrap();
-    assert_eq!(before.len(), 1);
+    assert!(
+        before.is_empty(),
+        "Core elects loading without reserving Task capacity"
+    );
     let binding = || crate::control_runtime::task::TaskHostBinding {
         registration: original
             .service
@@ -1915,7 +1918,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                     .unwrap_or_else(|_| panic!("the same original R captures its rich Create"));
             });
         let failed_input = failed_load.input;
-        let task_work = failed_load.descriptor.work;
         let guard_before = failed
             .runtime
             .step_reservations(
@@ -1925,32 +1927,20 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
             )
             .unwrap();
-        assert_eq!(guard_before.len(), 1);
-        assert_eq!(guard_before[0].1, task_work.work);
-        let (participation_scope, r_header, root_registration) = {
+        assert!(guard_before.is_empty());
+        let (r_header, root_registration) = {
             let address = failed.service.participation(failed.identity).unwrap();
             let host = address.lock().unwrap();
             let r = host.resources.requests[&failed_work]
                 .observation_for_test()
                 .unwrap();
             assert_eq!(r.return_state, ReturnState::Reserved);
-            (
-                host.scope().clone(),
-                r.header,
-                host.control_registration.clone(),
-            )
+            (r.header, host.control_registration.clone())
         };
-        assert_eq!(task_work.scope, participation_scope.id());
         assert_eq!(failed.ledger.used(Dimension::Requests.id()), 1);
-        assert!(
-            participation_scope
-                .work_lifecycle(task_work.work)
-                .unwrap()
-                .is_some()
-        );
         assert!(!r_header.is_retired());
         // This is the actual healthy outer preflight, before the same Core
-        // fails between that check and the inner original-guard handoff.
+        // fails between that check and local loading storage admission.
         failed.runtime.validate_effect_ticket(&failed_load).unwrap();
         let failure = failure_publications::actual_failure(&mut failed);
         let failure_input = failure.input;
@@ -1999,6 +1989,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             ));
             assert!(matches!(host.tasks.get(&failed_task),
                 Some(TaskHostOwner::Unpublished(owner)) if owner.matches_loading(&failed_load)));
+            assert!(host.task_io.member_inputs[&failed_task].is_none());
             assert!(host.resources.pending_host_jobs.actor_effect.is_none());
             // Move the same Started ticket into the existing refusal custody;
             // no new dispatch, guard, report or permission is manufactured.
@@ -2011,13 +2002,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .step_reservations(participation_actor(), failed_input, None, 1)
                 .unwrap()
                 .is_empty(),
-            "the original guard moved out exactly once"
-        );
-        assert!(
-            participation_scope
-                .work_lifecycle(task_work.work)
-                .unwrap()
-                .is_some()
+            "the failed election never obtains a loading reservation"
         );
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
         assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
@@ -2042,12 +2027,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                     )
                 )
             ));
-            assert!(
-                participation_scope
-                    .work_lifecycle(task_work.work)
-                    .unwrap()
-                    .is_some()
-            );
         }
         let (drained, supervisor_alive) =
             failure_publications::drain_one_unit_turns(&mut failed, failure_input);
@@ -2078,12 +2057,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             failed
                 .runtime
                 .input_custody(participation_actor(), failed_input)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            participation_scope
-                .work_lifecycle(task_work.work)
                 .unwrap()
                 .is_none()
         );

@@ -650,9 +650,14 @@ impl TaskHostRecord {
                 scope.clone(),
             ))),
         };
-        runtime
-            .validate_effect_ticket(ticket)
-            .map_err(|error| unpublished(TaskHostError::ActorTurn(error)))?;
+        if let Err(error) = runtime.validate_effect_ticket(ticket) {
+            // A failed publication can still identify the original started
+            // effect. A foreign or stale handle cannot create local custody.
+            runtime
+                .effect_completion_observer(ticket)
+                .map_err(TaskHostError::ActorTurn)?;
+            return Err(unpublished(TaskHostError::ActorTurn(error)));
+        }
         let guard = scope
             .reserve_next(
                 ticket.generation,
