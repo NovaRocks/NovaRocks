@@ -1293,13 +1293,9 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
             "event",
             &[
                 "task_status",
-                "task_gone",
                 "participation_convergence",
                 "task_convergence",
                 "quiesce",
-                "task_status_unchanged",
-                "task_convergence_unchanged",
-                "task_unknown",
                 "catch_up_complete",
                 "bookmark",
             ][..],
