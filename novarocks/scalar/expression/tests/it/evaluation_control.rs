@@ -1167,3 +1167,104 @@ fn inlist_composite_selected_rows_keep_true_over_unknown_and_report_later_demand
         }
     }
 }
+
+#[test]
+fn callback_control_reexport_preserves_limits_refusal_and_wait_diagnostics() {
+    use novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    fn assert_panic(operation: impl FnOnce(), expected: &str) {
+        let payload =
+            catch_unwind(AssertUnwindSafe(operation)).expect_err("the fixture must panic");
+        let actual = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        assert_eq!(actual, Some(expected));
+    }
+
+    let unbounded = CallbackControl::new(KernelFailure::Cancelled, 0);
+    unbounded.checkpoint(u32::MAX).unwrap();
+    assert_eq!(unbounded.trace(), [u32::MAX]);
+
+    let bounded = CallbackControl::bounded(KernelFailure::Cancelled, 0, "unexpected fixture wait");
+    bounded.checkpoint(MAX_UNOBSERVED_KERNEL_WORK).unwrap();
+    assert_eq!(bounded.trace(), [MAX_UNOBSERVED_KERNEL_WORK]);
+    assert_panic(
+        || {
+            let _ = bounded.checkpoint(MAX_UNOBSERVED_KERNEL_WORK + 1);
+        },
+        "assertion failed: units <= self.max_units",
+    );
+
+    let refusing = CallbackControl::new(KernelFailure::DeadlineExceeded, 2);
+    refusing.checkpoint(0).unwrap();
+    refusing.regexp_search_progress(128).unwrap();
+    refusing.regexp_search_stopped(128);
+    assert_eq!(refusing.checkpoint(7), Err(KernelFailure::DeadlineExceeded));
+    assert_eq!(refusing.trace(), [0, 7]);
+    assert_panic(
+        || {
+            let _ = refusing.checkpoint(0);
+        },
+        "control callback after primary refusal",
+    );
+
+    let default_wait = CallbackControl::new(KernelFailure::Cancelled, 0);
+    default_wait.checkpoint(3).unwrap();
+    assert_eq!(default_wait.trace(), [3]);
+    assert_panic(
+        || {
+            let _ = default_wait.wait(Duration::ZERO);
+        },
+        "synchronous expression fixture must not wait",
+    );
+
+    let custom_wait =
+        CallbackControl::bounded(KernelFailure::Cancelled, 0, "unexpected fixture wait");
+    custom_wait.checkpoint(5).unwrap();
+    assert_eq!(custom_wait.trace(), [5]);
+    assert_panic(
+        || {
+            let _ = custom_wait.wait(Duration::ZERO);
+        },
+        "unexpected fixture wait",
+    );
+}
+
+#[test]
+fn counting_allocator_reexport_keeps_one_budget_for_allocations_and_opaque_reservations() {
+    use novarocks_expression::testkit::CountingAllocator;
+    use novarocks_failure_types::memory_reason::NODE_QUERY_LIMIT;
+    use novarocks_functions::{AggregateStateAllocator, KernelCapacityRefusal};
+    use std::alloc::Layout;
+
+    let allocator = CountingAllocator::with_capacity_reason(16, NODE_QUERY_LIMIT);
+    let other = CountingAllocator::with_capacity_reason(16, NODE_QUERY_LIMIT);
+    let layout = Layout::from_size_align(8, 8).unwrap();
+    let block = allocator.allocate(layout).unwrap();
+    let opaque = allocator.opaque_allocation_host().unwrap();
+    opaque.reserve_opaque(6).unwrap();
+    assert_eq!(allocator.outstanding(), 14);
+    assert_eq!(allocator.reservation_totals(), (14, 0));
+    assert_eq!(other.outstanding(), 0);
+    assert_eq!(other.reservation_totals(), (0, 0));
+
+    assert_eq!(
+        opaque.reserve_opaque(3),
+        Err(KernelFailure::Capacity(KernelCapacityRefusal::new(
+            NODE_QUERY_LIMIT,
+            3,
+            16,
+            17
+        )))
+    );
+    assert_eq!(allocator.outstanding(), 14);
+    assert_eq!(allocator.reservation_totals(), (14, 0));
+
+    opaque.release_opaque(6);
+    // SAFETY: The exact original block and layout return to their allocator.
+    unsafe { allocator.release(block, layout) };
+    assert_eq!(allocator.outstanding(), 0);
+    assert_eq!(allocator.reservation_totals(), (14, 14));
+}
