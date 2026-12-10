@@ -123,6 +123,7 @@ description: "Execute an approved implementation plan continuously under a persi
 只有下列情况可以暂停并询问用户：
 
 - 需要改变 spec 的目标、非目标、外部协议、持久化格式、所有权边界或失败语义；
+- 需要新增 spec 未写明的限制、配额，或比 spec 更严、更精细的保证与跟踪（contract 第 2.2 节）；不为“防御”自行加上；
 - 当前证据证明 accepted design 的核心前提错误；
 - 存在多个会产生明显不同用户行为或长期架构成本的方案，plan 未裁决；
 - 需要未授权的破坏性操作或生产操作；
