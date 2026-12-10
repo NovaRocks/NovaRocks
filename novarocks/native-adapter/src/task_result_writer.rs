@@ -9,7 +9,8 @@ use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit, ResultWriteFailure, ResultWriteSpec,
     TaskIoError, TaskIoErrorKind, TaskIoOperation, TaskResultSession, TaskResultWriter,
 };
-use novarocks_memory_failure::WorkPublicationFailure;
+use novarocks_memory::PooledFundingError;
+use novarocks_memory_failure::PooledFundingFailure;
 use novarocks_worker::result_buffer::{
     ResultBufferKey, ResultBufferWriteError, ResultBufferWriteObligation, ResultPublication,
     ResultRetainedBudget,
@@ -56,24 +57,30 @@ impl TaskResultWriter for RpcTaskResultWriter {
                 "result stream requires a complete task identity",
             )
         })?;
-        let work = match spec.governed_work() {
+        let memory = match spec.memory_scope() {
             Some((execution, _)) if execution != identity.query_execution_id() => {
                 return Err(TaskIoError::new(
                     TaskIoOperation::ResultOpen,
                     TaskIoErrorKind::InvalidResponse,
-                    "result stream Work belongs to another query attempt",
+                    "result stream memory scope belongs to another query attempt",
                 ));
             }
-            Some((_, account)) => Some(account.clone()),
+            Some((_, scope)) => Some(scope.open_child("TypedResult").map_err(|cause| {
+                TaskIoError::from_domain(
+                    TaskIoOperation::ResultOpen,
+                    TaskIoErrorKind::Unavailable,
+                    PooledFundingFailure(PooledFundingError::Coverage(cause)),
+                )
+            })?),
             None => None,
         };
-        let handle = ResultBufferWriteObligation::open_with_work(
+        let handle = ResultBufferWriteObligation::open_with_memory(
             ResultBufferKey::Task(identity),
             spec.is_typed(),
             self.root_retained_byte_cap,
             Arc::clone(&self.retained_budget),
             None,
-            work,
+            memory,
         )
         .map_err(|error| {
             TaskIoError::new(
@@ -141,12 +148,12 @@ impl TaskResultSession for RpcTaskResultSession {
             return Ok(());
         }
         let publish = || self.encode_and_publish(chunk, credit, factory, control);
-        if let Some(work) = self.handle.work_account() {
-            work.run_work_scope(publish).map_err(|cause| {
+        if let Some(scope) = self.handle.memory_scope() {
+            scope.run(publish).map_err(|cause| {
                 TaskIoError::from_domain(
                     TaskIoOperation::ResultWrite,
                     TaskIoErrorKind::Unavailable,
-                    WorkPublicationFailure(cause),
+                    PooledFundingFailure(PooledFundingError::Coverage(cause)),
                 )
             })?
         } else {
@@ -211,11 +218,9 @@ impl RpcTaskResultSession {
 
 fn publication_error(operation: TaskIoOperation, error: ResultBufferWriteError) -> TaskIoError {
     match error {
-        ResultBufferWriteError::Work(cause) => TaskIoError::from_domain(
-            operation,
-            TaskIoErrorKind::Unavailable,
-            WorkPublicationFailure(cause.into()),
-        ),
+        ResultBufferWriteError::Memory(cause) => {
+            TaskIoError::from_domain(operation, TaskIoErrorKind::Unavailable, cause)
+        }
         ResultBufferWriteError::QueueAllocation(source) => TaskIoError::from_domain(
             operation,
             TaskIoErrorKind::Unavailable,

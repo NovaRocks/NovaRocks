@@ -28,8 +28,8 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
 use novarocks_execution_contract::failure::{BoundedDetail, SharedFailureCause};
-use novarocks_memory::{Account, MemoryScope, WorkPublicationError};
-use novarocks_memory_failure::WorkPublicationFailure;
+use novarocks_memory::{MemoryScope, PooledFundingError, lane::CoverageError};
+use novarocks_memory_failure::PooledFundingFailure;
 use novarocks_types::UniqueId;
 
 use crate::RuntimeFilterContractError;
@@ -58,30 +58,17 @@ struct RuntimeFilterDeliveryFailure {
     report: OnceLock<ReportDeliveryFailure>,
 }
 
-/// Retained runtime-filter results use the exact installed sender Work.
+/// Runtime-filter memory belongs to the original Participation scope.
 #[derive(Clone)]
-pub struct RuntimeFilterWorkDelivery {
-    source: RuntimeFilterMemorySource,
+pub struct RuntimeFilterMemoryDelivery {
+    scope: MemoryScope,
     failure: Arc<RuntimeFilterDeliveryFailure>,
 }
 
-#[derive(Clone)]
-enum RuntimeFilterMemorySource {
-    Work(Account),
-    Scope(MemoryScope),
-}
-
-impl RuntimeFilterWorkDelivery {
-    pub fn new(account: Account) -> Self {
-        Self {
-            source: RuntimeFilterMemorySource::Work(account),
-            failure: Arc::new(RuntimeFilterDeliveryFailure::default()),
-        }
-    }
-
+impl RuntimeFilterMemoryDelivery {
     pub fn for_scope(scope: MemoryScope) -> Self {
         Self {
-            source: RuntimeFilterMemorySource::Scope(scope),
+            scope,
             failure: Arc::new(RuntimeFilterDeliveryFailure::default()),
         }
     }
@@ -108,13 +95,10 @@ impl RuntimeFilterWorkDelivery {
         if let Some(cause) = self.failure() {
             return Err(cause);
         }
-        let candidate = match &self.source {
-            RuntimeFilterMemorySource::Work(account) => account.run_work_scope(produce),
-            RuntimeFilterMemorySource::Scope(scope) => scope
-                .run(produce)
-                .map_err(|_| WorkPublicationError::BindingUnavailable),
-        }
-        .map_err(|error| self.record_work_failure(error))?;
+        let candidate = self
+            .scope
+            .run(produce)
+            .map_err(|error| self.record_scope_failure(error))?;
         if candidate.is_ok() {
             self.check_publication()?;
         }
@@ -122,16 +106,11 @@ impl RuntimeFilterWorkDelivery {
     }
 
     pub fn check_publication(&self) -> Result<(), SharedFailureCause> {
-        match &self.source {
-            RuntimeFilterMemorySource::Work(account) => account
-                .check_work_publication()
-                .map_err(|error| self.record_work_failure(error.into())),
-            RuntimeFilterMemorySource::Scope(scope) => scope.check_limit().map_err(|exceeded| {
-                let error = ExecutionFailure::task_memory_limit(scope, exceeded);
-                let detail = BoundedDetail::truncating(error.safe_detail().as_str());
-                self.record_failure(SharedFailureCause::from_bounded_detail(error, detail))
-            }),
-        }
+        self.scope.check_limit().map_err(|exceeded| {
+            let error = ExecutionFailure::task_memory_limit(&self.scope, exceeded);
+            let detail = BoundedDetail::truncating(error.safe_detail().as_str());
+            self.record_failure(SharedFailureCause::from_bounded_detail(error, detail))
+        })
     }
 
     pub fn run<T>(
@@ -146,12 +125,14 @@ impl RuntimeFilterWorkDelivery {
         })?
     }
 
-    fn record_work_failure(&self, error: WorkPublicationError) -> SharedFailureCause {
-        self.record_failure(SharedFailureCause::new(WorkPublicationFailure(error)))
+    fn record_scope_failure(&self, cause: CoverageError) -> SharedFailureCause {
+        self.record_failure(SharedFailureCause::new(PooledFundingFailure(
+            PooledFundingError::Coverage(cause),
+        )))
     }
 
-    pub fn report_unavailable_scope(&self) {
-        self.record_work_failure(WorkPublicationError::BindingUnavailable);
+    pub fn report_scope_failure(&self, cause: CoverageError) {
+        self.record_scope_failure(cause);
     }
 
     fn record_failure(&self, cause: SharedFailureCause) -> SharedFailureCause {
@@ -185,7 +166,7 @@ pub struct WorkerRuntimeFilterParticipant {
     delivery_dedupe: Arc<BackendIngressDedupe>,
     cancelled: Arc<AtomicBool>,
     _memory: Option<Arc<MemTracker>>,
-    memory_delivery: Option<RuntimeFilterWorkDelivery>,
+    memory_delivery: Option<RuntimeFilterMemoryDelivery>,
 }
 
 impl WorkerRuntimeFilterParticipant {
@@ -205,7 +186,7 @@ impl WorkerRuntimeFilterParticipant {
         // Fallback parent, deliberately the process root and never a new root.
         //
         // The observation-only sender still uses the original process
-        // hierarchy. The governed sender uses `from_install_for_work`.
+        // hierarchy. The governed sender uses `from_install_with_memory`.
         Self::from_install_under(install, &process_mem_tracker())
     }
 
@@ -221,19 +202,19 @@ impl WorkerRuntimeFilterParticipant {
         Self::build_install(install, Some(memory_parent), None)
     }
 
-    pub fn from_install_for_work(
+    pub fn from_install_with_memory(
         install: &BackendParticipantInstall,
-        delivery: RuntimeFilterWorkDelivery,
+        delivery: RuntimeFilterMemoryDelivery,
     ) -> Result<Self, RuntimeFilterContractError> {
         delivery
             .prepare(|| Self::build_install(install.clone(), None, Some(delivery.clone())))
-            .map_err(RuntimeFilterContractError::from_work_publication)?
+            .map_err(RuntimeFilterContractError::from_memory_failure)?
     }
 
     fn build_install(
         install: BackendParticipantInstall,
         memory_parent: Option<&Arc<MemTracker>>,
-        memory_delivery: Option<RuntimeFilterWorkDelivery>,
+        memory_delivery: Option<RuntimeFilterMemoryDelivery>,
     ) -> Result<Self, RuntimeFilterContractError> {
         let participant = install.participant();
         let observation = RuntimeFilterObservationEmitter::from_install(&install, None);
@@ -324,7 +305,7 @@ impl WorkerRuntimeFilterParticipant {
         self.install.participant()
     }
 
-    pub fn memory_delivery(&self) -> Option<&RuntimeFilterWorkDelivery> {
+    pub fn memory_delivery(&self) -> Option<&RuntimeFilterMemoryDelivery> {
         self.memory_delivery.as_ref()
     }
 
@@ -483,26 +464,28 @@ mod tests {
     }
 
     #[test]
-    fn m03b_rf_work_rejection_keeps_the_original_capacity_error() {
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() {
+        use novarocks_execution_contract::failure::{
+            FailureClass, FailureProjection, memory_reason,
+        };
         use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
-        use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
         use std::alloc::{GlobalAlloc, Layout, System};
-        use std::error::Error;
-        use std::num::NonZeroU64;
         use std::sync::atomic::AtomicPtr;
 
-        let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
-        config.max_accounts = 32;
-        config.metadata_budget_bytes = 16 * 1024;
-        config.max_active_owners = 4;
-        let authority = MemoryAuthority::new(config).unwrap();
         let allocation_bytes = ATTRIBUTION_THRESHOLD_BYTES * 2;
         let limit = (allocation_bytes + allocation_bytes / 2) as u64;
-        let account = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+        let manager = LocalMemoryManager::for_worker(limit * 4, 0, limit).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("RuntimeFilter"),
+            )
             .unwrap();
-        let delivery = RuntimeFilterWorkDelivery::new(account.clone());
+        let delivery = RuntimeFilterMemoryDelivery::for_scope(scope);
         let allocator = AttributingAllocator::new(System);
         struct Backing<'a>(&'a AttributingAllocator<System>, AtomicPtr<u8>, Layout);
         impl Drop for Backing<'_> {
@@ -522,34 +505,31 @@ mod tests {
             .prepare(|| allocate(allocation_bytes))
             .unwrap()
             .unwrap();
-        let retained = account.work_committed_bytes().unwrap();
-        assert!(retained >= allocation_bytes as u64);
+        let retained = query.accounted_bytes();
+        assert!(retained >= allocation_bytes as i64);
         let alias = accepted.clone();
         drop(accepted);
-        assert_eq!(account.work_committed_bytes(), Some(retained));
+        assert_eq!(query.accounted_bytes(), retained);
 
         let failure = delivery
             .prepare(|| allocate(allocation_bytes))
             .err()
-            .expect("the retained output exceeds the original Work limit");
-        assert_eq!(account.work_committed_bytes(), Some(retained));
+            .expect("the retained output exceeds the shared query limit");
+        assert_eq!(query.accounted_bytes(), retained);
         drop(alias);
-        assert_eq!(account.work_committed_bytes(), Some(0));
+        assert_eq!(query.accounted_bytes(), 0);
         assert_eq!(allocator.snapshot().live_bytes, 0);
         assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
-        let original = failure
-            .source()
-            .unwrap()
-            .downcast_ref::<WorkPublicationFailure>()
-            .unwrap();
-        assert!(
-            matches!(&original.0, WorkPublicationError::Capacity(CapacityError::QueryLimit(cause))
-            if cause.limit == limit && cause.committed > cause.limit)
-        );
+        let fact = failure.failure_fact();
+        assert_eq!(fact.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+        let facts = fact.resource().unwrap();
+        assert_eq!(facts.limit, Some(limit));
+        assert_eq!(facts.committed, Some(retained as u64));
+        assert_eq!(facts.requested, Some(retained as u64));
         assert_eq!(delivery.failure(), Some(failure.clone()));
         let rejected = delivery
             .run(|| -> Result<(), RuntimeFilterContractViolation> {
-                panic!("stopped Work must refuse before invoking another publisher")
+                panic!("a failed attempt must refuse before invoking another publisher")
             })
             .unwrap_err();
         assert_eq!(rejected.failure_fact(), failure.failure_fact());

@@ -63,7 +63,7 @@ use novarocks_worker::runtime_filter::observation::{
     RuntimeFilterObservationEmitter, RuntimeFilterObservationSnapshot,
 };
 use novarocks_worker::runtime_filter::participant::{
-    RuntimeFilterWorkDelivery, WorkerRuntimeFilterParticipant,
+    RuntimeFilterMemoryDelivery, WorkerRuntimeFilterParticipant,
 };
 use novarocks_worker::runtime_filter::participant_ingress;
 use novarocks_worker::{
@@ -124,15 +124,10 @@ impl WorkerRuntimeFilterParticipantFactory {
         let delivery = sender_work
             .memory_scope()
             .cloned()
-            .map(RuntimeFilterWorkDelivery::for_scope)
-            .or_else(|| {
-                sender_work
-                    .memory_delivery()
-                    .map(|original| RuntimeFilterWorkDelivery::new(original.account().clone()))
-            });
+            .map(RuntimeFilterMemoryDelivery::for_scope);
         let state = match &delivery {
             Some(delivery) => {
-                WorkerRuntimeFilterParticipant::from_install_for_work(&install, delivery.clone())
+                WorkerRuntimeFilterParticipant::from_install_with_memory(&install, delivery.clone())
             }
             None => WorkerRuntimeFilterParticipant::from_install(install.clone()),
         }?;
@@ -153,7 +148,7 @@ impl WorkerRuntimeFilterParticipantFactory {
         let (participant, transport, reporter) = match &delivery {
             Some(delivery) => delivery
                 .prepare(prepare)
-                .map_err(RuntimeFilterContractError::from_work_publication)?,
+                .map_err(RuntimeFilterContractError::from_memory_failure)?,
             None => prepare(),
         }?;
         if let Some((delivery, reporter)) = delivery.as_ref().zip(reporter) {
@@ -615,7 +610,7 @@ struct BackendParticipantOutbound {
     transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
     next_delivery_sequence: AtomicU64,
     observation: Arc<RuntimeFilterObservationEmitter>,
-    memory_delivery: Option<RuntimeFilterWorkDelivery>,
+    memory_delivery: Option<RuntimeFilterMemoryDelivery>,
     pending_transport:
         Mutex<BTreeMap<WorkerRpcRouteIdentity, VecDeque<(BackendTransportEventIdentity, usize)>>>,
 }
@@ -626,7 +621,7 @@ impl BackendParticipantOutbound {
         transport_policy: WorkerRuntimeFilterRetryPolicy,
         transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
         observation: Arc<RuntimeFilterObservationEmitter>,
-        memory_delivery: Option<RuntimeFilterWorkDelivery>,
+        memory_delivery: Option<RuntimeFilterMemoryDelivery>,
     ) -> Self {
         Self {
             install,

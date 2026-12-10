@@ -24,11 +24,13 @@ use bytes::Bytes;
 use novarocks_execution::runtime::exchange::BoundedExchangePayload;
 use novarocks_execution::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use novarocks_execution::runtime::observable::Observable;
+use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit,
 };
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
 use novarocks_execution_contract::task_execution::operation::ResultByteLimit;
+use novarocks_memory::MemoryScope;
 use novarocks_types::UniqueId;
 use tokio::sync::Notify;
 
@@ -160,14 +162,14 @@ pub struct ResultBufferWriteObligation {
     state: Mutex<ResultBufferWriteState>,
     retained_byte_cap: usize,
     retained_budget: Arc<ResultRetainedBudget>,
-    work: Option<novarocks_memory::Account>,
+    memory: Option<MemoryScope>,
 }
 
 #[derive(Debug)]
 pub enum ResultBufferWriteError {
     Buffer(String),
     QueueAllocation(std::collections::TryReserveError),
-    Work(novarocks_memory::CapacityError),
+    Memory(ExecutionFailure),
 }
 
 impl From<String> for ResultBufferWriteError {
@@ -181,7 +183,7 @@ impl std::fmt::Display for ResultBufferWriteError {
         match self {
             Self::Buffer(error) => f.write_str(error),
             Self::QueueAllocation(error) => write!(f, "cannot prepare typed result queue: {error}"),
-            Self::Work(error) => error.fmt(f),
+            Self::Memory(error) => error.fmt(f),
         }
     }
 }
@@ -349,7 +351,7 @@ impl ResultRetainedBudget {
         bytes: usize,
         scope: Option<&novarocks_memory::MemoryScope>,
     ) -> Result<ResultWriteAdmission, RootBackingReservationError> {
-        let (credit, work_credit) = match self.try_reserve_root_envelope(
+        let (credit, memory_credit) = match self.try_reserve_root_envelope(
             key,
             stream_byte_cap,
             bytes,
@@ -365,13 +367,13 @@ impl ResultRetainedBudget {
             Err(cause) => return Err(cause),
         };
         Ok(ResultWriteAdmission::Granted(
-            credit.with_work_backing(work_credit),
+            credit.with_memory_backing(memory_credit),
         ))
     }
 
     /// A fixed Root envelope also contains structural space for already
     /// existing schema and future metadata holders. Only its original owned
-    /// core backing is committed now in Work. Both admissions share this cut.
+    /// core backing is charged to the original Query. Both admissions are required.
     pub(crate) fn try_reserve_root_envelope(
         self: &Arc<Self>,
         key: ResultBufferKey,
@@ -385,7 +387,7 @@ impl ResultRetainedBudget {
         )>,
         RootBackingReservationError,
     > {
-        let Some(work_credit) = self.try_charge(key, stream_byte_cap, bytes, || {
+        let Some(memory_credit) = self.try_charge(key, stream_byte_cap, bytes, || {
             source
                 .map(|(scope, backing)| {
                     novarocks_memory::WorkBackingCredit::for_scope(scope, backing as u64)
@@ -400,7 +402,7 @@ impl ResultRetainedBudget {
             bytes,
             Self::stream_credit_release(Arc::downgrade(self), key),
         );
-        Ok(Some((credit, work_credit)))
+        Ok(Some((credit, memory_credit)))
     }
 
     /// Requested Box backing of the very same release closure issued below.
@@ -450,7 +452,7 @@ impl ResultBufferWriteObligation {
         retained_budget: Arc<ResultRetainedBudget>,
         mem_tracker: Option<&Arc<MemTracker>>,
     ) -> Result<Self, String> {
-        Self::open_with_work(
+        Self::open_with_memory(
             key,
             typed,
             retained_byte_cap,
@@ -460,15 +462,15 @@ impl ResultBufferWriteObligation {
         )
     }
 
-    pub fn open_with_work(
+    pub fn open_with_memory(
         key: ResultBufferKey,
         typed: bool,
         retained_byte_cap: NonZeroUsize,
         retained_budget: Arc<ResultRetainedBudget>,
         mem_tracker: Option<&Arc<MemTracker>>,
-        work: Option<novarocks_memory::Account>,
+        memory: Option<MemoryScope>,
     ) -> Result<Self, String> {
-        if !typed && work.is_some() {
+        if !typed && memory.is_some() {
             return Err("governed result buffer requires typed payloads".to_string());
         }
         let mode = if typed {
@@ -487,12 +489,12 @@ impl ResultBufferWriteObligation {
             state: Mutex::new(ResultBufferWriteState::Open),
             retained_byte_cap: retained_byte_cap.get(),
             retained_budget,
-            work,
+            memory,
         })
     }
 
-    pub fn work_account(&self) -> Option<&novarocks_memory::Account> {
-        self.work.as_ref()
+    pub fn memory_scope(&self) -> Option<&MemoryScope> {
+        self.memory.as_ref()
     }
 
     pub fn try_acquire(
@@ -577,7 +579,7 @@ impl ResultBufferWriteObligation {
         credit.shrink_to(encoded.retained_bytes())?;
         let (payload, retained_bytes) = encoded.into_parts();
         debug_assert_eq!(retained_bytes, credit.bytes());
-        insert_typed_with_work(self.key, payload, Some(credit), self.work_account())
+        insert_typed_with_memory(self.key, payload, Some(credit), self.memory_scope())
     }
 
     #[cfg(test)]
@@ -625,7 +627,7 @@ impl ResultBufferWriteObligation {
         let mut state = self.state.lock().expect("result buffer write handle lock");
         match *state {
             ResultBufferWriteState::Open => {
-                let publication = close_ok_for_key_with_work(self.key, self.work_account())?;
+                let publication = close_ok_for_key_with_memory(self.key, self.memory_scope())?;
                 *state = ResultBufferWriteState::Finished;
                 Ok(publication)
             }
@@ -967,19 +969,36 @@ pub(crate) fn insert_typed_with_credit(
     payload: Bytes,
     result_credit: Option<ResultWriteCredit>,
 ) -> Result<ResultPublication, String> {
-    insert_typed_with_work(key, payload, result_credit, None).map_err(|error| error.to_string())
+    insert_typed_with_memory(key, payload, result_credit, None).map_err(|error| error.to_string())
 }
 
-fn insert_typed_with_work(
+struct ScopedTypedPayload {
+    payload: Bytes,
+    _scope: MemoryScope,
+}
+
+impl AsRef<[u8]> for ScopedTypedPayload {
+    fn as_ref(&self) -> &[u8] {
+        &self.payload
+    }
+}
+
+fn check_result_memory(scope: &MemoryScope) -> Result<(), ResultBufferWriteError> {
+    scope.check_limit().map_err(|cause| {
+        ResultBufferWriteError::Memory(ExecutionFailure::task_memory_limit(scope, cause))
+    })
+}
+
+fn insert_typed_with_memory(
     key: ResultBufferKey,
     payload: Bytes,
     result_credit: Option<ResultWriteCredit>,
-    work: Option<&novarocks_memory::Account>,
+    scope: Option<&MemoryScope>,
 ) -> Result<ResultPublication, ResultBufferWriteError> {
     let c = registry();
     let changed = {
         let mut guard = c.mu.lock().expect("ctx lock");
-        let block = if work.is_some() {
+        let block = if scope.is_some() {
             let Some(block) = guard.get_mut(&key) else {
                 return Ok(ResultPublication::NoChange);
             };
@@ -995,10 +1014,17 @@ fn insert_typed_with_work(
             .typed_queue
             .try_reserve(1)
             .map_err(ResultBufferWriteError::QueueAllocation)?;
-        if let Some(work) = work {
-            work.check_work_publication()
-                .map_err(ResultBufferWriteError::Work)?;
-        }
+        let payload = match scope {
+            Some(scope) => {
+                let payload = Bytes::from_owner(ScopedTypedPayload {
+                    payload,
+                    _scope: scope.clone(),
+                });
+                check_result_memory(scope)?;
+                payload
+            }
+            None => payload,
+        };
         let result = TypedFetchResult {
             packet_seq: block.next_packet_seq,
             eos: false,
@@ -1029,18 +1055,18 @@ pub fn close_task_ok(identity: TaskIdentity) -> ResultPublication {
 }
 
 fn close_ok_for_key(key: ResultBufferKey) -> ResultPublication {
-    close_ok_for_key_with_work(key, None).expect("unrestricted legacy result close")
+    close_ok_for_key_with_memory(key, None).expect("unrestricted legacy result close")
 }
 
-fn close_ok_for_key_with_work(
+fn close_ok_for_key_with_memory(
     key: ResultBufferKey,
-    work: Option<&novarocks_memory::Account>,
+    scope: Option<&MemoryScope>,
 ) -> Result<ResultPublication, ResultBufferWriteError> {
     let c = registry();
     let mut publication = ResultPublication::NoChange;
     let changed = {
         let mut guard = c.mu.lock().expect("ctx lock");
-        let block = if work.is_some() {
+        let block = if scope.is_some() {
             let Some(block) = guard.get_mut(&key) else {
                 return Ok(ResultPublication::NoChange);
             };
@@ -1049,9 +1075,8 @@ fn close_ok_for_key_with_work(
             guard.entry(key).or_insert_with(BufferControlBlock::new)
         };
         if !block.closed_ok && block.status_error.is_none() && !block.cancelled {
-            if let Some(work) = work {
-                work.check_work_publication()
-                    .map_err(ResultBufferWriteError::Work)?;
+            if let Some(scope) = scope {
+                check_result_memory(scope)?;
             }
             block.closed_ok = true;
             publication = ResultPublication::TerminalReady;
@@ -2689,29 +2714,75 @@ mod tests {
     }
 
     #[test]
-    fn work_refusal_preserves_the_packet_sequence_and_returns_retained_credit() {
-        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
-        use novarocks_memory::{CapacityError, ExternalRef};
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::num::NonZeroU64;
+    fn typed_result_alias_retains_the_original_scope_after_queue_discard() {
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
 
-        let key = ResultBufferKey::Task(test_task_identity(724));
-        let cap = NonZeroUsize::new(64 * 1024).unwrap();
-        let limit = NonZeroU64::new(16 * 1024 * 1024).unwrap();
-        let authority = novarocks_memory::MemoryAuthority::new(
-            novarocks_memory::AuthorityConfig::new(64 * 1024 * 1024, 64 * 1024 * 1024, 0),
-        )
-        .unwrap();
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, limit)
+        let key = ResultBufferKey::Task(test_task_identity(726));
+        let manager = LocalMemoryManager::for_worker(4096, 512, 1024).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 726), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("TypedResult"),
+            )
             .unwrap();
-        let handle = ResultBufferWriteObligation::open_with_work(
+        let cap = NonZeroUsize::new(32).unwrap();
+        let handle = ResultBufferWriteObligation::open_with_memory(
             key,
             true,
             cap,
             ResultRetainedBudget::new(cap),
             None,
-            Some(work.clone()),
+            Some(scope.clone()),
+        )
+        .unwrap();
+        let payload = Bytes::from_static(b"payload");
+        insert_typed_with_memory(key, payload, None, Some(&scope)).unwrap();
+        let alias = registry().mu.lock().unwrap()[&key].typed_queue[0]
+            .result
+            .payload
+            .clone();
+
+        handle.abort(ResultAbort::PrepareRollback);
+        drop(handle);
+        drop(scope);
+        drop(query);
+
+        assert_eq!(manager.live_queries(), 1);
+        assert_eq!(alias.as_ref(), b"payload");
+        drop(alias);
+        assert_eq!(manager.live_queries(), 0);
+    }
+
+    #[test]
+    fn query_limit_preserves_the_packet_sequence_and_returns_retained_credit() {
+        use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        let key = ResultBufferKey::Task(test_task_identity(724));
+        let cap = NonZeroUsize::new(64 * 1024).unwrap();
+        let limit = 16 * 1024 * 1024;
+        let manager = LocalMemoryManager::for_worker(64 * 1024 * 1024, 0, limit).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 724), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("TypedResult"),
+            )
+            .unwrap();
+        let handle = ResultBufferWriteObligation::open_with_memory(
+            key,
+            true,
+            cap,
+            ResultRetainedBudget::new(cap),
+            None,
+            Some(scope.clone()),
         )
         .unwrap();
         let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -2730,31 +2801,31 @@ mod tests {
         let ResultWriteAdmission::Granted(credit) = handle.try_acquire(cap.get()).unwrap() else {
             panic!("packet cap fits the original stream");
         };
-        work.prefund(limit.get()).unwrap();
+        let existing = scope.try_prepaid(limit).unwrap();
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(512, 8).unwrap();
-        let backing = work
-            .run_work_scope(|| unsafe { allocator.alloc(layout) })
-            .unwrap();
+        let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
         assert!(!backing.is_null());
         let refusal = handle.write_typed_with_credit(encoded, credit);
         unsafe { allocator.dealloc(backing, layout) };
-        let Err(ResultBufferWriteError::Work(first @ CapacityError::QueryLimit(_))) = refusal
-        else {
-            panic!("the original Work must refuse its first result publication");
+        let Err(ResultBufferWriteError::Memory(first)) = refusal else {
+            panic!("the original attempt must refuse this result publication");
         };
-        let CapacityError::QueryLimit(refusal) = &first else {
-            unreachable!()
-        };
+        let fact = first.failure_fact();
+        assert_eq!(fact.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+        let facts = fact.resource().unwrap();
+        assert_eq!(facts.committed, Some(limit));
         assert_eq!(
-            refusal.committed,
-            limit.get() + (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64
+            facts.requested,
+            Some((layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64)
         );
-        assert_eq!(refusal.required_growth, 0);
-        assert_eq!(work.work_terminal_failure(), Some(first.clone()));
-        assert!(
-            matches!(handle.finish(), Err(ResultBufferWriteError::Work(error)) if error == first)
-        );
+        assert_eq!(query.accounted_bytes(), limit as i64);
+        let Err(ResultBufferWriteError::Memory(finish)) = handle.finish() else {
+            panic!("the original attempt must also refuse successful completion");
+        };
+        assert_eq!(finish.failure_fact(), fact);
+        drop(existing);
+        assert_eq!(query.accounted_bytes(), 0);
         {
             let held = registry().mu.lock().unwrap();
             let block = &held[&key];

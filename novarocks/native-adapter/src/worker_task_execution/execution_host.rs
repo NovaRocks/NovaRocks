@@ -1032,7 +1032,7 @@ impl RpcTaskExecutionHost {
                 runtime: &typed_runtime,
                 scan_sources: preparation_scope
                     .scan_sources()
-                    .with_memory_observation(memory.binding())
+                    .with_task_memory(memory.binding())
                     .map_err(|error| {
                         memory_admission_failure_to_host(
                             identity,
@@ -1162,13 +1162,7 @@ impl RpcTaskExecutionHost {
         // Scan sources open their providers only when preparation binds them,
         // which needs the admitted fragment tracker installed first.
         typed_runtime
-            .install_connector_resource_binding(
-                admission.task_mem_tracker(),
-                admission
-                    .query_memory()
-                    .and_then(|memory| memory.delivery_account())
-                    .cloned(),
-            )
+            .install_connector_resource_binding(admission.task_mem_tracker())
             .map_err(internal_failure)?;
         if writers.has_writers() {
             let resources = typed_runtime
@@ -1183,8 +1177,7 @@ impl RpcTaskExecutionHost {
             instance,
         )
         .map_err(protocol_failure)?;
-        // A binding clone borrows the same authority/account as the original
-        // participation transport; it creates no new query registration or domain.
+        // The prepared program keeps its exact Task memory binding through installation.
         let project_binding = admission
             .query_memory()
             .cloned()
@@ -1858,9 +1851,6 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
         self.participation_facts
             .prepare_replacement_memory(identity, &binding)?;
         let observation = binding.observation();
-        fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
-            host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
-        }
         let mut prepared = binding
             .run_attributed(|| {
                 let preparation_child = BackendPreparationChild::register_observed(
@@ -1878,13 +1868,12 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                     preparation_child,
                 )
             })
-            .map_err(failure)??;
+            .map_err(execution_rejection)??;
         preparation_stop
             .borrow_control()
             .checkpoint()
             .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
-        binding.check_publication().map_err(failure)?;
-        binding.check_live_limit().map_err(execution_rejection)?;
+        binding.check_publication().map_err(execution_rejection)?;
         *prepared
             .runtime
             .exchange_retirement

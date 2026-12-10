@@ -328,7 +328,13 @@ impl<'a> DriverStep<'a> {
     }
 
     pub(crate) fn check_publication(&self) -> ExecutionResult<()> {
-        check_work(self.delivery_account).map_err(|error| self.locate(error))
+        match self.memory_scope {
+            Some(scope) => scope
+                .check_limit()
+                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause)),
+            None => check_work(self.delivery_account),
+        }
+        .map_err(|error| self.locate(error))
     }
 
     /// Bind a new request to this operator and its original Task memory.
@@ -548,6 +554,61 @@ mod tests {
             error.cause(),
             crate::runtime::task::ExecutionFailureCause::Kernel(KernelFailure::ResourceExhausted)
         ));
+    }
+
+    #[test]
+    fn operator_publication_reports_the_original_task_limit_with_its_failure_site() {
+        use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::sync::Arc;
+
+        let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
+        let query = manager.open_query(ExternalRef::new(5, 8), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let control = RuntimeErrorState::default();
+        let mut work = DriverTurn::new(NonZeroU64::MIN);
+        let mut conversions = ValueConversionContext::default();
+        let mut context =
+            DriverStep::new(&control, &mut work, &mut conversions).with_memory_scope(Some(&scope));
+        let step = context.operator_step(7, PipelineOperation::Pull);
+        let credit = scope.try_prepaid(1000).unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(512, 8).unwrap();
+        scope
+            .run(|| {
+                let block = unsafe { allocator.alloc(layout) };
+                assert!(!block.is_null());
+                assert_eq!(query.accounted_bytes(), 1000);
+                let error = step.check_publication().unwrap_err();
+                assert_eq!(
+                    error.site(),
+                    Some(OperatorFailureSite {
+                        operator_ordinal: 7,
+                        operation: PipelineOperation::Pull,
+                    })
+                );
+                let fact = error.failure_fact();
+                assert_eq!(fact.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+                let facts = fact.resource().unwrap();
+                assert_eq!(facts.committed, Some(1000));
+                assert_eq!(
+                    facts.requested,
+                    Some((512 + ATTRIBUTION_TOKEN_BYTES) as u64)
+                );
+                unsafe { allocator.dealloc(block, layout) };
+            })
+            .unwrap();
+        drop(credit);
+        assert_eq!(query.accounted_bytes(), 0);
     }
 
     #[test]

@@ -16,11 +16,13 @@
 // under the License.
 //! Carries the original query's memory scope and allocation observation.
 use super::execution_runtime::ExecutionRuntime;
+use super::task::{ExecutionFailure, ExecutionResult};
 use novarocks_execution_contract::TaskIdentity;
 use novarocks_memory::{
     Account, CapacityError, ExternalRef, LocalMemoryManager, MemoryAuthority, MemoryConsumer,
     MemoryScope, lane::CoverageError,
 };
+use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::identity::QueryExecutionId;
 use std::sync::Arc;
 
@@ -189,19 +191,17 @@ impl QueryMemoryBinding {
         }
     }
 
-    /// Installs the original Work's ordinary source for a synchronous step.
-    /// Non-governed contexts retain their observation-only behavior.
-    pub fn run_attributed<T>(
-        &self,
-        run: impl FnOnce() -> T,
-    ) -> Result<T, novarocks_memory::WorkPublicationError> {
+    /// Binds the original Task memory to a synchronous execution step.
+    pub fn run_attributed<T>(&self, run: impl FnOnce() -> T) -> ExecutionResult<T> {
         if let Some(scope) = self.memory_scope() {
             return scope
                 .run(run)
-                .map_err(|_| novarocks_memory::WorkPublicationError::BindingUnavailable);
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
         }
         match self.delivery_account() {
-            Some(work) => work.run_work_scope(|| self.observation.run(run)),
+            Some(work) => work
+                .run_work_scope(|| self.observation.run(run))
+                .map_err(|cause| ExecutionFailure::from_domain(WorkPublicationFailure(cause))),
             None => Ok(self.observation.run(run)),
         }
     }
@@ -210,26 +210,29 @@ impl QueryMemoryBinding {
     pub(crate) fn run_attributed_with_boundaries<T>(
         &self,
         run: impl FnOnce(Option<&mut novarocks_memory::ActiveWorkScope<'_>>) -> T,
-    ) -> Result<T, novarocks_memory::WorkPublicationError> {
+    ) -> ExecutionResult<T> {
         if let Some(scope) = self.memory_scope() {
             return scope
                 .run(|| run(None))
-                .map_err(|_| novarocks_memory::WorkPublicationError::BindingUnavailable);
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
         }
         match self.delivery_account() {
             Some(work) => work
                 .run_work_scope_with_boundaries(|scope| self.observation.run(|| run(Some(scope))))
-                .map(|(result, _)| result),
+                .map(|(result, _)| result)
+                .map_err(|cause| ExecutionFailure::from_domain(WorkPublicationFailure(cause))),
             None => Ok(self.observation.run(|| run(None))),
         }
     }
 
-    /// Uses the original Work's limit at an application-owned safe point.
-    pub fn check_publication(&self) -> Result<(), novarocks_memory::WorkPublicationError> {
+    /// Checks the original memory limit at a publication boundary.
+    pub fn check_publication(&self) -> ExecutionResult<()> {
         if let Some(work) = self.delivery_account() {
-            work.check_work_publication()?;
+            work.check_work_publication().map_err(|cause| {
+                ExecutionFailure::from_domain(WorkPublicationFailure(cause.into()))
+            })?;
         }
-        Ok(())
+        self.check_live_limit()
     }
 
     /// Allocation observation for this owner. An uncovered handle still

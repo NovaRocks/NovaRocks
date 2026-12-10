@@ -87,7 +87,7 @@ impl Case {
     fn pause_at_batches(self) -> u64 {
         match self {
             Self::Progress => 3,
-            Self::QueryLimit => 17,
+            Self::QueryLimit => unreachable!("query limit uses the measured unheld backlog"),
             // Cancellation requires a subsequent observed nonterminal cleanup
             // turn. Reserve several complete split batches for that proof.
             Self::Cancel => 20,
@@ -304,7 +304,7 @@ impl Scenario for RetainedCase {
             )?);
             let job = &mut jobs[0];
             let candidate = bind_retained_candidate(context, &fault, job, &probe)?;
-            let backlog = await_backlog(context, &fault, &candidate, self.case)?;
+            let backlog = await_backlog(context, &fault, &candidate, self.case.pause_at_batches())?;
             retain(context, "cte-retained-original-held-backlog.json", &backlog)?;
 
             match self.case {
@@ -697,7 +697,7 @@ fn await_backlog(
     context: &mut ScenarioContext,
     fault: &RootReplyFaultControl,
     candidate: &ExchangeFaultCandidate,
-    case: Case,
+    minimum_batches: u64,
 ) -> Result<Backlog> {
     loop {
         context.remaining("wait for retained backlog while the exact probe remains paused")?;
@@ -706,8 +706,7 @@ fn await_backlog(
         if !held.released
             && held.active_target_streams > 0
             && original_still_held(&held)
-            && let Some(retained_lane) =
-                retained_lane_backlog(context, candidate, case.pause_at_batches())?
+            && let Some(retained_lane) = retained_lane_backlog(context, candidate, minimum_batches)?
             && let Some(flow) = flow_snapshots(context)?
             && flow[retained_lane.backend].calls != 0
         {
@@ -1031,8 +1030,15 @@ impl RetainedCase {
             self.intent.take(1)?,
             cte_settings(),
         )?);
+        let unheld_on_producer = unheld
+            .max_queued_by_worker
+            .get(&QUERY_LIMIT_BACKEND_INDEX)
+            .context("unheld control omitted retained batches on the selected Worker")?;
+        let minimum_held_backlog = unheld_on_producer
+            .checked_add(1)
+            .context("unheld backlog cannot be exceeded in the evidence width")?;
         let high = bind_retained_candidate(context, fault, &jobs[1], probe)?;
-        let high_backlog = await_backlog(context, fault, &high, self.case)?;
+        let high_backlog = await_backlog(context, fault, &high, minimum_held_backlog)?;
         retain(context, "cte-retained-high-limit-held.json", &high_backlog)?;
         assert_held(fault)?;
         fault.release_exchange();
@@ -1086,11 +1092,7 @@ impl RetainedCase {
             "cte-retained-low-limit-original-rpc-exit.json",
             &original,
         )?;
-        let unheld_on_producer = unheld
-            .max_queued_by_worker
-            .get(&QUERY_LIMIT_BACKEND_INDEX)
-            .context("unheld control omitted retained batches on the selected Worker")?;
-        let low_backlog = retained_lane_backlog(context, &low, unheld_on_producer + 1)?
+        let low_backlog = retained_lane_backlog(context, &low, minimum_held_backlog)?
             .context("the refused producer did not retain more batches than the unheld control")?;
         retain(
             context,

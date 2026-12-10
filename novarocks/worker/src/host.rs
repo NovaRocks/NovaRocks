@@ -189,7 +189,6 @@ impl<'a> TaskPreparationContext<'a> {
             execution: self.owner.identity().query_execution_id(),
             task_key: self.task_key,
             memory_observation: None,
-            memory_delivery: None,
             memory_scope: None,
         }
     }
@@ -231,24 +230,8 @@ pub struct TaskScanSourceIssuer {
     execution: novarocks_types::QueryExecutionId,
     task_key: novarocks_types::UniqueId,
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
-    memory_delivery: Option<novarocks_memory::Account>,
     memory_scope: Option<novarocks_memory::MemoryScope>,
 }
-pub(crate) fn connector_work_failure(
-    cause: novarocks_memory::WorkPublicationError,
-) -> novarocks_spi::connector::ConnectorError {
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
-    use novarocks_memory_failure::WorkPublicationFailure;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-    let cause = WorkPublicationFailure(cause);
-    let kind = match cause.failure_fact().class() {
-        FailureClass::Resource => ConnectorErrorKind::ResourceExhausted,
-        FailureClass::Control => ConnectorErrorKind::Cancelled,
-        _ => ConnectorErrorKind::Internal,
-    };
-    ConnectorError::from_domain(kind, cause)
-}
-
 pub(crate) fn run_connector_memory_step(
     scope: &novarocks_memory::MemoryScope,
     step: &mut dyn FnMut() -> bool,
@@ -256,8 +239,13 @@ pub(crate) fn run_connector_memory_step(
     use novarocks_execution::runtime::task::ExecutionFailure;
     use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
-    if scope.run(step).map_err(|_| {
-        connector_work_failure(novarocks_memory::WorkPublicationError::BindingUnavailable)
+    if scope.run(step).map_err(|cause| {
+        ConnectorError::from_domain(
+            ConnectorErrorKind::Internal,
+            novarocks_memory_failure::PooledFundingFailure(
+                novarocks_memory::PooledFundingError::Coverage(cause),
+            ),
+        )
     })? {
         scope.check_limit().map_err(|cause| {
             let failure = ExecutionFailure::task_memory_limit(scope, cause);
@@ -271,7 +259,7 @@ pub(crate) fn run_connector_memory_step(
 }
 
 impl TaskScanSourceIssuer {
-    pub fn with_memory_observation(
+    pub fn with_task_memory(
         mut self,
         binding: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<Self, novarocks_execution::runtime::query_memory::QueryMemoryBindingError> {
@@ -279,7 +267,6 @@ impl TaskScanSourceIssuer {
             return Err(novarocks_execution::runtime::query_memory::QueryMemoryBindingError::OwnerAttemptMismatch);
         }
         self.memory_observation = Some(binding.observation().clone());
-        self.memory_delivery = binding.delivery_account().cloned();
         self.memory_scope = binding.memory_scope().cloned();
         Ok(self)
     }
@@ -314,18 +301,6 @@ impl TaskScanSourceIssuer {
             operations = operations
                 .with_work_delivery(move |step| run_connector_memory_step(&scope, step))
                 .with_work_allocation(move |_, step| run_connector_memory_step(&allocation, step));
-        } else if let Some(account) = self.memory_delivery.clone() {
-            operations = operations.with_work_delivery(move |step| {
-                if account
-                    .run_work_scope(step)
-                    .map_err(connector_work_failure)?
-                {
-                    account
-                        .check_work_publication()
-                        .map_err(|cause| connector_work_failure(cause.into()))?;
-                }
-                Ok(())
-            });
         }
         Ok((range, operations))
     }
@@ -358,7 +333,6 @@ impl TaskScanSourceIssuer {
             execution,
             task_key,
             memory_observation: None,
-            memory_delivery: None,
             memory_scope: None,
         };
         work.body_exited().unwrap();

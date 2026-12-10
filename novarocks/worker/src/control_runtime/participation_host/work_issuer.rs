@@ -681,24 +681,6 @@ impl InstanceWorkIssuer {
         Ok(binding)
     }
 
-    /// Derives the governed accounting authority from this exact registered
-    /// Instance. A retired or observation-only Work supplies no authority.
-    pub fn memory_delivery(&self) -> Option<InstanceMemoryDelivery> {
-        let state = self
-            .registry
-            .0
-            .state
-            .lock()
-            .expect("Participation work registry lock");
-        let QueryMemoryRetirement::Pending(QueryMemoryRetirementObligation(account)) =
-            state.query_memory.as_ref()?
-        else {
-            return None;
-        };
-        account.work_limit_bytes()?;
-        Some(InstanceMemoryDelivery(account.clone()))
-    }
-
     pub fn runtime_filter_sender(&self) -> Result<RuntimeFilterSenderWork, ParticipationWorkError> {
         let (work, _, panic) = self
             .registry
@@ -707,7 +689,6 @@ impl InstanceWorkIssuer {
             work: Some(work),
             panic,
             observation: self.registry.query_memory_observation(),
-            memory_delivery: self.memory_delivery(),
             memory_scope: None,
             wake: ParticipationWorkWake {
                 registry: self.registry.clone(),
@@ -715,24 +696,12 @@ impl InstanceWorkIssuer {
         })
     }
 }
-/// Checked ordinary-production authority borrowed from the original
-/// Instance. Uninstalled production remains subject to the Work stop gate.
-#[derive(Clone)]
-pub struct InstanceMemoryDelivery(Account);
-
-impl InstanceMemoryDelivery {
-    pub fn account(&self) -> &Account {
-        &self.0
-    }
-}
-
 /// An original RF sender obligation and its supervising owner's panic/wake ports.
 pub struct RuntimeFilterSenderWork {
     work: Option<ExitObligation>,
     panic: PanicSink,
     wake: ParticipationWorkWake,
     observation: Option<novarocks_memory::LaneShards>,
-    memory_delivery: Option<InstanceMemoryDelivery>,
     memory_scope: Option<novarocks_memory::MemoryScope>,
 }
 impl RuntimeFilterSenderWork {
@@ -744,10 +713,6 @@ impl RuntimeFilterSenderWork {
 
     pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
         self.memory_scope.as_ref()
-    }
-
-    pub fn memory_delivery(&self) -> Option<&InstanceMemoryDelivery> {
-        self.memory_delivery.as_ref()
     }
 
     pub fn observation(&self) -> Option<&novarocks_memory::LaneShards> {

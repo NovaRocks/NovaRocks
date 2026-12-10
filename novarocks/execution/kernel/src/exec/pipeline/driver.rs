@@ -325,6 +325,23 @@ impl DataflowPosition {
     }
 }
 
+#[derive(Clone)]
+enum DriverCleanupMemory {
+    Task(novarocks_memory::MemoryScope),
+    Fixture(novarocks_memory::WorkCleanupBinding),
+}
+
+impl DriverCleanupMemory {
+    fn run<T>(&self, cleanup: impl FnOnce() -> T) -> ExecutionResult<T> {
+        match self {
+            Self::Task(scope) => scope
+                .run(cleanup)
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into())),
+            Self::Fixture(work) => work.run(cleanup).map_err(super::driver_step::work_failure),
+        }
+    }
+}
+
 /// Cooperative execution driver that runs source/processor/sink operators for one pipeline instance.
 pub struct PipelineDriver {
     driver_id: i32,
@@ -341,7 +358,7 @@ pub struct PipelineDriver {
     operator_counters: Vec<OperatorCounters>,
     runtime_state: Arc<RuntimeState>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
-    cleanup_memory: Option<novarocks_memory::WorkCleanupBinding>,
+    cleanup_memory: Option<DriverCleanupMemory>,
     task_key: Option<(i64, i64)>,
     event_sink: Option<std::mem::ManuallyDrop<Arc<dyn TaskEventSink>>>,
     progress: ProgressEndpoint,
@@ -581,10 +598,15 @@ impl PipelineDriver {
             event_sink,
             task_input_pipeline,
         } = bindings;
-        let cleanup_memory = query_memory
-            .as_ref()
-            .and_then(|binding| binding.delivery_account())
-            .and_then(|work| work.work_cleanup_binding().ok());
+        let cleanup_memory = query_memory.as_ref().and_then(|binding| {
+            if let Some(scope) = binding.memory_scope() {
+                return Some(DriverCleanupMemory::Task(scope.clone()));
+            }
+            binding
+                .delivery_account()
+                .and_then(|work| work.work_cleanup_binding().ok())
+                .map(DriverCleanupMemory::Fixture)
+        });
         let mut operators = operators;
         let operator_count = operators.len();
         let edge_count = operator_count.saturating_sub(1);
@@ -1122,10 +1144,7 @@ impl PipelineDriver {
                 Ok(ScopedTurn::End(state)) => return state,
                 Ok(ScopedTurn::NeedsFunding) => {}
                 Err(cause) => {
-                    let error = self
-                        .runtime_state
-                        .error()
-                        .unwrap_or_else(|| super::driver_step::work_failure(cause));
+                    let error = self.runtime_state.error().unwrap_or(cause);
                     return self.finish_with_state(DriverState::Failed(error));
                 }
             }
@@ -2178,13 +2197,9 @@ impl PipelineDriver {
         }
     }
 
-    fn cleanup_scope_unavailable(
-        &mut self,
-        cause: novarocks_memory::WorkPublicationError,
-    ) -> DriverState {
+    fn cleanup_scope_unavailable(&mut self, cause: ExecutionFailure) -> DriverState {
         if !self.cleanup_unavailable {
             self.cleanup_unavailable = true;
-            let cause = super::driver_step::work_failure(cause);
             let control = self.runtime_state.error_state();
             control.report_cleanup(&cause);
             control.report_unresolved_exit(&cause);
@@ -3163,6 +3178,46 @@ impl Drop for PipelineDriver {
         } else {
             self.drop_in_scope();
         }
+    }
+}
+
+#[cfg(test)]
+mod pooled_cleanup_tests {
+    use super::DriverCleanupMemory;
+    use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::Arc;
+
+    #[test]
+    fn driver_cleanup_runs_in_the_original_task_scope_after_a_limit_failure() {
+        let manager = LocalMemoryManager::for_worker(4096, 0, 128).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(512, 8).unwrap();
+        let original = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!original.is_null());
+        assert!(scope.check_limit().is_err());
+        let cleanup = DriverCleanupMemory::Task(scope);
+        let replacement = cleanup
+            .run(|| unsafe {
+                allocator.dealloc(original, layout);
+                allocator.alloc(layout)
+            })
+            .unwrap();
+        assert!(!replacement.is_null());
+        assert_eq!(
+            query.accounted_bytes(),
+            (512 + ATTRIBUTION_TOKEN_BYTES) as i64
+        );
+        unsafe { allocator.dealloc(replacement, layout) };
+        assert_eq!(query.accounted_bytes(), 0);
     }
 }
 

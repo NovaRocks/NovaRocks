@@ -353,22 +353,14 @@ impl ExchangeCte {
 }
 
 #[test]
-fn exchange_decode_and_cte_append_stay_in_the_original_turn_scope() {
+fn exchange_decode_and_cte_append_stay_in_the_original_turn() {
     let fixture = Fixture::new();
     let authority = fixture.runtime.memory_authority().clone();
     let observed = Arc::new(Mutex::new(Vec::new()));
     let mut exchange = ExchangeCte::new(fixture, work(&authority), {
         let observed = observed.clone();
-        let authority = authority.clone();
-        move |row, turn| {
-            observed
-                .lock()
-                .unwrap()
-                .push((row, turn, authority.activity_epoch()))
-        }
+        move |row, turn| observed.lock().unwrap().push((row, turn))
     });
-    let epoch = authority.activity_epoch();
-    let quiet = authority.activity_version();
 
     assert_eq!(
         exchange.driver.process(Duration::MAX),
@@ -376,17 +368,11 @@ fn exchange_decode_and_cte_append_stay_in_the_original_turn_scope() {
     );
     let samples = observed.lock().unwrap();
     assert_eq!(
-        samples.iter().map(|&(row, _, _)| row).collect::<Vec<_>>(),
+        samples.iter().map(|&(row, _)| row).collect::<Vec<_>>(),
         ROWS
     );
-    assert!(
-        samples
-            .iter()
-            .all(|&(_, turn, active)| turn == samples[0].1 && active == epoch + 1)
-    );
+    assert!(samples.iter().all(|&(_, turn)| turn == samples[0].1));
     drop(samples);
-    assert_eq!(authority.activity_epoch(), epoch + 2);
-    assert_eq!(authority.activity_version(), quiet + 1);
 
     exchange.end_and_verify();
 }

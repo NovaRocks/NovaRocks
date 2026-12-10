@@ -1,15 +1,19 @@
 #[cfg(test)]
 mod tests {
-    use crate::rpc_query_context::{RpcQueryContextRuntime, RpcTaskAdmissionResources};
+    use crate::rpc_query_context::{
+        QueryMemoryRequest, RpcQueryContextRuntime, RpcTaskAdmissionResources,
+    };
     use novarocks_execution::runtime::execution_runtime::{
-        ExecutionRuntime, ExecutionRuntimeConfig,
+        ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
     };
     use novarocks_execution::runtime::function_set::{
         ExecutionFunctionSetBuilder, SealedExecutionFunctionSet,
     };
     use novarocks_execution::runtime::mem_tracker::{self, MemTracker};
     use novarocks_execution::runtime::participation_resources::ParticipationResources;
+    use novarocks_execution::runtime::query_options::QueryOptions;
     use novarocks_execution::runtime::runtime_state::RuntimeState;
+    use novarocks_memory::{LocalMemoryManager, MemoryScope};
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
     use novarocks_types::{QueryId, UniqueId};
     use std::sync::Arc;
@@ -24,11 +28,26 @@ mod tests {
         limit: Option<i64>,
     ) -> Result<RpcTaskAdmissionResources, String> {
         let memory = runtime
-            .prepare_query_memory_typed(context, limit)
+            .prepare_query_memory_typed(context, request(limit))
             .map_err(|error| error.to_string())?;
         Ok(runtime.prepare_admission_with_memory(task, memory, None))
     }
-    fn execution_runtime() -> Arc<ExecutionRuntime> {
+    fn manager(limit: u64) -> Arc<LocalMemoryManager> {
+        Arc::new(LocalMemoryManager::for_worker(64 << 20, 16 << 20, limit).unwrap())
+    }
+
+    fn request(limit: Option<i64>) -> QueryMemoryRequest {
+        QueryMemoryRequest::from(&QueryOptions {
+            node_query_memory_limit_bytes: limit,
+            ..Default::default()
+        })
+    }
+
+    fn memory(context: &ParticipationResources) -> &MemoryScope {
+        context.memory_binding().memory_scope().unwrap()
+    }
+
+    fn execution_runtime(manager: Arc<LocalMemoryManager>) -> Arc<ExecutionRuntime> {
         let config = ExecutionRuntimeConfig {
             driver_threads: 1,
             driver_time_slice:
@@ -49,10 +68,11 @@ mod tests {
         let function_set: Arc<SealedExecutionFunctionSet> =
             Arc::new(builder.seal().expect("builtin execution function set"));
         Arc::new(
-            ExecutionRuntime::new(
+            ExecutionRuntime::new_worker(
                 config,
                 function_set,
-                crate::worker_test_support::test_memory_authority(),
+                manager,
+                ExchangeFlowLimits::default(),
             )
             .expect("execution runtime"),
         )
@@ -67,51 +87,53 @@ mod tests {
     }
 
     #[test]
-    fn governed_work_freezes_the_node_or_narrower_session_limit() {
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        )
-        .with_query_work_limit(std::num::NonZeroU64::new(4096));
+    fn participation_freezes_the_node_or_narrower_session_limit() {
+        let runtime = RpcQueryContextRuntime::new(manager(4096));
         for (index, session, expected) in [
             (1, None, 4096),
             (2, Some(2048), 2048),
             (3, Some(8192), 4096),
         ] {
             let context = runtime
-                .establish_query_resources(execution(QueryId::new(91200, index), 1), session)
+                .establish_query_resources(
+                    execution(QueryId::new(91200, index), 1),
+                    request(session),
+                )
                 .unwrap();
-            let account = context.memory_binding().delivery_account().unwrap();
-            assert_eq!(account.work_limit_bytes(), Some(expected));
+            let query = memory(&context).query();
+            assert_eq!(query.limit_bytes(), expected);
             assert!(
                 runtime
-                    .prepare_query_memory_typed(&context, session)
+                    .prepare_query_memory_typed(&context, request(session))
                     .is_ok()
             );
             assert!(
                 runtime
-                    .prepare_query_memory_typed(&context, Some(1024))
+                    .prepare_query_memory_typed(&context, request(Some(1024)))
                     .is_err()
             );
-            assert_eq!(account.work_limit_bytes(), Some(expected));
+            assert_eq!(query.limit_bytes(), expected);
         }
         assert!(
             runtime
-                .establish_query_resources(execution(QueryId::new(91200, 4), 1), Some(0))
-                .is_err()
+                .establish_query_resources(execution(QueryId::new(91200, 4), 1), request(Some(0)))
+                .is_ok()
         );
     }
 
     #[test]
     fn preparation_rollback_releases_only_its_task_reference_and_keeps_the_participation_owner() {
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        );
+        let runtime = RpcQueryContextRuntime::new(manager(16 << 20));
         let context = runtime
-            .establish_query_resources(execution(QueryId::new(91411, 91412), 1), None)
+            .establish_query_resources(execution(QueryId::new(91411, 91412), 1), request(None))
             .unwrap();
         let running = context.task_guard();
-        let first_preparation = runtime.prepare_query_memory_typed(&context, None).unwrap();
-        let last_preparation = runtime.prepare_query_memory_typed(&context, None).unwrap();
+        let first_preparation = runtime
+            .prepare_query_memory_typed(&context, request(None))
+            .unwrap();
+        let last_preparation = runtime
+            .prepare_query_memory_typed(&context, request(None))
+            .unwrap();
         assert_eq!(context.active_tasks(), 3);
         drop(first_preparation);
         assert_eq!(context.active_tasks(), 2);
@@ -129,118 +151,115 @@ mod tests {
     }
 
     #[test]
-    fn releasing_the_participation_keeps_resources_until_its_last_actual_task_guard_exits() {
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        );
-        let query = QueryId::new(91111, 91112);
+    fn releasing_the_participation_keeps_the_query_limit_until_its_last_task_exits() {
+        let manager = manager(16 << 20);
+        let runtime = RpcQueryContextRuntime::new(manager.clone());
+        let id = QueryId::new(91111, 91112);
         let context = runtime
-            .establish_query_resources(execution(query, 1), Some(4096))
+            .establish_query_resources(execution(id, 1), request(Some(4096)))
             .unwrap();
+        let generation = memory(&context).query().generation();
         let weak = Arc::downgrade(&context);
         let guard = context.task_guard();
-        let account = guard.memory_binding().account().id();
         drop(context);
+
         assert_eq!(weak.upgrade().unwrap().active_tasks(), 1);
-        let successor = runtime
-            .establish_query_resources(execution(query, 2), Some(8192))
-            .unwrap();
-        assert_ne!(successor.memory_binding().account().id(), account);
-        assert_eq!(successor.tracker().limit(), 8192);
-        assert_eq!(guard.tracker().limit(), 4096);
+        assert!(
+            runtime
+                .establish_query_resources(execution(id, 2), request(Some(8192)))
+                .is_err()
+        );
+        assert_eq!(manager.live_queries(), 1);
         drop(guard);
         assert!(weak.upgrade().is_none());
+        assert_eq!(manager.live_queries(), 0);
+
+        let successor = runtime
+            .establish_query_resources(execution(id, 2), request(Some(8192)))
+            .unwrap();
+        assert_eq!(memory(&successor).query().limit_bytes(), 8192);
+        assert_ne!(memory(&successor).query().generation(), generation);
         assert_eq!(successor.active_tasks(), 0);
     }
 
     #[test]
     fn equal_execution_keys_do_not_replace_the_original_participation_resource_reference() {
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        );
+        let runtime = RpcQueryContextRuntime::new(manager(16 << 20));
         let execution = execution(QueryId::new(91421, 91422), 1);
+        let request = request(Some(1024));
         let first = runtime
-            .establish_query_resources(execution, Some(1024))
+            .establish_query_resources(execution, request)
             .unwrap();
         let second = runtime
-            .establish_query_resources(execution, Some(2048))
+            .establish_query_resources(execution, request)
             .unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
-        assert_ne!(
-            first.memory_binding().account().id(),
-            second.memory_binding().account().id()
-        );
-        let original = admit(&runtime, &first, UniqueId::new(91423, 1), None).unwrap();
-        assert_eq!(original.query_mem_tracker().limit(), 1024);
-        assert_eq!(
-            original.query_memory().unwrap().account().id(),
-            first.memory_binding().account().id()
-        );
+        assert!(memory(&first).query().same_query(memory(&second).query()));
+
+        let original = admit(&runtime, &first, UniqueId::new(91423, 1), Some(1024)).unwrap();
+        assert!(Arc::ptr_eq(&original.query_mem_tracker(), &first.tracker()));
+        assert!(!Arc::ptr_eq(
+            &original.query_mem_tracker(),
+            &second.tracker()
+        ));
+        assert_eq!(first.active_tasks(), 1);
         assert_eq!(second.active_tasks(), 0);
     }
 
     #[test]
-    fn rpc_admission_installs_one_query_memory_limit() {
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        );
+    fn rpc_admission_shares_only_the_query_limit_and_preserves_the_original_attempt() {
+        let runtime = RpcQueryContextRuntime::new(manager(16 << 20));
+        let id = QueryId::new(91101, 91102);
         let context = runtime
-            .establish_query_resources(execution(QueryId::new(91101, 91102), 1), None)
+            .establish_query_resources(execution(id, 1), request(Some(1024)))
             .unwrap();
+        let overlapping = runtime
+            .establish_query_resources(execution(id, 2), request(Some(1024)))
+            .unwrap();
+        assert!(
+            memory(&overlapping)
+                .query()
+                .same_query(memory(&context).query())
+        );
         let first = admit(&runtime, &context, UniqueId::new(91103, 1), Some(1024)).unwrap();
-        assert_eq!(first.query_mem_tracker().limit(), 1024);
         let second = admit(&runtime, &context, UniqueId::new(91103, 2), Some(1024)).unwrap();
         assert!(Arc::ptr_eq(
             &first.query_mem_tracker(),
             &second.query_mem_tracker()
         ));
-        let error = admit(&runtime, &context, UniqueId::new(91103, 3), Some(2048))
-            .err()
-            .unwrap();
-        assert!(error.contains("already has limit 1024"), "{error}");
-        assert_eq!(context.active_tasks(), 2, "a refused task creates no guard");
+        assert_eq!(first.query_memory().unwrap().execution(), execution(id, 1));
+        assert_eq!(overlapping.memory_binding().execution(), execution(id, 2));
+
+        let held = memory(&context).try_prepaid(800).unwrap();
+        assert!(memory(&overlapping).try_prepaid(225).is_err());
+        assert!(admit(&runtime, &context, UniqueId::new(91103, 3), Some(2048)).is_err());
+        assert_eq!(context.active_tasks(), 2);
+        assert_eq!(overlapping.active_tasks(), 0);
+        drop(held);
+        assert_eq!(memory(&overlapping).query().accounted_bytes(), 0);
     }
 
     #[test]
-    fn the_query_limit_lands_on_the_account_as_well_as_the_tracker() {
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        );
+    fn worker_tracker_observations_do_not_consume_query_capacity() {
+        let runtime = RpcQueryContextRuntime::new(manager(16 << 20));
         let context = runtime
-            .establish_query_resources(execution(QueryId::new(91201, 91202), 1), Some(4096))
-            .unwrap();
-        let admitted = admit(&runtime, &context, UniqueId::new(91203, 1), Some(4096)).unwrap();
-        let account = context.memory_binding().account();
-        assert_eq!(admitted.query_mem_tracker().limit(), 4096);
-        assert_eq!(account.snapshot().policy_limit_bytes, Some(4096));
-        let again = admit(&runtime, &context, UniqueId::new(91203, 2), Some(4096)).unwrap();
-        assert_eq!(
-            again.query_memory().unwrap().account().id(),
-            account.id(),
-            "one Participation supplies the same account to its tasks"
-        );
-    }
-
-    #[test]
-    fn the_account_policy_refuses_nothing_while_charges_still_live_on_the_tracker() {
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        );
-        let context = runtime
-            .establish_query_resources(execution(QueryId::new(91301, 91302), 1), Some(4096))
+            .establish_query_resources(
+                execution(QueryId::new(91301, 91302), 1),
+                request(Some(4096)),
+            )
             .unwrap();
         let admitted = admit(&runtime, &context, UniqueId::new(91303, 1), Some(4096)).unwrap();
-        admitted.query_mem_tracker().consume(8192);
-        let account = context.memory_binding().account();
-        assert_eq!(
-            account.snapshot().live_bytes,
-            0,
-            "tracker charges do not grant or charge the account"
-        );
-        account
-            .prefund(4096)
-            .expect("the account retains its whole policy limit");
-        admitted.query_mem_tracker().release(8192);
+        let tracker = admitted.query_mem_tracker();
+        assert_eq!(tracker.limit(), -1);
+        tracker.consume(8192);
+        let scope = memory(&context);
+        assert_eq!(scope.query().accounted_bytes(), 0);
+        let credit = scope.try_prepaid(4096).unwrap();
+        assert_eq!(scope.query().accounted_bytes(), 4096);
+        tracker.release(8192);
+        assert_eq!(scope.query().accounted_bytes(), 4096);
+        drop(credit);
+        assert_eq!(scope.query().accounted_bytes(), 0);
     }
 
     #[test]
@@ -248,11 +267,10 @@ mod tests {
         let query_id = QueryId::new(0x6d65_6d31, 0x6d65_6d32);
         let label = mem_tracker::query_tracker_label(query_id.high(), query_id.low());
         assert!(process_root_children_labelled(&label).is_empty());
-        let runtime = RpcQueryContextRuntime::new_fixture(
-            crate::worker_test_support::test_memory_authority(),
-        );
+        let manager = manager(16 << 20);
+        let runtime = RpcQueryContextRuntime::new(manager.clone());
         let context = runtime
-            .establish_query_resources(execution(query_id, 1), None)
+            .establish_query_resources(execution(query_id, 1), request(None))
             .unwrap();
         let admitted = admit(&runtime, &context, UniqueId::new(0x6d65_6d33, 1), None).unwrap();
         let from_context = admitted.query_mem_tracker();
@@ -267,7 +285,7 @@ mod tests {
             Some(UniqueId::new(0x6d65_6d33, 0x6d65_6d34)),
             None,
             None,
-            Some(execution_runtime()),
+            Some(execution_runtime(manager)),
         );
         let after_state = process_root_children_labelled(&label);
         assert_eq!(after_state.len(), 2);

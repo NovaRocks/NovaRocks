@@ -180,7 +180,16 @@ impl RpcQueryContextRuntime {
         execution: QueryExecutionId,
         request: impl Into<QueryMemoryRequest>,
     ) -> Result<Arc<ParticipationResources>, RpcTaskAdmissionError> {
-        self.establish_resources(execution, request.into(), |authority, work_limit| {
+        let request = request.into();
+        if let QueryMemoryMode::Pool(manager) = &self.mode {
+            return self.establish_pooled_resources(
+                manager,
+                execution,
+                request,
+                &Arc::new(AttemptMemoryLimit::new()),
+            );
+        }
+        self.establish_resources(execution, request, |authority, work_limit| {
             use novarocks_memory::{AccountKind, ExternalRef};
             let query = execution.query_id();
             let external = ExternalRef::new(query.high() as u64, query.low() as u64);

@@ -129,9 +129,9 @@ impl From<IoSpawnRefused> for ExecutionFailure {
     }
 }
 
-fn task_actor_memory_failure() -> ExecutionFailure {
-    ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(
-        novarocks_memory::WorkPublicationError::BindingUnavailable,
+fn task_actor_memory_failure(cause: novarocks_memory::lane::CoverageError) -> ExecutionFailure {
+    ExecutionFailure::from_domain(novarocks_memory_failure::PooledFundingFailure(
+        novarocks_memory::PooledFundingError::Coverage(cause),
     ))
 }
 
@@ -372,11 +372,11 @@ impl IoExecutor {
             memory.clone(),
             make,
         )
-        .map_err(|_| task_actor_memory_failure())?;
+        .map_err(task_actor_memory_failure)?;
         let reporter = owner.in_phase(novarocks_execution_contract::TaskFailurePhase::Execution);
         Ok(self.spawn(owner, async move {
-            if future.await.is_err() {
-                reporter.report_failure(task_actor_memory_failure());
+            if let Err(cause) = future.await {
+                reporter.report_failure(task_actor_memory_failure(cause));
             }
         })?)
     }
