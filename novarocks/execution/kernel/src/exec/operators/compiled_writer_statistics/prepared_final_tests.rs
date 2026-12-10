@@ -185,9 +185,17 @@ fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target
         .unwrap();
     assert_eq!(statistics.plan.max_output_bytes, 1 << 20);
 
-    let input = construction
-        .create_compiled_chunk_schema(&statistics.final_layout)
+    // The compiled layout supplies the original writer relation to the
+    // final aggregate. Build its actual grouped output declaration here.
+    let owner = construction
+        .begin_compiled_layout_construction(&statistics.final_layout)
         .unwrap();
+    let input = final_statistics_schema(
+        PartialCallIter::Compiled(statistics.calls.iter()),
+        statistics.final_slots.iter().copied(),
+        owner.as_ref(),
+    )
+    .unwrap();
     let writer = construction
         .create_compiled_chunk_schema(writer_multiplex_layout)
         .unwrap();
