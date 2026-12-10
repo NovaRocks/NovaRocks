@@ -666,7 +666,10 @@ impl Rig {
         work.start().unwrap();
         lp_work.start().unwrap();
         let runtime = ActorRuntime::new();
-        let trace = Arc::new(Mutex::new(Trace::default()));
+        let trace = Arc::new(Mutex::new(Trace {
+            deadline: core.next_deadline(),
+            ..Trace::default()
+        }));
         for effect in preissued {
             if let EffectBody::OpenSubscription(request) = &effect.body {
                 trace
@@ -895,12 +898,15 @@ impl Rig {
         Tick(u64::try_from(self.clock.now().since_origin().as_nanos()).unwrap())
     }
     fn advance_original_deadline(&mut self) {
-        let at = self
-            .trace
-            .lock()
-            .unwrap()
-            .deadline
-            .expect("same original Core deadline");
+        let at = {
+            let trace = self.trace.lock().unwrap();
+            trace.deadline.unwrap_or_else(|| {
+                panic!(
+                    "same original Core deadline: turns={:?}, effects={:?}",
+                    trace.turns, trace.effects
+                )
+            })
+        };
         let now = self.clock.now();
         assert!(at >= now);
         self.clock.advance(at.since_origin() - now.since_origin());
@@ -1326,6 +1332,14 @@ fn preinstalled_protocol(
     let activation = start.activation.identity;
     let required = start.plan.graph.tasks.len();
     let root = start.plan.graph.root;
+    let middle = start
+        .plan
+        .graph
+        .edges
+        .values()
+        .find(|edge| edge.destinations.as_ref() == [root])
+        .expect("the original chain has one edge into the Root")
+        .producers[0];
     let participation = start.plan.graph.tasks[&root.task_id()].participation;
     let mut core = Core::new(start).unwrap();
     // Pure metadata from the same public Core output, before any actual
@@ -1434,7 +1448,25 @@ fn preinstalled_protocol(
             }
             if !prefix {
                 use novarocks_attempt::input::{ObservationBatch, ObservationOpening};
-                let items = vec![ReceivedObservation {
+                // Settle the middle Task's original exchange close in this
+                // prefix. The real successor still owes the Root's terminal.
+                let middle_status = TaskStatus::try_new(
+                    middle,
+                    TaskStatusVersion::new(4).unwrap(),
+                    TaskState::Finished,
+                    None,
+                    TaskOutputFacts::new(true),
+                )
+                .unwrap();
+                let items = [
+                    ObservationEvent::Fact {
+                        source_revision: None,
+                        fact: ObservationFact::Status(middle_status),
+                    },
+                    ObservationEvent::Closed,
+                ]
+                .into_iter()
+                .map(|event| ReceivedObservation {
                     participation,
                     generation: n(1),
                     received_at: MonotonicInstant::ORIGIN,
@@ -1442,8 +1474,9 @@ fn preinstalled_protocol(
                         started_at: MonotonicInstant::ORIGIN,
                         opened_at: Some(MonotonicInstant::ORIGIN),
                     },
-                    event: ObservationEvent::Closed,
-                }];
+                    event,
+                })
+                .collect();
                 pending.push_back((
                     sources.observation,
                     AttemptInput::Executor(ExecutorFact::Observations(
@@ -2473,6 +2506,7 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     .unwrap();
     assert_eq!(replay.generation, n(3));
     assert_eq!(replay.resume_revision, 2);
+    // Exercise a delayed old-generation marker at the Core input seam.
     let mut stale = rig
         .trace
         .lock()

@@ -1186,20 +1186,10 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         // input queued. Posting a command would poll their original FIFO.
         peer.close_held_subscriptions();
     } else {
-        tokio::time::timeout(wait, wait_handoff(post()))
-            .await
-            .unwrap();
-        tokio::time::timeout(wait, async {
-            while !Arc::ptr_eq(
-                &original.opening_request(request.generation).unwrap(),
-                &request,
-            ) {
-                drive();
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        assert!(Arc::ptr_eq(
+            &original.opening_request(request.generation).unwrap(),
+            &request,
+        ));
         assert_eq!(peer.subscription_requests().len(), 1);
         assert!(next_fact().is_none());
         tokio::time::timeout(wait, wait_handoff(post()))

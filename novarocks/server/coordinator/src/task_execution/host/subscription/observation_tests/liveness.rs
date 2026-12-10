@@ -192,6 +192,7 @@ impl Driver {
                         {
                             PublicationApplied::RootStatus
                         }
+                        EffectBody::ReleaseCreationPayload { .. } => return None,
                         effect => {
                             effects.push(effect);
                             return None;
@@ -267,17 +268,27 @@ impl Run {
                 capture: capture.clone(),
             }),
         );
-        Self {
+        let mut run = Self {
             fixture,
             driver,
             root,
             history,
             capture,
             consumed: Vec::new(),
-        }
+        };
+        run.accept(
+            0,
+            None,
+            ObservationFact::CatchUpComplete {
+                generation: key.generation.get(),
+                initial_cut: 0,
+            },
+        );
+        run.ordered(true);
+        run
     }
 
-    fn accept(&self, ms: u64, fact: ObservationFact) {
+    fn accept(&self, ms: u64, source_revision: Option<u64>, fact: ObservationFact) {
         let f = &self.fixture;
         f.clock.at(ms);
         let credit = f
@@ -288,7 +299,7 @@ impl Run {
             .accept(
                 f.key,
                 ObservationEvent::Fact {
-                    source_revision: None,
+                    source_revision,
                     fact,
                 },
                 0,
@@ -306,7 +317,7 @@ impl Run {
             TaskOutputFacts::default(),
         )
         .unwrap();
-        self.accept(ms, ObservationFact::Status(status));
+        self.accept(ms, Some(ms), ObservationFact::Status(status));
         self.ordered(retire)
     }
 
@@ -332,7 +343,11 @@ impl Run {
             &input,
             AttemptInput::Executor(ExecutorFact::Observations(_))
         ));
-        assert!(self.driver.input(f.clock.now(), envelope, input).is_empty());
+        let effects = self.driver.input(f.clock.now(), envelope, input);
+        assert!(
+            effects.is_empty(),
+            "unexpected covered observation effects: {effects:?}"
+        );
         self.consumed.push(id);
         if retire {
             self.retire_ordered(id);
@@ -471,7 +486,7 @@ fn full_ordered_input_confirms_the_same_cut_and_excludes_actual_local_pause() {
     );
     assert!(sampled.1.reading_paused);
     assert_eq!(sampled.1.resume_revision, 0);
-    assert!(!sampled.1.had_liveness);
+    assert!(sampled.1.had_liveness);
     assert!(
         run.fixture
             .bank
@@ -529,7 +544,7 @@ fn continuous_ordinary_ordered_frames_without_pause_do_not_renew_liveness() {
     }
     let request = run.timer_confirmation(5_000);
     let sampled = run.snapshot(request, 5_000, 5_000);
-    assert!(!sampled.1.had_liveness);
+    assert!(sampled.1.had_liveness);
     assert!(!sampled.1.reading_paused);
     assert_eq!(sampled.1.last_liveness_at, at(0));
     assert_eq!(sampled.1.pauses.paused, Duration::ZERO);
@@ -549,11 +564,12 @@ fn paid_confirmation_observes_a_bookmark_still_behind_the_ordered_input() {
     let request = run.timer_confirmation(5_000);
     run.accept(
         5_200,
+        None,
         ObservationFact::Bookmark {
             generation: run.fixture.key.generation.get(),
             sequence: 1,
-            covered_prefix: 0,
-            source_cut: 0,
+            covered_prefix: 4_999,
+            source_cut: 4_999,
         },
     );
     let sampled = run.snapshot(request, 5_000, 5_500);
