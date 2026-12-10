@@ -597,7 +597,6 @@ impl Account {
                 account: self,
                 work,
                 net_bytes: active_scope_net(work),
-                settlement_pages: crate::attribution::tls::settlement_pages(),
                 _thread: std::marker::PhantomData,
             };
             run(&mut scope)
@@ -633,7 +632,6 @@ pub struct ActiveWorkScope<'a> {
     account: &'a Account,
     work: &'a WorkBudget,
     net_bytes: i128,
-    settlement_pages: u64,
     _thread: std::marker::PhantomData<*mut ()>,
 }
 
@@ -643,7 +641,6 @@ pub struct ActiveWorkScope<'a> {
 pub struct StepBoundary {
     pub closed: bool,
     pub segment_growth: ScopeGrowth,
-    pub settlement_pages: u64,
 }
 
 #[cfg(not(loom))]
@@ -651,14 +648,11 @@ impl ActiveWorkScope<'_> {
     /// Samples the binding and moves its local baselines without publishing.
     pub fn boundary(&mut self) -> StepBoundary {
         let net_bytes = active_scope_net(self.work);
-        let settlement_pages = crate::attribution::tls::settlement_pages();
         StepBoundary {
             closed: self.work.needs_scope_failure(),
             segment_growth: ScopeGrowth::new(
                 net_bytes - std::mem::replace(&mut self.net_bytes, net_bytes),
             ),
-            settlement_pages: settlement_pages
-                - std::mem::replace(&mut self.settlement_pages, settlement_pages),
         }
     }
 

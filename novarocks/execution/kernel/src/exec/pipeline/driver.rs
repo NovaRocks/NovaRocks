@@ -57,9 +57,7 @@ use super::{
     step::{AdmissionNext, InputResult, NextStep, RootPending, UpstreamPull, WaitFact},
 };
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::dispatch_metrics::{
-    DriverStepKind, DriverTurnEnd, observe_driver_step, observe_driver_turn,
-};
+use crate::runtime::dispatch_metrics::{DriverTurnEnd, observe_driver_step, observe_driver_turn};
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::node_memory::{
     MemoryActivityObservation, MemoryActivityState, MemoryDrainProgress, MemoryWaitHolder,
@@ -483,7 +481,6 @@ impl PipelineDriverBindings {
 struct OperatorCounters {
     operator_total_time: CounterRef,
     max_step_time: CounterRef,
-    max_inline_settlement_step_time: CounterRef,
     push_total_time: CounterRef,
     pull_total_time: CounterRef,
     set_finishing_time: CounterRef,
@@ -498,22 +495,12 @@ struct OperatorCounters {
     network_time: Option<CounterRef>,
 }
 
-fn record_operator_step(
-    counters: Option<&OperatorCounters>,
-    elapsed: Duration,
-    kind: DriverStepKind,
-) {
-    if matches!(kind, DriverStepKind::Operator) {
-        observe_driver_step(elapsed);
-    }
+fn record_operator_step(counters: Option<&OperatorCounters>, elapsed: Duration) {
+    observe_driver_step(elapsed);
     if let Some(counters) = counters {
         let elapsed_ns = clamp_u128_to_i64(elapsed.as_nanos());
-        let counter = match kind {
-            DriverStepKind::Operator => &counters.max_step_time,
-            DriverStepKind::InlineSettlement => &counters.max_inline_settlement_step_time,
-        };
-        if elapsed_ns > counter.value() {
-            counter.set(elapsed_ns);
+        if elapsed_ns > counters.max_step_time.value() {
+            counters.max_step_time.set(elapsed_ns);
         }
     }
 }
@@ -651,9 +638,6 @@ impl PipelineDriver {
                     OperatorCounters {
                         operator_total_time: p.common.add_timer("OperatorTotalTime"),
                         max_step_time: p.common.add_timer("OperatorMaxStepTime"),
-                        max_inline_settlement_step_time: p
-                            .common
-                            .add_timer("OperatorMaxInlineSettlementStepTime"),
                         push_total_time: p.common.add_timer("PushTotalTime"),
                         pull_total_time: p.common.add_timer("PullTotalTime"),
                         set_finishing_time: p.common.add_timer("SetFinishingTime"),
@@ -694,15 +678,24 @@ impl PipelineDriver {
         };
         let progress = ProgressEndpoint::new(runtime_state.error_state());
         let mut turn_work = DriverTurn::with_pages(NonZeroU64::MIN, work_pages);
-        let memory_activity = runtime_state
-            .query_delivery_account()
-            .zip(runtime_state.execution_runtime())
-            .map(|(work, runtime)| {
-                let node = runtime.node_memory();
+        let memory_activity = runtime_state.execution_runtime().and_then(|runtime| {
+            let node = runtime.node_memory();
+            if let Some(work) = runtime_state.query_delivery_account() {
                 let (instance, observation) = node.observe_driver(work.clone(), driver_id);
                 turn_work.funding.bind(instance, driver_id, node.clone());
-                observation
-            });
+                return Some(observation);
+            }
+            if runtime_state
+                .query_memory()
+                .and_then(crate::runtime::query_memory::QueryMemoryBinding::memory_scope)
+                .is_some()
+            {
+                turn_work
+                    .funding
+                    .bind(node.allocate_identity(), driver_id, node.clone());
+            }
+            None
+        });
         for op in &mut operators {
             let (turn, observation) = turn_work.connector_binding();
             op.bind_connector_turn(turn, observation);
@@ -1108,20 +1101,12 @@ impl PipelineDriver {
 
     fn run_turn(&mut self) -> DriverState {
         let memory = self.query_memory.clone();
-        let legacy_funding = memory
-            .as_ref()
-            .is_none_or(|binding| binding.memory_scope().is_none());
         loop {
             if let Some(error) = self.active_failure() {
                 return self.finish_with_state(DriverState::Failed(error));
             }
-            if legacy_funding && let Some(node) = self.turn_work.funding.node() {
-                node.publish();
-            }
-            if let Err(error) = self.turn_work.funding.advance_first_pages() {
-                return self.finish_with_state(DriverState::Failed(error));
-            }
-            match self.settle_at_frontier() {
+            self.turn_work.funding.prune();
+            match self.advance_funding_at_frontier() {
                 Ok(Some(state)) => return state,
                 Ok(None) => {}
                 Err(error) => return self.finish_with_state(DriverState::Failed(error)),
@@ -1133,9 +1118,6 @@ impl PipelineDriver {
                 }
                 None => Ok(self.process_in_scope(None)),
             };
-            if legacy_funding && let Some(node) = self.turn_work.funding.node() {
-                node.publish();
-            }
             match outcome {
                 Ok(ScopedTurn::End(state)) => return state,
                 Ok(ScopedTurn::NeedsFunding) => {}
@@ -1150,9 +1132,9 @@ impl PipelineDriver {
         }
     }
 
-    /// Advance settlement at the original traversal position. After
-    /// leaving for funding, do not reopen Work just to yield or to park.
-    fn settle_at_frontier(&mut self) -> ExecutionResult<Option<DriverState>> {
+    /// Retry funding at the original traversal position. A yield or park
+    /// can finish without reopening the Task memory scope.
+    fn advance_funding_at_frontier(&mut self) -> ExecutionResult<Option<DriverState>> {
         let has_funding = self.turn_work.funding.has_pending();
         loop {
             if let Some(error) = self.active_failure() {
@@ -1192,7 +1174,7 @@ impl PipelineDriver {
                     return Ok(None);
                 };
                 self.turn_work.record_step();
-                self.turn_work.funding.advance_page(ordinal)?;
+                self.turn_work.funding.advance_at(ordinal);
             } else if matches!(action, DataflowAction::Pull(0)) && self.edge_chunks[0].is_none() {
                 self.source_output_refused = self.can_drive_source(0);
             }
@@ -1713,15 +1695,7 @@ impl PipelineDriver {
     ) -> ExecutionResult<bool> {
         let publication_pending = self.live_limit_pending()?;
         let boundary = scope.as_deref_mut().map(|scope| scope.boundary());
-        let kind = if boundary
-            .as_ref()
-            .is_some_and(|step| step.settlement_pages != 0)
-        {
-            DriverStepKind::InlineSettlement
-        } else {
-            DriverStepKind::Operator
-        };
-        record_operator_step(self.operator_counters.get(ordinal), elapsed, kind);
+        record_operator_step(self.operator_counters.get(ordinal), elapsed);
         let Some(boundary) = boundary else {
             return Ok(publication_pending);
         };
@@ -2486,7 +2460,7 @@ impl PipelineDriver {
                 return Ok(DataflowRound::ControlChanged);
             }
             if let DataflowAction::Funding(ordinal) = action {
-                if self.turn_work.funding.page_at(ordinal) {
+                if self.turn_work.funding.can_advance(ordinal) {
                     return Ok(DataflowRound::NeedsFunding);
                 }
                 self.dataflow_position = successor;
@@ -2547,7 +2521,7 @@ impl PipelineDriver {
 
     fn action_is_runnable(&self, action: DataflowAction) -> bool {
         match action {
-            DataflowAction::Funding(ordinal) => self.turn_work.funding.page_at(ordinal),
+            DataflowAction::Funding(ordinal) => self.turn_work.funding.can_advance(ordinal),
             DataflowAction::Finish(ordinal) => self.can_set_operator_finishing(ordinal),
             DataflowAction::DrainSource(index) => self.can_drain_source(index),
             DataflowAction::Push(edge) => self.can_push_edge(edge),

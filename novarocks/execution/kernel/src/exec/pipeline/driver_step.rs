@@ -331,7 +331,7 @@ impl<'a> DriverStep<'a> {
         check_work(self.delivery_account).map_err(|error| self.locate(error))
     }
 
-    /// Bind a new request to this operator and its original Work.
+    /// Bind a new request to this operator and its original Task memory.
     pub fn bind_funding_request<O: FundingOperation>(
         &self,
         operation: O,
@@ -345,17 +345,12 @@ impl<'a> DriverStep<'a> {
             .site
             .and_then(|site| self.work.funding.holder(site.operator_ordinal))
             .ok_or_else(missing_funding_context)?;
-        let request = if let Some(scope) = self.memory_scope {
-            FundingRequest::new_pooled(node.clone(), scope.clone(), holder, operation)
-        } else {
-            let account = self.delivery_account.ok_or_else(missing_funding_context)?;
-            FundingRequest::new(node.clone(), account.clone(), holder, operation)
-        };
-        request.map_err(|cause| work_failure(cause.into()))
+        let scope = self.memory_scope.ok_or_else(missing_funding_context)?;
+        FundingRequest::new_pooled(node.clone(), scope.clone(), holder, operation)
+            .map_err(|cause| work_failure(cause.into()))
     }
 
-    /// Further attempts are driven by the original driver outside its Work
-    /// scope. The operator still owns custody of its input and result.
+    /// The original driver retries outside the Task memory scope. The operator still owns custody of its input and result.
     pub fn poll_funding_request<O: FundingOperation>(
         &mut self,
         request: &FundingRequest<O>,
@@ -368,17 +363,11 @@ impl<'a> DriverStep<'a> {
         let holder = self
             .site
             .and_then(|site| self.work.funding.holder(site.operator_ordinal));
-        let same_owner = if let Some(scope) = self.memory_scope {
+        let same_owner = self.memory_scope.is_some_and(|scope| {
             request
                 .original_memory()
                 .is_some_and(|original| original.record_ref() == scope.record_ref())
-        } else {
-            self.delivery_account.is_some_and(|account| {
-                request
-                    .original_work()
-                    .is_some_and(|original| original.id() == account.id())
-            })
-        };
+        });
         if !same_owner || holder != Some(request.holder()) || !request.belongs_to(node) {
             return Err(self.locate(missing_funding_context()));
         }
@@ -506,7 +495,7 @@ impl<'a> DriverStep<'a> {
 
 fn missing_funding_context() -> ExecutionFailure {
     KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-        "funding request does not belong to the current operator and Work",
+        "funding request does not belong to the current operator and Task memory",
     ))
     .into()
 }

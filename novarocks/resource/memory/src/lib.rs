@@ -80,7 +80,6 @@ pub use maintenance::{
     MaintenanceReason, RecordVisitBudget, RequestOutcome, SettlementNext, SettlementProgress,
     ShortageReceipt,
 };
-pub use maintenance::{SettlementPageFacts, SettlementSnapshot};
 
 pub mod bound;
 pub mod grant;

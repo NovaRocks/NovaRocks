@@ -50,7 +50,7 @@ use crate::{
         ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
     },
     runtime::{
-        kernel_memory::{self, KernelMemoryAdmission, KernelMemoryJournal},
+        kernel_memory::{self, KernelMemoryAdmission},
         query_memory::QueryMemoryBinding,
         task::{ExecutionFailure, ExecutionResult},
     },
@@ -734,17 +734,12 @@ fn optionally_funded_with_backing<T>(
     peak: usize,
     construct: impl FnOnce(Option<ValueTypeStorageLifetime>) -> ExecutionResult<T>,
 ) -> ExecutionResult<Option<T>> {
-    let Some(memory) = memory
-        .filter(|binding| binding.memory_scope().is_some() || binding.delivery_account().is_some())
-    else {
+    let Some(scope) = memory.and_then(QueryMemoryBinding::memory_scope) else {
         return construct(None).map(Some);
     };
     let peak = attributed_peak(peak)?;
-    let grant = match kernel_memory::request_complete_operation(Some(memory), peak) {
+    let grant = match kernel_memory::request_pooled_operation(scope, "KernelBacking", peak) {
         KernelMemoryAdmission::Granted(grant) => grant,
-        KernelMemoryAdmission::SettlementPending(_) | KernelMemoryAdmission::SharedShortage(_) => {
-            return Ok(None);
-        }
         KernelMemoryAdmission::PoolPending
         | KernelMemoryAdmission::PooledRefused(PooledFundingError::Credit(_)) => return Ok(None),
         KernelMemoryAdmission::PooledRefused(cause) => {
@@ -752,20 +747,12 @@ fn optionally_funded_with_backing<T>(
                 novarocks_memory_failure::PooledFundingFailure(cause),
             ));
         }
-        KernelMemoryAdmission::Refused(cause) if optional_refusal(&cause) => return Ok(None),
         KernelMemoryAdmission::Refused(cause) => return Err(memory_failure(cause)),
-        KernelMemoryAdmission::MissingQueryMemory => unreachable!("funded binding was supplied"),
     };
-    let mut journal = KernelMemoryJournal::default();
-    let value = grant
-        .run(&mut journal, || construct(Some(grant.backing_storage())))
-        .map_err(memory_failure)??;
-    journal
-        .settlement
-        .expect("completed funded output has a settlement")
-        .next_step
-        .map_err(memory_failure)?;
-    Ok(Some(value))
+    grant
+        .run(|| construct(Some(grant.backing_storage())))
+        .map_err(memory_failure)?
+        .map(Some)
 }
 
 fn array_layout<T>(count: usize) -> Result<Layout, ConstructionFailure> {
@@ -805,16 +792,6 @@ fn memory_failure(cause: CapacityError) -> ExecutionFailure {
     ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(
         cause.into(),
     ))
-}
-
-fn optional_refusal(cause: &CapacityError) -> bool {
-    matches!(
-        cause,
-        CapacityError::QueryLimit(_)
-            | CapacityError::ImpossibleRequest(_)
-            | CapacityError::ShortageCandidate(_)
-            | CapacityError::MetadataExhausted { .. }
-    )
 }
 
 fn concat_failure(cause: ConcatStructureFailure<ConstructionFailure>) -> ExecutionFailure {

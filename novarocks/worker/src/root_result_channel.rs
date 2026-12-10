@@ -3928,15 +3928,12 @@ mod tests {
         config.event_capacity = 32;
         config.metadata_budget_bytes = 64 << 10;
         let authority = Arc::new(novarocks_memory::MemoryAuthority::new(config).unwrap());
-        let account = authority
-            .create_account(
-                novarocks_memory::AccountKind::Service,
-                novarocks_memory::ExternalRef::NONE,
-            )
-            .unwrap();
-        let binding = QueryMemoryBinding::try_new(task.query_execution_id(), authority, account)
-            .unwrap()
-            .with_memory_scope(scope.clone());
+        let binding = QueryMemoryBinding::for_worker_scope(
+            task.query_execution_id(),
+            authority,
+            scope.clone(),
+        )
+        .unwrap();
         let geometry = ResultSupportGeometry::V1;
         let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
         let segment = geometry.root_segment_backing_capacity_bytes;

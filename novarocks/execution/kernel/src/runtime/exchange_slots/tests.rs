@@ -32,14 +32,14 @@ struct Fixture {
 
 impl Fixture {
     fn new(window: usize, order: ExchangeInputOrder) -> Self {
-        Self::with_work(window, order, 0, None)
+        Self::with_memory(window, order, 0, None)
     }
 
-    fn with_work(
+    fn with_memory(
         window: usize,
         order: ExchangeInputOrder,
         ordinal: i64,
-        work: Option<(Arc<novarocks_memory::MemoryAuthority>, Account)>,
+        scope: Option<&novarocks_memory::MemoryScope>,
     ) -> Self {
         let limits = ExchangeFlowLimits::try_new(
             window,
@@ -82,8 +82,9 @@ impl Fixture {
             .unwrap(),
         );
         let recipe = prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
-        let binding = work.map(|(authority, account)| {
-            QueryMemoryBinding::try_new(query, authority, account).unwrap()
+        let binding = scope.map(|scope| {
+            let authority = crate::runtime::execution_runtime::test_memory_authority();
+            QueryMemoryBinding::for_worker_scope(query, authority, scope.clone()).unwrap()
         });
         let owner = registry
             .register(
@@ -166,6 +167,28 @@ impl Fixture {
     fn snapshot(&self) -> ExchangeFlowSnapshot {
         self.registry.try_flow_snapshot().unwrap()
     }
+}
+
+fn receiver_pool(
+    capacity: u64,
+    limit: u64,
+) -> (
+    novarocks_memory::LocalMemoryManager,
+    novarocks_memory::MemoryScope,
+) {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(capacity, 0, limit).unwrap();
+    let query = manager
+        .open_query(ExternalRef::new(101, 102), None)
+        .unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(3),
+        )
+        .unwrap();
+    (manager, scope)
 }
 
 fn sequence(value: u64) -> ExchangeUnitSequence {
@@ -305,27 +328,11 @@ fn a_gap_in_piggybacked_lengths_cannot_mint_an_unproved_byte_offset() {
 }
 
 #[test]
-fn required_and_optional_credit_use_the_same_original_work_balance() {
+fn required_and_optional_credit_use_the_same_original_query_limit() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_memory::ExternalRef;
-    use std::num::NonZeroU64;
-
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
-        .unwrap();
-    let first = Fixture::with_work(
-        96 * 1024,
-        ExchangeInputOrder::Unordered,
-        1,
-        Some((Arc::clone(&authority), account.clone())),
-    );
-    let other = Fixture::with_work(
-        96 * 1024,
-        ExchangeInputOrder::Unordered,
-        2,
-        Some((authority, account)),
-    );
+    let (_manager, scope) = receiver_pool(1 << 20, 64 * 1024);
+    let first = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 1, Some(&scope));
+    let other = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 2, Some(&scope));
     const UNIT: u64 = 40 * 1024;
     assert_eq!(
         first
@@ -336,7 +343,7 @@ fn required_and_optional_credit_use_the_same_original_work_balance() {
     assert_eq!(first.snapshot().granted_not_received_bytes, UNIT);
     assert!(
         first.snapshot().work_refused > 0,
-        "the optional suffix has no Work payment"
+        "the optional suffix has no query prepayment"
     );
 
     let error = other
@@ -351,7 +358,7 @@ fn required_and_optional_credit_use_the_same_original_work_balance() {
                 following_wire_lengths: Vec::new(),
             },
         )
-        .expect_err("the other input's necessary head competes in the same Work");
+        .expect_err("the other input's required head shares the same query limit");
     assert_eq!(error.failure_fact().class(), FailureClass::Resource);
     assert_eq!(other.snapshot().granted_not_received_bytes, 0);
     assert_eq!(other.owner.facts(other.a).unwrap().credit_end_offset, 0);
@@ -376,8 +383,6 @@ fn a_data_refill_publishes_the_funded_prefix_and_stops_at_the_first_refusal() {
         .unwrap()
         .register(&demand, 1024 * 1024)
         .unwrap();
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let pending = authority.maintain(0);
     let mut attempts = Vec::new();
     let progress = f
         .owner
@@ -388,9 +393,7 @@ fn a_data_refill_publishes_the_funded_prefix_and_stops_at_the_first_refusal() {
                 if range.sequence == sequence(1) {
                     Ok(None)
                 } else {
-                    Err(ExchangeFundingUnavailable::SettlementPending(
-                        pending.clone(),
-                    ))
+                    Err(ExchangeFundingUnavailable::PoolPending)
                 }
             },
             |capacity| f.owner.prepare_records(capacity),
@@ -423,8 +426,6 @@ fn a_refused_required_grant_yields_when_its_sender_stops_during_funding() {
             .register(&demand, 1024 * 1024)
             .unwrap();
     }
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let pending = authority.maintain(0);
     let mut attempts = 0;
     let progress = f
         .owner
@@ -434,9 +435,7 @@ fn a_refused_required_grant_yields_when_its_sender_stops_during_funding() {
                 attempts += 1;
                 if attempts == 1 {
                     f.owner.stop_sender(stopped).unwrap();
-                    Err(ExchangeFundingUnavailable::SettlementPending(
-                        pending.clone(),
-                    ))
+                    Err(ExchangeFundingUnavailable::PoolPending)
                 } else {
                     Ok(None)
                 }
@@ -448,7 +447,7 @@ fn a_refused_required_grant_yields_when_its_sender_stops_during_funding() {
     assert_eq!(attempts, 1);
     assert_eq!(f.owner.facts(stopped).unwrap().credit_end_offset, 0);
     assert_eq!(f.owner.facts(live).unwrap().credit_end_offset, 0);
-    assert!(f.owner.state().waiting_for_work.is_none());
+    assert!(f.owner.state().waiting_for_pool.is_none());
     assert!(matches!(
         f.owner.state().refill_continuation,
         Some(RefillContinuation::Recheck)
@@ -466,64 +465,35 @@ fn a_refused_required_grant_yields_when_its_sender_stops_during_funding() {
 }
 
 #[test]
-fn a_required_grant_waits_for_supervised_coverage_and_publishes_only_once() {
-    use novarocks_memory::ExternalRef;
-    use std::num::NonZeroU64;
+fn a_required_grant_waits_for_pool_refund_and_publishes_only_once() {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer};
 
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
+    let (manager, scope) = receiver_pool(64 * 1024, 64 * 1024);
+    let blocker = manager
+        .open_query(ExternalRef::new(103, 104), None)
         .unwrap();
-    let f = Fixture::with_work(
-        96 * 1024,
-        ExchangeInputOrder::Unordered,
-        1,
-        Some((authority.clone(), work)),
-    );
-    let demand = ExchangeBacklog {
-        next_sequence: sequence(1),
-        start_offset: 0,
-        pending_wire_bytes: 7,
-        head_wire_bytes: 7,
-        following_wire_lengths: Vec::new(),
-    };
-    f.owner
-        .state()
-        .streams
-        .get_mut(&f.a)
-        .unwrap()
-        .register(&demand, 1024 * 1024)
-        .unwrap();
-    let pending = authority.maintain(0);
-    let mut attempts = 0;
-    let progress = f
-        .owner
-        .refill_with(
-            RefillCaller::DataClaim,
-            |_| {
-                attempts += 1;
-                Err(ExchangeFundingUnavailable::SettlementPending(
-                    pending.clone(),
-                ))
-            },
-            |_| panic!("record storage follows funded credit"),
+    let blocker_scope = blocker
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
         )
         .unwrap();
-    assert!(progress == RefillProgress::EndDataStep);
-    assert_eq!(attempts, 1);
-    assert!(matches!(f.owner.state().waiting_for_work, Some((stream, _)) if stream == f.a));
+    let occupied = blocker_scope.try_prepaid(64 * 1024).unwrap();
+    let f = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 1, Some(&scope));
+    assert_eq!(f.backlog(f.a, 1, 0, 7, &[7]).credit_end_offset, 0);
+    assert!(matches!(f.owner.state().waiting_for_pool, Some((stream, _)) if stream == f.a));
     for first_poll in [true, false] {
         let (unit, _) = f.owner.claim_for_data_step(1, None, first_poll).unwrap();
         assert!(unit.is_none());
     }
-    f.registry.poll_waiting_refunds(&pending);
+    f.registry.poll_pool_refunds();
     assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 0);
     assert_eq!(f.snapshot().work_refused, 1);
 
-    let covered = authority.maintain(authority.settlement_page(1).unwrap());
-    f.registry.poll_waiting_refunds(&covered);
-    f.registry.poll_waiting_refunds(&covered);
-    assert!(f.owner.state().waiting_for_work.is_none());
+    std::thread::spawn(move || drop(occupied)).join().unwrap();
+    f.registry.poll_pool_refunds();
+    f.registry.poll_pool_refunds();
+    assert!(f.owner.state().waiting_for_pool.is_none());
     assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 7);
     assert_eq!(f.snapshot().credit_publications, 1);
     assert_eq!(f.snapshot().floor_grants, 1);
@@ -532,25 +502,9 @@ fn a_required_grant_waits_for_supervised_coverage_and_publishes_only_once() {
 
 #[test]
 fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
-    use novarocks_memory::ExternalRef;
-    use std::num::NonZeroU64;
-
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
-        .unwrap();
-    let f = Fixture::with_work(
-        96 * 1024,
-        ExchangeInputOrder::Unordered,
-        1,
-        Some((Arc::clone(&authority), account.clone())),
-    );
-    let held = Fixture::with_work(
-        96 * 1024,
-        ExchangeInputOrder::Unordered,
-        2,
-        Some((authority, account)),
-    );
+    let (_manager, scope) = receiver_pool(1 << 20, 64 * 1024);
+    let f = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 1, Some(&scope));
+    let held = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 2, Some(&scope));
     const UNIT: u64 = 40 * 1024;
     assert_eq!(
         held.backlog(held.a, 1, 0, UNIT, &[UNIT]).credit_end_offset,
@@ -583,7 +537,7 @@ fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
                 funding_attempts += 1;
                 if funding_attempts == 1 {
                     assert!(
-                        matches!(result, Err(ExchangeFundingUnavailable::Refused(_))),
+                        matches!(result, Err(ExchangeFundingUnavailable::PooledRefused(_))),
                         "{result:?}"
                     );
                     let claimed = f.owner.claim(1, None).unwrap().unwrap();
@@ -604,24 +558,18 @@ fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
 
 #[test]
 fn the_last_claim_defers_the_original_optional_range_to_the_next_data_step() {
-    use novarocks_memory::ExternalRef;
-    use std::num::NonZeroU64;
-
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
-        .unwrap();
-    let f = Fixture::with_work(
+    let (_manager, scope) = receiver_pool(1 << 20, 64 * 1024);
+    let f = Fixture::with_memory(
         96 * 1024,
         ExchangeInputOrder::OrderedPerStream,
         1,
-        Some((Arc::clone(&authority), account.clone())),
+        Some(&scope),
     );
-    let held = Fixture::with_work(
+    let held = Fixture::with_memory(
         96 * 1024,
         ExchangeInputOrder::OrderedPerStream,
         2,
-        Some((authority, account)),
+        Some(&scope),
     );
     const UNIT: u64 = 40 * 1024;
     assert_eq!(
@@ -660,7 +608,7 @@ fn the_last_claim_defers_the_original_optional_range_to_the_next_data_step() {
                 attempts.push(candidate);
                 let result = f.owner.funding(candidate);
                 assert!(
-                    matches!(result, Err(ExchangeFundingUnavailable::Refused(_))),
+                    matches!(result, Err(ExchangeFundingUnavailable::PooledRefused(_))),
                     "{result:?}"
                 );
                 let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();

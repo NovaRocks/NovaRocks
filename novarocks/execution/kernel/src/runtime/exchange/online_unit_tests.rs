@@ -181,39 +181,30 @@ fn independent_units_let_a_binary_value_slice_outlive_transport_and_decoding() {
 
 #[test]
 fn wire_prepayment_refuses_atomically_and_cannot_cover_a_different_extent() {
-    use crate::runtime::query_memory::QueryMemoryBinding;
-    use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
-    use std::num::NonZeroU64;
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
+    };
 
-    let mut config = AuthorityConfig::new(65_536, 65_536, 0);
-    config.max_accounts = 4;
-    config.max_active_owners = 4;
-    config.metadata_budget_bytes = 16_384;
-    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(4_096).unwrap())
+    let manager = LocalMemoryManager::for_worker(65_536, 0, 4_096).unwrap();
+    let query = manager.open_query(ExternalRef::new(19, 7), None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let scope = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
-    let execution = QueryExecutionId::new(QueryId::new(19, 7), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
     let chunk = typed_fixture::columns(&[], &[], &[], vec![], 1);
     let factory = test_receiver_creation_factory();
     let recipe = prepare_recipe(&chunk.chunk_schema_ref(), &[], factory.as_ref()).unwrap();
-    let committed = work.work_committed_bytes();
-    let refunded = work.work_refund_revision();
     assert!(matches!(
-        AlignedWireFunding::request(&binding, &recipe, 4_096),
-        Err(funding::ExchangeFundingUnavailable::Refused(
-            CapacityError::QueryLimit(_)
-        ))
+        AlignedWireFunding::request(&scope, &recipe, 4_096),
+        Err(funding::ExchangeFundingUnavailable::PooledRefused(_))
     ));
-    assert_eq!(work.work_committed_bytes(), committed);
-    assert_eq!(work.work_refund_revision(), refunded);
-    assert!(work.work_terminal_failure().is_none());
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+    assert_eq!(attempt.status(), MemoryLimitStatus::Open);
 
-    let first = AlignedWireFunding::request(&binding, &recipe, 128).unwrap();
+    let first = AlignedWireFunding::request(&scope, &recipe, 128).unwrap();
     assert!(AlignedExchangeUnit::copy_from(&[0; 127], &recipe, Some(first)).is_err());
-    let second = AlignedWireFunding::request(&binding, &recipe, 128).unwrap();
+    let second = AlignedWireFunding::request(&scope, &recipe, 128).unwrap();
     let bytes = [1; 128];
     let accepted = AlignedExchangeUnit::copy_from(&bytes, &recipe, Some(second)).unwrap();
     assert_eq!(accepted.as_slice(), bytes);

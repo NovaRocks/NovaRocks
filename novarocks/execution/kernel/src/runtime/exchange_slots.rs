@@ -33,8 +33,7 @@ use novarocks_execution_contract::{
     ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
 };
 use novarocks_memory::{
-    Account, CapacityError, CoverageReceipt, PoolDecreaseWait, WorkPublicationError,
-    lane::LaneShards,
+    Account, CapacityError, PoolDecreaseWait, WorkPublicationError, lane::LaneShards,
 };
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::{UniqueId, WorkerProcessId};
@@ -360,43 +359,19 @@ struct Window {
     queued_bytes: u64,
     granting: bool,
     refill_continuation: Option<RefillContinuation>,
-    waiting_for_work: Option<(ExchangeStreamIdentity, GrantWait)>,
+    waiting_for_pool: Option<(ExchangeStreamIdentity, GrantWait)>,
     closed: bool,
     refused: Option<crate::runtime::task::ExecutionFailure>,
 }
 
-enum GrantWait {
-    Settlement {
-        epoch: u64,
-        scanned: usize,
-    },
-    Shortage([u64; 4]),
-    Pool {
-        version: u64,
-        _registration: PoolDecreaseWait,
-    },
+struct GrantWait {
+    version: u64,
+    _registration: PoolDecreaseWait,
 }
 
 impl GrantWait {
-    fn capacity_revisions(receipt: &CoverageReceipt) -> [u64; 4] {
-        [
-            receipt.capacity_revision,
-            receipt.root_revision,
-            receipt.membership_revision,
-            receipt.work_revision,
-        ]
-    }
-
-    fn moved(&self, receipt: Option<&CoverageReceipt>, pool_version: Option<u64>) -> bool {
-        match self {
-            Self::Settlement { epoch, scanned } => receipt.is_some_and(|receipt| {
-                receipt.epoch != *epoch || (receipt.complete && receipt.scanned > *scanned)
-            }),
-            Self::Shortage(before) => {
-                receipt.is_some_and(|receipt| Self::capacity_revisions(receipt) != *before)
-            }
-            Self::Pool { version, .. } => pool_version.is_some_and(|now| now != *version),
-        }
+    fn moved(&self, pool_version: Option<u64>) -> bool {
+        pool_version.is_some_and(|now| now != self.version)
     }
 
     fn from_unavailable(
@@ -404,13 +379,6 @@ impl GrantWait {
         pool_wait: Option<Self>,
     ) -> Option<Self> {
         match error {
-            ExchangeFundingUnavailable::SettlementPending(receipt) => Some(Self::Settlement {
-                epoch: receipt.epoch,
-                scanned: receipt.scanned,
-            }),
-            ExchangeFundingUnavailable::SharedShortage(receipt) => {
-                Some(Self::Shortage(Self::capacity_revisions(&receipt.coverage)))
-            }
             ExchangeFundingUnavailable::PoolPending => pool_wait,
             ExchangeFundingUnavailable::Refused(_)
             | ExchangeFundingUnavailable::PooledRefused(_) => None,
@@ -818,21 +786,13 @@ impl ExchangeSlotRegistry {
         page.into_values().collect()
     }
 
-    pub(super) fn poll_waiting_refunds(&self, coverage: &CoverageReceipt) {
-        self.retry_waiters(Some(coverage));
-    }
-
     pub(super) fn poll_pool_refunds(&self) {
-        self.retry_waiters(None);
-    }
-
-    fn retry_waiters(&self, coverage: Option<&CoverageReceipt>) {
         let waiters = {
             let mut waiters = self
                 .core
                 .funding_waiters
                 .lock()
-                .expect("exchange Work waiters");
+                .expect("exchange pool waiters");
             waiters.retain(|_, instance| instance.strong_count() != 0);
             waiters
                 .values()
@@ -846,17 +806,17 @@ impl ExchangeSlotRegistry {
             };
             let mut state = owner.state();
             if !state
-                .waiting_for_work
+                .waiting_for_pool
                 .as_ref()
-                .is_some_and(|(_, wait)| wait.moved(coverage, owner.pool_version()))
+                .is_some_and(|(_, wait)| wait.moved(owner.pool_version()))
             {
                 continue;
             }
-            state.waiting_for_work = None;
+            state.waiting_for_pool = None;
             self.core
                 .funding_waiters
                 .lock()
-                .expect("exchange Work waiters")
+                .expect("exchange pool waiters")
                 .remove(&owner.instance.key);
             drop(state);
             if owner.refill().is_err() {
@@ -981,11 +941,9 @@ impl ExchangeSlotInstance {
         self.instance
             .binding
             .as_ref()
-            .filter(|binding| {
-                binding.memory_scope().is_some() || binding.delivery_account().is_some()
-            })
-            .map(|binding| {
-                AlignedWireFunding::request(binding, &self.instance.recipe, range.wire_bytes)
+            .and_then(QueryMemoryBinding::memory_scope)
+            .map(|scope| {
+                AlignedWireFunding::request(scope, &self.instance.recipe, range.wire_bytes)
             })
             .transpose()
     }
@@ -1057,7 +1015,7 @@ impl ExchangeSlotInstance {
             if state.closed
                 || state.granting
                 || state.refused.is_some()
-                || state.waiting_for_work.is_some()
+                || state.waiting_for_pool.is_some()
                 || match caller {
                     RefillCaller::DataContinuation => state.refill_continuation.is_none(),
                     RefillCaller::DataClaim => state.refill_continuation.is_some(),
@@ -1105,7 +1063,7 @@ impl ExchangeSlotInstance {
                 .map(|scope| scope.query().pool());
             let pool_wait = pool.map(|pool| {
                 let registration = pool.register_decrease_wait();
-                GrantWait::Pool {
+                GrantWait {
                     version: pool.decrease_version(),
                     _registration: registration,
                 }
@@ -1163,12 +1121,12 @@ impl ExchangeSlotInstance {
                 state.granting = false;
                 if candidate.necessary {
                     if let Some(wait) = GrantWait::from_unavailable(&error, pool_wait) {
-                        state.waiting_for_work = Some((candidate.stream, wait));
+                        state.waiting_for_pool = Some((candidate.stream, wait));
                         let watch = || {
                             self.core
                                 .funding_waiters
                                 .lock()
-                                .expect("exchange Work waiters")
+                                .expect("exchange pool waiters")
                                 .insert(self.instance.key, Arc::downgrade(&self.instance))
                         };
                         match &self.core.observation {
@@ -1182,11 +1140,11 @@ impl ExchangeSlotInstance {
                         // A refund may beat waiter publication. Check the
                         // same registered version again before parking.
                         let moved = state
-                            .waiting_for_work
+                            .waiting_for_pool
                             .as_ref()
-                            .is_some_and(|(_, wait)| wait.moved(None, self.pool_version()));
+                            .is_some_and(|(_, wait)| wait.moved(self.pool_version()));
                         if moved {
-                            state.waiting_for_work = None;
+                            state.waiting_for_pool = None;
                             self.core
                                 .funding_waiters
                                 .lock()
@@ -1430,15 +1388,15 @@ impl ExchangeSlotInstance {
         });
         state.funded_bytes -= dropped.iter().map(|(bytes, _)| *bytes).sum::<u64>();
         if state
-            .waiting_for_work
+            .waiting_for_pool
             .as_ref()
             .is_some_and(|(candidate, _)| *candidate == stream)
         {
-            state.waiting_for_work = None;
+            state.waiting_for_pool = None;
             self.core
                 .funding_waiters
                 .lock()
-                .expect("exchange Work waiters")
+                .expect("exchange pool waiters")
                 .remove(&self.instance.key);
         }
         state.refresh_stream(stream);
@@ -1718,7 +1676,7 @@ impl ExchangeSlotInstance {
         }
         state.closed = true;
         state.refill_continuation = None;
-        state.waiting_for_work = None;
+        state.waiting_for_pool = None;
         let mut retired = Vec::new();
         let mut changed = Vec::new();
         let mut preparing_bytes = 0;
@@ -1744,7 +1702,7 @@ impl ExchangeSlotInstance {
         self.core
             .funding_waiters
             .lock()
-            .expect("exchange Work waiters")
+            .expect("exchange pool waiters")
             .remove(&self.instance.key);
         self.core
             .directory

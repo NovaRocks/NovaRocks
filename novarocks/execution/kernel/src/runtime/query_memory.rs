@@ -14,9 +14,12 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Task-hosted account capability transport; this module performs no grant.
+//! Carries the original query's memory scope and allocation observation.
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_memory::{Account, CapacityError, MemoryAuthority};
+use novarocks_memory::{
+    Account, CapacityError, ExternalRef, MemoryAuthority, MemoryConsumer, MemoryScope,
+    lane::CoverageError,
+};
 use novarocks_types::identity::QueryExecutionId;
 use std::sync::Arc;
 
@@ -55,16 +58,21 @@ impl std::error::Error for QueryMemoryBindingError {
 }
 
 // Design: ADR-0278 (docs/adr/ADR-0278-query-memory-follows-original-execution-ownership.md)
-/// Supplied by the exact context owner. Clones reference one account; they
-/// neither duplicate redemption rights nor establish an invocation scope.
+/// Supplied by the exact context owner. Clones reference the original scope.
 #[derive(Clone)]
 pub struct QueryMemoryBinding {
     execution: QueryExecutionId,
     authority: Arc<MemoryAuthority>,
-    account: Account,
+    owner: QueryMemoryOwner,
     observation: novarocks_memory::lane::LaneShards,
-    scope: Option<novarocks_memory::MemoryScope>,
 }
+
+#[derive(Clone)]
+enum QueryMemoryOwner {
+    Worker(MemoryScope),
+    Fixture(Account),
+}
+
 impl QueryMemoryBinding {
     pub fn try_new(
         execution: QueryExecutionId,
@@ -92,18 +100,41 @@ impl QueryMemoryBinding {
         Ok(Self {
             execution,
             authority,
-            account,
+            owner: QueryMemoryOwner::Fixture(account),
             observation,
-            scope: None,
         })
     }
-    pub fn with_memory_scope(mut self, scope: novarocks_memory::MemoryScope) -> Self {
-        self.scope = Some(scope);
-        self
+
+    pub fn for_worker_scope(
+        execution: QueryExecutionId,
+        authority: Arc<MemoryAuthority>,
+        scope: MemoryScope,
+    ) -> Result<Self, QueryMemoryBindingError> {
+        let id = execution.query_id();
+        if scope.query().id() != ExternalRef::new(id.high() as u64, id.low() as u64) {
+            return Err(QueryMemoryBindingError::QueryIdentityMismatch);
+        }
+        let observation = authority.root().create_lane_shards();
+        Ok(Self {
+            execution,
+            authority,
+            owner: QueryMemoryOwner::Worker(scope),
+            observation,
+        })
     }
 
-    pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
-        self.scope.as_ref()
+    pub fn for_task(mut self, stage: u32) -> Result<Self, CoverageError> {
+        if let QueryMemoryOwner::Worker(scope) = &mut self.owner {
+            *scope = scope.open_peer(MemoryConsumer::Stage(stage))?;
+        }
+        Ok(self)
+    }
+
+    pub fn memory_scope(&self) -> Option<&MemoryScope> {
+        match &self.owner {
+            QueryMemoryOwner::Worker(scope) => Some(scope),
+            QueryMemoryOwner::Fixture(_) => None,
+        }
     }
 
     pub fn check_live_limit(&self) -> crate::runtime::task::ExecutionResult<()> {
@@ -112,7 +143,7 @@ impl QueryMemoryBinding {
 
     pub(crate) fn live_limit_pending(&self) -> crate::runtime::task::ExecutionResult<bool> {
         use novarocks_memory::MemoryLimitStatus;
-        let Some(scope) = &self.scope else {
+        let Some(scope) = self.memory_scope() else {
             return Ok(false);
         };
         match scope.limit_status() {
@@ -131,15 +162,18 @@ impl QueryMemoryBinding {
         &self.authority
     }
     pub fn account(&self) -> &Account {
-        &self.account
+        let QueryMemoryOwner::Fixture(account) = &self.owner else {
+            panic!("only a fixture query memory binding owns an account");
+        };
+        account
     }
     /// This authority comes from the already-bound original Work. It is
     /// never recovered from an attempt ID or current thread.
     pub fn delivery_account(&self) -> Option<&Account> {
-        self.account
-            .work_limit_bytes()
-            .filter(|_| self.scope.is_none())
-            .map(|_| &self.account)
+        match &self.owner {
+            QueryMemoryOwner::Fixture(account) => account.work_limit_bytes().map(|_| account),
+            QueryMemoryOwner::Worker(_) => None,
+        }
     }
 
     /// Installs the original Work's ordinary source for a synchronous step.
@@ -148,7 +182,7 @@ impl QueryMemoryBinding {
         &self,
         run: impl FnOnce() -> T,
     ) -> Result<T, novarocks_memory::WorkPublicationError> {
-        if let Some(scope) = &self.scope {
+        if let Some(scope) = self.memory_scope() {
             return scope
                 .run(run)
                 .map_err(|_| novarocks_memory::WorkPublicationError::BindingUnavailable);
@@ -164,7 +198,7 @@ impl QueryMemoryBinding {
         &self,
         run: impl FnOnce(Option<&mut novarocks_memory::ActiveWorkScope<'_>>) -> T,
     ) -> Result<T, novarocks_memory::WorkPublicationError> {
-        if let Some(scope) = &self.scope {
+        if let Some(scope) = self.memory_scope() {
             return scope
                 .run(|| run(None))
                 .map_err(|_| novarocks_memory::WorkPublicationError::BindingUnavailable);
@@ -203,9 +237,12 @@ impl QueryMemoryBinding {
                 detail: "account belongs to another authority",
             }));
         }
-        runtime_authority
-            .validate_account(&self.account)
-            .map_err(QueryMemoryBindingError::Authority)
+        if let QueryMemoryOwner::Fixture(account) = &self.owner {
+            runtime_authority
+                .validate_account(account)
+                .map_err(QueryMemoryBindingError::Authority)?;
+        }
+        Ok(())
     }
 }
 #[cfg(test)]

@@ -18,92 +18,45 @@
 //! Task-owned funding capability and one synchronous Ready continuation.
 //! Exchange callers provide the complete coexistence peak for the funded
 //! operation. The actual backing can outlive its synchronous writer.
-use crate::runtime::query_memory::QueryMemoryBinding;
-use novarocks_memory::attribution::scope::AmbientStepObservation;
 use novarocks_memory::{
-    CapacityError, CoverageReceipt, FundingDomain, FundingScope, PooledFundingDomain,
-    PooledFundingError, PrepaidMemoryError, RequestOutcome, ShortageReceipt, TeardownError,
+    CapacityError, MemoryScope, PooledFundingDomain, PooledFundingError, PrepaidMemoryError,
 };
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-/// Admission precedes the body. Pending and shortage retain their original
-/// nominal receipts, and cannot run or replay the supplied continuation.
+/// The writer can start only once the pool grants the complete backing.
 #[derive(Debug)]
 pub enum KernelMemoryAdmission {
-    MissingQueryMemory,
     Granted(ReadyKernelMemory),
-    SettlementPending(CoverageReceipt),
-    SharedShortage(ShortageReceipt),
     PoolPending,
     PooledRefused(PooledFundingError),
     Refused(CapacityError),
 }
 
-/// Requests the full coexistence peak for an exchange operation.
-pub(crate) fn request_complete_operation(
-    binding: Option<&QueryMemoryBinding>,
-    actual_peak: usize,
-) -> KernelMemoryAdmission {
-    let Some(binding) = binding else {
-        return KernelMemoryAdmission::MissingQueryMemory;
-    };
-    let Ok(bytes) = u64::try_from(actual_peak) else {
-        return KernelMemoryAdmission::Refused(CapacityError::Invalid {
-            detail: "complete kernel operation workset exceeds funding width",
-        });
-    };
-    if let Some(owner) = binding.memory_scope() {
-        return request_pooled_operation(owner, "KernelBacking", bytes);
-    }
-    let maintenance_budget = match binding.authority().settlement_page(1) {
-        Ok(budget) => budget,
-        Err(cause) => return KernelMemoryAdmission::Refused(cause),
-    };
-    match binding
-        .authority()
-        .request_domain_for_scope(binding.account(), bytes, maintenance_budget)
-    {
-        RequestOutcome::Granted(domain) => KernelMemoryAdmission::Granted(ReadyKernelMemory {
-            domain: KernelFundingDomain::Legacy(domain),
-            governed: binding.delivery_account().is_some(),
-            stock_bytes: bytes,
-            stopped: AtomicBool::new(false),
-        }),
-        RequestOutcome::SettlementPending(receipt) => {
-            KernelMemoryAdmission::SettlementPending(receipt)
-        }
-        RequestOutcome::SharedShortage(receipt) => KernelMemoryAdmission::SharedShortage(receipt),
-        RequestOutcome::Refused(cause) => KernelMemoryAdmission::Refused(cause),
-    }
-}
-
 /// The caller supplies the original Task and names the backing consumer.
 pub(crate) fn request_pooled_operation(
-    scope: &novarocks_memory::MemoryScope,
+    scope: &MemoryScope,
     consumer: &'static str,
-    bytes: u64,
+    actual_peak: usize,
 ) -> KernelMemoryAdmission {
+    let Ok(bytes) = u64::try_from(actual_peak) else {
+        return KernelMemoryAdmission::Refused(CapacityError::Invalid {
+            detail: "complete kernel operation backing exceeds funding width",
+        });
+    };
     match PooledFundingDomain::open(scope, consumer, bytes) {
         Ok(domain) => KernelMemoryAdmission::Granted(ReadyKernelMemory {
-            domain: KernelFundingDomain::Pool(domain),
-            governed: true,
-            stock_bytes: bytes,
-            stopped: AtomicBool::new(false),
+            domain,
+            prepaid_bytes: bytes,
+            sealed: AtomicBool::new(false),
         }),
         Err(PooledFundingError::Credit(PrepaidMemoryError::PoolFull)) => {
             KernelMemoryAdmission::PoolPending
         }
         Err(error) => KernelMemoryAdmission::PooledRefused(error),
     }
-}
-
-#[derive(Clone, Debug)]
-enum KernelFundingDomain {
-    Legacy(FundingDomain),
-    Pool(PooledFundingDomain),
 }
 
 fn invalid_pooled_backing(cause: PooledFundingError) -> CapacityError {
@@ -119,71 +72,25 @@ fn invalid_pooled_backing(cause: PooledFundingError) -> CapacityError {
     CapacityError::Invalid { detail }
 }
 
-/// Caller-owned fixed storage; no allocation, string formatting or fallible
-/// callback is needed after a body error. The primary result stays with its
-/// original owner; these secondary observations never replace that result.
-#[derive(Debug, Default)]
-pub struct KernelMemoryJournal {
-    pub observation: AmbientStepObservation,
-    pub settlement: Option<KernelMemorySettlement>,
-    pub stopped: Option<Result<(), TeardownError>>,
-}
-
-#[derive(Debug)]
-pub struct KernelMemorySettlement {
-    pub accepted_live: u64,
-    pub debt: u64,
-    pub next_step: Result<(), CapacityError>,
-}
-
 #[derive(Debug)]
 pub struct ReadyKernelMemory {
-    domain: KernelFundingDomain,
-    governed: bool,
-    stock_bytes: u64,
-    stopped: AtomicBool,
+    domain: PooledFundingDomain,
+    prepaid_bytes: u64,
+    sealed: AtomicBool,
 }
 
-/// Keeps only the exact funding origin until the last real backing owner
-/// exits. Refund is settled outside the allocator hook.
-pub(crate) struct KernelBackingSettlement(KernelFundingDomain);
+/// Retains the original funding until the last actual backing exits.
+pub(crate) struct KernelBackingSettlement(PooledFundingDomain);
 
 impl novarocks_type_contract::ValueTypeStorageHold for KernelBackingSettlement {}
 
 impl Drop for KernelBackingSettlement {
     fn drop(&mut self) {
         novarocks_memory::attribution::binding::flush_current();
-        match &self.0 {
-            KernelFundingDomain::Legacy(domain) => {
-                domain.trim_idle_to(0);
-            }
-            KernelFundingDomain::Pool(domain) => domain.trim_idle(),
-        }
+        self.0.trim_idle();
     }
 }
 
-struct SettleReady<'a> {
-    funding: Option<FundingScope>,
-    domain: &'a FundingDomain,
-    journal: &'a mut KernelMemoryJournal,
-    stopped: &'a AtomicBool,
-}
-impl Drop for SettleReady<'_> {
-    fn drop(&mut self) {
-        let funding = self.funding.take().expect("one active writer");
-        // Complete the same synchronous writer after restoration/flush. This
-        // stops this producer, not the query account or surviving allocations.
-        let receipt = funding.finish();
-        self.journal.settlement = Some(KernelMemorySettlement {
-            accepted_live: receipt.accepted_live,
-            debt: receipt.debt,
-            next_step: receipt.next_step,
-        });
-        let stopped = self.domain.stop_producing();
-        self.stopped.store(stopped.is_ok(), Ordering::Release);
-        self.journal.stopped = Some(stopped);
-    }
-}
 impl ReadyKernelMemory {
     /// Retained backing can settle its original funding on a later owner
     /// boundary, after the synchronous writer has stopped.
@@ -195,72 +102,26 @@ impl ReadyKernelMemory {
         novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
     }
 
-    /// The existing LaneHandle policy is preserved: a failed observation entry
-    /// still calls the body under its existing binding. Its exact coverage fact
-    /// remains in the journal, and is not forged into a grant or Control cause.
-    /// M02b's ONE wrapped allocator publishes tagged facts. Do not also call
-    /// ScopeLease::record_allocation for those same physical blocks.
-    /// This synchronous body must not return a future as a continuation: the
-    /// observation is restored before return, and does not propagate to polls.
-    /// Environment allocations below 512 bytes retain the original process-only
-    /// policy. Explicit R1 allocations remain their own owner's responsibility.
-    pub fn run<T>(
-        &self,
-        journal: &mut KernelMemoryJournal,
-        body: impl FnOnce() -> T,
-    ) -> Result<T, CapacityError> {
-        *journal = KernelMemoryJournal::default();
-        let domain = match &self.domain {
-            KernelFundingDomain::Legacy(domain) => domain,
-            KernelFundingDomain::Pool(domain) => {
-                let turn = domain
-                    .prepay(self.stock_bytes)
-                    .map_err(invalid_pooled_backing)?;
-                let result = turn.run(body).map_err(invalid_pooled_backing);
-                drop(turn);
-                let accounted = domain.seal().map_err(invalid_pooled_backing)?;
-                self.stopped.store(true, Ordering::Release);
-                journal.settlement = Some(KernelMemorySettlement {
-                    accepted_live: accounted,
-                    debt: 0,
-                    next_step: Ok(()),
-                });
-                return result;
-            }
-        };
-        let funding = domain.activate(self.stock_bytes)?;
-        let guard = SettleReady {
-            funding: Some(funding),
-            domain,
-            journal,
-            stopped: &self.stopped,
-        };
-        let lane = domain.lane();
-        let value = if self.governed {
-            lane.try_run_funded(&mut guard.journal.observation, body)?
-        } else {
-            lane.run_observed(&mut guard.journal.observation, body)
-        };
-        drop(guard);
-        Ok(value)
+    /// Bind and redeem the original prepayment for one synchronous writer.
+    pub fn run<T>(&self, body: impl FnOnce() -> T) -> Result<T, CapacityError> {
+        let turn = self
+            .domain
+            .prepay(self.prepaid_bytes)
+            .map_err(invalid_pooled_backing)?;
+        let result = turn.run(body).map_err(invalid_pooled_backing);
+        drop(turn);
+        self.domain.seal().map_err(invalid_pooled_backing)?;
+        self.sealed.store(true, Ordering::Release);
+        result
     }
 }
 
 impl Drop for ReadyKernelMemory {
     fn drop(&mut self) {
-        if !*self.stopped.get_mut() {
-            // The private Ready owner cannot expose a writer or ExternalBound.
-            // Cancellation before run therefore returns unused real rights.
-            match &self.domain {
-                KernelFundingDomain::Legacy(domain) => domain
-                    .stop_producing()
-                    .expect("private Ready domain has no escaped active writer or external bound"),
-                KernelFundingDomain::Pool(domain) => {
-                    // Drop must be valid after the original body has unwound.
-                    // The domain still retains and refunds the true backing.
-                    let _ = domain.seal();
-                }
-            };
+        if !*self.sealed.get_mut() {
+            // An unused or unwound writer returns its idle payment. The
+            // domain retains real backing until the last physical owner exits.
+            let _ = self.domain.seal();
         }
     }
 }

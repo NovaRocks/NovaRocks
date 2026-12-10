@@ -24,110 +24,12 @@ use crate::{
     domain::{FundingDomain, RequestedDomain},
     error::{CapacityError, MetadataRegistryLabel, Refusal},
     lane::{
-        store::{ObservationGap, WorkMemorySample, WorkScan},
+        store::{WorkMemorySample, WorkScan},
         work::WorkAuthority,
     },
-    sync::{Arc, AtomicU64, Ordering},
+    sync::{Arc, Ordering},
 };
 use std::time::{Duration, Instant};
-/// Cumulative observations for one path. Allocator hooks do not write them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SettlementPageFacts {
-    pub pages: u64,
-    pub elapsed_nanos: u64,
-    pub record_visits: u64,
-    pub activity_changes: u64,
-}
-
-/// Independent samples of the step-boundary and legacy request counters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SettlementSnapshot {
-    pub step: SettlementPageFacts,
-    pub legacy: SettlementPageFacts,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct SettlementCounters {
-    step: SettlementPathCounters,
-    legacy: SettlementPathCounters,
-}
-
-#[derive(Debug, Default)]
-struct SettlementPathCounters {
-    pages: AtomicU64,
-    elapsed_nanos: AtomicU64,
-    record_visits: AtomicU64,
-    activity_changes: AtomicU64,
-}
-
-impl SettlementPathCounters {
-    fn snapshot(&self) -> SettlementPageFacts {
-        SettlementPageFacts {
-            pages: self.pages.load(Ordering::Relaxed),
-            elapsed_nanos: self.elapsed_nanos.load(Ordering::Relaxed),
-            record_visits: self.record_visits.load(Ordering::Relaxed),
-            activity_changes: self.activity_changes.load(Ordering::Relaxed),
-        }
-    }
-}
-
-impl SettlementCounters {
-    pub(crate) fn snapshot(&self) -> SettlementSnapshot {
-        SettlementSnapshot {
-            step: self.step.snapshot(),
-            legacy: self.legacy.snapshot(),
-        }
-    }
-
-    fn record(&self, host: RequestHost, page: SettlementPageObservation) {
-        if page.record_visits == 0 {
-            return;
-        }
-        let counters = if matches!(host, RequestHost::Legacy { .. }) {
-            &self.legacy
-        } else {
-            &self.step
-        };
-        counters.record_visits.fetch_add(
-            u64::try_from(page.record_visits).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
-        counters.elapsed_nanos.fetch_add(
-            u64::try_from(page.started.elapsed().as_nanos()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
-        counters
-            .activity_changes
-            .fetch_add(u64::from(page.activity_changed), Ordering::Relaxed);
-        counters.pages.fetch_add(1, Ordering::Relaxed);
-        #[cfg(not(loom))]
-        crate::attribution::tls::record_settlement_page();
-    }
-}
-
-struct SettlementPageObservation {
-    started: Instant,
-    record_visits: usize,
-    activity_changed: bool,
-}
-
-impl SettlementPageObservation {
-    fn new() -> Self {
-        Self {
-            started: Instant::now(),
-            record_visits: 0,
-            activity_changed: false,
-        }
-    }
-
-    fn observe_attempt(&mut self, attempt: &RequestedDomain) {
-        self.activity_changed |= matches!(
-            attempt,
-            RequestedDomain::ObservationPending(ObservationGap::Activity)
-        );
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaintenanceReason {
     CapacityReduced,
@@ -405,7 +307,6 @@ impl MemoryAuthority {
     pub fn maintain_for_settlement(&self, budget: usize) -> CoverageReceipt {
         let mut previous = self.shared.legacy_work_observation.lock().unwrap();
         let mut budget = RecordVisitBudget::new(budget);
-        let mut page = SettlementPageObservation::new();
         let reusable = previous
             .sample
             .filter(|sample| self.work_sample_usable(*sample));
@@ -416,10 +317,6 @@ impl MemoryAuthority {
         if coverage.records_complete {
             previous.coverage = Some(coverage.clone());
         }
-        page.record_visits = budget.visited();
-        self.shared
-            .settlement_counters
-            .record(RequestHost::Legacy { first_scope: false }, page);
         coverage
     }
 
@@ -850,21 +747,6 @@ impl MemoryAuthority {
         budget: &mut RecordVisitBudget,
         host: RequestHost,
     ) -> DomainRequestStep {
-        let mut page = SettlementPageObservation::new();
-        let outcome = self.advance_request_inner(account, bytes, progress, budget, host, &mut page);
-        self.shared.settlement_counters.record(host, page);
-        outcome
-    }
-
-    fn advance_request_inner(
-        &self,
-        account: &crate::Account,
-        bytes: u64,
-        progress: &mut DomainRequestProgress,
-        budget: &mut RecordVisitBudget,
-        host: RequestHost,
-        page: &mut SettlementPageObservation,
-    ) -> DomainRequestStep {
         if let Err(error) = self.validate_account(account) {
             return DomainRequestStep::Refused(error);
         }
@@ -905,10 +787,7 @@ impl MemoryAuthority {
             .filter(|sample| self.work_sample_usable(*sample))
             .or_else(|| cached_sample.filter(|sample| self.work_sample_usable(*sample)));
         let observed = if reusable.is_none() && matches!(host, RequestHost::Advance) {
-            let before = budget.visited();
-            let sample = progress.work_scan.complete(store, work_authority, budget);
-            page.record_visits += budget.visited() - before;
-            sample
+            progress.work_scan.complete(store, work_authority, budget)
         } else {
             None
         };
@@ -919,13 +798,12 @@ impl MemoryAuthority {
         });
         // A direct constraint refusal must precede any legacy Work scan.
         let initial = account.create_requested_domain(bytes, first_scope, progress.sample);
-        page.observe_attempt(&initial);
         let reason = match initial {
             RequestedDomain::Granted(domain) => {
                 progress.granted = true;
                 return DomainRequestStep::Granted(domain);
             }
-            RequestedDomain::ObservationPending(_) => MaintenanceReason::ShortageCandidate,
+            RequestedDomain::ObservationPending => MaintenanceReason::ShortageCandidate,
             RequestedDomain::Refused(CapacityError::ShortageCandidate(ref refusal)) => {
                 progress.refusal = Some(refusal.clone());
                 MaintenanceReason::ShortageCandidate
@@ -938,11 +816,9 @@ impl MemoryAuthority {
         };
 
         let refreshed = if matches!(host, RequestHost::Legacy { .. })
-            && matches!(initial, RequestedDomain::ObservationPending(_))
+            && matches!(initial, RequestedDomain::ObservationPending)
         {
-            let before = budget.visited();
             let sample = progress.work_scan.complete(store, work_authority, budget);
-            page.record_visits += budget.visited() - before;
             if let Some(sample) = sample {
                 progress.sample = Some(sample);
             }
@@ -959,7 +835,6 @@ impl MemoryAuthority {
         let visited_before = budget.visited();
         let mut coverage = if settle && !use_prior {
             let (coverage, sample) = self.maintain_with_budget(budget, progress.sample);
-            page.record_visits += budget.visited() - visited_before;
             if let Some(sample) = sample {
                 progress.sample = Some(sample);
             }
@@ -999,13 +874,12 @@ impl MemoryAuthority {
         } else {
             account.create_requested_domain(bytes, first_scope, progress.sample)
         };
-        page.observe_attempt(&attempt);
         match attempt {
             RequestedDomain::Granted(domain) => {
                 progress.granted = true;
                 DomainRequestStep::Granted(domain)
             }
-            RequestedDomain::ObservationPending(_) => {
+            RequestedDomain::ObservationPending => {
                 let next = await_observation();
                 pending(progress, coverage, next)
             }

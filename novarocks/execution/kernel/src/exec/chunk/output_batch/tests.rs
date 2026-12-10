@@ -344,8 +344,8 @@ fn nested_rows_keep_child_nulls_and_empty_lists() {
 #[test]
 fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
     use novarocks_memory::{
-        AccountKind, AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryAuthority,
-        MemoryConsumer, MemoryLimitStatus,
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryAuthority, MemoryConsumer,
+        MemoryLimitStatus,
     };
     use novarocks_types::{
         QueryId,
@@ -353,9 +353,6 @@ fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
     };
 
     let authority = Arc::new(MemoryAuthority::observation_only(1 << 30).unwrap());
-    let observation = authority
-        .create_account(AccountKind::Service, ExternalRef::NONE)
-        .unwrap();
     let query = QueryId::new(97301, 97302);
     let manager = LocalMemoryManager::for_worker(1 << 30, 1 << 29, 1 << 20).unwrap();
     let context = manager
@@ -369,9 +366,7 @@ fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
         .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
-    let memory = QueryMemoryBinding::try_new(execution, authority, observation)
-        .unwrap()
-        .with_memory_scope(scope);
+    let memory = QueryMemoryBinding::for_worker_scope(execution, authority, scope).unwrap();
 
     let factory = factory();
     let mut builder = OutputBatchBuilder::new(policy(8, 1024));

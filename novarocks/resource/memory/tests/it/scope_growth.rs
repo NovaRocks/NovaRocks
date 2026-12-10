@@ -117,7 +117,6 @@ fn step_boundaries_read_only_growth_deltas_of_the_exact_active_work() {
             let initial = scope.boundary();
             assert!(!initial.closed);
             assert_eq!(initial.segment_growth.net_bytes(), 0);
-            assert_eq!(initial.settlement_pages, 0);
             let (pointer, nested) = original
                 .run_work_scope_with_growth(|| unsafe { allocator.alloc(layout) })
                 .unwrap();
@@ -134,7 +133,6 @@ fn step_boundaries_read_only_growth_deltas_of_the_exact_active_work() {
     original
         .run_work_scope_with_boundaries(|scope| {
             assert_eq!(scope.boundary().segment_growth.net_bytes(), 0);
-            assert_eq!(scope.boundary().settlement_pages, 0);
         })
         .unwrap();
 }

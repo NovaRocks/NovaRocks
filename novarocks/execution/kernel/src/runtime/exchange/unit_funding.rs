@@ -18,11 +18,7 @@
 //! Wire backing preparation and settlement for one received exchange Unit.
 use super::{ExchangeFailure, failure};
 use crate::runtime::{
-    kernel_memory::{
-        self, KernelBackingSettlement, KernelMemoryAdmission, KernelMemoryJournal,
-        ReadyKernelMemory,
-    },
-    query_memory::QueryMemoryBinding,
+    kernel_memory::{self, KernelBackingSettlement, KernelMemoryAdmission, ReadyKernelMemory},
     task::ExecutionFailure,
 };
 use arrow::buffer::{Buffer, MutableBuffer};
@@ -30,18 +26,14 @@ use bytes::Bytes;
 use novarocks_arrow_batch_codec::{BatchRecipe, UNIT_IPC_ALIGNMENT, unit_alignment_prefix};
 use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_memory::{
-    CapacityError, CoverageReceipt, ShortageReceipt,
+    CapacityError, MemoryScope,
     attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES},
 };
-use novarocks_memory_failure::{
-    ShortageFailureProjection, WorkPublicationFailure, WorkPublicationFailureProjection,
-};
+use novarocks_memory_failure::{WorkPublicationFailure, WorkPublicationFailureProjection};
 use std::ops::Deref;
 
 #[derive(Debug)]
 pub(crate) enum ExchangeFundingUnavailable {
-    SettlementPending(CoverageReceipt),
-    SharedShortage(ShortageReceipt),
     Refused(CapacityError),
     PoolPending,
     PooledRefused(ExecutionFailure),
@@ -50,10 +42,6 @@ pub(crate) enum ExchangeFundingUnavailable {
 impl std::fmt::Display for ExchangeFundingUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SettlementPending(receipt) => {
-                write!(f, "exchange funding settlement pending: {receipt:?}")
-            }
-            Self::SharedShortage(receipt) => write!(f, "exchange funding shortage: {receipt:?}"),
             Self::Refused(cause) => cause.fmt(f),
             Self::PoolPending => f.write_str("exchange receive is waiting for memory pool backing"),
             Self::PooledRefused(cause) => cause.fmt(f),
@@ -72,10 +60,9 @@ impl std::error::Error for ExchangeFundingUnavailable {
 impl FailureProjection for ExchangeFundingUnavailable {
     fn failure_fact(&self) -> FailureFact {
         match self {
-            Self::SettlementPending(_) | Self::PoolPending => {
+            Self::PoolPending => {
                 novarocks_functions::KernelFailure::ResourceExhausted.failure_fact()
             }
-            Self::SharedShortage(receipt) => ShortageFailureProjection::new(receipt).failure_fact(),
             Self::PooledRefused(cause) => cause.failure_fact(),
             Self::Refused(cause) => {
                 WorkPublicationFailureProjection::new(&cause.clone().into()).failure_fact()
@@ -100,52 +87,18 @@ impl From<ExchangeFundingUnavailable> for ExchangeFailure {
 }
 
 fn request(
-    binding: &QueryMemoryBinding,
+    scope: &MemoryScope,
     actual_peak: usize,
 ) -> Result<ReadyKernelMemory, ExchangeFundingUnavailable> {
-    if let Some(scope) = binding.memory_scope() {
-        let bytes = u64::try_from(actual_peak).map_err(|_| invalid_wire_size())?;
-        return match kernel_memory::request_pooled_operation(scope, "ExchangeReceive", bytes) {
-            KernelMemoryAdmission::Granted(ready) => Ok(ready),
-            KernelMemoryAdmission::PoolPending => Err(ExchangeFundingUnavailable::PoolPending),
-            KernelMemoryAdmission::PooledRefused(cause) => {
-                Err(ExchangeFundingUnavailable::PooledRefused(
-                    ExecutionFailure::pooled_memory_refusal(scope, cause),
-                ))
-            }
-            _ => unreachable!("a pool admission returns only pool outcomes"),
-        };
-    }
-    let prepare = || kernel_memory::request_complete_operation(Some(binding), actual_peak);
-    let mut admission = prepare();
-    let may_reclaim = match &admission {
-        KernelMemoryAdmission::Refused(CapacityError::QueryLimit(refusal)) => {
-            refusal.required_growth <= refusal.limit
-        }
-        _ => false,
-    };
-    if may_reclaim && let Ok(budget) = binding.authority().settlement_page(1) {
-        // Final aliases can reclaim live bytes before the original funding
-        // authority reclaims the stopped domain's metadata. Recheck after a
-        // bounded real reclaim attempt, never based on a diagnostic amount.
-        binding.authority().maintain_for_settlement(budget);
-        admission = prepare();
-    }
-    match admission {
+    match kernel_memory::request_pooled_operation(scope, "ExchangeReceive", actual_peak) {
         KernelMemoryAdmission::Granted(ready) => Ok(ready),
-        KernelMemoryAdmission::SettlementPending(receipt) => {
-            Err(ExchangeFundingUnavailable::SettlementPending(receipt))
-        }
-        KernelMemoryAdmission::SharedShortage(receipt) => {
-            Err(ExchangeFundingUnavailable::SharedShortage(receipt))
+        KernelMemoryAdmission::PoolPending => Err(ExchangeFundingUnavailable::PoolPending),
+        KernelMemoryAdmission::PooledRefused(cause) => {
+            Err(ExchangeFundingUnavailable::PooledRefused(
+                ExecutionFailure::pooled_memory_refusal(scope, cause),
+            ))
         }
         KernelMemoryAdmission::Refused(cause) => Err(ExchangeFundingUnavailable::Refused(cause)),
-        KernelMemoryAdmission::MissingQueryMemory => {
-            unreachable!("the caller supplies its binding")
-        }
-        KernelMemoryAdmission::PoolPending | KernelMemoryAdmission::PooledRefused(_) => {
-            unreachable!("the legacy admission path has no pool binding")
-        }
     }
 }
 
@@ -186,7 +139,7 @@ impl AlignedWireLayout {
     }
 }
 
-/// The original Work's prepaid right to create one independent Unit backing.
+/// The receiver Task's prepaid right to create one independent Unit backing.
 /// Dropping an unused right settles its own funding domain.
 #[derive(Debug)]
 pub(crate) struct AlignedWireFunding {
@@ -196,13 +149,13 @@ pub(crate) struct AlignedWireFunding {
 
 impl AlignedWireFunding {
     pub(crate) fn request(
-        binding: &QueryMemoryBinding,
+        scope: &MemoryScope,
         recipe: &super::ExchangeRecipe,
         wire_bytes: u64,
     ) -> Result<Self, ExchangeFundingUnavailable> {
         let wire_bytes = usize::try_from(wire_bytes).map_err(|_| invalid_wire_size())?;
         let layout = AlignedWireLayout::new(wire_bytes, &recipe.value)?;
-        let ready = request(binding, layout.physical_bytes)?;
+        let ready = request(scope, layout.physical_bytes)?;
         Ok(Self { ready, layout })
     }
 
@@ -211,19 +164,9 @@ impl AlignedWireFunding {
         copy: impl FnOnce(KernelBackingSettlement) -> Result<AlignedExchangeUnit, ExchangeFailure>,
     ) -> Result<AlignedExchangeUnit, ExchangeFailure> {
         let settlement = self.ready.backing_settlement();
-        let mut journal = KernelMemoryJournal::default();
-        let unit = self
-            .ready
-            .run(&mut journal, || copy(settlement))
-            .map_err(capacity_failure)??;
-        let receipt = journal.settlement.expect("successful wire copy settled");
-        receipt.next_step.map_err(capacity_failure)?;
-        if receipt.debt != 0 {
-            return Err(failure::contract(
-                "exchange wire copy exceeded its prepaid backing",
-            ));
-        }
-        Ok(unit)
+        self.ready
+            .run(|| copy(settlement))
+            .map_err(capacity_failure)?
     }
 }
 

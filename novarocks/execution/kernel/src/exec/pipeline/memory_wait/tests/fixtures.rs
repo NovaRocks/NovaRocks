@@ -80,7 +80,7 @@ impl SourceKernel for FundingSource {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
         let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
-        let layout = Layout::from_size_align(1024, 8).unwrap();
+        let layout = Layout::from_size_align(1 << 20, 8).unwrap();
         // SAFETY: the returned allocation is released once using the same layout.
         unsafe {
             let ptr = allocator.alloc(layout);

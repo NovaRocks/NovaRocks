@@ -114,12 +114,6 @@ impl TurnMetrics {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum DriverStepKind {
-    Operator,
-    InlineSettlement,
-}
-
-#[derive(Clone, Copy)]
 pub(crate) enum DriverTurnEnd {
     Slice,
     Wait,

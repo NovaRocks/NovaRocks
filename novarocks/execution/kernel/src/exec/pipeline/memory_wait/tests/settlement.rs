@@ -37,11 +37,10 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::ExecutionResult,
 };
-use novarocks_memory::{AccountKind, ExternalRef, RequestOutcome};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
-use std::num::NonZeroU64;
 use std::sync::{
-    Arc, Barrier,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -77,9 +76,10 @@ impl StepOperator for RequestingSink {
                 next: AdmissionNext::Wait(wait),
             },
             Ok(FundingPoll::Ready(Ok(grant))) => {
-                let (domain, scope) = grant.activate(0).unwrap();
-                scope.finish();
-                domain.stop_producing().unwrap();
+                let domain = grant
+                    .into_pooled()
+                    .expect("the original request uses the pool");
+                domain.seal().unwrap();
                 InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
             }
             Ok(FundingPoll::Ready(Err(cause))) => InputResult::Rejected {
@@ -99,18 +99,18 @@ impl StepOperator for RequestingSink {
     }
 }
 
-struct SweepStage {
+struct OtherEdgeStage {
     primed: Option<Chunk>,
     accepted: Arc<AtomicUsize>,
 }
 
-impl OperatorLifecycle for SweepStage {
+impl OperatorLifecycle for OtherEdgeStage {
     fn name(&self) -> &str {
-        "MEMORY_WAIT_SWEEP_STAGE"
+        "MEMORY_WAIT_TEST_STAGE"
     }
 }
 
-impl StepOperator for SweepStage {
+impl StepOperator for OtherEdgeStage {
     fn initial_step(&self) -> NextStep {
         if self.primed.is_some() {
             NextStep::Runnable
@@ -134,24 +134,34 @@ impl StepOperator for SweepStage {
 }
 
 #[test]
-fn a_deferred_push_keeps_its_input_while_the_original_sweep_advances_another_edge() {
+fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
     let runtime = test_execution_runtime();
-    let authority = runtime.memory_authority();
     let node = runtime.node_memory();
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 * MIB).unwrap())
+    let manager = LocalMemoryManager::for_worker(48 * MIB, 0, 48 * MIB).unwrap();
+    let pool = manager.pool_handle().unwrap();
+    let _pump = node.attach_pool(pool.clone()).unwrap();
+    let blocker = manager.open_query(ExternalRef::new(21, 1), None).unwrap();
+    let blocker_scope = blocker
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap();
-    let backing = authority
-        .create_account(AccountKind::Service, ExternalRef::NONE)
-        .unwrap();
-    let RequestOutcome::Granted(protected) =
-        authority.request_domain_for_scope(&backing, 37 * MIB, 128)
-    else {
-        panic!("fixture requires existing rights to remain held");
-    };
+    let protected = blocker_scope.try_prepaid(37 * MIB).unwrap();
     let query_id = QueryId::new(21, 2);
+    let query = manager
+        .open_query(ExternalRef::new(21, 2), Some(16 * MIB))
+        .unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority.clone(), work.clone()).unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_scope(execution, runtime.memory_authority().clone(), scope)
+            .unwrap();
     let state = RuntimeState::for_local_execution(
         None,
         None,
@@ -169,11 +179,11 @@ fn a_deferred_push_keeps_its_input_while_the_original_sweep_advances_another_edg
     let offers = Arc::new(AtomicUsize::new(0));
     let operators: Vec<Box<dyn Operator>> = vec![
         LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0),
-        Box::new(SweepStage {
+        Box::new(OtherEdgeStage {
             primed: None,
             accepted: upstream_accepted.clone(),
         }),
-        Box::new(SweepStage {
+        Box::new(OtherEdgeStage {
             primed: Some(chunk(2)),
             accepted: Arc::new(AtomicUsize::new(0)),
         }),
@@ -184,37 +194,18 @@ fn a_deferred_push_keeps_its_input_while_the_original_sweep_advances_another_edg
     ];
     let mut driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
 
-    let sibling = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 * MIB).unwrap())
-        .unwrap();
-    let entered = Barrier::new(2);
-    let leave = Barrier::new(2);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            sibling
-                .run_work_scope(|| {
-                    entered.wait();
-                    leave.wait();
-                })
-                .unwrap();
-            node.publish();
-        });
-        entered.wait();
-        let state = driver.process(TURN);
-        let waits = node.waits();
-        let original_accepted = upstream_accepted.load(Ordering::Relaxed);
-        let original_offers = offers.load(Ordering::Relaxed);
-        leave.wait();
-        assert_eq!(state, DriverState::Blocked(BlockedReason::Memory));
-        assert_eq!(original_accepted, 1);
-        assert_eq!(original_offers, 1);
-        assert_eq!(waits.len(), 1);
-        assert_eq!(waits[0].owner, MemoryWaitOwner::Account(work.id()));
-        assert!(matches!(waits[0].phase, MemoryWaitPhase::Settling { .. }));
-    });
+    assert_eq!(
+        driver.process(TURN),
+        DriverState::Blocked(BlockedReason::Memory)
+    );
+    assert_eq!(upstream_accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(offers.load(Ordering::Relaxed), 1);
+    let waits = node.waits();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].owner, MemoryWaitOwner::Query(query.id()));
+    assert!(matches!(waits[0].phase, MemoryWaitPhase::Pool { .. }));
 
-    protected.stop_producing().unwrap();
-    node.publish();
+    std::thread::spawn(move || drop(protected)).join().unwrap();
     assert_eq!(
         driver.process(TURN),
         DriverState::Blocked(BlockedReason::InputEmpty)
@@ -222,6 +213,7 @@ fn a_deferred_push_keeps_its_input_while_the_original_sweep_advances_another_edg
     assert_eq!(offers.load(Ordering::Relaxed), 2);
     assert_eq!(upstream_accepted.load(Ordering::Relaxed), 1);
     assert!(node.waits().is_empty());
+    assert_eq!(pool.accounted_bytes(), 0);
     drop(driver);
     runtime.shutdown_driver_execution().unwrap();
 }
@@ -235,27 +227,16 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
         task::{ExecutionFailure, TaskCancelDetail},
     };
     use novarocks_memory::{
-        Account, CoverageReceipt, MemoryAuthority, RecordVisitBudget, SettlementNext,
-        SettlementProgress,
+        Account, MemoryAuthority, MemoryScope, PooledFundingError, PrepaidMemory, RecordVisitBudget,
     };
     use std::{sync::atomic::AtomicBool, time::Duration};
 
-    struct Authorization(Arc<AtomicUsize>);
-
-    impl Drop for Authorization {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     struct Request {
-        coverage: CoverageReceipt,
         granted: Arc<AtomicBool>,
-        refunds: Arc<AtomicUsize>,
     }
 
     impl FundingOperation for Request {
-        type Authorization = Authorization;
+        type Authorization = PrepaidMemory;
 
         fn requested_growth(&self) -> u64 {
             1
@@ -266,19 +247,24 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
             _: &MemoryAuthority,
             _: &Account,
             _: &mut RecordVisitBudget,
-            phase: FundingAttemptPhase,
-        ) -> FundingAttempt<Authorization> {
-            match phase {
-                FundingAttemptPhase::Initial => FundingAttempt::Pending(SettlementProgress {
-                    coverage: self.coverage.clone(),
-                    refusal: None,
-                    next: SettlementNext::Scan,
-                }),
-                FundingAttemptPhase::Settlement => {
-                    assert!(!self.granted.swap(true, Ordering::Relaxed));
-                    FundingAttempt::Granted(Authorization(self.refunds.clone()))
-                }
-            }
+            _: FundingAttemptPhase,
+        ) -> FundingAttempt<PrepaidMemory> {
+            panic!("this request has an original pool scope")
+        }
+
+        fn attempt_pooled(
+            &mut self,
+            scope: &MemoryScope,
+        ) -> Option<Result<PrepaidMemory, PooledFundingError>> {
+            Some(
+                scope
+                    .try_prepaid(1)
+                    .map(|credit| {
+                        assert!(!self.granted.swap(true, Ordering::Relaxed));
+                        credit
+                    })
+                    .map_err(Into::into),
+            )
         }
     }
 
@@ -343,13 +329,30 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
     }
 
     let runtime = test_execution_runtime();
-    let authority = runtime.memory_authority();
-    let query = QueryId::new(21, 4);
-    let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 * MIB).unwrap())
+    let manager = LocalMemoryManager::for_worker(16 * MIB, 0, 16 * MIB).unwrap();
+    let pool = manager.pool_handle().unwrap();
+    let _pump = runtime.node_memory().attach_pool(pool.clone()).unwrap();
+    let blocker = manager.open_query(ExternalRef::new(21, 3), None).unwrap();
+    let blocker_scope = blocker
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority.clone(), work).unwrap();
+    let protected = blocker_scope.try_prepaid(16 * MIB).unwrap();
+    let query = QueryId::new(21, 4);
+    let scope = manager
+        .open_query(ExternalRef::new(21, 4), None)
+        .unwrap()
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_scope(execution, runtime.memory_authority().clone(), scope)
+            .unwrap();
     let state = RuntimeState::for_local_execution(
         None,
         None,
@@ -364,7 +367,6 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
         LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
     exchange.accept(None, chunk(1)).unwrap();
     let granted = Arc::new(AtomicBool::new(false));
-    let refunds = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(AtomicBool::new(false));
     let exited = Arc::new(AtomicBool::new(false));
     let changed = Arc::new(Observable::new());
@@ -374,9 +376,7 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
         LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0),
         Box::new(Sink {
             operation: Some(Request {
-                coverage: authority.maintain(0),
                 granted: granted.clone(),
-                refunds: refunds.clone(),
             }),
             request: None,
             stopped: stopped.clone(),
@@ -386,20 +386,28 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
         }),
     ];
     let mut driver = PipelineDriver::new(0, operators, None, vec![], Arc::new(state), None);
-    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    assert_eq!(
+        driver.process(TURN),
+        DriverState::Blocked(BlockedReason::Memory)
+    );
     assert!(!granted.load(Ordering::Relaxed));
-    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    std::thread::spawn(move || drop(protected)).join().unwrap();
+    for _ in 0..16 {
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        if granted.load(Ordering::Relaxed) {
+            break;
+        }
+    }
     assert!(granted.load(Ordering::Relaxed));
-    assert_eq!(refunds.load(Ordering::Relaxed), 0);
+    assert_eq!(pool.accounted_bytes(), 1);
 
-    // Publish control readiness without latching a runtime error. The next
-    // worker turn visits the funding queue before polling the original sink.
+    // Publish control readiness while the original grant is still unconsumed.
     stopped.store(true, Ordering::Relaxed);
     changed.notify_observers();
     assert_eq!(driver.process(Duration::ZERO), DriverState::PendingFinish);
     assert_eq!(
-        refunds.load(Ordering::Relaxed),
-        1,
+        pool.accounted_bytes(),
+        0,
         "retirement withdraws the unused grant before physical exit"
     );
 
@@ -410,6 +418,6 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
     };
     assert!(observed.same_occurrence(&failure));
     drop(driver);
-    assert_eq!(refunds.load(Ordering::Relaxed), 1);
+    assert_eq!(pool.accounted_bytes(), 0);
     runtime.shutdown_driver_execution().unwrap();
 }

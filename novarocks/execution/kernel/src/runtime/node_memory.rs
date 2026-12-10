@@ -256,10 +256,6 @@ impl NodeMemory {
         self.blocks_intake.load(Ordering::Acquire)
     }
 
-    pub(crate) fn funding_authority(&self) -> &MemoryAuthority {
-        &self.authority
-    }
-
     fn update_gate(&self, update: impl FnOnce(&mut MemoryGate)) {
         let wake = {
             let mut gate = self.gate.lock().expect("memory gate lock");
@@ -437,7 +433,7 @@ impl NodeMemory {
             .collect()
     }
 
-    fn allocate_identity(&self) -> u64 {
+    pub(crate) fn allocate_identity(&self) -> u64 {
         self.next_identity
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)

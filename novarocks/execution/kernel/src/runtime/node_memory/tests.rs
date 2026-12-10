@@ -445,8 +445,25 @@ fn refusing_work_reentry_leaves_no_unconsumed_grant() {
 #[tokio::test]
 async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_returns() {
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+    use std::alloc::{GlobalAlloc, Layout, System};
     use std::time::Duration;
     use tokio::sync::Notify;
+
+    struct LiveBacking {
+        allocator: Arc<novarocks_memory::attribution::AttributingAllocator<System>>,
+        pointer: std::ptr::NonNull<u8>,
+        layout: Layout,
+    }
+    // SAFETY: the backing is exclusively owned and System permits freeing it
+    // from a different thread through the same attribution wrapper.
+    unsafe impl Send for LiveBacking {}
+    impl Drop for LiveBacking {
+        fn drop(&mut self) {
+            // SAFETY: the owner holds the one successful allocation and the
+            // original allocator and layout for its one release.
+            unsafe { self.allocator.dealloc(self.pointer.as_ptr(), self.layout) };
+        }
+    }
 
     let node = Arc::new(NodeMemory::new(authority()));
     let manager = LocalMemoryManager::for_worker(4096, 1024, 3000).unwrap();
@@ -465,7 +482,21 @@ async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_retur
             MemoryConsumer::Stage(2),
         )
         .unwrap();
-    let credit = blocker_scope.try_prepaid(2600).unwrap();
+    let layout = Layout::from_size_align(2592, 8).unwrap();
+    let allocator = Arc::new(novarocks_memory::attribution::AttributingAllocator::new(
+        System,
+    ));
+    let backing = blocker_scope
+        .run(|| LiveBacking {
+            // SAFETY: the nonempty layout is valid and the owner frees the
+            // original returned pointer once through the wrapper.
+            pointer: std::ptr::NonNull::new(unsafe { allocator.alloc(layout) }).unwrap(),
+            allocator,
+            layout,
+        })
+        .unwrap();
+    assert_eq!(blocker.accounted_bytes(), 2600);
+    assert_eq!(pool.accounted_bytes(), 2600);
     let pump = node.attach_pool(pool.clone()).unwrap();
     let stop = Notify::new();
     let exercise = async {
@@ -487,7 +518,7 @@ async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_retur
         let _subscription = availability
             .observable
             .subscribe(Arc::new(move || observed.notify_one()));
-        std::thread::spawn(move || drop(credit)).join().unwrap();
+        std::thread::spawn(move || drop(backing)).join().unwrap();
         tokio::time::timeout(Duration::from_secs(3), wake.notified())
             .await
             .expect("the pool receiver must wake the parked request");

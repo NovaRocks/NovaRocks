@@ -113,7 +113,6 @@ pub(crate) struct Shared {
     pub metadata_budget: u64,
     pub storage_bytes: AtomicU64,
     pub maintenance: Mutex<crate::maintenance::MaintenanceState>,
-    pub settlement_counters: crate::maintenance::SettlementCounters,
     pub availability: Mutex<crate::maintenance::Availability>,
     pub legacy_work_observation: Mutex<crate::maintenance::LegacyWorkObservation>,
 }
@@ -211,7 +210,6 @@ impl MemoryAuthority {
             metadata_budget: config.metadata_budget_bytes,
             storage_bytes: AtomicU64::new(0),
             maintenance: Mutex::new(crate::maintenance::MaintenanceState::default()),
-            settlement_counters: crate::maintenance::SettlementCounters::default(),
             availability: Mutex::new(crate::maintenance::Availability::default()),
             legacy_work_observation: Mutex::new(
                 crate::maintenance::LegacyWorkObservation::default(),
@@ -302,10 +300,6 @@ impl MemoryAuthority {
     /// A single admission visits at most the maximum account ancestry depth.
     pub const fn admission_visits() -> usize {
         crate::account::MAX_DEPTH
-    }
-
-    pub fn settlement_snapshot(&self) -> crate::maintenance::SettlementSnapshot {
-        self.shared.settlement_counters.snapshot()
     }
 
     pub const fn config(&self) -> AuthorityConfig {

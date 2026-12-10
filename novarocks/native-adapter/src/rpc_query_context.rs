@@ -19,11 +19,11 @@
 //! This object owns no query directory, independent query lifetime, expiry
 //! service, registration counter, or task-key route.
 
+#[cfg(any(test, novarocks_dev_controls))]
+use novarocks_execution::runtime::participation_resources::QueryMemoryAccountError;
 use novarocks_execution::runtime::{
     mem_tracker::{self, MemTracker},
-    participation_resources::{
-        ParticipationResources, ParticipationTaskGuard, QueryMemoryAccountError,
-    },
+    participation_resources::{ParticipationResources, ParticipationTaskGuard},
     profile::Profiler,
     query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
     query_options::QueryOptions,
@@ -37,8 +37,8 @@ use novarocks_execution_contract::TaskIdentity;
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_memory::LimitDimension;
 use novarocks_memory::{
-    AccountKind, AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryAuthority,
-    MemoryConsumer, QueryMemoryError, lane::CoverageError,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryAuthority, MemoryConsumer,
+    QueryMemoryError, lane::CoverageError,
 };
 use novarocks_types::{QueryExecutionId, UniqueId};
 #[cfg(any(test, novarocks_dev_controls))]
@@ -245,15 +245,9 @@ impl RpcQueryContextRuntime {
             mem_tracker::query_tracker_label(id.high(), id.low()),
             &process,
         );
-        let service = self
-            .memory_authority
-            .create_account(AccountKind::Service, ExternalRef::NONE)
-            .map_err(|error| {
-                RpcTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(error))
-            })?;
-        let memory = QueryMemoryBinding::try_new(execution, self.memory_authority.clone(), service)
-            .map_err(RpcTaskAdmissionError::Binding)?
-            .with_memory_scope(filter);
+        let memory =
+            QueryMemoryBinding::for_worker_scope(execution, self.memory_authority.clone(), filter)
+                .map_err(RpcTaskAdmissionError::Binding)?;
         ParticipationResources::try_new(execution, tracker, memory)
             .map(Arc::new)
             .map_err(RpcTaskAdmissionError::Binding)
@@ -373,12 +367,10 @@ impl RpcQueryContextRuntime {
             ));
         }
         let mut memory = self.prepare_query_memory_typed(context, request)?;
-        if let Some(scope) = memory.query_memory.memory_scope() {
-            let task = scope
-                .open_peer(MemoryConsumer::Stage(identity.stage_id().get()))
-                .map_err(RpcTaskAdmissionError::Record)?;
-            memory.query_memory = memory.query_memory.with_memory_scope(task);
-        }
+        memory.query_memory = memory
+            .query_memory
+            .for_task(identity.stage_id().get())
+            .map_err(RpcTaskAdmissionError::Record)?;
         Ok(memory)
     }
 
@@ -442,6 +434,7 @@ pub(crate) enum RpcTaskAdmissionError {
     NodeQueryMemoryMismatch,
     #[cfg(any(test, novarocks_dev_controls))]
     NodeQueryMemoryUnsupported,
+    #[cfg(any(test, novarocks_dev_controls))]
     MemoryAccount(QueryMemoryAccountError),
     Binding(QueryMemoryBindingError),
     Pool(QueryMemoryError),
@@ -469,6 +462,7 @@ impl std::fmt::Display for RpcTaskAdmissionError {
             Self::NodeQueryMemoryUnsupported => {
                 f.write_str("Node query memory protection is unavailable in this mode")
             }
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::MemoryAccount(error) => error.fmt(f),
             Self::Binding(error) => error.fmt(f),
             Self::Pool(error) => error.fmt(f),
@@ -481,6 +475,7 @@ impl std::error::Error for RpcTaskAdmissionError {
         match self {
             #[cfg(any(test, novarocks_dev_controls))]
             Self::Limit(error) => Some(error),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::MemoryAccount(error) => Some(error),
             Self::Binding(error) => Some(error),
             Self::Pool(error) => Some(error),
@@ -497,6 +492,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RpcTaskAdmissi
         match self {
             #[cfg(any(test, novarocks_dev_controls))]
             Self::Limit(error) => error.failure_fact(),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::MemoryAccount(error) => error.failure_fact(),
             Self::Binding(error) => error.failure_fact(),
             Self::Record(

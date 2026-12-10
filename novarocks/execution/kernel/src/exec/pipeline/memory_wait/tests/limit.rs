@@ -30,9 +30,7 @@ use crate::runtime::{
 };
 use novarocks_failure_types::FailureProjection;
 use novarocks_memory::attribution::AttributingAllocator;
-use novarocks_memory::{
-    AccountKind, AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
-};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::{
@@ -90,14 +88,10 @@ fn control_page_limit_failure_stops_before_the_next_data_action() {
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let observation = authority
-        .create_account(AccountKind::Service, ExternalRef::NONE)
-        .unwrap();
     let query_id = QueryId::new(31, 2);
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority.clone(), observation)
-        .unwrap()
-        .with_memory_scope(scope.clone());
+    let binding =
+        QueryMemoryBinding::for_worker_scope(execution, authority.clone(), scope.clone()).unwrap();
     let state = RuntimeState::for_local_execution(
         None,
         None,

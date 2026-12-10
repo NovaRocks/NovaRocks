@@ -382,13 +382,6 @@ impl<O: FundingOperation> FundingRequest<O> {
         self.0.withdraw();
     }
 
-    pub(crate) fn original_work(&self) -> Option<&Account> {
-        match &self.0.owner {
-            RequestOwner::Account(work) => Some(work),
-            RequestOwner::Scope(_) => None,
-        }
-    }
-
     pub(crate) fn original_memory(&self) -> Option<&MemoryScope> {
         match &self.0.owner {
             RequestOwner::Account(_) => None,
@@ -404,11 +397,8 @@ impl<O: FundingOperation> FundingRequest<O> {
         self.0.holder
     }
 
-    pub(crate) fn begin_driver_attempt(
-        &self,
-        budget: Option<&mut RecordVisitBudget>,
-    ) -> FundingRequestStatus {
-        self.0.advance(budget, true)
+    pub(crate) fn begin_driver_attempt(&self) -> FundingRequestStatus {
+        self.0.advance(None, true)
     }
 
     pub(crate) fn driver_handle(&self) -> Weak<dyn DriverFundingRequest> {
@@ -429,8 +419,7 @@ impl<O: FundingOperation> Drop for FundingRequest<O> {
 
 pub(crate) trait DriverFundingRequest: Send + Sync {
     fn status(&self) -> FundingRequestStatus;
-    fn advance_outside(&self, budget: Option<&mut RecordVisitBudget>) -> FundingRequestStatus;
-    fn uses_legacy_ledger(&self) -> bool;
+    fn advance_outside(&self);
     fn holder(&self) -> MemoryWaitHolder;
     fn withdraw(&self);
 }
@@ -443,12 +432,8 @@ impl<O: FundingOperation> DriverFundingRequest for Request<O> {
             .observed_status()
     }
 
-    fn advance_outside(&self, budget: Option<&mut RecordVisitBudget>) -> FundingRequestStatus {
-        self.advance(budget, false)
-    }
-
-    fn uses_legacy_ledger(&self) -> bool {
-        matches!(&self.owner, RequestOwner::Account(_))
+    fn advance_outside(&self) {
+        self.advance(None, false);
     }
 
     fn holder(&self) -> MemoryWaitHolder {
@@ -469,7 +454,7 @@ impl<O: FundingOperation> DriverFundingRequest for Request<O> {
         };
         drop(result);
         self.ready.notify_observers();
-        if self.uses_legacy_ledger() {
+        if matches!(&self.owner, RequestOwner::Account(_)) {
             self.node.publish();
         }
     }

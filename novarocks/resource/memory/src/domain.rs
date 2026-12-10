@@ -86,7 +86,7 @@ enum DomainAdmission<'a> {
 
 pub(crate) enum RequestedDomain {
     Granted(FundingDomain),
-    ObservationPending(crate::lane::store::ObservationGap),
+    ObservationPending,
     Refused(CapacityError),
 }
 
@@ -133,8 +133,8 @@ impl Account {
                 observation_gap: &observation_gap,
             },
         );
-        if let Some(gap) = observation_gap.get() {
-            return RequestedDomain::ObservationPending(gap);
+        if observation_gap.get().is_some() {
+            return RequestedDomain::ObservationPending;
         }
         match result {
             Ok(domain) => RequestedDomain::Granted(domain),

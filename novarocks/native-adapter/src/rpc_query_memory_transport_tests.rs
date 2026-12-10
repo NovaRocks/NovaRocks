@@ -426,6 +426,7 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
     let context = runtime
         .establish_pooled_resources(&manager, execution(40), request, &attempt)
         .unwrap();
+    assert_eq!(observation.live_accounts(), 1);
     let scope = context.memory_binding().memory_scope().unwrap();
     assert_eq!(scope.query().limit_bytes(), 0);
     assert_eq!(scope.try_prepaid(0).unwrap().bytes(), 0);
