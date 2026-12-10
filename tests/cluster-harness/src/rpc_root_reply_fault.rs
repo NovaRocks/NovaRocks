@@ -2928,7 +2928,7 @@ fn authenticated_normal_coordinator<T>(
 
 fn validate_covered_status(body: &Bytes, caller: CoordinatorProcessId) -> Result<()> {
     let payload = single_message(body)?;
-    novarocks_task_codec::resource_preflight::check_status_subscription(payload)?;
+    novarocks_task_codec::resource_preflight::check_status_subscription(&payload)?;
     let wire = wire::SubscribeTaskStatusRequest::decode(payload)
         .context("covered status request protobuf")?;
     let decoded = decode_revision_status_subscription(
