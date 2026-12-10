@@ -494,22 +494,42 @@ fn create_paced_cumulative_tasks(
                 }
             })
         });
-        let wait_for_stopped = |through| -> Result<()> {
-            let remaining = session
-                .original_deadline
-                .saturating_duration_since(Instant::now());
-            let confirmed = confirmations.recv_timeout(remaining).with_context(|| {
-                format!("wait for a pacing Bookmark with actual Task stops through {through}")
-            })?;
-            ensure!(
-                confirmed == through,
-                "pacing expected actual Task stops through {through}, observed through {confirmed}"
-            );
-            Ok(())
+        let wait_for_stopped = |context: &mut ScenarioContext,
+                                lease: &mut CumulativeLease,
+                                exchange: &mut CumulativeExchange<'_>,
+                                through|
+         -> Result<()> {
+            let subject = format!("a pacing Bookmark with actual Task stops through {through}");
+            loop {
+                let until = session
+                    .original_deadline
+                    .min(lease.next_renewal)
+                    .min(exchange.receiver_lease.next_renewal);
+                match confirmations.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(confirmed) => {
+                        ensure!(
+                            confirmed == through,
+                            "pacing expected actual Task stops through {through}, observed through {confirmed}"
+                        );
+                        return Ok(());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                        if Instant::now() < session.original_deadline =>
+                    {
+                        exchange.receiver_lease.renew_if_due(
+                            context,
+                            exchange.receiver,
+                            &subject,
+                        )?;
+                        lease.renew_if_due(context, session, &subject)?;
+                    }
+                    Err(error) => return Err(error).with_context(|| format!("wait for {subject}")),
+                }
+            }
         };
         let creation = (|| {
             if first > 1 {
-                wait_for_stopped(first - 1)?;
+                wait_for_stopped(context, lease, exchange, first - 1)?;
             }
             for start in (first..=count).step_by(CUMULATIVE_CREATION_WINDOW as usize) {
                 let through = count.min(start + CUMULATIVE_CREATION_WINDOW - 1);
@@ -521,7 +541,7 @@ fn create_paced_cumulative_tasks(
                     lease,
                     exchange,
                 )?;
-                wait_for_stopped(through)?;
+                wait_for_stopped(context, lease, exchange, through)?;
             }
             Ok(())
         })();
@@ -652,6 +672,7 @@ async fn read_cumulative_tasks(
         .values()
         .filter(|task| task.ready(require_stop))
         .count();
+    let mut last_bookmark = None;
     tokio::time::timeout_at(session.original_deadline.into(), async {
         let stream = session
             .connector
@@ -758,6 +779,7 @@ async fn read_cumulative_tasks(
                             initial_complete = true;
                         }
                         CoveredStatusStreamFact::Bookmark(value) => {
+                            last_bookmark = Some((value.covered_prefix, value.source_cut));
                             ensure!(
                                 value.generation == request.generation
                                     && value.covered_prefix >= request.resume_revision,
@@ -794,7 +816,15 @@ async fn read_cumulative_tasks(
         result
     })
     .await
-    .context("cumulative observation exhausted the original scenario deadline")?
+    .with_context(|| {
+        let first_missing = (1..=expected).find(|id| {
+            !tasks.get(id).is_some_and(|task| task.ready(require_stop))
+        });
+        format!(
+            "cumulative observation exhausted the original scenario deadline: \
+             ready={ready}/{expected}, first_missing={first_missing:?}, last_bookmark={last_bookmark:?}"
+        )
+    })?
 }
 
 impl Scenario for CumulativeTaskCreation {
