@@ -15,13 +15,14 @@ use crate::query_execution::completion_facts::{
 };
 use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array, Int64Array, StringArray},
+    buffer::{BooleanBuffer, ScalarBuffer},
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
 use novarocks_query::{
     api::{
-        LocalResultBound, LocalResultProducer, OwnedLocalResult, ResultField,
-        StatementBackendHealthFailure,
+        LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, QueryResult,
+        ResultField, StatementBackendHealthFailure,
     },
     session_control::{GovernedActionContext, GovernedStatementAction, StatementActionValue},
     sql::trino_admission::{TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource},
@@ -36,7 +37,10 @@ use novarocks_type_contract::{
     CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
     ValueTypeStorageLifetime,
 };
-use std::task::{Context, Poll};
+use std::{
+    alloc::Layout,
+    task::{Context, Poll},
+};
 
 impl CoordinatorQuerySession {
     pub(super) async fn execute_trino_describe(
@@ -610,9 +614,11 @@ async fn run_description(
         .presentation()
         .copied()
         .ok_or_else(|| internal_error("Description requires client presentation"))?;
-    let producer =
-        LocalResultProducer::try_new(capacity.scope(), capacity.window_alias().clone(), family)
-            .map_err(internal_error)?;
+    let producer = LocalResultProducer::try_new_with_error(
+        capacity.scope(),
+        capacity.window_alias().clone(),
+        family,
+    )?;
     cpu.describe_prepared(DescriptionCpuInput {
         source: job.source,
         kind: job.description.kind,
@@ -686,124 +692,228 @@ impl DescriptionCpuInput {
         if let Some(target) = ctas {
             target.validate_source(&described.columns)?;
         }
-        if let Some(write) = write {
+        let _write_result_backing = if let Some(write) = write {
+            let backing = self
+                .producer
+                .reserve(size_of::<SqlDescribedColumn>() + write.result_field.name().len())?;
             described.columns = vec![SqlDescribedColumn {
-                name: write.result_field.name().to_owned(),
+                ordinal: 0,
+                name: Some(write.result_field.name().to_owned()),
                 origin: None,
                 value_type: write.result_field.value_type().clone(),
                 aliased: false,
             }];
-        }
+            Some(backing)
+        } else {
+            None
+        };
         let ClientPresentationFamily::TrinoJson(facts) = self.family;
-        self.producer
-            .produce(|| match self.kind {
-                TrinoDescriptionKind::Input => input_result(described.parameters, facts),
-                TrinoDescriptionKind::Output => output_result(described.columns, facts),
-            })
-            .map_err(internal_error)
+        let (result, backing) = match self.kind {
+            TrinoDescriptionKind::Input => {
+                input_result(&self.producer, described.parameters, facts)
+            }
+            TrinoDescriptionKind::Output => output_result(&self.producer, described.columns, facts),
+        }?;
+        self.producer.finish_prepaid(result, backing)
     }
 }
 
-fn type_text(
+fn append_type(
+    producer: &LocalResultProducer,
+    output: &mut DescriptionText,
     value: &FunctionValueType,
     mut facts: TrinoJsonFacts,
     kind: TrinoDescriptionKind,
-) -> Result<String, String> {
-    let field = novarocks_sql::compiler::render_field_for_declaration(value)?;
+) -> Result<(), QueryServiceError> {
+    let _type_backing = producer.reserve(
+        novarocks_sql::compiler::render_field_backing_for_declaration(value)
+            .map_err(internal_error)?,
+    )?;
+    let field =
+        novarocks_sql::compiler::render_field_for_declaration(value).map_err(internal_error)?;
     // DESCRIBE INPUT and compound DESCRIBE OUTPUT values report the logical
     // type name. Only a scalar NUMBER in DESCRIBE OUTPUT has a VARCHAR fallback.
     facts.number |= matches!(kind, TrinoDescriptionKind::Input)
         || !matches!(field.render_type, RenderType::Number);
-    novarocks_trino_http::described_type_name(&field.render_type, facts)
+    let bytes = novarocks_trino_http::described_type_name_bytes(&field.render_type, facts)
+        .map_err(internal_error)?;
+    let _text_backing = producer.reserve(bytes)?;
+    let text = novarocks_trino_http::described_type_name(&field.render_type, facts)
+        .map_err(internal_error)?;
+    output.push(producer, &text)
 }
 
+type PreparedResult = (QueryResult, novarocks_workload_control::ResultPayloadBytes);
+
 fn input_result(
+    producer: &LocalResultProducer,
     parameters: Vec<FunctionValueType>,
     facts: TrinoJsonFacts,
-) -> Result<QueryResult, String> {
+) -> Result<PreparedResult, QueryServiceError> {
     let rows = parameters.len();
-    let mut retained = DescriptionBound::new(rows, 2)?;
-    let mut types = Vec::with_capacity(rows);
-    for parameter in parameters {
-        let text = type_text(&parameter, facts, TrinoDescriptionKind::Input)?;
-        retained.add_text(&text)?;
-        types.push(text);
+    let backing = producer.reserve_result_layout(&[
+        (
+            "Position",
+            if rows == 0 {
+                Layout::new::<Int64Array>()
+            } else {
+                Layout::new::<Int32Array>()
+            },
+        ),
+        ("Type", Layout::new::<StringArray>()),
+    ])?;
+    let mut types = DescriptionText::new(producer, rows)?;
+    let mut positions = LocalResultBuffer::<i32>::new();
+    positions.reserve_exact(producer, rows)?;
+    for (ordinal, parameter) in parameters.iter().enumerate() {
+        producer.check()?;
+        let position = i32::try_from(ordinal).map_err(|_| {
+            statement_work_error(novarocks_workload_control::WorkError::ArithmeticOverflow)
+        })?;
+        positions.extend(producer, &[position])?;
+        append_type(
+            producer,
+            &mut types,
+            parameter,
+            facts,
+            TrinoDescriptionKind::Input,
+        )?;
     }
-    let display = text_field("Type", &types)?;
-    let (position, array) =
-        numeric_column("Position", (0..rows).map(|ordinal| ordinal as i32), rows);
-    local_result(
-        vec![position, display],
-        vec![array, Arc::new(StringArray::from(types))],
-    )
+    let (display, types) = types.finish(producer, "Type")?;
+    let (position, array) = numeric_column(producer, "Position", positions)?;
+    Ok((
+        local_result(vec![position, display], vec![array, types]).map_err(internal_error)?,
+        backing,
+    ))
 }
 
 fn output_result(
+    producer: &LocalResultProducer,
     columns: Vec<SqlDescribedColumn>,
     facts: TrinoJsonFacts,
-) -> Result<QueryResult, String> {
+) -> Result<PreparedResult, QueryServiceError> {
+    const NAMES: [&str; 5] = ["Column Name", "Catalog", "Schema", "Table", "Type"];
     let rows = columns.len();
-    let mut retained = DescriptionBound::new(rows, 7)?;
-    let mut text: [Vec<String>; 5] = std::array::from_fn(|_| Vec::with_capacity(rows));
-    let mut sizes = Vec::with_capacity(rows);
-    let mut aliases = Vec::with_capacity(rows);
-    for field in columns {
-        let ty = type_text(&field.value_type, facts, TrinoDescriptionKind::Output)?;
-        sizes.push(field.trino_type_size());
-        aliases.push(field.aliased);
-        let (catalog, schema, table) = field.origin.map_or_else(
-            || (String::new(), String::new(), String::new()),
-            |origin| (origin.catalog, origin.namespace, origin.table),
-        );
-        for (column, value) in text
-            .iter_mut()
-            .zip([field.name, catalog, schema, table, ty])
-        {
-            retained.add_text(&value)?;
-            column.push(value);
+    let mut layout = [("", Layout::new::<StringArray>()); 7];
+    for (slot, name) in layout.iter_mut().zip(NAMES) {
+        slot.0 = name;
+    }
+    layout[5] = (
+        "Type Size",
+        if rows == 0 {
+            Layout::new::<Int64Array>()
+        } else {
+            Layout::new::<Int32Array>()
+        },
+    );
+    layout[6] = ("Aliased", Layout::new::<BooleanArray>());
+    let backing = producer.reserve_result_layout(&layout)?;
+    let mut text = [
+        DescriptionText::new(producer, rows)?,
+        DescriptionText::new(producer, rows)?,
+        DescriptionText::new(producer, rows)?,
+        DescriptionText::new(producer, rows)?,
+        DescriptionText::new(producer, rows)?,
+    ];
+    let mut sizes = LocalResultBuffer::<i32>::new();
+    sizes.reserve_exact(producer, rows)?;
+    let mut aliases = LocalResultBuffer::<u8>::new();
+    aliases.reserve_exact(producer, rows.div_ceil(8))?;
+    for (row, field) in columns.iter().enumerate() {
+        producer.check()?;
+        sizes.extend(producer, &[field.trino_type_size()])?;
+        if row.is_multiple_of(8) {
+            aliases.extend(producer, &[0])?;
         }
+        if field.aliased {
+            *aliases.last_mut().expect("current alias bitmap byte") |= 1 << (row % 8);
+        }
+        let (catalog, schema, table) = field.origin.as_deref().map_or(("", "", ""), |origin| {
+            (
+                origin.catalog.as_str(),
+                origin.namespace.as_str(),
+                origin.table.as_str(),
+            )
+        });
+        {
+            let _name_backing = field
+                .name
+                .is_none()
+                .then(|| producer.reserve(field.display_name_len()))
+                .transpose()?;
+            let name = field.display_name();
+            text[0].push(producer, &name)?;
+        }
+        text[1].push(producer, catalog)?;
+        text[2].push(producer, schema)?;
+        text[3].push(producer, table)?;
+        append_type(
+            producer,
+            &mut text[4],
+            &field.value_type,
+            facts,
+            TrinoDescriptionKind::Output,
+        )?;
     }
     let mut fields = Vec::with_capacity(7);
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(7);
-    for (name, values) in ["Column Name", "Catalog", "Schema", "Table", "Type"]
-        .into_iter()
-        .zip(text)
-    {
-        fields.push(text_field(name, &values)?);
-        arrays.push(Arc::new(StringArray::from(values)));
+    for (name, values) in NAMES.into_iter().zip(text) {
+        let (field, array) = values.finish(producer, name)?;
+        fields.push(field);
+        arrays.push(array);
     }
-    let (size_type, size) = numeric_column("Type Size", sizes.into_iter(), rows);
+    let (size_type, size) = numeric_column(producer, "Type Size", sizes)?;
     fields.push(size_type);
     arrays.push(size);
     fields.push(ResultField::new(
         "Aliased",
         FunctionValueType::new(DataType::Boolean, false),
     ));
-    arrays.push(Arc::new(BooleanArray::from(aliases)));
-    local_result(fields, arrays)
+    arrays.push(Arc::new(BooleanArray::new(
+        BooleanBuffer::new(aliases.into_arrow(producer)?, 0, rows),
+        None,
+    )));
+    Ok((
+        local_result(fields, arrays).map_err(internal_error)?,
+        backing,
+    ))
 }
 
-struct DescriptionBound {
-    rows: usize,
-    bytes: usize,
+struct DescriptionText {
+    output: LocalUtf8Column,
+    width: Option<usize>,
 }
-impl DescriptionBound {
-    fn new(rows: usize, columns: usize) -> Result<Self, String> {
-        let bytes = rows
-            .saturating_mul(columns)
-            .saturating_mul(LocalResultBound::cell_bytes(size_of::<String>()));
-        LocalResultBound::V1.admit(rows, bytes)?;
-        Ok(Self { rows, bytes })
+impl DescriptionText {
+    fn new(producer: &LocalResultProducer, rows: usize) -> Result<Self, QueryServiceError> {
+        Ok(Self {
+            output: LocalUtf8Column::new(producer, rows, false)?,
+            width: None,
+        })
     }
-    fn add_text(&mut self, text: &str) -> Result<(), String> {
-        // The source string and its eventual Arrow copy share the original window.
-        self.bytes = self.bytes.saturating_add(text.len().saturating_mul(2));
-        LocalResultBound::V1.admit(self.rows, self.bytes)
+
+    fn push(
+        &mut self,
+        producer: &LocalResultProducer,
+        text: &str,
+    ) -> Result<(), QueryServiceError> {
+        self.output.push(producer, Some(text))?;
+        let width = text.chars().count();
+        self.width = Some(self.width.unwrap_or(0).max(width));
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        producer: &LocalResultProducer,
+        name: &'static str,
+    ) -> Result<(ResultField, ArrayRef), QueryServiceError> {
+        let field = text_field(name, self.width).map_err(internal_error)?;
+        Ok((field, Arc::new(self.output.finish(producer)?)))
     }
 }
 
-fn text_field(name: &'static str, strings: &[String]) -> Result<ResultField, String> {
-    let Some(width) = strings.iter().map(|text| text.chars().count()).max() else {
+fn text_field(name: &'static str, width: Option<usize>) -> Result<ResultField, String> {
+    let Some(width) = width else {
         return Ok(ResultField::new(
             name,
             FunctionValueType::new(DataType::Utf8, false),
@@ -826,25 +936,27 @@ fn text_field(name: &'static str, strings: &[String]) -> Result<ResultField, Str
 }
 
 fn numeric_column(
+    producer: &LocalResultProducer,
     name: &'static str,
-    values: impl Iterator<Item = i32>,
-    rows: usize,
-) -> (ResultField, ArrayRef) {
-    if rows == 0 {
-        (
+    values: LocalResultBuffer<i32>,
+) -> Result<(ResultField, ArrayRef), QueryServiceError> {
+    if values.is_empty() {
+        Ok((
             ResultField::new(name, FunctionValueType::new(DataType::Int64, false)),
             Arc::new(Int64Array::from(Vec::<i64>::new())),
-        )
+        ))
     } else {
-        (
+        Ok((
             ResultField::new(name, FunctionValueType::new(DataType::Int32, false)),
-            Arc::new(Int32Array::from_iter_values(values)),
-        )
+            Arc::new(Int32Array::new(
+                ScalarBuffer::from(values.into_arrow(producer)?),
+                None,
+            )),
+        ))
     }
 }
 
 fn local_result(columns: Vec<ResultField>, arrays: Vec<ArrayRef>) -> Result<QueryResult, String> {
-    LocalResultBound::V1.check_arrays(&arrays)?;
     let schema = Schema::new(
         columns
             .iter()
@@ -862,6 +974,55 @@ fn local_result(columns: Vec<ResultField>, arrays: Vec<ArrayRef>) -> Result<Quer
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::array::Array;
+    use novarocks_workload_control::{
+        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
+        WorkloadConfig, WorkloadControl,
+    };
+
+    fn with_producer<T>(run: impl FnOnce(&LocalResultProducer) -> T) -> T {
+        with_local_capacity(
+            ResultCapacityConfig::V1.all_objects_bytes[1],
+            |producer, _| run(producer),
+        )
+    }
+
+    fn with_local_capacity<T>(
+        local_bytes: u64,
+        run: impl FnOnce(&LocalResultProducer, &novarocks_workload_control::ResultWindowAlias) -> T,
+    ) -> T {
+        let host = WorkloadControl::try_new(
+            WorkloadConfig::default(),
+            ResourceConfig {
+                total_bytes: 1024 * 1024,
+                control_bytes: 1024,
+                per_scope_bytes: 1024 * 1024 - 1024,
+            },
+        )
+        .unwrap();
+        let mut result_capacity = ResultCapacityConfig::V1;
+        result_capacity.all_objects_bytes[1] = local_bytes;
+        host.configure_result_capacity(result_capacity).unwrap();
+        host.mark_ready().unwrap();
+        let (root, window) = host
+            .root_admission()
+            .try_begin_root_with_result(
+                WorkRequest::new(WorkClass::Management),
+                ResultWindowClass::Local,
+            )
+            .unwrap();
+        let window = window.retain_alias();
+        let producer = LocalResultProducer::try_new(
+            &root.owner.scope(),
+            window.clone(),
+            ClientPresentationFamily::TrinoJson(Default::default()),
+        )
+        .unwrap();
+        let output = run(&producer, &window);
+        root.owner.complete();
+        root.business.release();
+        output
+    }
 
     #[test]
     fn prepared_number_description_downgrades_only_scalar_output() {
@@ -901,21 +1062,28 @@ mod tests {
                 number: capable,
                 ..TrinoJsonFacts::default()
             };
-            let input = input_result(vec![number.clone(), list.clone()], facts).unwrap();
+            let (input, _backing) = with_producer(|producer| {
+                input_result(producer, vec![number.clone(), list.clone()], facts).unwrap()
+            });
             assert_eq!(types(&input, 1), ["number", "array(number)"]);
-            let output = output_result(
-                [number.clone(), list.clone()]
-                    .into_iter()
-                    .map(|value_type| SqlDescribedColumn {
-                        name: "v".into(),
-                        origin: None,
-                        value_type,
-                        aliased: true,
-                    })
-                    .collect(),
-                facts,
-            )
-            .unwrap();
+            let (output, _backing) = with_producer(|producer| {
+                output_result(
+                    producer,
+                    [number.clone(), list.clone()]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ordinal, value_type)| SqlDescribedColumn {
+                            ordinal,
+                            name: Some("v".into()),
+                            origin: None,
+                            value_type,
+                            aliased: true,
+                        })
+                        .collect(),
+                    facts,
+                )
+                .unwrap()
+            });
             assert_eq!(
                 types(&output, 4),
                 [if capable { "number" } else { "varchar" }, "array(number)"]
@@ -925,20 +1093,26 @@ mod tests {
 
     #[test]
     fn prepared_statement_metadata_uses_final_text_and_exact_empty_shape() {
-        let empty = input_result(Vec::new(), TrinoJsonFacts::default()).unwrap();
+        let (empty, _backing) = with_producer(|producer| {
+            input_result(producer, Vec::new(), TrinoJsonFacts::default()).unwrap()
+        });
         assert_eq!(empty.columns[0].data_type(), &DataType::Int64);
         assert_eq!(empty.row_count(), 0);
         let name = "é😀";
-        let output = output_result(
-            vec![SqlDescribedColumn {
-                name: name.to_owned(),
-                origin: None,
-                value_type: FunctionValueType::new(DataType::Int64, false),
-                aliased: true,
-            }],
-            TrinoJsonFacts::default(),
-        )
-        .unwrap();
+        let (output, _backing) = with_producer(|producer| {
+            output_result(
+                producer,
+                vec![SqlDescribedColumn {
+                    ordinal: 0,
+                    name: Some(name.to_owned()),
+                    origin: None,
+                    value_type: FunctionValueType::new(DataType::Int64, false),
+                    aliased: true,
+                }],
+                TrinoJsonFacts::default(),
+            )
+            .unwrap()
+        });
         assert_eq!(output.row_count(), 1);
         let render = |ordinal: usize| {
             novarocks_sql::compiler::render_field_for_declaration(
@@ -956,5 +1130,55 @@ mod tests {
             RenderType::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 0).unwrap())
         );
         assert_eq!(output.columns[5].data_type(), &DataType::Int32);
+    }
+
+    #[test]
+    fn describes_more_than_the_old_row_bound_in_order() {
+        let (result, _backing) = with_producer(|producer| {
+            let fields = (0..65_537)
+                .map(|ordinal| SqlDescribedColumn {
+                    ordinal,
+                    name: None,
+                    origin: None,
+                    value_type: FunctionValueType::new(DataType::Int32, false),
+                    aliased: false,
+                })
+                .collect();
+            output_result(producer, fields, TrinoJsonFacts::default()).unwrap()
+        });
+        assert_eq!(result.row_count(), 65_537);
+        assert_eq!(result.columns.len(), 7);
+        let names = result.batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(names.value(0), "_col0");
+        assert_eq!(names.value(65_536), "_col65536");
+        assert_eq!(names.null_count(), 0);
+    }
+
+    #[test]
+    fn description_refuses_unfunded_directory_and_refunds_the_prepared_prefix() {
+        with_local_capacity(32 * 1024, |producer, window| {
+            let column_type = FunctionValueType::new(DataType::Int32, false);
+            let fields = (0..65_537)
+                .map(|ordinal| SqlDescribedColumn {
+                    ordinal,
+                    name: None,
+                    origin: None,
+                    value_type: column_type.clone(),
+                    aliased: false,
+                })
+                .collect();
+            let error = output_result(producer, fields, TrinoJsonFacts::default()).unwrap_err();
+            assert!(matches!(
+                    error.failure_cause().and_then(|cause| cause
+                        .downcast_ref::<novarocks_workload_control::WorkError>(
+                    )),
+                    Some(novarocks_workload_control::WorkError::Capacity(_))
+                ));
+            assert_eq!(window.retained_payload_bytes(), 0);
+        });
     }
 }

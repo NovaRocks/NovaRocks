@@ -143,6 +143,17 @@ SQL client
    没有 Drop 的类型也不例外，文档须说明是否受检。测试消费的日志标记须先在
    `novarocks/failpoint/src/observation_marker.rs` 注册，生产方与 Rust 消费方共用常量。
 
+9. **对齐业界的平衡点，不做比业界更严的设计**
+   NovaRocks 目前处在追赶者位置：首选 Trino、Databend、RisingWave 等成熟系统经过生产验证的方案（本地参照见第 10 节），
+   拿不准哪种做法适合时提出来讨论，不自行发明。不做比它们更严、更精细的设计：更强的保证、更精确的统计、更细的跟踪
+   与退出证明、更严的校验或限制，原理上可能是对的，但实现、性能和演进的成本通常不值得，成熟系统会停在合理的平衡点。
+   例如按每次分配精确归属并授权内存，或要求每个后台 I/O 证明退出后 Task 才能完成；同类系统接受近似的内存统计，
+   取消时直接丢弃后台读。只有说得清明确收益（产品要求、经测量的问题、真实故障）时，才把更严的方案连同成本和业界
+   做法提出来，由用户裁决；既有 ADR、类型或总纲中的更严立场不是保留理由。每个硬上限、配额和参数取值范围都要有
+   依据（协议或格式、真实实现边界、测量、业界共识），“更安全”“更有界”不算依据，路径上已有的限制同样复核。
+   本条不放宽第 1、2 条：结果、类型元数据和失败语义仍须准确。判断方法见 workbench
+   `workflow-contract.md` §2.2。
+
 ---
 
 ## 4. Key Code Index (Validated Against Current Repository)
@@ -1547,7 +1558,8 @@ the guide differ.
 
 ## 10. Trino Reference Code Location
 
-主要参照代码：`~/project/trino`。Velox 与 Impala 作为补充参照；StarRocks 仅用于识别历史遗留。
+主要参照代码：`~/project/trino`。Rust 同行参照为 `~/project/databend` 与 `~/project/risingwave`，Velox 与 Impala
+作为补充参照；StarRocks 仅用于识别历史遗留。设计取舍先对照这些系统的做法和平衡点，见第 3 节第 9 条。
 
 ---
 
@@ -1597,14 +1609,18 @@ Use the generic skills-only plugin under `.agents/skills/workbench/`:
 - `dev-workflow-explain-technical-concept`: explain technical concepts and
   current mechanisms in Chinese from first principles, with one concrete
   running example and explicit concept/design/implementation/impact layers;
-- `dev-workflow-discuss-design`: settle the problem and major design decisions;
+- `dev-workflow-discuss-design`: settle the problem and major design decisions,
+  preferring mature industry solutions and bringing any stricter design to the
+  user with its benefit and cost;
 - `dev-workflow-write-spec`: write the accepted design into project docs;
 - `dev-workflow-plan`: write and iterate the plan directly in project docs,
   then mark the persisted version approved after explicit user approval;
 - `dev-workflow-review-spec-plan`: read-only, open-ended review of a spec,
   umbrella or plan's direction against mature industry practice and long-term
-  architecture, performance, availability and extensibility; it requires a
-  stated basis for every new hard limit and allows no new vendor patches;
+  architecture, performance, availability and extensibility; it challenges
+  anything stricter or more elaborate than mature systems without a clear
+  benefit, requires a stated basis for every hard limit, and allows no new
+  vendor patches;
 - `dev-workflow-execute`: create a goal and execute continuously through
   verification;
 - `dev-workflow-finish`: publish and archive only when authorized;

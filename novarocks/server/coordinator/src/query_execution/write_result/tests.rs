@@ -245,7 +245,7 @@ fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
             break;
         }
     }
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit, 1 << 20);
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
     let mut out = Vec::new();
     for body in stream.chunks(5) {
         assembly
@@ -268,7 +268,7 @@ fn relayed_record_sink_keeps_original_resource_fact_through_domain_projection() 
     );
     let expected = original.failure_fact();
     let body = records(vec![summary(1)]).remove(0);
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit, 1 << 20);
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
     let rejected = assembly
         .push(&body, |_| {
             Err::<(), RootWriteDecodeFailure>(RootWriteDecodeFailure::source(original.clone()))
@@ -365,7 +365,7 @@ fn original_result_budget_refuses_partial_header_before_backing_and_preserves_so
         &binding,
     )
     .unwrap();
-    let error = decoder.apply_relay_body(&record[..header]).unwrap_err();
+    let error = decoder.apply_relay_body(&record[..header - 1]).unwrap_err();
     let original = error.source.unwrap();
     assert_eq!(
         original
@@ -423,9 +423,9 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
     let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     let (_control, root, binding) = original_assembly_budget(header + record.len());
     let window = binding.window_alias();
-    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit, record.len());
+    let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
     let mut observations = Vec::new();
-    let reserve = |bytes| {
+    let mut reserve = |bytes| {
         observations.push((bytes, window.retained_payload_bytes()));
         window
             .reserve_payload_bytes(bytes as u64)
@@ -433,7 +433,10 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
             .map_err(RootWriteDecodeFailure::source)
     };
     assembly
-        .push_budgeted(&record[..header], reserve, |_| Ok(()))
+        .push_budgeted(&record[..header - 1], &mut reserve, |_| Ok(()))
+        .unwrap();
+    assembly
+        .push_budgeted(&record[header - 1..header], reserve, |_| Ok(()))
         .unwrap();
     assert_eq!(observations, [(header, 0), (record.len(), header as u64)]);
     assert_eq!(assembly.retained_bytes(), record.len());
@@ -471,6 +474,33 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
     drop((binding, window));
     root.owner.complete();
     root.business.release();
+}
+
+#[test]
+fn a_large_prepared_write_record_round_trips_across_root_segments() {
+    const PAYLOAD_BYTES: usize = 33 * 1024 * 1024;
+    const SEGMENT_BYTES: usize = 1024 * 1024;
+    let expected: Vec<u8> = (0..PAYLOAD_BYTES)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    const HEADER_BYTES: usize = 48;
+    let record_len = HEADER_BYTES + PAYLOAD_BYTES;
+    let mut record = Vec::with_capacity(record_len);
+    record.extend_from_slice(b"PWC1");
+    record.extend_from_slice(&(record_len as u32).to_le_bytes());
+    record.push(RootRowKind::PREPARED_FRAGMENT as u8);
+    record.resize(24, 0);
+    record.extend_from_slice(&(PAYLOAD_BYTES as u32).to_le_bytes());
+    record.resize(HEADER_BYTES, 0);
+    record.extend_from_slice(&expected);
+    let mut decoder = new_decoder(1);
+    for segment in record.chunks(SEGMENT_BYTES) {
+        decoder.apply_relay_body(segment).unwrap();
+    }
+    decoder.apply_relay_body(&row_count_record(1)).unwrap();
+    let prepared = finish(decoder).unwrap();
+    assert_eq!(prepared.fragments().len(), 1);
+    assert_eq!(prepared.fragments()[0].1.as_slice(), expected.as_slice());
 }
 
 #[test]

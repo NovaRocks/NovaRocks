@@ -317,6 +317,21 @@ pub fn preflight_null_structure_construction<H>(
     Ok(facts)
 }
 
+/// Size the buffers of Arrow's null-array constructor without building the array.
+/// The byte count follows the pinned constructor's buffer geometry and does not
+/// authorize any allocation.
+pub fn null_array_buffer_capacity(ty: &DataType, rows: usize) -> Result<usize, CopyError> {
+    let mut invoice = take_host::CopyInvoiceTotals::default();
+    null_node(
+        ty,
+        rows,
+        &mut invoice,
+        true,
+        &mut |_| Ok::<_, CopyError>(()),
+    )?;
+    Ok(invoice.zeroed_buffer_capacity())
+}
+
 /// Validate the exact null constructor within an already admitted scalar kernel.
 pub(crate) fn preflight_null_extent(
     ty: &DataType,

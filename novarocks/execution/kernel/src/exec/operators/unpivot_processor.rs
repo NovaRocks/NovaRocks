@@ -255,6 +255,76 @@ fn next_bounded_output_core<E>(
     Ok((output, candidate_rows))
 }
 
+/// A borrowed layout of one writer-statistics batch. The variables are the
+/// six independent i32 offset extents (IDs, blob, body, map entries, keys and
+/// values). The actual Arrow construction owners separately fund new backing
+/// and the allocation overlap before constructing the chosen prefix.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StatisticsBatchLayout {
+    pub(crate) ids: usize,
+    pub(crate) blob_bytes: usize,
+    pub(crate) body_bytes: usize,
+    pub(crate) entries: usize,
+    pub(crate) key_bytes: usize,
+    pub(crate) value_bytes: usize,
+}
+
+impl StatisticsBatchLayout {
+    pub(crate) fn add(&mut self, next: Self) -> ExecutionResult<()> {
+        let sum = |left: usize, right: usize| {
+            left.checked_add(right)
+                .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)
+        };
+        self.ids = sum(self.ids, next.ids)?;
+        self.blob_bytes = sum(self.blob_bytes, next.blob_bytes)?;
+        self.body_bytes = sum(self.body_bytes, next.body_bytes)?;
+        self.entries = sum(self.entries, next.entries)?;
+        self.key_bytes = sum(self.key_bytes, next.key_bytes)?;
+        self.value_bytes = sum(self.value_bytes, next.value_bytes)?;
+        Ok(())
+    }
+
+    pub(crate) fn representable(self) -> bool {
+        [
+            self.ids,
+            self.blob_bytes,
+            self.body_bytes,
+            self.entries,
+            self.key_bytes,
+            self.value_bytes,
+        ]
+        .into_iter()
+        .all(|extent| i32::try_from(extent).is_ok())
+    }
+
+    pub(crate) fn bytes(self, rows: usize) -> ExecutionResult<usize> {
+        let count = |n: usize| n.checked_add(1)?.checked_mul(size_of::<i32>());
+        let size = || {
+            // Root row kind, target, count and three verification counts,
+            // and the nullable fixed-width verification fingerprint.
+            let fixed_width =
+                size_of::<i8>() + size_of::<i32>() + 4 * size_of::<i64>() + size_of::<[u8; 16]>();
+            let fixed_values = rows.checked_mul(fixed_width)?;
+            // List, blob, body, properties and the nullable fragment column.
+            let top_offsets = count(rows)?.checked_mul(5)?;
+            let map_offsets = count(self.entries)?.checked_mul(2)?;
+            let validity = rows.div_ceil(8).checked_mul(
+                novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_COLUMN_COUNT - 1,
+            )?;
+            fixed_values
+                .checked_add(top_offsets)?
+                .checked_add(map_offsets)?
+                .checked_add(validity)?
+                .checked_add(self.ids.checked_mul(size_of::<i32>())?)?
+                .checked_add(self.blob_bytes)?
+                .checked_add(self.body_bytes)?
+                .checked_add(self.key_bytes)?
+                .checked_add(self.value_bytes)
+        };
+        size().ok_or_else(|| novarocks_functions::KernelFailure::ResourceExhausted.into())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Segment {
     pub(crate) mapping_index: usize,

@@ -104,6 +104,10 @@ impl ResultPayloadBytes {
         self.bytes
     }
 
+    pub fn belongs_to(&self, window: &ResultWindowAlias) -> bool {
+        self.original.shares_capacity_with(window)
+    }
+
     /// Reserve before constructing additional backing. A refused append does
     /// not change this receipt or the original owner's retained byte count.
     pub fn try_grow(&mut self, additional: u64) -> Result<(), WorkError> {

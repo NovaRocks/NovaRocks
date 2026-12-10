@@ -492,6 +492,9 @@ pub(crate) fn compose_worker_server_config(
             let slots = test_slots.clone();
             novarocks_native_adapter::worker_test_session::BackendTestSessionConfig::new(prepared)
                 .with_provider_bind(std::sync::Arc::new(move |scope| slots.bind_backend(scope)))
+                .with_writer_fragment_path_digest(
+                    novarocks_iceberg::test_observation::data_file_path_digest,
+                )
         }),
         bind_host: listeners.bind_ip.to_string(),
         grpc_port: listeners.data_port,

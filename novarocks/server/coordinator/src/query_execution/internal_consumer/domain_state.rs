@@ -20,12 +20,12 @@
 use std::sync::Arc;
 
 use crate::query_execution::{
-    statistics::StatisticsRootResultDecoder, write_result::RootWriteResultDecoder,
+    statistics::{StatisticsArtifactList, StatisticsRootResultDecoder},
+    write_result::RootWriteResultDecoder,
 };
 use novarocks_execution_contract::root_result::RootResultEnd;
 use novarocks_query::api::{RetainedRootReply, RootReplyView};
 use novarocks_result_types::{DeleteVerificationCounts, RootContractError};
-use novarocks_spi::connector::StatisticsArtifactDraft;
 
 /// The actual Internal domain retains typed sources through its CPU result.
 /// Legacy diagnostic-only domains keep their original projection separately.
@@ -132,7 +132,7 @@ pub(crate) enum InternalDomainSlot {
         receipt: Option<u64>,
     },
     Eof(Box<InternalDomainEof>),
-    StatisticsFinished(Vec<StatisticsArtifactDraft>),
+    StatisticsFinished(StatisticsArtifactList),
     WriteAccepted(crate::query_execution::write_session::AcceptedWriteSegment),
 }
 impl InternalDomainSlot {
@@ -162,7 +162,7 @@ impl InternalDomainSlot {
             return Err("internal domain received data after EOF".into());
         };
         let RootReplyView::Data {
-            #[cfg(test)]
+            #[cfg(any(test, novarocks_dev_controls))]
             sequence,
             body,
             ..
@@ -188,9 +188,13 @@ impl InternalDomainSlot {
                         )
                     })
             }
-            InternalDomainState::WriteComputation { decoder, decode } => decode
-                .apply_body(decoder, body)
-                .map_err(InternalDomainFailure::from),
+            InternalDomainState::WriteComputation { decoder, decode } => {
+                #[cfg(novarocks_dev_controls)]
+                decode.observe_segment(decoder, sequence.get(), body.len());
+                decode
+                    .apply_body(decoder, body)
+                    .map_err(InternalDomainFailure::from)
+            }
         };
         // Receipt contains no body alias. Relinquish this job's original reply
         // before CPU completion, local consumption and the remote ACK.
@@ -274,7 +278,7 @@ impl InternalDomainSlot {
             _ => Err("write domain has no original accepted segment".into()),
         }
     }
-    pub(crate) fn into_statistics(self) -> Result<Vec<StatisticsArtifactDraft>, String> {
+    pub(crate) fn into_statistics(self) -> Result<StatisticsArtifactList, String> {
         match self {
             Self::StatisticsFinished(artifacts) => Ok(artifacts),
             _ => Err("statistics lost its CPU-validated artifact membership".into()),

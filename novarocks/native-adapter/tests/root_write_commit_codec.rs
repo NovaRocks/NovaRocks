@@ -346,6 +346,21 @@ fn tiny_outputs_and_large_bodies_produce_identical_bytes_in_bounded_turns() {
 }
 
 #[test]
+fn write_statistics_preserves_a_body_wider_than_the_old_packet_limit() {
+    let body = vec![0x5a; 24 << 20];
+    let rows = [
+        artifact(1, &[1], "blob", &body, &[]),
+        ExpectedRecord::RowCount(0),
+    ];
+    let output = encode(batch(&rows), WriteCommitTotals::default(), 1 << 20);
+    assert!(output.error.is_none());
+    output.totals.finish().unwrap();
+    let records = records(&output.bytes);
+    assert_eq!(records[0].0.body_bytes(), body.len());
+    assert_eq!(&records[0].1[8..], body.as_slice());
+}
+
+#[test]
 fn a_second_summary_is_refused_before_its_header_and_across_batches() {
     let encoded = encode(
         batch(&[ExpectedRecord::RowCount(1), ExpectedRecord::RowCount(2)]),

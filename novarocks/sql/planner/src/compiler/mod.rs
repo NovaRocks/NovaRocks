@@ -4297,8 +4297,8 @@ mod system_table_completion;
 pub use completion::*;
 pub use root_render_type::{
     ClientRenderSchemaError, RenderFamilyRequest, client_render_schema,
-    client_render_schema_from_port, render_field_for_declaration,
-    validate_public_result_logical_identities,
+    client_render_schema_from_port, render_field_backing_for_declaration,
+    render_field_for_declaration, validate_public_result_logical_identities,
 };
 pub(crate) mod mv_rewrite;
 

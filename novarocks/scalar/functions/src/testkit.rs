@@ -15,7 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Catalogues built from the installed Functions owners for development tests.
+//! Development fixtures for installed function calls.
+
+mod call;
+mod control;
+mod counting_allocator;
+pub mod scalar;
+
+pub use call::*;
+pub use control::*;
+pub use counting_allocator::CountingAllocator;
 
 use crate::{
     EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,

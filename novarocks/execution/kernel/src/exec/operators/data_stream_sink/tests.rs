@@ -124,6 +124,8 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         #[cfg(novarocks_dev_controls)]
         writer_diagnostics: None,
         #[cfg(novarocks_dev_controls)]
+        observe_writer_results: false,
+        #[cfg(novarocks_dev_controls)]
         multicast_enqueue_observer: None,
         finish_state: Arc::new(DataStreamSinkFinishState::default()),
         profile_initialized: false,

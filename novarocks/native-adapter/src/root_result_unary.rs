@@ -28,14 +28,17 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
-use bytes::{BufMut, Bytes};
+use bytes::{Buf, BufMut, Bytes};
 use hyper::body::{Body, Frame, SizeHint};
 use novarocks_execution_contract::root_result::{
     RootReadOutcome, RootReadResponse, RootResultReply,
 };
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::FieldPath;
-use novarocks_result_types::RootProfileV1;
+use novarocks_task_codec::resource_preflight::{
+    ROOT_READ_PROTOBUF_MAX_BYTES, ROOT_REPLY_ENVELOPE_MAX_BYTES, ROOT_REPLY_PROTOBUF_MAX_BYTES,
+    check_root_result_read, check_root_result_reply_sizes,
+};
 use novarocks_task_codec::root_result::{decode_read, encode_reply, encode_response};
 use prost::Message;
 use tonic::codec::{BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
@@ -46,9 +49,9 @@ use tonic::{Code, Request, Response, Status};
 use crate::root_result_reader::{RpcRootReadResponse, RpcRootResultReader, RpcRootSendOwnership};
 
 const GRPC_PREFIX: usize = 5;
-pub(crate) const ROOT_CONTROL_FRAME_MAX_BYTES: usize = RootProfileV1::ENVELOPE_BYTES;
-pub(crate) const ROOT_DATA_FRAME_MAX_BYTES: usize =
-    RootProfileV1::SEGMENT_BYTES + ROOT_CONTROL_FRAME_MAX_BYTES;
+const ROOT_READ_FRAME_MAX_BYTES: usize = ROOT_READ_PROTOBUF_MAX_BYTES + GRPC_PREFIX;
+pub(crate) const ROOT_CONTROL_FRAME_MAX_BYTES: usize = ROOT_REPLY_ENVELOPE_MAX_BYTES + GRPC_PREFIX;
+pub(crate) const ROOT_DATA_FRAME_MAX_BYTES: usize = ROOT_REPLY_PROTOBUF_MAX_BYTES + GRPC_PREFIX;
 
 struct OwnedWireReply {
     // The DTO (including the original offered alias) exits before its owner.
@@ -69,23 +72,23 @@ enum RootFrameEncoding {
 
 impl RootFrameEncoding {
     fn for_reply(message: &wire::FetchRootResultResponse) -> Self {
-        let limit = match &message.result {
+        let body_bytes = match &message.result {
             Some(wire::fetch_root_result_response::Result::Reply(wire::RootReadReceipt {
-                outcome: Some(wire::root_read_receipt::Outcome::Data(_)),
+                outcome: Some(wire::root_read_receipt::Outcome::Data(data)),
                 ..
-            })) => ROOT_DATA_FRAME_MAX_BYTES,
-            _ => ROOT_CONTROL_FRAME_MAX_BYTES,
+            })) => data.body.len(),
+            _ => 0,
         };
         let protobuf_bytes = message.encoded_len();
         if protobuf_bytes == 0 {
             return Self::Empty;
         }
-        match protobuf_bytes.checked_add(GRPC_PREFIX) {
-            Some(framed_bytes) if framed_bytes <= limit => Self::Ready {
-                protobuf_bytes,
-                framed_bytes,
-            },
-            _ => Self::Oversized,
+        if check_root_result_reply_sizes(protobuf_bytes, body_bytes).is_err() {
+            return Self::Oversized;
+        }
+        Self::Ready {
+            protobuf_bytes,
+            framed_bytes: protobuf_bytes + GRPC_PREFIX,
         }
     }
 
@@ -144,8 +147,8 @@ where
     // No compression is enabled: there is one independently allocated
     // encoder buffer, not an additional uncompression buffer or reencode.
     let mut grpc = tonic::server::Grpc::new(codec)
-        .max_decoding_message_size(RootProfileV1::ENVELOPE_BYTES)
-        .max_encoding_message_size(ROOT_DATA_FRAME_MAX_BYTES - GRPC_PREFIX);
+        .max_decoding_message_size(ROOT_READ_PROTOBUF_MAX_BYTES)
+        .max_encoding_message_size(ROOT_REPLY_PROTOBUF_MAX_BYTES);
     let response = grpc.unary(service, request).await;
     let ownership = handoff
         .lock()
@@ -256,12 +259,19 @@ impl Decoder for RootDecoder {
     type Item = wire::FetchRootResultRequest;
     type Error = Status;
     fn decode(&mut self, src: &mut DecodeBuf<'_>) -> Result<Option<Self::Item>, Self::Error> {
+        let raw = src.chunk();
+        if raw.len() != src.remaining() {
+            return Err(Status::internal(
+                "root request decode buffer is not contiguous",
+            ));
+        }
+        check_root_result_read(raw).map_err(|error| Status::invalid_argument(error.to_string()))?;
         Message::decode(src)
             .map(Some)
             .map_err(|_| Status::new(Code::InvalidArgument, "invalid root read protobuf"))
     }
     fn buffer_settings(&self) -> BufferSettings {
-        BufferSettings::new(RootProfileV1::ENVELOPE_BYTES, RootProfileV1::ENVELOPE_BYTES)
+        BufferSettings::new(ROOT_READ_FRAME_MAX_BYTES, ROOT_READ_FRAME_MAX_BYTES)
     }
 }
 struct RootEncoder {
@@ -440,14 +450,25 @@ mod tests {
         }
     }
 
-    // The seed lengths straddle neither protobuf length-varint boundary.
-    fn framed_message(
-        build: fn(usize) -> wire::FetchRootResultResponse,
-        framed_bytes: usize,
-    ) -> wire::FetchRootResultResponse {
-        let seed = framed_bytes - 32;
-        let framed_seed = build(seed).encoded_len() + GRPC_PREFIX;
-        let message = build(seed + (framed_bytes - framed_seed));
+    // Fill the raw envelope with a wire-only identity payload. A real
+    // response's identity is always 16 bytes; this fixture tests framing
+    // independently of validation by the typed domain.
+    fn frame_at_limit(body_bytes: usize, framed_bytes: usize) -> wire::FetchRootResultResponse {
+        let mut message = if body_bytes == 0 {
+            control_message(512)
+        } else {
+            data_message(body_bytes)
+        };
+        let seed = framed_bytes - message.encoded_len() - GRPC_PREFIX - 16;
+        let identity = |bytes| wire::TaskIdentity {
+            worker_process_id: Some(wire::WorkerProcessId {
+                value: vec![0; bytes],
+            }),
+            ..Default::default()
+        };
+        message.root_task = Some(identity(seed));
+        let framed_seed = message.encoded_len() + GRPC_PREFIX;
+        message.root_task = Some(identity(seed + (framed_bytes - framed_seed)));
         assert_eq!(message.encoded_len() + GRPC_PREFIX, framed_bytes);
         message
     }
@@ -472,7 +493,7 @@ mod tests {
             ownership: None,
         }));
         let mut grpc = tonic::server::Grpc::new(RootCodec { handoff: &handoff })
-            .max_encoding_message_size(ROOT_DATA_FRAME_MAX_BYTES - GRPC_PREFIX);
+            .max_encoding_message_size(ROOT_REPLY_PROTOBUF_MAX_BYTES);
         // The synthetic service supplies the reply independent of the request.
         let request = http::Request::new(axum::body::Body::from(Bytes::from_static(
             &[0; GRPC_PREFIX],
@@ -486,14 +507,12 @@ mod tests {
 
     #[tokio::test]
     async fn exact_data_and_control_limits_encode_and_oversize_keeps_tonic_trailers() {
-        for (build, max_bytes) in [
-            (
-                data_message as fn(usize) -> wire::FetchRootResultResponse,
-                ROOT_DATA_FRAME_MAX_BYTES,
-            ),
-            (control_message, ROOT_CONTROL_FRAME_MAX_BYTES),
+        use novarocks_result_types::RootProfileV1;
+        for (body_bytes, max_bytes) in [
+            (RootProfileV1::SEGMENT_BYTES, ROOT_DATA_FRAME_MAX_BYTES),
+            (0, ROOT_CONTROL_FRAME_MAX_BYTES),
         ] {
-            let message = framed_message(build, max_bytes);
+            let message = frame_at_limit(body_bytes, max_bytes);
             let encoding = RootFrameEncoding::for_reply(&message);
             assert_eq!(encoding.allocation_bytes(), max_bytes);
             let mut body = encode_synthetic(message, encoding).await;
@@ -513,11 +532,18 @@ mod tests {
             assert_eq!(trailers["grpc-status"], "0");
 
             assert_tonic_rejection(
-                framed_message(build, max_bytes + 1),
+                frame_at_limit(body_bytes, max_bytes + 1),
                 Code::ResourceExhausted,
             )
             .await;
         }
+    }
+
+    #[tokio::test]
+    async fn oversized_data_is_rejected_even_when_the_total_fits_the_grpc_envelope() {
+        let message = data_message(novarocks_result_types::RootProfileV1::SEGMENT_BYTES + 1);
+        assert!(message.encoded_len() < ROOT_REPLY_PROTOBUF_MAX_BYTES);
+        assert_tonic_rejection(message, Code::ResourceExhausted).await;
     }
 
     async fn assert_tonic_rejection(message: wire::FetchRootResultResponse, local_code: Code) {

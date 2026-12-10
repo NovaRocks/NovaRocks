@@ -1,12 +1,13 @@
 ---
 name: dev-workflow-review-spec-plan
-description: "Review the direction of a spec, umbrella, or implementation plan as an open-ended design discussion: whether the problem is framed correctly, whether the approach is the mature industry solution, and whether it leaves long-term traps for architecture, performance, availability, or extensibility. Use when the user asks to review, critique, challenge, or discuss the direction or approach of a design document or plan, including follow-up review rounds after the document was revised."
+description: "Review the direction of a spec, umbrella, or implementation plan as an open-ended design discussion: whether the problem is framed correctly, whether the approach is the mature industry solution rather than a stricter or more elaborate one without a clear benefit, and whether it leaves long-term traps for architecture, performance, availability, or extensibility. Use when the user asks to review, critique, challenge, or discuss the direction or approach of a design document or plan, including follow-up review rounds after the document was revised."
 ---
 
 # Spec / Plan 方向评审
 
 这是一场发散性的方向讨论，不是格式校对或验收清单。评审者带着自己的看法和思路进场，回答三个问题：
-问题定义对不对；方案是不是业界对这个问题的成熟解法；它会不会给性能、可用性和扩展性留下长期的坑。
+问题定义对不对；方案是不是业界对这个问题的成熟解法，有没有在收益不明确时做得比业界更严、更精细；它会不会给性能、
+可用性和扩展性留下长期的坑。
 
 评审焦点放在方向与思路上；任务拆分、PR 大小、篇幅和章节格式留给 write-spec / plan 的后续迭代。
 判断标准是路线正确、有利于架构长期发展和代码结构清晰；工作量大不是否定正确路线的理由。
@@ -44,12 +45,15 @@ description: "Review the direction of a spec, umbrella, or implementation plan a
    规范违反设计的补偿路径（contract 第 2.1 节）？
 5. **长期的坑。** 性能：热路径上的额外拷贝、锁、序列化或逐行分派。可用性：生产拓扑下的单点、扇出放大、故障与
    恢复行为。扩展性：新增 connector、类型、算子或节点时的改动成本，规模放大后复杂度如何增长。
-6. **硬上限与配额。** 列出文档新增的每个硬上限、配额和拒绝阈值，按 contract 第 2.2 节第 5 条检验：保护什么、
-   依据是什么、为什么必须拒绝。依据不足的，建议删去或交给已有资源管理、背压和配置。
-7. **外部依赖。** 方案是否需要 vendor 补丁、fork 或替换上游？按 contract 第 2.2 节第 4 条给出扩展点、升级或
+6. **严格程度与复杂度。** 方案有没有比成熟系统更严、更精细的地方：更强的保证、更精确的统计、更细的跟踪与退出
+   证明、更多的校验？按 contract 第 2.2 节第 4 条检验：它换来什么明确收益，付出多少实现、性能与演进成本，业界停
+   在哪个平衡点、为什么。收益说不清的，建议回到业界做法，并指出可以随之删掉的结构；文档沿用既有更严立场的，同样检验。
+7. **限制与配额。** 列出文档新增或沿用的每个硬上限、配额、参数取值范围和拒绝阈值，按 contract 第 2.2 节第 6 条
+   检验：保护什么、依据是什么、为什么必须拒绝。依据不足的，建议删去或交给已有资源管理、背压和配置。
+8. **外部依赖。** 方案是否需要 vendor 补丁、fork 或替换上游？按 contract 第 2.2 节第 5 条给出扩展点、升级或
    暂不支持并写明恢复条件的替代路线。
 
-8. **词汇与公共类型名。** 新增公共类型名时，对照项目的词汇 ADR（如有），核对名称是否准确表达概念、
+9. **词汇与公共类型名。** 新增公共类型名时，对照项目的词汇 ADR（如有），核对名称是否准确表达概念、
    所有权与生命周期契约；既有名字不能成为延续歧义的理由。
 
 评审 plan 时另看：关键结构与流程是否忠实落实了 spec 的方向，有没有引入 spec 之外的新方向、长期不该存在的过渡
@@ -60,7 +64,7 @@ description: "Review the direction of a spec, umbrella, or implementation plan a
 - 每个关键问题都给出自己认为正确的方向，而不只是提出疑问。可以提出文档没有考虑的替代思路，包括重新定义问题。
 - 区分证据强度：**事实**（代码、源码或规范可核查）、**推断**（由事实推出）、**待验证**（需要实验或进一步调研）。
 - 与业界一致或已有明确共识的点，带证据直接给结论；只把真正的方向性分歧（存在多个合理方向、取决于产品取舍）
-  交给用户，并附自己的推荐。
+  交给用户，并附自己的推荐。比业界更严、但说得清明确收益的方案属于这类分歧；收益说不清的，直接建议回到业界做法。
 - 文档中方向正确的部分简短确认即可，篇幅留给需要改变的地方。
 
 ## 输出结构
@@ -71,8 +75,9 @@ description: "Review the direction of a spec, umbrella, or implementation plan a
 2. **问题与业界对照**：问题的本质；成熟系统的做法（系统、版本或 commit、具体位置）；文档方案相对它的位置。
 3. **主要意见**：按对长期架构的影响排序。每条写清：现状（文档章节，必要时附代码 `file:line`）→ 为什么会成为
    长期问题 → 建议的方向 → 证据强度。
-4. **上限与依赖审视**：文档涉及硬上限、配额或第三方依赖时，用表格列出“对象 / 保护什么 / 依据 / 建议”，建议取
-   保留、改交资源管理或背压、删除、升级上游、暂不支持并写明恢复条件之一。不涉及时省略本节。
+4. **严格度、限制与依赖审视**：文档涉及比业界更严的机制、限制、配额或第三方依赖时，用表格列出“对象 / 保护什么 /
+   依据或收益 / 业界做法 / 建议”，建议取保留、回到业界做法、改交资源管理或背压、删除、升级上游、暂不支持并写明
+   恢复条件之一。不涉及时省略本节。
 5. **其他思路**：发散的替代方案，或值得进一步讨论的方向。
 6. **待用户裁决**：只列真正的方向性分歧，每项附推荐。没有时省略本节。
 
@@ -86,6 +91,9 @@ description: "Review the direction of a spec, umbrella, or implementation plan a
 | “改动面太大，建议先做最小改动或加开关” | 给出正确的长期路线；工作量不是取舍理由 |
 | “与 ADR-xxxx / 现有类型一致，因此合理” | 它们只证明当前做法；判断做法本身是否正确 |
 | “建议增加上限以防止……”，但没有依据 | 先回答保护什么、依据什么、为何必须拒绝；否则交给已有资源管理 |
+| “沿用既有上限 / 既有立场不变” | 既有限制和更严机制同样要有依据或收益；没有就提出撤销 |
+| “更精确 / 更严格 / 证明更完整，所以更好” | 说清收益与成本，对照业界的平衡点；收益不明确就推荐业界做法 |
+| 自己没把握业界怎么做，就凭印象给结论 | 查源码或权威文档；仍拿不准时把对照摆出来交给用户讨论 |
 | “可以给上游打个补丁” | 上游扩展点、升级版本，或暂不支持并写明恢复条件 |
 | 只列问题，不给方向 | 每条意见都给出自己认为正确的方向 |
 | 把业界共识点做成用户选择题 | 带证据直接给结论 |

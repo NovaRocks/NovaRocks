@@ -19,9 +19,7 @@ use super::*;
 use crate::{FunctionOverloadId, KernelDiagnostic, RowDataError};
 use arrow_array::types::{Int8Type, Int16Type};
 use arrow_array::{Array, DictionaryArray, RunArray};
-use arrow_array::{
-    ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array, NullArray, StringArray,
-};
+use arrow_array::{ArrayRef, Int8Array, Int16Array, Int64Array, NullArray, StringArray};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     CallProofScope, CompileControlError, EvaluationDemand, EvaluationRegionId, ExpressionUseId,
@@ -167,11 +165,6 @@ fn contract_with_argument_nullability(
 enum Mode {
     Good,
     EchoConstant,
-    RowError,
-    Null,
-    WrongSelection,
-    WrongType,
-    OuterFailure,
     Grow,
     GrowAndFail,
     GrowAndCancel,
@@ -226,7 +219,7 @@ impl ScalarKernelInstance for Instance {
         ) {
             self.extra_bytes = 1;
         }
-        if matches!(self.mode, Mode::OuterFailure | Mode::GrowAndFail) {
+        if matches!(self.mode, Mode::GrowAndFail) {
             return Err(KernelFailure::Operational(KernelDiagnostic::new(
                 "fixture exit",
             )));
@@ -258,24 +251,9 @@ impl ScalarKernelInstance for Instance {
                         .collect::<Vec<_>>(),
                 ))
             }
-            Mode::RowError | Mode::Null => Arc::new(Int64Array::from(vec![None; rows])),
-            Mode::WrongType => Arc::new(Int32Array::from(vec![1; rows])),
             _ => Arc::new(Int64Array::from(vec![self.next; rows])),
         };
-        let selection = if matches!(self.mode, Mode::WrongSelection) {
-            Selection::all(rows)
-        } else {
-            input.selection()
-        };
-        let errors = if matches!(self.mode, Mode::RowError) {
-            (0..rows)
-                .map(|ordinal| RowDataError::new(ordinal, "fixture row data"))
-                .collect::<Vec<_>>()
-                .into_boxed_slice()
-        } else {
-            Box::default()
-        };
-        SelectedValues::try_new(selection, array.data_type(), array.clone(), errors)
+        SelectedValues::try_new(input.selection(), &DataType::Int64, array, Box::default())
             .map_err(|_| internal("fixture output shape"))
     }
     fn retained_bytes(&self) -> usize {
@@ -387,60 +365,6 @@ fn type_only_keeps_static_signature_and_has_no_evaluated_arguments() {
 }
 
 #[test]
-fn outer_failures_and_owner_contract_violations_latch_without_replaying_effects() {
-    let input: ArrayRef = Arc::new(Int64Array::from(vec![1; 10]));
-    let arguments = [EvaluatedArgument::Column(&input)];
-    let selected = Selection::try_sparse(10, &[1, 4, 9]).unwrap();
-    for mode in [
-        Mode::RowError,
-        Mode::Null,
-        Mode::WrongSelection,
-        Mode::WrongType,
-        Mode::OuterFailure,
-        Mode::Grow,
-        Mode::GrowAndFail,
-    ] {
-        let (prepared, calls) = preparation(
-            ArgumentControl::Eager,
-            mode,
-            FunctionIntrinsicRowError::NoRowError,
-            false,
-        );
-        let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-        let _first = instance
-            .evaluate(selected, &arguments, &Control::default())
-            .unwrap_err();
-        assert_eq!(
-            instance
-                .evaluate(selected, &arguments, &Control::default())
-                .unwrap_err(),
-            KernelFailure::InstanceFailed
-        );
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-    }
-    // A declared row data error is a normal result, including its NULL
-    // placeholder even when successful results are non-null.
-    let (prepared, calls) = preparation(
-        ArgumentControl::Eager,
-        Mode::RowError,
-        FunctionIntrinsicRowError::MayRaise,
-        false,
-    );
-    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    for _ in 0..2 {
-        assert_eq!(
-            instance
-                .evaluate(selected, &arguments, &Control::default())
-                .unwrap()
-                .errors()
-                .len(),
-            3
-        );
-    }
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
-}
-
-#[test]
 fn invalid_child_errors_and_interruption_never_reach_the_instance() {
     let selection = Selection::all(1);
     let child = SelectedValues::try_new(
@@ -511,27 +435,6 @@ fn null_inspection_handles_encoded_carriers_without_materializing_logical_bitmap
     work.finish().unwrap();
     let units = control.work.lock().unwrap();
     assert!(units.iter().sum::<u32>() >= 6);
-}
-
-#[test]
-fn kernel_diagnostics_are_bounded_and_work_observation_is_not_zero_only() {
-    assert_eq!(
-        KernelDiagnostic::new(&"界".repeat(512)).message().len(),
-        510
-    );
-    let control = Control::default();
-    let mut work = EvaluationCheckpoints::new(&control);
-    for _ in 0..1025 {
-        work.step().unwrap();
-    }
-    work.finish().unwrap();
-    let units = control.work.lock().unwrap();
-    assert_eq!(units.iter().sum::<u32>(), 1025);
-    assert!(
-        units
-            .iter()
-            .all(|units| *units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK)
-    );
 }
 
 #[test]

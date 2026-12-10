@@ -203,6 +203,7 @@ pub fn observe_original_native_preparation(
     topology: ExchangeTopology,
 ) -> NativePreparationMemoryObservation {
     let authority = Arc::clone(binding.authority());
+    let pool_service = authority.root().create_lane_shards();
     let work_limit = binding
         .account()
         .work_limit_bytes()
@@ -222,12 +223,14 @@ pub fn observe_original_native_preparation(
     let limits = WorkerResultRetainedLimits::try_new(256 << 20, 4 << 30).unwrap();
     let budget = novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
     let health = runtime.execution_health();
-    let pool = RootProducerPool::try_new(
-        NonZeroUsize::MIN,
-        NonZeroUsize::MIN,
-        1024 * 1024,
-        budget.clone(),
+    let producer_limits = crate::root_producer_pool::RootProducerLimits::try_new(1, 1, 1024 * 1024)
+        .expect("fixture producer limits");
+    let pool = RootProducerPool::start(
+        producer_limits,
+        &pool_service,
         health.clone(),
+        #[cfg(test)]
+        budget.clone(),
     )
     .unwrap();
     let data = crate::worker_test_support::test_worker_data_runtime();

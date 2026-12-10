@@ -36,6 +36,8 @@ mod vector_distance;
 
 #[cfg(novarocks_dev_controls)]
 mod scalar_invocation;
+#[cfg(novarocks_dev_controls)]
+mod scalar_testkit;
 
 #[cfg(novarocks_dev_controls)]
 mod negation;

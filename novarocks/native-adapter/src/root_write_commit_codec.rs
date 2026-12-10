@@ -57,8 +57,7 @@ use novarocks_spi::connector::write_stack::{
     ROOT_WRITE_RESULT_TARGET_COLUMN, RootRowKind,
 };
 use novarocks_spi::connector::{
-    MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES, MAX_CONNECTOR_STATISTICS_COLUMNS,
-    MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
+    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
 
 pub const WRITE_COMMIT_HEADER_BYTES: usize = 48;
@@ -128,7 +127,7 @@ impl std::fmt::Display for WriteCommitCodecError {
             }
             Self::FieldIds => "write commit artifact field IDs must be positive and bounded",
             Self::BlobType => "write commit artifact blob type is empty or too large",
-            Self::BodyLimit => "write commit artifact body exceeds its bounded profile",
+            Self::BodyLimit => "write commit artifact body length exceeds u32",
             Self::PropertyLimit => "write commit artifact properties exceed their bounded profile",
             Self::PropertyKey => "write commit artifact property key is empty",
             Self::NullValue => "write commit artifact contains a null nested value",
@@ -242,9 +241,6 @@ impl WriteCommitRecordHeader {
                     || blob_type_bytes as usize > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
                 {
                     return Err(WriteCommitCodecError::BlobType);
-                }
-                if body_bytes as usize > MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES {
-                    return Err(WriteCommitCodecError::BodyLimit);
                 }
                 // Every key is non-empty, so a count above the byte total is
                 // impossible; reject it before any per-entry work.

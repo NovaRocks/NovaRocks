@@ -29,7 +29,7 @@ use std::mem::size_of;
 use novarocks_spi::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 use novarocks_spi::connector::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext, ConnectorDecodeLimits,
-    ConnectorFieldPath,
+    ConnectorFieldPath, ConnectorPayloadRetentionGuard,
 };
 use prost::Message;
 
@@ -56,7 +56,7 @@ pub(crate) fn decode_writer_handle(
             ));
         }
         context.ledger().charge_raw(payload.len())?;
-        scan_message(payload, MessageKind::WriterHandle, &path, 1, context)?;
+        scan_message(payload, MessageKind::WriterHandle, &path, 1, context, None)?;
         let value = observe_opaque(context, || dto::IcebergWriterHandle::decode(payload))?
             .map_err(|error| invalid(path.clone(), format!("malformed protobuf: {error}")))?;
         validate_writer_handle(&value, &path, context)?;
@@ -81,15 +81,31 @@ pub(crate) fn decode_writer_handle(
 /// Only this module can construct the value. Shared access preserves the exact
 /// validated fields through domain projection; this is not a capacity receipt.
 #[derive(Debug)]
-pub(crate) struct ValidatedCommitFragmentWire(dto::IcebergCommitFragment);
+pub(crate) struct ValidatedCommitFragmentWire {
+    value: dto::IcebergCommitFragment,
+    backing_bytes: usize,
+    retention: Option<ConnectorPayloadRetentionGuard>,
+}
 
 impl ValidatedCommitFragmentWire {
     pub(crate) fn as_dto(&self) -> &dto::IcebergCommitFragment {
-        &self.0
+        &self.value
     }
 
-    pub(crate) fn into_dto(self) -> dto::IcebergCommitFragment {
-        self.0
+    pub(crate) fn backing_bytes(&self) -> usize {
+        self.backing_bytes
+    }
+
+    pub(crate) fn measure_dto(
+        self,
+        measure: impl FnOnce(dto::IcebergCommitFragment) -> Option<usize>,
+    ) -> Option<usize> {
+        let Self {
+            value, retention, ..
+        } = self;
+        let out = measure(value);
+        drop(retention);
+        out
     }
 }
 
@@ -115,15 +131,74 @@ fn fragment_retained_bytes(encoded_len: usize, items: usize) -> usize {
         .saturating_add(container_bytes)
 }
 
+#[cfg(test)]
 pub(crate) fn decode_commit_fragment(
     payload: &[u8],
     context: &mut ConnectorDecodeContext<'_>,
 ) -> Result<ValidatedCommitFragmentWire, ConnectorCodecError> {
+    decode_fragment_with_author(payload, context, None)
+}
+
+pub(crate) fn decode_fragment_prepaid(
+    payload: &[u8],
+    context: &mut ConnectorDecodeContext<'_>,
+    author: &ConnectorPayloadRetentionGuard,
+) -> Result<ValidatedCommitFragmentWire, ConnectorCodecError> {
+    decode_fragment_with_author(payload, context, Some(author))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static PRIVATE_FRAGMENT_PROST_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn private_fragment_prost_calls() -> usize {
+    PRIVATE_FRAGMENT_PROST_CALLS.with(std::cell::Cell::get)
+}
+
+fn decode_fragment_with_author(
+    payload: &[u8],
+    context: &mut ConnectorDecodeContext<'_>,
+    author: Option<&ConnectorPayloadRetentionGuard>,
+) -> Result<ValidatedCommitFragmentWire, ConnectorCodecError> {
     let result = (|| {
         let path = ConnectorFieldPath::root("commit_fragment").field("iceberg");
         context.ledger().charge_raw(payload.len())?;
-        scan_message(payload, MessageKind::CommitFragment, &path, 1, context)?;
-        let value = observe_opaque(context, || dto::IcebergCommitFragment::decode(payload))?
+        let mut layout = FragmentWireLayout {
+            author,
+            ..FragmentWireLayout::default()
+        };
+        scan_message(
+            payload,
+            MessageKind::CommitFragment,
+            &path,
+            1,
+            context,
+            Some(&mut layout),
+        )?;
+        let decode = || {
+            #[cfg(test)]
+            PRIVATE_FRAGMENT_PROST_CALLS.with(|calls| calls.set(calls.get() + 1));
+            dto::IcebergCommitFragment::decode(payload)
+        };
+        let (decoded, retention) = match author {
+            Some(author) => {
+                let project = |cause| ConnectorCodecError::from_domain(path.clone(), cause);
+                let scratch = (layout.scratch != 0)
+                    .then(|| author.reserve_owned_bytes(layout.scratch))
+                    .transpose()
+                    .map_err(project)?;
+                let (decoded, retention) =
+                    observe_opaque(context, || author.allocate_owned(layout.backing, decode))?
+                        .map_err(project)?
+                        .into_parts();
+                drop(scratch);
+                (decoded, Some(retention))
+            }
+            None => (observe_opaque(context, decode)?, None),
+        };
+        let value = decoded
             .map_err(|error| invalid(path.clone(), format!("malformed protobuf: {error}")))?;
         validate_commit_fragment(&value, &path, context)?;
         let encoded_len = observe_opaque(context, || value.encoded_len())?;
@@ -131,7 +206,11 @@ pub(crate) fn decode_commit_fragment(
         context
             .ledger()
             .charge_retained(fragment_retained_bytes(encoded_len, items))?;
-        Ok(ValidatedCommitFragmentWire(value))
+        Ok(ValidatedCommitFragmentWire {
+            value,
+            backing_bytes: layout.backing,
+            retention,
+        })
     })();
     context.observe_compile_step()?;
     finish_decode(result, context)
@@ -321,17 +400,176 @@ fn field_rule(message: MessageKind, field: u32) -> Option<FieldRule> {
     }
 }
 
+/// Requested backing of the private Prost value and its largest temporary.
+/// Nested message values are inline except for the configured final-delete box.
+#[derive(Default)]
+struct FragmentWireLayout<'a> {
+    author: Option<&'a ConnectorPayloadRetentionGuard>,
+    backing: usize,
+    scratch: usize,
+}
+
+impl FragmentWireLayout<'_> {
+    fn add(&mut self, bytes: usize, path: &ConnectorFieldPath) -> Result<(), ConnectorCodecError> {
+        self.backing = self.backing.checked_add(bytes).ok_or_else(|| {
+            capacity(
+                path.clone(),
+                "Iceberg private fragment decode layout overflows",
+            )
+        })?;
+        Ok(())
+    }
+
+    fn scalar(
+        &mut self,
+        bytes: usize,
+        needs_prost_copy: bool,
+        path: &ConnectorFieldPath,
+    ) -> Result<(), ConnectorCodecError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        // Prost reserves the payload into an empty Vec<u8> or String.
+        self.add(bytes.max(8), path)?;
+        if needs_prost_copy {
+            // Prost bytes::merge stages a Bytes copy from &[u8], unlike
+            // strings, whose merge path copies directly into the String.
+            self.scratch = self.scratch.max(bytes);
+        }
+        Ok(())
+    }
+
+    fn repeated<T>(
+        &mut self,
+        count: usize,
+        path: &ConnectorFieldPath,
+    ) -> Result<(), ConnectorCodecError> {
+        // Prost appends these elements individually. The previous Vec may
+        // coexist with its replacement during allocation.
+        let capacity = count.checked_next_power_of_two().map(|n| n.max(4));
+        let bytes = capacity
+            .and_then(|count| std::alloc::Layout::array::<T>(count).ok())
+            .ok_or_else(|| capacity_error(path))?
+            .size();
+        if count > 4 {
+            self.scratch = self.scratch.max(bytes / 2);
+        }
+        self.add(bytes, path)
+    }
+
+    fn map<V>(
+        &mut self,
+        count: usize,
+        path: &ConnectorFieldPath,
+    ) -> Result<(), ConnectorCodecError> {
+        // For locked Rust's B=6 tree, each non-root node has at least five
+        // entries. The node source model also covers the internal-node edges.
+        let nodes = 1 + (count - 1) / 5;
+        let node = novarocks_type_contract::owned_resources::btree::node_layout::<i32, V>()
+            .map_err(|detail| capacity(path.clone(), detail))?;
+        self.add(
+            node.size()
+                .checked_mul(nodes)
+                .ok_or_else(|| capacity_error(path))?,
+            path,
+        )
+    }
+
+    fn containers(
+        &mut self,
+        message: MessageKind,
+        counts: [usize; 12],
+        path: &ConnectorFieldPath,
+    ) -> Result<(), ConnectorCodecError> {
+        use MessageKind as M;
+        for (field, count) in counts
+            .into_iter()
+            .enumerate()
+            .filter(|(_, count)| *count != 0)
+        {
+            match (message, field) {
+                (M::PartitionDescriptor, 1) => {
+                    self.repeated::<dto::IcebergPartitionValueDescriptor>(count, path)?
+                }
+                (M::RemoveDataFile, 1) | (M::PositionDeleteFile, 5) | (M::DeletionVector, 7) => {
+                    self.repeated::<dto::IcebergMergedDeleteReference>(count, path)?
+                }
+                (M::Metrics, 3) => self.repeated::<i64>(count, path)?,
+                (M::EqualityDeleteFile, 4) => self.repeated::<i32>(count, path)?,
+                (M::ColumnStats, 1..=4) => self.map::<i64>(count, path)?,
+                (M::ColumnStats, 5..=6) => self.map::<Vec<u8>>(count, path)?,
+                _ => unreachable!("all private fragment container fields have a layout"),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn capacity_error(path: &ConnectorFieldPath) -> ConnectorCodecError {
+    capacity(
+        path.clone(),
+        "Iceberg private fragment decode layout overflows",
+    )
+}
+
+fn reserve_map_key_scan(
+    mut input: &[u8],
+    path: &ConnectorFieldPath,
+    context: &mut ConnectorDecodeContext<'_>,
+    author: &ConnectorPayloadRetentionGuard,
+) -> Result<Option<ConnectorPayloadRetentionGuard>, ConnectorCodecError> {
+    // ColumnStats consists solely of length-delimited map occurrences.
+    // Count their outer frames without copying any values. The main scanner
+    // checks field identities, keys, types and scalar values in original order.
+    let mut entries = 0usize;
+    while !input.is_empty() {
+        let key = read_varint(&mut input, path, context)?;
+        if key & 7 != 2 {
+            break;
+        }
+        read_length_delimited(&mut input, path, context)?;
+        entries += 1;
+    }
+    if entries == 0 {
+        return Ok(None);
+    }
+    let nodes = 1 + (entries - 1) / 5;
+    let node = novarocks_type_contract::owned_resources::btree::node_layout::<(u32, u64), ()>()
+        .map_err(|detail| capacity(path.clone(), detail))?;
+    let bytes = node
+        .size()
+        .checked_mul(nodes)
+        .ok_or_else(|| capacity_error(path))?;
+    author
+        .reserve_owned_bytes(bytes)
+        .map(Some)
+        .map_err(|error| ConnectorCodecError::from_domain(path.clone(), error))
+}
+
 fn scan_message(
     mut input: &[u8],
     message: MessageKind,
     path: &ConnectorFieldPath,
     depth: usize,
     context: &mut ConnectorDecodeContext<'_>,
+    mut layout: Option<&mut FragmentWireLayout<'_>>,
 ) -> Result<(), ConnectorCodecError> {
     context.ledger().check_depth(depth)?;
-    let mut seen = BTreeSet::new();
-    let mut oneofs = BTreeSet::new();
-    let mut map_keys: BTreeSet<(u32, Vec<u8>)> = BTreeSet::new();
+    let mut seen = 0_u16;
+    let mut oneof_seen = false;
+    let _map_key_scan = if matches!(message, MessageKind::ColumnStats) {
+        layout
+            .as_ref()
+            .and_then(|layout| layout.author)
+            .map(|author| reserve_map_key_scan(input, path, context, author))
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
+    let mut map_keys = BTreeSet::new();
+    // field_rule's largest known member is field eleven.
+    let mut counts = [0usize; 12];
     while !input.is_empty() {
         let key = read_varint(&mut input, path, context)?;
         let field = u32::try_from(key >> 3)
@@ -355,14 +593,16 @@ fn scan_message(
                 "Iceberg private write field has the wrong protobuf wire type",
             ));
         }
-        if !rule.repeated && !seen.insert(field) {
+        let field_bit = 1_u16 << field;
+        if !rule.repeated && seen & field_bit != 0 {
             return Err(error(
                 field_path,
                 ConnectorCodecErrorKind::DuplicateField,
                 "Iceberg private singular field appears more than once",
             ));
         }
-        if rule.exclusive_group != 0 && !oneofs.insert(rule.exclusive_group) {
+        seen |= field_bit;
+        if rule.exclusive_group != 0 && std::mem::replace(&mut oneof_seen, true) {
             return Err(error(
                 field_path,
                 ConnectorCodecErrorKind::DuplicateField,
@@ -388,18 +628,44 @@ fn scan_message(
                         read_varint(&mut packed, &field_path, context)?;
                         context.ledger().charge_items(1)?;
                         context.observe_compile_step()?;
+                        counts[field as usize] += 1;
                     }
+                } else if let Some(layout) = layout.as_deref_mut() {
+                    layout.scalar(
+                        value.len(),
+                        matches!(rule.kind, FieldKind::Bytes),
+                        &field_path,
+                    )?;
                 }
             }
             FieldKind::Message(nested) => {
                 let value = read_length_delimited(&mut input, &field_path, context)?;
-                scan_message(value, nested, &field_path, depth + 1, context)?;
+                if let Some(layout) = layout.as_deref_mut()
+                    && matches!((message, field), (MessageKind::FinalDeleteEffect, 4))
+                {
+                    layout.add(size_of::<dto::IcebergDeletionVectorArtifact>(), &field_path)?;
+                }
+                scan_message(
+                    value,
+                    nested,
+                    &field_path,
+                    depth + 1,
+                    context,
+                    layout.as_deref_mut(),
+                )?;
+                if rule.repeated {
+                    counts[field as usize] += 1;
+                }
             }
-            FieldKind::MapI32Varint => {
+            FieldKind::MapI32Varint | FieldKind::MapI32Bytes => {
                 let value = read_length_delimited(&mut input, &field_path, context)?;
-                let map_key =
-                    scan_map_entry(value, MapValue::Varint, &field_path, depth + 1, context)?;
-                // Long-key comparison/allocation remains an opaque BTree owner.
+                let kind = if matches!(rule.kind, FieldKind::MapI32Bytes) {
+                    MapValue::Bytes
+                } else {
+                    MapValue::Varint
+                };
+                let (map_key, scalar) =
+                    scan_map_entry(value, kind, &field_path, depth + 1, context)?;
                 context.flush_compile_control()?;
                 let duplicate = !map_keys.insert((field, map_key));
                 context.observe_compile_step()?;
@@ -410,24 +676,15 @@ fn scan_message(
                         "Iceberg private map contains a duplicate key",
                     ));
                 }
-            }
-            FieldKind::MapI32Bytes => {
-                let value = read_length_delimited(&mut input, &field_path, context)?;
-                let map_key =
-                    scan_map_entry(value, MapValue::Bytes, &field_path, depth + 1, context)?;
-                // Long-key comparison/allocation remains an opaque BTree owner.
-                context.flush_compile_control()?;
-                let duplicate = !map_keys.insert((field, map_key));
-                context.observe_compile_step()?;
-                if duplicate {
-                    return Err(error(
-                        field_path,
-                        ConnectorCodecErrorKind::DuplicateField,
-                        "Iceberg private map contains a duplicate key",
-                    ));
+                if let Some(layout) = layout.as_deref_mut() {
+                    layout.scalar(scalar, true, &field_path)?;
                 }
+                counts[field as usize] += 1;
             }
         }
+    }
+    if let Some(layout) = layout {
+        layout.containers(message, counts, path)?;
     }
     Ok(())
 }
@@ -444,10 +701,11 @@ fn scan_map_entry(
     path: &ConnectorFieldPath,
     depth: usize,
     context: &mut ConnectorDecodeContext<'_>,
-) -> Result<Vec<u8>, ConnectorCodecError> {
+) -> Result<(u64, usize), ConnectorCodecError> {
     context.ledger().check_depth(depth)?;
     let mut key = None;
     let mut value_seen = false;
+    let mut scalar = 0;
     while !input.is_empty() {
         let raw_key = read_varint(&mut input, path, context)?;
         let field = (raw_key >> 3) as u32;
@@ -462,11 +720,7 @@ fn scan_map_entry(
                         "map key has the wrong wire type",
                     ));
                 }
-                key = Some(
-                    read_varint(&mut input, &path.field("key"), context)?
-                        .to_le_bytes()
-                        .to_vec(),
-                );
+                key = Some(read_varint(&mut input, &path.field("key"), context)?);
             }
             1 => {
                 return Err(error(
@@ -497,6 +751,7 @@ fn scan_map_entry(
                         let value =
                             read_length_delimited(&mut input, &path.field("value"), context)?;
                         context.ledger().charge_scalar(value.len())?;
+                        scalar = value.len();
                     }
                 }
             }
@@ -517,7 +772,7 @@ fn scan_map_entry(
         }
     }
     // Prost omits a default zero map key in canonical bytes.
-    Ok(key.unwrap_or_else(|| 0_u64.to_le_bytes().to_vec()))
+    Ok((key.unwrap_or_default(), scalar))
 }
 
 fn read_length_delimited<'a>(

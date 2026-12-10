@@ -1644,13 +1644,7 @@ impl RootResultSession for RpcRootResultSession {
         }
         // Bounded structural inspection only: no render/hydrate/row counting
         // in the driver. An oversized/unknown original cannot enter the queue.
-        let cap = if self.shared.spec().contract.kind()
-            == RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1)
-        {
-            novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
-        } else {
-            ResultSupportGeometry::V1.root_original_input_backing_capacity_bytes as usize
-        };
+        let cap = original.permit().original_backing_bytes();
         if let Err(error) = borrowed_root_chunk_storage(
             original.chunk(),
             RootArrayStorageLimits {

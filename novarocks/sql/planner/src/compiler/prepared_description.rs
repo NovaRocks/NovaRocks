@@ -43,13 +43,33 @@ pub struct SqlPreparedDescription {
 
 #[derive(Clone, Debug)]
 pub struct SqlDescribedColumn {
-    pub name: String,
-    pub origin: Option<TableIdentity>,
+    pub ordinal: usize,
+    pub name: Option<String>,
+    pub origin: Option<Arc<TableIdentity>>,
     pub value_type: FunctionValueType,
     pub aliased: bool,
 }
 
 impl SqlDescribedColumn {
+    pub fn display_name(&self) -> std::borrow::Cow<'_, str> {
+        match &self.name {
+            Some(name) => std::borrow::Cow::Borrowed(name),
+            None => {
+                use std::fmt::Write;
+                let mut name = String::with_capacity(self.display_name_len());
+                write!(name, "_col{}", self.ordinal).expect("write into an owned string");
+                std::borrow::Cow::Owned(name)
+            }
+        }
+    }
+
+    pub fn display_name_len(&self) -> usize {
+        self.name.as_ref().map_or_else(
+            || 4 + self.ordinal.checked_ilog10().unwrap_or(0) as usize + 1,
+            String::len,
+        )
+    }
+
     /// The Trino descriptor uses fixed semantic width independently of Arrow.
     pub fn trino_type_size(&self) -> i32 {
         use DataType as D;
@@ -234,11 +254,9 @@ impl DescriptionAnalysis {
             .filter(|field| !field.is_internal)
             .enumerate()
             .map(|(ordinal, field)| SqlDescribedColumn {
-                name: field.field_name.unwrap_or_else(|| format!("_col{ordinal}")),
-                origin: self
-                    .origins
-                    .get(&field.column_id)
-                    .map(|origin| (**origin).clone()),
+                ordinal,
+                name: field.field_name,
+                origin: self.origins.get(&field.column_id).cloned(),
                 value_type: field.value_type,
                 aliased: field.aliased,
             })

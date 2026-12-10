@@ -21,7 +21,7 @@ use super::{
     attempt_handoff::{AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox},
     decoded::DecodedConsumerRuntime,
     domain_cpu::{DomainCpuCustody, domain_error},
-    domain_state::InternalDomainState,
+    domain_state::{InternalDomainFailure, InternalDomainState},
 };
 use crate::query_execution::{
     artifact::PreparedDistributedAttemptTemplate,
@@ -269,14 +269,20 @@ pub(crate) fn write_computation_consumer(
         ));
     }
     let mut decoder = RootWriteResultDecoder::new_with_capacity(seed.contract, &runtime.binding)
-        .map_err(|_| domain_error("write decoder has no original admitted capacity"))?;
+        .map_err(|error| {
+            let error = InternalDomainFailure::from(error);
+            error.execution_input().map_or_else(
+                || domain_error("write decoder has no original admitted capacity"),
+                QueryExecutionError::from_execution,
+            )
+        })?;
     if let Some((execution, plan)) = seed.production_execution {
         decoder.bind_production_execution(execution, plan);
     }
-    let state = InternalDomainState::WriteComputation {
-        decoder,
-        decode: seed.decode,
-    };
+    let decode = seed.decode;
+    #[cfg(novarocks_dev_controls)]
+    let decode = decode.with_observation(runtime.observation);
+    let state = InternalDomainState::WriteComputation { decoder, decode };
     let cpu = match runtime.computation {
         Some(computation) => DomainCpuCustody::try_new_with_computation(
             state,

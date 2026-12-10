@@ -570,7 +570,7 @@ mod tests {
         let ingress = root_result_ingress_owner_limit(TransportRole::Worker, &geometry).unwrap();
         assert_eq!(
             ROOT_DATA_FRAME_MAX_BYTES as u64,
-            geometry.root_segment_backing_capacity_bytes
+            geometry.root_segment_backing_capacity_bytes + 5
         );
         let nominal = report
             .backend_root_encoding_report(&geometry, 4 << 30, ingress)
@@ -581,11 +581,12 @@ mod tests {
         assert_eq!(nominal.root_process_limit_bytes, 4 << 30);
         assert_eq!(nominal.ingress_owner_limit, 45_184);
         assert_eq!(nominal.data_owner_limit, 8_192);
-        assert_eq!(nominal.encoding_requested_bytes, 8_775_008_256);
+        // Each occupied ingress position can also retain its gRPC prefix.
+        assert_eq!(nominal.encoding_requested_bytes, 8_775_234_176);
         assert_eq!(larger.root_process_limit_bytes, 8 << 30);
         assert_eq!(larger.data_owner_limit, 16_384);
-        assert_eq!(larger.encoding_requested_bytes, 17_364_942_848);
-        assert_eq!(nominal.known_structural_bytes, 58_873_872_384);
+        assert_eq!(larger.encoding_requested_bytes, 17_365_168_768);
+        assert_eq!(nominal.known_structural_bytes, 58_874_098_304);
         assert_eq!(
             larger.known_structural_bytes,
             report.backend.structural_bytes + larger.encoding_requested_bytes

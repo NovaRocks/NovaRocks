@@ -27,7 +27,6 @@ use novarocks_table_maintenance::{
 use std::sync::Arc;
 
 pub(crate) use self::admission::{ParsedMaintenanceAction, ParsedMaintenanceStatement};
-use self::result::procedure_metrics_result;
 use self::worker::LegacyMaintenanceEffects;
 use crate::query_execution::maintenance::{
     MaintenanceRequestContext, MaintenanceStatementResult, TableMaintenanceEngine,
@@ -95,9 +94,9 @@ impl TableMaintenanceService for CoordinatorTableMaintenanceService {
             .execute_user_action(&LegacyMaintenanceEffects::new(engine, state), request)
             .await?;
         match outcome {
-            MaintenanceActionOutcome::Procedure { metrics } => procedure_metrics_result(metrics)
-                .map(MaintenanceStatementResult::Query)
-                .map_err(TerminalError::from),
+            MaintenanceActionOutcome::Procedure { metrics } => {
+                Ok(MaintenanceStatementResult::Procedure(metrics))
+            }
             _ => Ok(MaintenanceStatementResult::Ok),
         }
     }

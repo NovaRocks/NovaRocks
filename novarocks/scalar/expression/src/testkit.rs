@@ -26,8 +26,7 @@ use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileCont
 use std::time::Duration;
 
 pub mod checked_constants;
-mod counting_allocator;
-pub use counting_allocator::CountingAllocator;
+pub use novarocks_functions::testkit::{CallbackControl, CountingAllocator, callback_causes};
 use novarocks_type_contract::ValueTypeStorageLifetime;
 use std::{alloc::Layout, convert::Infallible, sync::Arc};
 
@@ -200,9 +199,6 @@ pub fn compile_fixture_unit(
     work.finish().unwrap();
     compiled
 }
-
-mod control;
-pub use control::{CallbackControl, callback_causes};
 
 pub use crate::evaluator::scalar_invocation::{
     call_invocation, call_scalar, call_scoped_invocation,

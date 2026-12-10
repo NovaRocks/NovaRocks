@@ -8040,8 +8040,7 @@ pub(crate) mod tests {
             .inner
             .result_retained_limits
             .per_process()
-            .get()
-            - original_host.inner.root_producer_pool.reserved_bytes();
+            .get();
         let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(original) =
             original_host
                 .inner
@@ -8837,35 +8836,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn statistics_host_rejects_a_profile_that_the_generic_unpivot_would_accept() {
+    fn statistics_host_rejects_a_field_id_that_the_generic_unpivot_would_accept() {
         let facts = Arc::new(StubParticipationFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_006, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_006, 1));
-        let mut body = Body::bounded_statistics();
-        body.mutate_package(|package| {
-            let node = package
-                .fragment
-                .as_mut()
-                .unwrap()
-                .nodes
-                .iter_mut()
-                .find(|node| {
-                    matches!(
-                        node.kind,
-                        Some(novarocks_proto::physical_package_v2::physical_node::Kind::Unpivot(_))
-                    )
-                })
-                .expect("real Unpivot root");
-            let Some(novarocks_proto::physical_package_v2::physical_node::Kind::Unpivot(unpivot)) =
-                node.kind.as_mut()
-            else {
-                unreachable!()
-            };
-            unpivot.max_output_bytes -= 1;
-        });
-        let available = host.result_retained_limits.per_process().get()
-            - host.root_producer_pool.reserved_bytes();
+        let body = Body::bounded_statistics_with_field_id(0);
+        let available = host.result_retained_limits.per_process().get();
         let reserve_remaining = |phase| {
             let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(credit) =
                 host.result_retained_budget
@@ -8888,9 +8865,8 @@ pub(crate) mod tests {
                     .as_ref()
                     .expect_err("generic Unpivot must not replace the protected Statistics source");
                 assert!(
-                    format!("{error:?}").contains(
-                        "statistics materializer roles or bounds differ from its frozen domain"
-                    ),
+                    format!("{error:?}")
+                        .contains("statistics field IDs must be positive and unique"),
                     "unexpected Statistics preparation refusal: {error:?}"
                 );
             },
@@ -8946,8 +8922,7 @@ pub(crate) mod tests {
             0
         );
         host.root_producer_pool.shutdown().unwrap();
-        let available = host.result_retained_limits.per_process().get()
-            - host.root_producer_pool.reserved_bytes();
+        let available = host.result_retained_limits.per_process().get();
         let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(original) = host
             .result_retained_budget
             .try_reserve_process(available)

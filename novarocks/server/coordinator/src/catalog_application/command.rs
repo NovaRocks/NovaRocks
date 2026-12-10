@@ -40,7 +40,7 @@ use crate::catalog_application::statement::{
 };
 use crate::mv::domain::readiness::MvReadinessPort;
 use novarocks_catalog::{CatalogApplicationPort, CatalogCreateCommand};
-use novarocks_query::api::{CommandError, build_utf8_query_result};
+use novarocks_query::api::{CommandError, LocalResultProducer};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_spi::connector::MvStorageObservationPort;
 use novarocks_sql::semantic::command::CatalogCreateCommand as SemanticCatalogCreateCommand;
@@ -216,6 +216,7 @@ impl CatalogCommandExecutor {
         current_catalog: Option<&str>,
         current_database: &str,
         connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+        request: &novarocks_query::admitted_query_context::RequestContext,
     ) -> Result<StatementResult, CommandError> {
         match command {
             CatalogSqlCommand::CreateCatalog(command) => {
@@ -270,6 +271,8 @@ impl CatalogCommandExecutor {
                 current_catalog,
                 current_database,
                 connector_context,
+                crate::query::local_command_producer(request)
+                    .map_err(crate::query::procedure_command_error)?,
             ),
             CatalogSqlCommand::TruncateTable { .. } => {
                 Err(("TRUNCATE belongs to the DML lifecycle executor".to_string()).into())
@@ -658,6 +661,7 @@ fn execute_show_create_table(
     current_catalog: Option<&str>,
     current_database: &str,
     connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    producer: LocalResultProducer,
 ) -> Result<StatementResult, CommandError> {
     let target = crate::catalog_application::resolver::resolve_existing_table_target(
         executor,
@@ -719,12 +723,10 @@ fn execute_show_create_table(
         &loaded,
         properties,
     )?;
-    build_utf8_query_result(
-        &["Table", "Create Table"],
-        vec![vec![target.table.clone(), ddl]],
-    )
-    .map(StatementResult::Query)
-    .map_err(|error| CommandError::from(format!("build SHOW CREATE TABLE result failed: {error}")))
+    producer
+        .text_row(&[("Table", &target.table), ("Create Table", &ddl)])
+        .map(|result| StatementResult::Local(result, None))
+        .map_err(crate::query::procedure_command_error)
 }
 
 #[cfg(test)]

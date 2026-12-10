@@ -37,7 +37,7 @@ use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
         CommandError, CommandErrorKind, LocalResultProducer, OwnedLocalResult,
-        StatementBackendHealthFailure, build_string_query_result,
+        StatementBackendHealthFailure,
     },
     execution_error::ExecutionFailureInput,
     session_control::{
@@ -125,8 +125,7 @@ impl MvReadOriginal {
                     .producer
                     .take()
                     .expect("positive original Local producer")
-                    .produce(|| build_string_query_result("Explain String", lines))
-                    .map_err(contract);
+                    .string_result("Explain String", &lines);
                 body.result = Some(result);
                 body.turn = Turn::Done;
             }
@@ -434,16 +433,13 @@ impl State {
             return Poll::Ready(Err(contract("MV read borrowed a foreign original Root")));
         }
         if self.producer.is_none() {
-            self.producer = Some(
-                LocalResultProducer::try_new(
-                    owner.scope(),
-                    owner
-                        .result_window_alias()
-                        .ok_or_else(|| contract("MV read Local delivery is absent"))?,
-                    self.family,
-                )
-                .map_err(contract)?,
-            );
+            self.producer = Some(LocalResultProducer::try_new_with_error(
+                owner.scope(),
+                owner
+                    .result_window_alias()
+                    .ok_or_else(|| contract("MV read Local delivery is absent"))?,
+                self.family,
+            )?);
         }
         let work_owner = owner
             .execution_owner_slot()

@@ -2726,17 +2726,14 @@ mod tests {
     }
 
     #[test]
-    fn root_producer_settings_reject_zero_and_values_outside_local_bounds() {
+    fn root_producer_settings_reject_invalid_layouts_and_small_stacks() {
         for (threads, positions, stack_bytes) in [
             (0, 648, 1_048_576),
-            (65, 648, 1_048_576),
             (usize::MAX, 648, 1_048_576),
             (1, 0, 1_048_576),
-            (1, 4097, 1_048_576),
             (1, usize::MAX, 1_048_576),
             (1, 648, 0),
             (1, 648, 1_048_575),
-            (1, 648, 8_388_609),
             (1, 648, usize::MAX),
         ] {
             let runtime = RuntimeConfig {
@@ -2755,15 +2752,20 @@ mod tests {
     }
 
     #[test]
-    fn root_producer_settings_accept_exact_local_bounds() {
-        for (threads, positions, stack_bytes) in [(1, 1, 1_048_576), (64, 4096, 8_388_608)] {
+    fn root_producer_settings_accept_representable_layouts() {
+        for (threads, positions, stack_bytes) in [
+            (1, 1, 1_048_576),
+            (65, 648, 1_048_576),
+            (1, 4097, 1_048_576),
+            (1, 648, 8_388_609),
+        ] {
             let runtime = RuntimeConfig {
                 root_result_producer_threads: threads,
                 root_result_producer_positions: positions,
                 root_result_producer_stack_bytes: stack_bytes,
                 ..Default::default()
             };
-            validate_root_producer_config(&runtime).expect("exact local bounds are valid");
+            validate_root_producer_config(&runtime).expect("representable local layout");
         }
     }
 
