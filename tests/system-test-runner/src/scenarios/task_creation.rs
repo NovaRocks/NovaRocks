@@ -375,6 +375,10 @@ impl Scenario for CumulativeTaskCreation {
         }
     }
 
+    fn is_explicit_stage(&self) -> bool {
+        self.explicit
+    }
+
     fn name(&self) -> &'static str {
         if self.explicit {
             "task-creation/backend-cumulative-beyond-former-count"
