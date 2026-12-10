@@ -46,7 +46,9 @@ use novarocks_execution_contract::result_support::ResultSupportGeometry;
 use novarocks_execution_contract::root_lifetime::RootRetentionClose;
 use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
 use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, binding::flush_current};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority};
+use novarocks_memory::{
+    AttemptMemoryLimit, ExternalRef, LaneShards, LocalMemoryManager, MemoryConsumer,
+};
 use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootProfileId, ScalarField, ScalarRecord, ScalarSchema,
@@ -1120,15 +1122,15 @@ async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_cr
 
 #[tokio::test]
 async fn full_window_suspends_original_input_and_abort_exits_with_response_alias_held() {
-    let authority = MemoryAuthority::new(AuthorityConfig::new(8 << 20, 8 << 20, 0)).unwrap();
-    let producer = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap()
-        .create_lane_shards();
-    let another_query = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap()
-        .create_lane_shards();
+    let manager = LocalMemoryManager::for_worker(8 << 20, 0, 4 << 20).unwrap();
+    let producer = manager.create_service_observation();
+    let another_query = manager.open_query(ExternalRef::new(29, 94), None).unwrap();
+    let releasing_task = another_query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
     let fixture = Fixture::with_observation(client(1), &producer);
     let value = "q".repeat(3 << 20);
     let array: ArrayRef = Arc::new(StringArray::from(vec![value.as_str()]));
@@ -1186,11 +1188,11 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
     let expected = i128::from(ResultSupportGeometry::V1.root_segment_backing_capacity_bytes)
         + ATTRIBUTION_TOKEN_BYTES as i128;
     assert_eq!(before_release, expected);
-    another_query.run(|| drop(alias));
+    releasing_task.run(|| drop(alias)).unwrap();
     flush_current();
     wait_until(|| channel.physical_idle()).await;
     assert_eq!(producer.snapshot().tagged_bytes, 0);
-    assert_eq!(another_query.snapshot().tagged_bytes, 0);
+    assert_eq!(another_query.accounted_bytes(), 0);
     shutdown(&pool).await;
     drop(original_node);
 }

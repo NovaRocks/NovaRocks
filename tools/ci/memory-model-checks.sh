@@ -116,7 +116,6 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
   # owner_lifetime and lane_lifecycle drive funded-domain FactToken publication,
   # release and store dereference after authority/account exit.
   for source in novarocks/resource/memory/tests/attribution_*.rs novarocks/resource/memory/tests/allocator_observation.rs \
-    novarocks/resource/memory/tests/ledger_work_commitment.rs \
     novarocks/resource/memory/tests/owner_lifetime.rs novarocks/resource/memory/tests/lane_lifecycle.rs; do
     target="${source##*/}"
     target="${target%.rs}"

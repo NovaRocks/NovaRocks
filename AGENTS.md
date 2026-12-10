@@ -413,8 +413,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0242](docs/adr/ADR-0242-constant-folding-compiles-expression-units.md)。
 
 - `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 与 `novarocks/execution/kernel/src/runtime/scalar_memory.rs`
-  Execution 在此绑定输入、控制、原来源和失败投影。标量调用体沿当前 Work 记普通内存，
-  SQL/JSON 临时结构和 BE 准备期同样按原 Work 归属。发布检查和查询自身上限仍由原安全点裁决。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
+  Execution 在此绑定输入、控制、原来源和失败投影。标量调用体、SQL/JSON 临时结构和 BE 准备期
+  的普通分配沿原 Task 内存作用域归属。原安全点比较已计与线程增量，交付本次尝试的越限首因。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
   原 admitted CV 与 canonical runtime 参数分开保留。
   同形常量规范化保留原 pool/ordinal 与实际 creator；source custody 按真实 Arrow 子树的
   geometry/validity 预检并续接。根无 Buffer 不代表后代无 Buffer；来源持有不授予容量。
@@ -452,13 +452,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 ### 4.5 Pipeline Execution Framework
 
 - `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
-  `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Work 的资金等待。
-  原申请在步界退出 Work，按 Memory 界定的页继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
-  driver 在步界读原 Work 的关闭状态和段净增长，有效闸门与正增长同时成立后在本轮拦新摄取。
-  源头仍推进已开始的读取、原范围和已确认的 EOF。同线程对同一 Work 的嵌套普通入口沿用外层活动。
-  `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放、结清和排空的验证入口。
-  生产强制保持关闭。压力证据、真实同域扩额和集群仲裁分别在各自接入阶段验证。
-  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
+  `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Task 的预付等待。
+  原申请在步界退出内存作用域，订阅同一节点池的余额下降后再试。算子仍持有自己的输入、续算与授权。
+  driver 每轮绑定一次原 Task。步界先读本次尝试的首因槽，再按需要比较 Query 已计与本线程增量。
+  处于发布中时结束本轮并保持就绪。真实源退出与已有输入、范围、EOF 的排空继续沿原调度协议完成。
+  `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放和排空的验证入口。
+  S1 的池容量只约束预付，普通分配按原 Task 归属并检查冻结的查询上限。
+  见 [ADR-0315](docs/adr/ADR-0315-account-worker-memory-by-trino-query-hierarchy.md) 与
+  [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。

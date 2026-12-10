@@ -24,13 +24,10 @@
 //!
 //! Search boundary: one to three spawned participants, up to two serialized
 //! scope turns or one lifecycle operation per participant, a one-member
-//! maintenance batch during races, and two preemptions. max_branches is an
+//! explicit reclaim during races and two preemptions. max_branches is an
 //! error limit, not truncation accepted as a pass; neither wall-clock nor
-//! permutation limits are set. The final
-//! complete quiescent sweep is deterministic and verifies true convergence:
-//! first finish any race-time epoch, then cover one entire successor epoch.
-//! A late free after a cursor passed is not included in the old epoch's
-//! remaining account slots; completion of that remainder is not a fresh sweep.
+//! permutation limits are set. After the outliving work has exited, explicit
+//! reclaim observes that release and verifies final registry convergence.
 //! The production sync seam models locks, atomic facts and strong/weak
 //! admission. Stable std backing does not model allocator address reuse; this
 //! is a logical last-access proof boundary and does not replace Miri/ASan.
@@ -83,12 +80,11 @@ fn assert_empty_registry(authority: &MemoryAuthority) {
     assert!(registry.records.iter().all(Option::is_none));
 }
 
-fn complete_quiescent_successor(authority: &MemoryAuthority) {
-    // All race participants have joined. At most four members exist, so a
-    // batch of eight finishes an outstanding epoch without retries. Start one
-    // successor epoch to cover late frees or dropped pins behind its cursor.
-    assert!(authority.maintain(8).complete);
-    assert!(authority.maintain(8).complete);
+fn reclaim_after_join(authority: &MemoryAuthority) {
+    // All race participants have joined. Recheck after the first pass has
+    // drained idle funding and made any released records eligible.
+    authority.reclaim_idle_funding();
+    authority.reclaim_idle_funding();
 }
 
 #[test]
@@ -102,7 +98,7 @@ fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
         let mut wire_scope = domain.activate(1).unwrap();
         let wire = wire_scope.record_allocation(1);
         let collector = authority.clone();
-        let maintenance = thread::spawn(move || collector.maintain(1));
+        let maintenance = thread::spawn(move || collector.reclaim_idle_funding());
         assert!(wire_scope.finish_retaining_unused().next_step.is_ok());
         maintenance.join().unwrap();
         assert_eq!(domain.trim_funded_continuation_to(1), 1);
@@ -188,11 +184,11 @@ fn ancestor_retirement_and_reclamation_revalidate_affiliation() {
         let retiring = parent.clone();
         let retirement = thread::spawn(move || retiring.retire(&exited()).unwrap());
         let collector = authority.clone();
-        let maintenance = thread::spawn(move || collector.maintain(1));
+        let maintenance = thread::spawn(move || collector.reclaim_idle_funding());
         retirement.join().unwrap();
         maintenance.join().unwrap();
 
-        complete_quiescent_successor(&authority);
+        reclaim_after_join(&authority);
         assert!(parent.is_retired());
         assert_eq!(parent.committed_bytes(), 0);
         assert_eq!(account.committed_bytes(), 0);
@@ -236,7 +232,7 @@ fn nested_ancestor_and_child_retirement_cannot_lose_a_moving_lane() {
         // SAFETY: the one retained allocation has one genuine final release.
         unsafe { allocation.record_deallocation(1) };
         drop(domain);
-        complete_quiescent_successor(&authority);
+        reclaim_after_join(&authority);
         assert_empty_registry(&authority);
     });
 }

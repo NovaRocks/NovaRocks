@@ -78,7 +78,7 @@ fn inactive_trim_refunds_released_debt_and_only_the_unneeded_rights() {
     free(retained, 1);
     d.stop_producing().unwrap();
     drop(d);
-    assert!(a.maintain(64).complete);
+    a.reclaim_idle_funding();
     assert_eq!(a.root().committed_bytes(), baseline);
 }
 
@@ -106,6 +106,6 @@ fn account_handoff_preserves_residual_debt_and_cannot_authorize_it() {
     free(origin, 2);
     drop(d);
     drop(q);
-    assert!(a.maintain(64).complete);
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().residual_committed, 0);
 }

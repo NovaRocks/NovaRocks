@@ -581,17 +581,11 @@ mod tests {
     }
 
     fn test_timer() -> Arc<ScanPreparationTimer> {
-        static MEMORY: std::sync::OnceLock<novarocks_memory::MemoryAuthority> =
+        static MEMORY: std::sync::OnceLock<novarocks_memory::LocalMemoryManager> =
             std::sync::OnceLock::new();
-        let memory = MEMORY.get_or_init(|| {
-            novarocks_memory::MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-                64 << 20,
-                48 << 20,
-                16 << 20,
-            ))
-            .expect("valid test memory partition")
-        });
-        ScanPreparationTimer::new(memory.root().create_lane_shards())
+        let memory =
+            MEMORY.get_or_init(|| novarocks_memory::LocalMemoryManager::for_coordinator(64 << 20));
+        ScanPreparationTimer::new(memory.create_service_observation())
     }
 
     fn config() -> ScanPreparationConfig {

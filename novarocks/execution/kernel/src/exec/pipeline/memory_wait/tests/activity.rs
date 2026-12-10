@@ -210,7 +210,7 @@ impl ExchangeCte {
             NonZeroUsize::MIN,
             1,
             WorkPages::new(policy),
-            Some(&producer),
+            state.query_memory(),
         )
         .unwrap();
         let binding = ExchangeBinding {

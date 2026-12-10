@@ -520,20 +520,24 @@ mod evidence {
 
     #[tokio::test]
     async fn original_sender_delivery_failure_is_consumed_before_independent_exit() {
-        use novarocks_memory::WorkPublicationError;
-        use novarocks_memory_failure::WorkPublicationFailure;
+        use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+        use novarocks_memory_failure::PooledFundingFailure;
 
         let mut owner = ParticipationWorkTestOwner::new();
         let sender = owner.runtime_filter_sender();
         let report = sender.delivery_failure_reporter();
         let (mut work, _, wake) = sender.into_parts();
         work.start().unwrap();
-        let failure = SharedFailureCause::new(WorkPublicationFailure(
-            WorkPublicationError::Capacity(novarocks_memory::CapacityError::MetadataExhausted {
-                registry: novarocks_memory::MetadataRegistryLabel::ObservationRecords,
-                limit: 17,
-            }),
-        ));
+        let manager = LocalMemoryManager::for_worker(4096, 0, 512).unwrap();
+        let query = manager.open_query(ExternalRef::new(731, 65), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("RuntimeFilter"),
+            )
+            .unwrap();
+        let cause = scope.try_prepaid(513).unwrap_err();
+        let failure = SharedFailureCause::new(PooledFundingFailure(cause.into()));
         report(failure.clone());
         assert_eq!(
             owner.registry.take_delivery_failure(),

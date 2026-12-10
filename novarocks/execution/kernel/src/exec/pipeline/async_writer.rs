@@ -29,11 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::{
-    async_sink::ActorProducerDelivery,
-    driver_step::{check_work, run_work, work_failure},
-    owned_queue as mpsc,
-};
+use super::{async_sink::ActorProducerDelivery, driver_step::work_failure, owned_queue as mpsc};
 use arrow::record_batch::RecordBatch;
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
@@ -383,6 +379,7 @@ pub(crate) struct AsyncWriterReservation<O: Send + 'static> {
     permit: Option<mpsc::OwnedPermit<WriterCommand>>,
     shared: Arc<WriterShared<O>>,
     delivery_account: Option<novarocks_memory::Account>,
+    memory: Option<novarocks_memory::MemoryScope>,
     rows: usize,
     bytes: usize,
     transferred_accounting: Option<TransferredChunkBytes>,
@@ -395,20 +392,22 @@ impl<O: Send + 'static> AsyncWriterReservation<O> {
         if let Some(accounting) = self.transferred_accounting.as_mut() {
             accounting.release_unshared_connector_bytes()?;
         }
-        let command = run_work(self.delivery_account.as_ref(), || {
-            Ok(WriterCommand::Append(Box::new(AppendCommand {
+        let mut delivery =
+            ActorProducerDelivery::for_owner(self.delivery_account.as_ref(), self.memory.as_ref());
+        let command = delivery.run(|| {
+            WriterCommand::Append(Box::new(AppendCommand {
                 batch,
                 rows: self.rows,
                 bytes: self.bytes,
                 _transferred_accounting: self.transferred_accounting.take(),
                 _additional_accounting: self.additional_accounting.take(),
-            })))
+            }))
         })?;
         let published = self
             .permit
             .take()
             .expect("async writer reservation permit")
-            .publish(command, || check_work(self.delivery_account.as_ref()))?;
+            .publish(command, || delivery.publish())?;
         if !published {
             return Err(WriterFailure::MailboxClosed {
                 operation: WriterCommandOperation::Append,
@@ -433,6 +432,7 @@ pub(crate) struct AsyncWriterOwner<O: Send + 'static> {
     config: AsyncWriterQueueConfig,
     sender: Option<mpsc::Sender<WriterCommand>>,
     delivery_account: Option<novarocks_memory::Account>,
+    memory: Option<novarocks_memory::MemoryScope>,
     start: Option<WriterStart<O>>,
     shared: Arc<WriterShared<O>>,
     join: Option<JoinHandle<()>>,
@@ -464,6 +464,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             config,
             sender: Some(sender),
             delivery_account: None,
+            memory: None,
             start: Some(WriterStart {
                 execution,
                 request,
@@ -517,6 +518,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             self.shared.cleanup_work.get_or_init(|| cleanup);
         }
         self.delivery_account = delivery.cloned();
+        self.memory = memory.cloned();
         let actor_delivery = self.delivery_account.clone();
         let task = runtime_error.task_execution_control();
         // Existing unit tests deliberately keep a Local error/health oracle.
@@ -718,6 +720,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             permit: Some(permit),
             shared: Arc::clone(&self.shared),
             delivery_account: self.delivery_account.clone(),
+            memory: self.memory.clone(),
             rows,
             bytes: retained_bytes,
             transferred_accounting,
@@ -753,9 +756,9 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         let permit = sender
             .try_reserve_owned()
             .map_err(|error| self.command_error(WriterCommandOperation::Finish, error))?;
-        let published = permit.publish(WriterCommand::Finish, || {
-            check_work(self.delivery_account.as_ref())
-        })?;
+        let delivery =
+            ActorProducerDelivery::for_owner(self.delivery_account.as_ref(), self.memory.as_ref());
+        let published = permit.publish(WriterCommand::Finish, || delivery.publish())?;
         if !published {
             return Err(self.error().unwrap_or_else(|| {
                 WriterFailure::MailboxClosed {
@@ -2846,13 +2849,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stopped_append_resumes_on_another_thread_with_its_original_work_until_exit() {
+    fn stopped_append_resumes_on_another_thread_with_its_original_task_memory_until_exit() {
+        use crate::runtime::query_memory::test_task_memory_scope;
         use novarocks_failure_types::FailureProjection;
+        use novarocks_memory::MemoryConsumer;
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
-        use novarocks_memory::{CapacityError, ExternalRef};
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::future::{Future, poll_fn};
-        use std::num::NonZeroU64;
         use std::ptr::NonNull;
         use std::task::{Context, Poll};
 
@@ -2914,22 +2917,20 @@ pub(crate) mod tests {
             }
         }
 
-        let authority = crate::runtime::execution_runtime::test_memory_authority();
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(LIMIT).unwrap())
-            .unwrap();
-        // Open at the exact limit; another synchronous step remains permitted
-        // to acquire real ordinary backing before its first check.
-        work.prefund(LIMIT).unwrap();
+        let memory = test_task_memory_scope(LIMIT);
+        let sibling_scope = memory.open_peer(MemoryConsumer::Stage(2)).unwrap();
+        // Open at the exact limit. The sibling reports its real allocation.
+        let prepaid = memory.try_prepaid(LIMIT).unwrap();
         let allocator = Arc::new(AttributingAllocator::new(System));
         let mut writer = PendingAppend {
             allocator: allocator.clone(),
             polls: 0,
         };
-        let work = &work;
+        let memory = &memory;
+        let query = memory.query();
         let shared = &WriterShared::<()>::new();
         let signal = &RuntimeErrorState::default();
-        let mut delivery = ActorProducerDelivery::new(Some(work));
+        let mut delivery = ActorProducerDelivery::for_owner(None, Some(memory));
         let input = RecordBatch::new_empty(Arc::new(Schema::empty()));
         let writer_ref = &mut writer;
         let mut call = Box::pin(await_supervised(
@@ -2947,13 +2948,13 @@ pub(crate) mod tests {
                 .poll(&mut Context::from_waker(waker))
                 .is_pending()
         );
-        let sibling = work.run_work_scope(|| allocate(&allocator)).unwrap();
-        let cause = work.check_work_publication().unwrap_err();
-        assert!(matches!(
-            &cause,
-            CapacityError::QueryLimit(refusal) if refusal.committed == LIMIT + PHYSICAL
-        ));
-        let frozen_peak = work.work_peak_committed_bytes().unwrap();
+        let sibling = sibling_scope.run(|| allocate(&allocator)).unwrap();
+        let cause = memory.check_limit().unwrap_err();
+        assert_eq!(
+            (cause.allocated_bytes, cause.delta_bytes),
+            (LIMIT as i64, PHYSICAL)
+        );
+        let frozen_peak = query.peak_bytes();
         assert_eq!(frozen_peak, LIMIT + PHYSICAL);
 
         std::thread::scope(|thread| {
@@ -2961,12 +2962,9 @@ pub(crate) mod tests {
                 .spawn(move || {
                     let mut context = Context::from_waker(futures::task::noop_waker_ref());
                     assert!(call.as_mut().poll(&mut context).is_pending());
-                    assert_eq!(work.work_committed_bytes(), Some(frozen_peak + PHYSICAL));
-                    assert_eq!(
-                        work.work_peak_committed_bytes(),
-                        Some(frozen_peak + PHYSICAL)
-                    );
-                    assert_eq!(work.work_terminal_failure().as_ref(), Some(&cause));
+                    assert_eq!(query.accounted_bytes(), (frozen_peak + PHYSICAL) as i64);
+                    assert_eq!(query.peak_bytes(), frozen_peak + PHYSICAL);
+                    assert_eq!(memory.check_limit(), Err(cause));
                     assert!(signal.error().is_some_and(|error| {
                         error.failure_fact().class()
                             == novarocks_failure_types::FailureClass::Resource
@@ -2975,8 +2973,8 @@ pub(crate) mod tests {
                         call.as_mut().poll(&mut context),
                         Poll::Ready(AwaitResult::Completed(Ok(())))
                     ));
-                    assert_eq!(work.work_committed_bytes(), Some(frozen_peak));
-                    assert_eq!(work.work_terminal_failure().as_ref(), Some(&cause));
+                    assert_eq!(query.accounted_bytes(), frozen_peak as i64);
+                    assert_eq!(memory.check_limit(), Err(cause));
                 })
                 .join()
                 .unwrap();
@@ -2984,7 +2982,9 @@ pub(crate) mod tests {
         assert_eq!(writer.polls, 3);
         assert!(shared.result.lock().unwrap().is_none());
         drop(sibling);
-        assert_eq!(work.work_committed_bytes(), Some(LIMIT));
+        assert_eq!(query.accounted_bytes(), LIMIT as i64);
+        drop(prepaid);
+        assert_eq!(query.pool().accounted_bytes(), 0);
         assert_eq!(allocator.snapshot().live_bytes, 0);
     }
 

@@ -56,7 +56,7 @@ capacity 4, fulfilled 4, uncovered allocation 2, all released, then a new
 account must not obtain 6. That target belongs to the new conservation suites.
 P00 did not run this counterexample on the old implementation.
 
-## Implemented candidate suites
+## Historical M02a candidate suites
 
 | Stage / acceptance | Suite | Required behavior |
 |---|---|---|
@@ -90,7 +90,7 @@ proof. Token identity, final access and record reuse require a separate
 lifetime review and Miri/ASan where supported; logical models alone do not prove
 address safety.
 
-## Consumer inventory and removal boundary
+## Historical M02a consumer inventory and removal boundary
 
 | Current consumer | Required neutral interface/behavior |
 |---|---|
@@ -165,7 +165,7 @@ from active scopes and hook live samples.
 | V5 政策隔离 | `domain_split`、`lane_lifecycle`、`attribution_scope`、`attribution_hook_contract`；Server/Worker 回归 | 创建/绑定观测 lane 不 qualify、不消费 stock；失败可见，不制造 SQL 拒绝 |
 | V6 原生装配 | system `memory-attribution/observation-families`、`task-lifecycle/distributed-baseline`、`query-cancel/client-abandonment`、`query-concurrency/16-64-256-governance`；Server smoke | cross-process 1FE+3BE 独立进程观测/取消/退出；all-in-one 仅 smoke |
 | V7 组成/对账 | `attribution_reconcile`（harness=false）、`attribution_explicit`、`domain_split`；lib `attribution::readout`、RPC adapter `backend_metrics` | 环境 small 只计进程；R1 small 成功后且仅一次；零尺寸无事实；flush 后 tagged 对账，盲区 signed |
-| V8 分类 | `lane_lifecycle`、`residual_handoff`、`pressure_projection`；L4、嵌套祖先 `owner_loom` | stop 不改 class，Task→存活 Work 仍 Query；Work teardown U 可降，root C/N 重分类不降；来源不改 |
+| V8 分类 | `it::query_context`、`lane_lifecycle`、`residual_handoff`；L4、`owner_loom` | 实际 Task scope 封口将裸存活分配转到节点残留，保持池总量和原 token，最后一次释放退还相应残留。资金域保留独立 owner 与晚释放验证 |
 | V9 关闭规模 | `lane_membership` | 按目标成员计访问步骤，与其他账户/历史 lane 无关；不用耗时充当 oracle |
 | V10 批量 | `attribution_batching`、lib `lane::slot` / `attribution::readout`；L1/L2/L3/L4 | hook 返回后余额 <Q，字节先于 count/unpin；在途无先验上界，Q×sampled pins 不是结清证明 |
 
@@ -181,7 +181,7 @@ tools/ci/memory-model-checks.sh --all
 MIRI_TOOLCHAIN=nightly-YYYY-MM-DD tools/ci/memory-model-checks.sh --miri
 ```
 
-脚本以 `--locked --offline` 执行 Cargo，Miri 预检已安装 nightly、miri、rust-src；缺项非零退出并报告，`--all` 在缺项时不先跑 Loom。Miri sysroot 在 rust-src 的 `library/` 内准备，使用其随附的 vendored std 依赖，不联网。Miri 使用 System 后端、Tree Borrows 与 strict provenance/symbolic alignment，并关闭 isolation（readout 读取 SystemTime；isolation 只限制宿主访问，不放宽 UB 检查）。选择 Tree Borrows 的原因见 ADR-0167：Stacked Borrows 把 std Box/Arc 交给 `dealloc` 的指针权限收窄到 `size_of::<T>()`，任何经该指针读取请求长度之后带内元数据的 allocator 都会被拒绝。Miri 覆盖 lib lane/TLS/readout、全部 `attribution_*`、旧 allocator observation，以及驱动资金域 FactToken 发布与释放的 `owner_lifetime`、`lane_lifecycle`；验证非对齐 token、realloc/受控失败、System segment、TLS，以及 owned store 在最后访问之后释放 backing。生产 store 的 segment 永不释放，回收后的逻辑晚访问不产生地址错误，Miri 看不到；这部分最终访问证明（I4）由 Loom 模型和静态复核承担。token 不含指针，不提供 provenance 豁免。独立 `attribution_reconcile` 避免 libtest 后台分配污染对账；压力测试不代替 Loom/Miri。
+脚本以 `--locked --offline` 执行 Cargo，Miri 预检已安装 nightly、miri、rust-src；缺项非零退出并报告，`--all` 在缺项时不先跑 Loom。Miri sysroot 在 rust-src 的 `library/` 内准备，使用其随附的 vendored std 依赖，不联网。Miri 使用 System 后端、Tree Borrows 与 strict provenance/symbolic alignment，并关闭 isolation（readout 读取 SystemTime；isolation 只限制宿主访问，不放宽 UB 检查）。选择 Tree Borrows 的原因见 ADR-0167：Stacked Borrows 把 std Box/Arc 交给 `dealloc` 的指针权限收窄到 `size_of::<T>()`，任何经该指针读取请求长度之后带内元数据的 allocator 都会被拒绝。Miri 覆盖 lib lane/TLS/readout、全部 `attribution_*`、allocator observation、`it::query_context` 的真实池与输出信用，以及驱动资金域 FactToken 发布与释放的 `owner_lifetime`、`lane_lifecycle`；验证非对齐 token、realloc/受控失败、System segment、TLS，以及 owned store 在最后访问之后释放 backing。生产 store 的 segment 永不释放，回收后的逻辑晚访问不产生地址错误，Miri 看不到；这部分最终访问证明（I4）由 Loom 模型和静态复核承担。token 不含指针，不提供 provenance 豁免。独立 `attribution_reconcile` 避免 libtest 后台分配污染对账；压力测试不代替 Loom/Miri。
 
 收敛边界：Miri 结论以 Tree Borrows 为别名模型，不等于 Rust 最终别名模型下的证明；当前不维护Linux成本采集入口；历史成本缺口保持未验证，不以本次功能通过关闭。P00 同一 33 套件选择集记录 822 cases /806 PASS /16 FAIL /0 SKIP，最终 SQL 必须与该失败集合比较，不能声称 all 全通过。当前指标/模型/定向测试不能证明所有生产 query/R1 已接线或硬内存治理交付。
 

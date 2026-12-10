@@ -424,7 +424,7 @@ impl HashState {
         &mut self,
         phase: Phase,
         output: HashOutput,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<()> {
         let missing = || invariant(ValueViolation::RowTransaction);
         match (phase, output) {
@@ -445,7 +445,7 @@ impl HashState {
                     .checked_add(range.eligible())
                     .filter(|n| *n <= self.expected)
                     .ok_or_else(missing)?;
-                check_work(account)?;
+                publication.check()?;
                 self.routed = routed;
                 *target = Some(workspace);
                 self.available_workspaces += 1;
@@ -469,7 +469,7 @@ impl HashState {
                 if !part.busy || part.accumulator.is_some() {
                     return Err(missing());
                 }
-                check_work(account)?;
+                publication.check()?;
                 part.accumulator = Some(accumulator);
                 part.busy = false;
                 self.frontier[slot] = Frontier::Empty;
@@ -487,7 +487,7 @@ impl HashState {
                 if part.build.is_some() {
                     return Err(missing());
                 }
-                check_work(account)?;
+                publication.check()?;
                 part.build = Some(cursor);
             }
             (Phase::HashBuild, HashOutput::Built { p, source, chunks }) => {
@@ -495,7 +495,7 @@ impl HashState {
                 if part.source.is_some() {
                     return Err(missing());
                 }
-                check_work(account)?;
+                publication.check()?;
                 part.source = Some(source);
                 part.chunks = chunks;
             }
@@ -504,7 +504,7 @@ impl HashState {
                 if part.chunks.len() == part.chunks.capacity() {
                     return Err(missing());
                 }
-                check_work(account)?;
+                publication.check()?;
                 part.chunks.push(chunk);
             }
             (Phase::HashPublish, HashOutput::Published { p, index, retired }) => {
@@ -512,7 +512,7 @@ impl HashState {
                 if part.index.is_some() || part.retired.is_some() {
                     return Err(missing());
                 }
-                check_work(account)?;
+                publication.check()?;
                 part.index = Some(index);
                 part.retired = Some(retired);
             }
@@ -521,7 +521,7 @@ impl HashState {
                 if part.index.is_some() {
                     return Err(missing());
                 }
-                check_work(account)?;
+                publication.check()?;
                 part.index = Some(index);
             }
             _ => return Err(missing()),

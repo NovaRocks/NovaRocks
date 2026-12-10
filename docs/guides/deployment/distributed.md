@@ -553,7 +553,8 @@ coordinator 只提供进程内存观测，并以条数和最小寿命约束查�
 
 在升级前移除 `novarocks.runtime.memory.capacity-bytes` 与
 `novarocks.runtime.memory.control-bytes`。旧版本的四分之一治理容量默认值改为 P 的 30%。
-会话属性 `query_max_memory_per_node` 可降低本条语句在每个 Worker 上的上限。
+内存监控改用池容量、已计、残留和 Query 汇总指标，旧 Work 与结清指标的对照见
+[指标迁移](metrics-migration.md#worker-池指标迁移)。会话属性 `query_max_memory_per_node` 可降低本条语句在每个 Worker 上的上限。
 同一节点内，属于同一 QueryId 的各次尝试共用这个上限。越限返回
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0315](../../adr/ADR-0315-account-worker-memory-by-trino-query-hierarchy.md)。

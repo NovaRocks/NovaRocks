@@ -99,8 +99,7 @@ fn byte_budget_exhaustion_preserves_residual_and_a_real_reclaim_restores_admissi
     drop(candidate);
     let first = origins.remove(0);
     free(first, 64);
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(
         a.pressure_projection().residual_metadata,
         3 * OWNER_METADATA_BYTES
@@ -116,8 +115,7 @@ fn byte_budget_exhaustion_preserves_residual_and_a_real_reclaim_restores_admissi
     q.retire(&exited()).unwrap();
     drop(replacement);
     drop(q);
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().residual_committed, 0);
 }
 

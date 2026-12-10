@@ -21,8 +21,8 @@ use std::{
 };
 
 use novarocks_memory::{
-    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, PrepaidMemoryError,
-    QueryMemoryError,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, PooledFundingDomain,
+    PrepaidMemoryError, QueryMemoryError, WorkBackingCredit,
     attribution::{AttributingAllocator, binding},
     lane::SLOT_QUANTUM_BYTES,
 };
@@ -316,6 +316,145 @@ fn reported_task_bytes_and_prepaid_credit_share_one_query_limit() {
     unsafe { allocator.dealloc(block, layout) };
     assert_eq!(prepaid.try_prepaid(available).unwrap().bytes(), available);
     drop(credit);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 0);
+}
+
+#[test]
+fn root_backing_checks_the_shared_query_limit_and_keeps_the_scope_open() {
+    let manager = LocalMemoryManager::for_worker(4096, 512, 800).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let mut credit = WorkBackingCredit::for_scope(&scope, 700).unwrap();
+    assert_eq!(query.accounted_bytes(), 700);
+    assert_eq!(pool.accounted_bytes(), 700);
+    assert_eq!(
+        credit.try_grow(101),
+        Err(PrepaidMemoryError::QueryLimit {
+            requested: 101,
+            limit: 800,
+            allocated: 700,
+        })
+    );
+    assert_eq!(query.peak_bytes(), 700);
+    credit.shrink_to(500);
+    assert_eq!(query.accounted_bytes(), 500);
+    drop(scope);
+    drop(query);
+    assert_eq!(manager.live_queries(), 1);
+    assert_eq!(pool.accounted_bytes(), 500);
+    assert_eq!(pool.residual_bytes(), 0);
+    credit.try_grow(1).unwrap();
+    assert_eq!(pool.accounted_bytes(), 501);
+    drop(credit);
+    assert_eq!(manager.live_queries(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), 0);
+}
+
+#[test]
+fn sealed_prepaid_resize_refunds_the_pool_residual_without_settlement() {
+    let manager = LocalMemoryManager::for_worker(16 * MIB, 0, 2000).unwrap();
+    let query = manager.open_query(ExternalRef::from_u128(7), None).unwrap();
+    let owner = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let domain = PooledFundingDomain::open(&owner, "TrackedState", 708).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let large = Layout::from_size_align(700, 8).unwrap();
+    let small = Layout::from_size_align(160, 8).unwrap();
+    let turn = domain.prepay(708).unwrap();
+    let backing = turn.run(|| unsafe { allocator.alloc(large) }).unwrap();
+    assert!(!backing.is_null());
+    turn.check_funded().unwrap();
+    drop(turn);
+    let origin = domain.explicit_owner();
+    assert_eq!(domain.seal().unwrap(), 708);
+    drop(domain);
+
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().residual_bytes(), 708);
+    let backing = unsafe {
+        origin.resize_with(large, small, || {
+            let block = allocator.realloc(backing, large, small.size());
+            (!block.is_null()).then_some(block).ok_or(())
+        })
+    }
+    .unwrap();
+    assert_eq!(query.pool().residual_bytes(), 160);
+    let replacement = owner.try_prepaid(2000).unwrap();
+    assert_eq!(query.accounted_bytes(), 2000);
+    assert_eq!(query.pool().accounted_bytes(), 2160);
+    unsafe { origin.deallocate_with(small, || allocator.dealloc(backing, small)) };
+    assert_eq!(query.pool().residual_bytes(), 0);
+    drop(replacement);
+    assert_eq!(query.pool().accounted_bytes(), 0);
+}
+
+#[test]
+fn same_attempt_tasks_share_the_limit_and_keep_the_report_after_both_refunds() {
+    use novarocks_memory::ExceededMemoryLimit;
+    use std::sync::Barrier;
+
+    const BACKING: u64 = 608;
+    const CREDIT: u64 = 200;
+    const LIMIT: u64 = BACKING + CREDIT;
+    let manager = LocalMemoryManager::for_worker(8 * MIB, 0, LIMIT).unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let first = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let sibling = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+        .unwrap();
+    let prepaid = first.try_prepaid(CREDIT).unwrap();
+    let layout = Layout::from_size_align(600, 8).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let both_reported = Barrier::new(2);
+    let both_read = Barrier::new(2);
+    let expected = ExceededMemoryLimit {
+        limit_bytes: LIMIT,
+        allocated_bytes: LIMIT as i64,
+        delta_bytes: BACKING,
+    };
+
+    std::thread::scope(|threads| {
+        let submit = |scope: &novarocks_memory::MemoryScope| {
+            let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+            assert!(!backing.is_null());
+            both_reported.wait();
+            assert_eq!(scope.check_limit(), Err(expected));
+            both_read.wait();
+            // SAFETY: this thread owns the live result and its precise layout.
+            unsafe { allocator.dealloc(backing, layout) };
+        };
+        let sibling_scope = &sibling;
+        let report = threads.spawn(move || submit(sibling_scope));
+        submit(&first);
+        report.join().unwrap();
+    });
+    assert_eq!(query.peak_bytes(), LIMIT + BACKING);
+    assert_eq!(query.accounted_bytes(), CREDIT as i64);
+    assert_eq!(first.check_limit(), Err(expected));
+    assert_eq!(sibling.check_limit(), Err(expected));
+    let retry = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(3),
+        )
+        .unwrap();
+    retry.check_limit().unwrap();
+    drop(prepaid);
     assert_eq!(query.accounted_bytes(), 0);
     assert_eq!(query.pool().accounted_bytes(), 0);
 }

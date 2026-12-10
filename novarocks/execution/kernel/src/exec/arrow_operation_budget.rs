@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 /// Declared public work, never inferred private allocation geometry.
 #[derive(Clone, Copy)]
-pub(crate) struct ArrowWorkShape {
+pub(crate) struct ArrowOperationShape {
     pub(crate) rows: usize,
     pub(crate) cells: usize,
     pub(crate) payload_bytes: usize,
@@ -34,7 +34,7 @@ pub(crate) struct ArrowWorkShape {
 
 /// GroupedTopNArrowBudgetV1 from the accepted plan. Overflow is a fatal
 /// resource refusal; it cannot turn into a zero budget or a row data error.
-fn invoice(shape: ArrowWorkShape) -> Result<usize, KernelFailure> {
+fn invoice(shape: ArrowOperationShape) -> Result<usize, KernelFailure> {
     let checked = || {
         16_384usize
             .checked_add(64usize.checked_mul(shape.rows.checked_add(shape.cells)?)?)?
@@ -47,14 +47,14 @@ fn invoice(shape: ArrowWorkShape) -> Result<usize, KernelFailure> {
 
 /// Kept alive until the actual public operation and its temporary results
 /// have returned/dropped. This same host also adopts its new returned stock.
-pub(crate) struct ArrowWorkBudget {
+pub(crate) struct ArrowOperationBudget {
     pub(crate) host: Arc<dyn AggregateStateAllocator>,
     _reservation: OpaqueReservation,
 }
-impl ArrowWorkBudget {
+impl ArrowOperationBudget {
     pub(crate) fn admit(
         host: Arc<dyn AggregateStateAllocator>,
-        shape: ArrowWorkShape,
+        shape: ArrowOperationShape,
     ) -> Result<Self, KernelFailure> {
         let authority = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
         let reservation = authority.reserve_operation(invoice(shape)?)?;

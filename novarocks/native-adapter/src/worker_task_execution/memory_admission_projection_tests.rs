@@ -25,7 +25,6 @@ use novarocks_memory::lane::{
 use novarocks_types::identity::{
     AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
-use std::sync::Arc;
 
 #[test]
 fn a_real_observation_record_refusal_keeps_the_task_resource_category() {

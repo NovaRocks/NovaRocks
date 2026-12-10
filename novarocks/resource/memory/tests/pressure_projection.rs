@@ -64,8 +64,7 @@ fn query_handoff_reclassifies_payload_and_metadata_lowers_u_while_preserving_roo
     free(origin, 1_024);
     drop(domain);
     drop(q);
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     let released = a.pressure_projection();
     assert_eq!(released.query_pressure(), 0);
     assert_eq!(released.non_evictable(0), Some(baseline.root_committed));

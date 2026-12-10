@@ -239,12 +239,7 @@ fn compiled_count_root() -> Arc<LocalProgram> {
 fn execution_runtime() -> Arc<ExecutionRuntime> {
     let bound = 64 * 1024 * 1024;
     let memory = Arc::new(
-        novarocks_memory::MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-            bound,
-            bound * 3 / 4,
-            bound / 4,
-        ))
-        .unwrap(),
+        novarocks_memory::LocalMemoryManager::for_worker(bound, bound / 4, bound / 2).unwrap(),
     );
     let mut functions = ExecutionFunctionSetBuilder::new();
     functions
@@ -252,7 +247,7 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
         .register(function_metadata())
         .unwrap();
     Arc::new(
-        ExecutionRuntime::new(
+        ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
                 driver_time_slice:
@@ -269,6 +264,7 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
             },
             Arc::new(functions.seal().unwrap()),
             memory,
+            novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
         )
         .unwrap(),
     )

@@ -125,13 +125,7 @@ fn capacity_drain_does_not_revoke_a_scope_paused_between_allocation_hooks() {
     let before = a.root().committed_bytes();
     let mut writer = a.take_capacity_writer().unwrap();
     writer.set_capacity(0).unwrap();
-    let coverage = loop {
-        let coverage = a.maintain(64);
-        if coverage.complete {
-            break coverage;
-        }
-    };
-    assert_eq!(coverage.deferred_active, 1);
+    a.reclaim_idle_funding();
     assert_eq!(domain.snapshot().authorized, 1_024);
     assert_eq!(a.root().committed_bytes(), before);
     resume_tx.send(()).unwrap();
@@ -195,14 +189,13 @@ fn child_and_two_ancestors_can_retire_concurrently_without_losing_residual() {
         assert_eq!(after.query_pressure(), 0);
         free(origin, 256);
         drop(domain);
-        a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-        while !a.maintain(64).complete {}
+        a.reclaim_idle_funding();
         assert_eq!(a.pressure_projection().residual_committed, 0);
     }
 }
 
 #[test]
-fn remote_final_free_racing_maintenance_is_consumed_once_by_a_later_complete_sweep() {
+fn remote_final_free_racing_reclamation_is_consumed_once() {
     for _ in 0..64 {
         let a = authority(16_384);
         let baseline = a.root().committed_bytes();
@@ -220,12 +213,10 @@ fn remote_final_free_racing_maintenance_is_consumed_once_by_a_later_complete_swe
             ready.wait();
             free(origin, 64);
         });
-        a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
         start.wait();
-        while !a.maintain(1).complete {}
+        a.reclaim_idle_funding();
         remote.join().unwrap();
-        a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-        while !a.maintain(1).complete {}
+        a.reclaim_idle_funding();
         assert_eq!(a.pressure_projection().residual_committed, 0);
         assert_eq!(a.root().committed_bytes(), baseline);
         assert!(a.snapshot().root.is_internally_consistent());

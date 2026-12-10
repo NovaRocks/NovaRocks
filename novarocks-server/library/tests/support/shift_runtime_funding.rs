@@ -125,14 +125,6 @@ fn runtime_config_and_functions(
     )
 }
 
-pub(super) fn runtime_for_names(
-    binding: &QueryMemoryBinding,
-    names: &[&str],
-) -> Arc<ExecutionRuntime> {
-    let (config, functions) = runtime_config_and_functions(names);
-    Arc::new(ExecutionRuntime::new(config, functions, binding.authority().clone()).unwrap())
-}
-
 pub(super) fn pooled_runtime_for_names(
     memory: Arc<novarocks_memory::LocalMemoryManager>,
     names: &[&str],

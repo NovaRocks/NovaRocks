@@ -1977,7 +1977,7 @@ mod tests {
         novarocks_sql::compiler::contribute_builtin_functions(functions.catalog_builder_mut())
             .unwrap();
         let runtime = Arc::new(
-            ExecutionRuntime::new_with_exchange_flow_limits(
+            ExecutionRuntime::new_worker(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
                     driver_time_slice: novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
@@ -1992,7 +1992,7 @@ mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 Arc::new(functions.seal().unwrap()),
-                crate::worker_test_support::test_memory_authority(),
+                crate::worker_test_support::test_local_memory(),
                 ExchangeFlowLimits::try_new(
                     8 * 1024,
                     std::time::Duration::from_millis(7),

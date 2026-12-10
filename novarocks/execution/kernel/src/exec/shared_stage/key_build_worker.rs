@@ -26,11 +26,10 @@ use crate::runtime::task::ExecutionFailure;
 use crate::{
     exec::{
         hash_table::key_index::{BulkBuildGraph, BulkBuildStep, BulkClaim, BulkWork, StepAdvance},
-        pipeline::driver_step::{StepWork, WorkPages},
+        pipeline::driver_step::{PublicationMemory, StepWork, WorkPages},
     },
     runtime::{observable::Observable, task::ExecutionResult},
 };
-use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 
 /// The original K graph bounds actual retained routes/workspaces and merge
@@ -99,7 +98,7 @@ impl KeyBuildWorker {
             turn.pages(),
             &mut StepWork::default(),
             work,
-            None,
+            Default::default(),
         )
     }
 
@@ -110,9 +109,9 @@ impl KeyBuildWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<KeyWorkerStep> {
-        self.step_inner(graph, changed, pages, step, work, account)
+        self.step_inner(graph, changed, pages, step, work, publication)
             .map_err(|cause| {
                 let cause = graph.fail(cause);
                 changed.notify_observers();
@@ -126,7 +125,7 @@ impl KeyBuildWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<KeyWorkerStep> {
         work.control.checkpoint(0)?;
         let generation = changed.generation();
@@ -140,7 +139,7 @@ impl KeyBuildWorker {
         }
         // Even when every worker retains a route, K may issue an eager merge
         // using the same actual position. Never gate claim on retained.len().
-        let Some(claim) = graph.claim_with_delivery(work, account, pages, step)? else {
+        let Some(claim) = graph.claim_with_delivery(work, publication, pages, step)? else {
             return Ok(KeyWorkerStep::Progressed);
         };
         let pending = match claim {
@@ -198,7 +197,7 @@ impl KeyBuildWorker {
                     };
                     self.checked_blocked = 0;
                     let mut completion = retained.finish()?;
-                    graph.complete_with_work(&mut completion, work, account)?;
+                    graph.complete_with_publication(&mut completion, work, publication)?;
                     changed.notify_observers();
                     return Ok(KeyWorkerStep::Progressed);
                 }

@@ -288,6 +288,6 @@ mod tests {
         }
         binding::flush_current();
         assert_eq!(domain.lane().record().snapshot().outstanding, 0);
-        authority.maintain(32);
+        authority.reclaim_idle_funding();
     }
 }

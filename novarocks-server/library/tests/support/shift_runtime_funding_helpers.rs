@@ -22,7 +22,7 @@
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
 
-use super::shift_support::{program_for_arguments, runtime_for_names};
+use super::shift_support::{pooled_runtime_for_names, program_for_arguments};
 use arrow::{
     array::{ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array},
     buffer::Buffer,
@@ -30,19 +30,20 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use novarocks_execution::runtime::{
-    execution_runtime::ExecutionRuntime, query_memory::QueryMemoryBinding,
+    execution_runtime::ExecutionRuntime, node_memory::PoolNotificationPump,
+    query_memory::QueryMemoryBinding,
 };
 use novarocks_functions::FunctionValueType;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_memory::{
-    AuthorityConfig, ExternalRef, MemoryAuthority,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
     lane::{RecordRef, global_store},
 };
 use novarocks_types::{
     QueryId,
     identity::{AttemptId, QueryExecutionId},
 };
-use std::{num::NonZeroU64, sync::Arc};
+use std::sync::Arc;
 
 pub(super) const NAMES: [&str; 3] = [
     "bitwise_left_shift",
@@ -50,26 +51,31 @@ pub(super) const NAMES: [&str; 3] = [
     "bitwise_right_shift",
 ];
 
-pub(super) fn binding() -> QueryMemoryBinding {
+pub(super) fn binding() -> (Arc<LocalMemoryManager>, QueryMemoryBinding) {
     const BYTES: u64 = 64 << 20;
-    let mut cfg = AuthorityConfig::new(BYTES, BYTES * 3 / 4, BYTES / 4);
-    cfg.max_accounts = 8;
-    cfg.max_active_owners = 16;
-    cfg.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(BYTES / 2).unwrap())
+    let memory = Arc::new(LocalMemoryManager::for_worker(BYTES, BYTES / 4, BYTES / 2).unwrap());
+    let query_id = QueryId::new(37, 303);
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let query = memory
+        .open_query(
+            ExternalRef::new(query_id.high() as u64, query_id.low() as u64),
+            None,
+        )
         .unwrap();
-    QueryMemoryBinding::try_new(
-        QueryExecutionId::new(QueryId::new(37, 303), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
-    )
-    .unwrap()
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &memory, scope).unwrap();
+    (memory, binding)
 }
 
-pub(super) fn runtime(binding: &QueryMemoryBinding) -> Arc<ExecutionRuntime> {
-    runtime_for_names(binding, &NAMES)
+pub(super) fn runtime(
+    memory: Arc<LocalMemoryManager>,
+) -> (Arc<ExecutionRuntime>, PoolNotificationPump) {
+    pooled_runtime_for_names(memory, &NAMES)
 }
 
 pub(super) fn program_typed(
@@ -156,35 +162,38 @@ pub(super) unsafe fn original_primitive_tag(buffer: &Buffer) -> RecordRef {
 }
 
 pub(super) fn assert_origin(reference: RecordRef, binding: &QueryMemoryBinding) {
+    assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
     let snapshot = global_store().snapshot_ref(reference).unwrap();
-    assert_eq!(snapshot.origin, binding.account().id().get());
     assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
 }
 
 pub(super) fn attributed<T>(binding: &QueryMemoryBinding, run: impl FnOnce() -> T) -> T {
-    let funding_before = binding.authority().funding_domains_created();
     let result = binding.run_attributed(run).unwrap();
     binding.check_publication().unwrap();
-    assert_eq!(
-        binding.authority().funding_domains_created(),
-        funding_before
-    );
     result
 }
 
 pub(super) fn last_free(
-    binding: &QueryMemoryBinding,
+    binding: QueryMemoryBinding,
     aliases: Vec<Buffer>,
     references: Vec<RecordRef>,
 ) {
-    binding.account().retire_after_owner_exit().unwrap();
-    let retained = binding.account().work_committed_bytes().unwrap();
-    assert!(retained > 0);
     assert_eq!(aliases.len(), references.len());
+    for &reference in &references {
+        assert_origin(reference, &binding);
+    }
+    let query = binding.memory_scope().unwrap().query().clone();
+    let pool = query.pool();
+    let retained = query.accounted_bytes();
+    assert!(retained > 0);
+    assert_eq!(pool.residual_bytes(), 0);
+    drop(binding);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), retained);
+
     for (alias, reference) in aliases.into_iter().zip(references) {
-        assert_origin(reference, binding);
         let before_free = global_store().snapshot_ref(reference).unwrap();
-        let before_bytes = binding.account().work_committed_bytes().unwrap();
+        let before_bytes = pool.residual_bytes();
         let expected_bytes = i64::try_from(alias.capacity()).unwrap() + 8;
         std::thread::spawn(move || drop(alias)).join().unwrap();
         if let Some(after_free) = global_store().snapshot_ref(reference) {
@@ -196,10 +205,8 @@ pub(super) fn last_free(
         } else {
             assert_eq!(before_free.outstanding, 1);
         }
-        assert_eq!(
-            before_bytes - binding.account().work_committed_bytes().unwrap(),
-            expected_bytes as u64
-        );
+        assert_eq!(before_bytes - pool.residual_bytes(), expected_bytes);
     }
-    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert_eq!(pool.residual_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
 }

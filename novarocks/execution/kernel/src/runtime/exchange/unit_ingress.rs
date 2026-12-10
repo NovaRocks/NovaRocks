@@ -21,6 +21,7 @@ use super::*;
 use crate::runtime::exchange_slots::{ClaimedUnit, ExchangeSlotInstance, ExchangeSlotRegistration};
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::RuntimeErrorState;
+use crate::runtime::task::ExecutionFailure;
 use crate::runtime::task::io::exchange_unit::{
     ExchangeDemandEntry, ExchangeDemandOperation, ExchangeStreamObservation, ExchangeUnitReceipt,
     ExchangeUnitReceiverFrame, ExchangeUnitStateListener,
@@ -323,6 +324,10 @@ impl ExecutionExchangeRegistry {
             .as_ref()
             .and_then(QueryMemoryBinding::delivery_account)
             .cloned();
+        let scope = memory
+            .as_ref()
+            .and_then(QueryMemoryBinding::memory_scope)
+            .cloned();
         let install = || {
             self.unit_slots.register(
                 ExchangeSlotRegistration {
@@ -338,11 +343,16 @@ impl ExecutionExchangeRegistry {
                 Arc::clone(&receiver.observable),
             )
         };
-        let slots = match &delivery {
-            Some(account) => account
+        let slots = if let Some(scope) = scope.as_ref() {
+            scope
+                .run(install)
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()))?
+        } else if let Some(account) = delivery.as_ref() {
+            account
                 .run_work_scope(install)
-                .map_err(publication_failure)?,
-            None => install(),
+                .map_err(publication_failure)?
+        } else {
+            install()
         }?;
         let measurement = control
             .execution_measurements()
@@ -357,11 +367,19 @@ impl ExecutionExchangeRegistry {
             local_eof: Arc::default(),
         });
         drop(binding);
-        if let Some(account) = delivery
-            && let Err(error) = account.check_work_publication()
-        {
+        let publication = if let Some(scope) = scope.as_ref() {
+            scope
+                .check_limit()
+                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause).into())
+        } else {
+            delivery
+                .as_ref()
+                .map_or(Ok(()), |account| account.check_work_publication())
+                .map_err(publication_failure)
+        };
+        if let Err(failure) = publication {
             receiver.retire_units(true)?;
-            return Err(publication_failure(error));
+            return Err(failure);
         }
         Ok(())
     }
@@ -877,6 +895,11 @@ impl ExchangeReceiverPin {
             return Ok(None);
         }
         let eof = owner.local_eof.get_or_init(|| {
+            if let Some(scope) = owner.slots.memory_scope() {
+                return scope
+                    .check_limit()
+                    .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause));
+            }
             owner
                 .delivery
                 .as_ref()

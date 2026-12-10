@@ -98,29 +98,31 @@ fn receive_and_run(
     control: &SqlCompileControl,
 ) -> Vec<novarocks_execution::exec::chunk::Chunk> {
     use novarocks_execution::runtime::{
-        execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig},
+        execution_runtime::{ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig},
         function_set::ExecutionFunctionSetBuilder,
         mem_tracker::MemTracker,
         query_memory::QueryMemoryBinding,
     };
-    use novarocks_memory::{
-        AccountKind, AuthorityConfig, ExternalRef, LimitDimension, MemoryAuthority,
-    };
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     use novarocks_native_adapter::worker_task_execution::*;
     use novarocks_types::{
         QueryId,
         identity::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId},
     };
-    let authority = Arc::new(
-        MemoryAuthority::new(AuthorityConfig::new(512 << 20, 384 << 20, 128 << 20)).unwrap(),
-    );
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    account.install_policy(256 << 20, LimitDimension::Work);
+    let manager =
+        Arc::new(LocalMemoryManager::for_worker(512 << 20, 128 << 20, 256 << 20).unwrap());
     let execution =
         QueryExecutionId::new(QueryId::new(53, 65536), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority.clone(), account).unwrap();
+    let query = manager
+        .open_query(ExternalRef::new(53, 65536), None)
+        .unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
     let task = novarocks_execution_contract::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
@@ -164,10 +166,11 @@ fn receive_and_run(
             .unwrap()
         })
         .unwrap();
+    binding.check_publication().unwrap();
     let mut builder = ExecutionFunctionSetBuilder::new();
     novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut()).unwrap();
     let runtime = Arc::new(
-        ExecutionRuntime::new(
+        ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
                 driver_time_slice:
@@ -183,7 +186,8 @@ fn receive_and_run(
                 sink_io_max_blocking_threads: 1,
             },
             Arc::new(builder.seal().unwrap()),
-            authority,
+            manager,
+            ExchangeFlowLimits::default(),
         )
         .unwrap(),
     );

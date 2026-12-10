@@ -75,7 +75,6 @@ pub mod lifecycle;
 pub use lifecycle::{IoExitEvidence, TeardownError, TeardownEvidence, TransferReceipt};
 
 pub mod maintenance;
-pub use maintenance::{CoverageReceipt, MaintenanceReason};
 
 pub mod bound;
 pub mod grant;

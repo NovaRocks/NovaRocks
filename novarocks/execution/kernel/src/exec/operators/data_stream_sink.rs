@@ -2264,6 +2264,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_payload_mem_tracker: None,
             retained_payload_mem_tracker: None,
             delivery_account: None,
+            memory_scope: None,
             send_buffer: self.send_buffer.clone(),
             edge_gates: self.edge_gates.clone(),
             compiled_partition: self.compiled_partition.clone().map(|keys| {
@@ -2361,6 +2362,7 @@ struct DataStreamSinkOperator {
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
     retained_payload_mem_tracker: Option<Arc<MemTracker>>,
     delivery_account: Option<novarocks_memory::Account>,
+    memory_scope: Option<novarocks_memory::MemoryScope>,
     send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionState>,
@@ -2430,6 +2432,10 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 .and_then(|task| task.multicast_measurement());
         }
         self.delivery_account = state.query_delivery_account().cloned();
+        self.memory_scope = state
+            .query_memory()
+            .and_then(|memory| memory.memory_scope())
+            .cloned();
         #[cfg(novarocks_dev_controls)]
         {
             self.writer_diagnostics =
@@ -2482,9 +2488,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             gates,
             state.memory_observation(),
             self.delivery_account.as_ref(),
-            state
-                .query_memory()
-                .and_then(|memory| memory.memory_scope()),
+            self.memory_scope.as_ref(),
             Some(&self.send_buffer),
         )?;
         Ok(())
@@ -3445,7 +3449,13 @@ impl DataStreamSinkOperator {
             PayloadEnqueue::NoCapacity(payload) => {
                 // Parking this unit ends the current production step. The
                 // original stream will check again if it later publishes it.
-                crate::exec::pipeline::driver_step::check_work(delivery_account.as_ref())?;
+                if let Some(scope) = self.memory_scope.as_ref() {
+                    scope.check_limit().map_err(|cause| {
+                        crate::runtime::task::ExecutionFailure::task_memory_limit(scope, cause)
+                    })?;
+                } else {
+                    crate::exec::pipeline::driver_step::check_work(delivery_account.as_ref())?;
+                }
                 Ok(PayloadEnqueue::NoCapacity(payload))
             }
             PayloadEnqueue::Oversized { .. } => Err(stream_contract(

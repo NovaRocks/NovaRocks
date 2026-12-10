@@ -1927,7 +1927,7 @@ use novarocks_memory::attribution::{
     ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES, AttributingAllocator,
     binding::flush_current, future::AttributedFuture,
 };
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_native_adapter::root_result_unary::{RpcRootUnaryBody, root_result_unary};
 use novarocks_proto::novarocks as wire;
 use prost::Message;
@@ -2553,17 +2553,17 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     let read = fixture.request(Some(1), 0, 1);
     let framed_bytes = framed_data_reply_len(&read, Bytes::from(vec![0; count]));
     let request = unary_request(&read);
-    let authority = MemoryAuthority::new(AuthorityConfig::new(8 << 20, 8 << 20, 0)).unwrap();
-    let service = authority
-        .create_account(AccountKind::Service, ExternalRef::NONE)
-        .unwrap()
-        .create_lane_shards();
-    let query = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap()
-        .create_lane_shards();
+    let manager = LocalMemoryManager::for_worker(8 << 20, 0, 4 << 20).unwrap();
+    let service = manager.create_service_observation();
+    let query = manager.open_query(ExternalRef::new(20, 714), None).unwrap();
+    let releasing_task = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
     let service_before = service.snapshot().tagged_bytes;
-    let query_before = query.snapshot().tagged_bytes;
+    let query_before = query.accounted_bytes();
     let capture = SendCapture::begin(framed_bytes);
     let (mut body, data) = AttributedFuture::new(service.clone(), || async {
         let mut body = root_result_unary(&fixture.reader, request)
@@ -2580,7 +2580,7 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     let backing_bytes = framed_bytes + ATTRIBUTION_TOKEN_BYTES;
     assert_eq!(probe.records[allocation].bytes, backing_bytes);
     assert!(service.snapshot().tagged_bytes - service_before >= backing_bytes as i128);
-    assert_eq!(query.snapshot().tagged_bytes, query_before);
+    assert_eq!(query.accounted_bytes(), query_before);
     assert_eq!(SEND_ALLOC_COUNT.with(Cell::get), 1);
     assert!(data.len() > RootProfileV1::SEGMENT_BYTES && data.len() <= SEGMENT);
     let message = unary_receipt(unary_message(&data));
@@ -2606,14 +2606,14 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     drop(data);
     assert!(!send_snapshot().records[allocation].dealloc_returned);
     let before_last_alias = service.snapshot().tagged_bytes;
-    query.run(|| drop(last));
+    releasing_task.run(|| drop(last)).unwrap();
     flush_current();
     assert!(SEND_FREED.with(Cell::get));
     assert_eq!(
         before_last_alias - service.snapshot().tagged_bytes,
         backing_bytes as i128
     );
-    assert_eq!(query.snapshot().tagged_bytes, query_before);
+    assert_eq!(query.accounted_bytes(), query_before);
 }
 
 #[tokio::test]

@@ -516,7 +516,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "query.max-length", Fe, Supported(Text), Trino("1000000"),
         "Maximum SQL text length in UTF-16 code units";
     Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory.request()), Unavailable,
-        "Logical-query memory protection per backend" => "Provide a process-local query memory ledger for this role";
+        "Logical-query memory protection per backend" => "Enforce the per-node query limit in the Worker memory pool";
     Server, "query.max-memory", Fe, Resource(ProtectionKey::QueryUserMemory.request()), Unavailable,
         "Whole-query user memory" => "Enforce query memory across execution processes";
     Server, "query.max-total-memory", Fe, Resource(ProtectionKey::QueryTotalMemory.request()), Unavailable,

@@ -226,9 +226,9 @@ struct MulticastRetention<'a> {
 pub fn prepare_retained_multicast_for_test(
     dop: NonZeroUsize,
     readers: usize,
-    account: &novarocks_memory::Account,
+    memory: &crate::runtime::query_memory::QueryMemoryBinding,
 ) -> Result<Box<dyn OperatorFactory>, LocalTaskLaunchError> {
-    let state = RetainedMulticast::prepare(dop, readers, WorkPages::ENGINE, Some(account))
+    let state = RetainedMulticast::prepare(dop, readers, WorkPages::ENGINE, Some(memory))
         .map_err(materialization_error)?;
     Ok(state.append_factory(Arc::from([])))
 }
@@ -260,21 +260,12 @@ fn materialize_multicast(
     let state = retention
         .as_ref()
         .map(|retention| {
-            let prepare = || {
-                RetainedMulticast::prepare(
-                    retention.dop,
-                    retained_reader_count,
-                    retention.pages,
-                    None,
-                )
-            };
-            if let Some(memory) = retention.memory {
-                let state = memory.run_attributed(prepare)??;
-                memory.check_publication()?;
-                Ok(state)
-            } else {
-                prepare()
-            }
+            RetainedMulticast::prepare(
+                retention.dop,
+                retained_reader_count,
+                retention.pages,
+                retention.memory,
+            )
         })
         .transpose()
         .map_err(materialization_error)?;

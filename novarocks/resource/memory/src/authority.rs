@@ -106,7 +106,7 @@ pub(crate) struct Shared {
     pub max_active_owners: u32,
     pub metadata_budget: u64,
     pub storage_bytes: AtomicU64,
-    pub maintenance: Mutex<crate::maintenance::MaintenanceState>,
+    pub reclaim: Mutex<()>,
 }
 #[derive(Debug)]
 /// Process-local funding assembly. Allocation facts live in the independent
@@ -172,7 +172,7 @@ impl MemoryAuthority {
             max_active_owners: config.max_active_owners,
             metadata_budget: config.metadata_budget_bytes,
             storage_bytes: AtomicU64::new(0),
-            maintenance: Mutex::new(crate::maintenance::MaintenanceState::default()),
+            reclaim: Mutex::new(()),
         });
         let root = Account::new_root(shared.clone());
         shared.accounts.lock().unwrap().records[0] = Some(Arc::downgrade(&root.0));
@@ -219,21 +219,7 @@ impl MemoryAuthority {
         (registry.records.capacity() * std::mem::size_of::<Option<crate::Lane>>()) as u64
             + registry.occupied as u64 * crate::lane::OBSERVATION_LANE_METADATA_BYTES
     }
-    /// Bound one maintenance pass at the currently published record spans.
-    /// Stopped domains retain index positions independently of the active
-    /// owner cap. This count does not pin membership or authorize growth.
-    pub fn maintenance_scan_bound(&self) -> Result<usize, CapacityError> {
-        let store = self.shared.record_store.store();
-        let domains = self.shared.domains.lock().unwrap().records.len();
-        let accounts = self.shared.accounts.lock().unwrap().records.len();
-        let observations = self.shared.observation_lanes.lock().unwrap().span();
-        [domains, accounts, observations, store.draining_len()]
-            .into_iter()
-            .try_fold(0usize, usize::checked_add)
-            .ok_or(CapacityError::Invalid {
-                detail: "maintenance registry scan bound overflows usize",
-            })
-    }
+
     pub const fn config(&self) -> AuthorityConfig {
         self.config
     }
@@ -335,16 +321,8 @@ impl CapacityWriter {
         if shared.target.load(Ordering::Acquire) == target {
             return Ok(shared.capacity_revision.load(Ordering::Acquire));
         }
-        let previous = shared.target.load(Ordering::Acquire);
         shared.target.store(target, Ordering::Release);
         let revision = shared.capacity_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        drop(_gate);
-        if target < previous {
-            crate::maintenance::request(
-                &self.root.0.shared,
-                crate::maintenance::MaintenanceReason::CapacityReduced,
-            );
-        }
         Ok(revision)
     }
 }
@@ -558,21 +536,20 @@ mod funding_record_pressure_tests {
         MemoryAuthority::with_record_store(config, store).unwrap()
     }
 
-    fn grant(authority: &MemoryAuthority, budget: usize) -> FundingDomain {
-        assert!(authority.maintain(budget).complete);
+    fn grant(authority: &MemoryAuthority) -> FundingDomain {
+        authority.reclaim_idle_funding();
         authority.root().create_domain(64).unwrap()
     }
 
     #[test]
     fn stopped_funding_domains_reuse_records_without_byte_shortage() {
         let authority = authority();
-        let budget = authority.maintenance_scan_bound().unwrap();
-        let first = grant(&authority, budget);
+        let first = grant(&authority);
         let first_reference = first.lane().reference();
         first.stop_producing().unwrap();
         drop(first);
         for _ in 0..7 {
-            let domain = grant(&authority, budget);
+            let domain = grant(&authority);
             domain.stop_producing().unwrap();
         }
         assert!(
@@ -588,18 +565,17 @@ mod funding_record_pressure_tests {
     #[test]
     fn full_funding_records_keep_live_owners_and_report_typed_metadata_pressure() {
         let authority = authority();
-        let budget = authority.maintenance_scan_bound().unwrap();
-        let active = grant(&authority, budget);
+        let active = grant(&authority);
         let active_reference = active.lane().reference();
         let scope = active.activate(64).unwrap();
 
-        let retained = grant(&authority, budget);
+        let retained = grant(&authority);
         let retained_reference = retained.lane().reference();
         retained.stop_producing().unwrap();
         let lane = retained.lane().clone();
         drop(retained);
 
-        assert!(authority.maintain(budget).complete);
+        authority.reclaim_idle_funding();
         assert!(matches!(
             authority.root().create_domain(64),
             Err(CapacityError::MetadataExhausted {
@@ -612,7 +588,7 @@ mod funding_record_pressure_tests {
         assert_eq!(lane.reference(), retained_reference);
 
         drop(lane);
-        let replacement = grant(&authority, budget);
+        let replacement = grant(&authority);
         assert_ne!(replacement.lane().reference(), retained_reference);
         assert!(active.snapshot().active);
         replacement.stop_producing().unwrap();
@@ -621,15 +597,13 @@ mod funding_record_pressure_tests {
     }
 
     #[test]
-    fn a_zero_visit_sweep_leaves_closed_records_for_the_maintenance_owner() {
+    fn closed_funding_record_is_reclaimable_after_the_last_domain_handle() {
         let authority = authority();
-        let budget = authority.maintenance_scan_bound().unwrap();
-        let closed = grant(&authority, budget);
+        let closed = grant(&authority);
         let reference = closed.lane().reference();
         closed.stop_producing().unwrap();
         drop(closed);
 
-        assert!(!authority.maintain(0).complete);
         assert!(
             authority
                 .shared
@@ -638,7 +612,7 @@ mod funding_record_pressure_tests {
                 .snapshot_ref(reference)
                 .is_some()
         );
-        assert!(authority.maintain(budget).complete);
+        authority.reclaim_idle_funding();
         assert!(
             authority
                 .shared

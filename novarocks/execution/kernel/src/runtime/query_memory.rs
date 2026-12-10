@@ -18,12 +18,15 @@
 use super::execution_runtime::ExecutionRuntime;
 use super::task::{ExecutionFailure, ExecutionResult};
 use novarocks_execution_contract::TaskIdentity;
+#[cfg(test)]
+use novarocks_memory::MemoryAuthority;
 use novarocks_memory::{
-    Account, CapacityError, ExternalRef, LocalMemoryManager, MemoryAuthority, MemoryConsumer,
-    MemoryScope, lane::CoverageError,
+    Account, CapacityError, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope,
+    lane::CoverageError,
 };
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::identity::QueryExecutionId;
+#[cfg(test)]
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,6 +75,7 @@ pub struct QueryMemoryBinding {
 #[derive(Clone)]
 enum QueryMemoryOwner {
     Worker(MemoryScope),
+    #[cfg(test)]
     Fixture {
         authority: Arc<MemoryAuthority>,
         account: Account,
@@ -79,6 +83,7 @@ enum QueryMemoryOwner {
 }
 
 impl QueryMemoryBinding {
+    #[cfg(test)]
     pub fn try_new(
         execution: QueryExecutionId,
         authority: Arc<MemoryAuthority>,
@@ -134,8 +139,12 @@ impl QueryMemoryBinding {
     }
 
     pub fn for_task(mut self, stage: u32) -> Result<Self, CoverageError> {
-        if let QueryMemoryOwner::Worker(scope) = &mut self.owner {
-            *scope = scope.open_peer(MemoryConsumer::Stage(stage))?;
+        match &mut self.owner {
+            QueryMemoryOwner::Worker(scope) => {
+                *scope = scope.open_peer(MemoryConsumer::Stage(stage))?
+            }
+            #[cfg(test)]
+            QueryMemoryOwner::Fixture { .. } => {}
         }
         Ok(self)
     }
@@ -143,6 +152,7 @@ impl QueryMemoryBinding {
     pub fn memory_scope(&self) -> Option<&MemoryScope> {
         match &self.owner {
             QueryMemoryOwner::Worker(scope) => Some(scope),
+            #[cfg(test)]
             QueryMemoryOwner::Fixture { .. } => None,
         }
     }
@@ -168,12 +178,14 @@ impl QueryMemoryBinding {
     pub const fn execution(&self) -> QueryExecutionId {
         self.execution
     }
+    #[cfg(test)]
     pub fn authority(&self) -> &Arc<MemoryAuthority> {
         let QueryMemoryOwner::Fixture { authority, .. } = &self.owner else {
             panic!("only a fixture query memory binding owns a legacy authority");
         };
         authority
     }
+    #[cfg(test)]
     pub fn account(&self) -> &Account {
         let QueryMemoryOwner::Fixture { account, .. } = &self.owner else {
             panic!("only a fixture query memory binding owns an account");
@@ -184,6 +196,7 @@ impl QueryMemoryBinding {
     /// never recovered from an attempt ID or current thread.
     pub fn delivery_account(&self) -> Option<&Account> {
         match &self.owner {
+            #[cfg(test)]
             QueryMemoryOwner::Fixture { account, .. } => {
                 account.work_limit_bytes().map(|_| account)
             }
@@ -259,12 +272,14 @@ impl QueryMemoryBinding {
                     detail: "query scope belongs to a different runtime memory pool",
                 }))
             }
+            #[cfg(test)]
             QueryMemoryOwner::Fixture { .. } => {
                 self.validate_fixture_authority(runtime.fixture_authority())
             }
         }
     }
 
+    #[cfg(test)]
     fn validate_fixture_authority(
         &self,
         runtime_authority: Option<&Arc<MemoryAuthority>>,
@@ -305,6 +320,18 @@ pub(crate) fn test_query_memory_binding(
         )
         .expect("test query memory account");
     QueryMemoryBinding::try_new(execution, authority, account).expect("test query memory binding")
+}
+
+#[cfg(test)]
+pub(crate) fn test_task_memory_scope(limit: u64) -> MemoryScope {
+    let manager = LocalMemoryManager::for_worker(128 * 1024 * 1024, 0, limit).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    query
+        .open_memory_scope(
+            &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap()
 }
 
 #[cfg(test)]

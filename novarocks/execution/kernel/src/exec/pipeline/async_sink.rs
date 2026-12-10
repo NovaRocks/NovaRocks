@@ -1979,17 +1979,12 @@ mod tests {
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use std::alloc::{GlobalAlloc, Layout, System};
 
-        let authority = crate::runtime::execution_runtime::test_memory_authority();
+        use crate::runtime::query_memory::test_task_memory_scope;
         let layout = Layout::from_size_align(1024, 8).unwrap();
         let charge = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
-        let work = authority
-            .create_governed_work(
-                novarocks_memory::ExternalRef::NONE,
-                std::num::NonZeroU64::new(charge).unwrap(),
-            )
-            .unwrap();
+        let memory = test_task_memory_scope(charge);
         let allocator = AttributingAllocator::new(System);
-        let mut active = ActorProducerDelivery::new(Some(&work));
+        let mut active = ActorProducerDelivery::for_owner(None, Some(&memory));
         let mut retained = Vec::new();
         let mut scope_refusal = None;
         for index in 1..=2 {
@@ -2007,13 +2002,14 @@ mod tests {
                     )
                     .is_pending()
             );
-            assert_eq!(work.work_committed_bytes(), Some(index * charge));
+            assert_eq!(memory.accounted_bytes(), (index * charge) as i64);
         }
         let refusal = scope_refusal.expect("second suspension was refused");
-        assert!(matches!(
-            work.work_terminal_failure(),
-            Some(novarocks_memory::CapacityError::QueryLimit(_))
-        ));
+        let limit = memory.check_limit().unwrap_err();
+        assert_eq!(
+            (limit.limit_bytes, limit.allocated_bytes, limit.delta_bytes),
+            (charge, charge as i64, charge)
+        );
         assert!(matches!(
             active.poll(
                 || Poll::Ready(17),
@@ -2021,10 +2017,10 @@ mod tests {
             ),
             Poll::Ready(Ok(17))
         ));
-        let mut never_started = ActorProducerDelivery::new(Some(&work));
+        let mut never_started = ActorProducerDelivery::for_owner(None, Some(&memory));
         assert!(matches!(
             never_started.poll(
-                || -> Poll<()> { panic!("stopped Work cannot start another poll") },
+                || -> Poll<()> { panic!("failed Task memory cannot start another poll") },
                 |_| panic!("the caller observes the refused new poll"),
             ),
             Poll::Ready(Err(error)) if error.failure_fact() == refusal.failure_fact()
@@ -2033,7 +2029,7 @@ mod tests {
             // SAFETY: free each exact block with its original allocator and layout.
             unsafe { allocator.dealloc(block, layout) };
         }
-        assert_eq!(work.work_committed_bytes(), Some(0));
+        assert_eq!(memory.query().accounted_bytes(), 0);
     }
 
     #[test]

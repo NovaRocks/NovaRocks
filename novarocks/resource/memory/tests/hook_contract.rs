@@ -135,8 +135,7 @@ fn remote_and_post_teardown_late_free_do_not_allocate_or_destroy_record_in_hook(
         a.pressure_projection().residual_metadata,
         OWNER_METADATA_BYTES
     );
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().residual_metadata, 0);
 }
 
@@ -151,14 +150,12 @@ fn zero_byte_publication_and_final_free_use_no_heap_calls_and_retain_an_origin()
     q.retire(&exited()).unwrap();
     drop(domain);
     drop(q);
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(
         a.pressure_projection().residual_metadata,
         OWNER_METADATA_BYTES
     );
     without_heap_calls(|| free(origin, 0));
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().residual_metadata, 0);
 }

@@ -15,75 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded reclamation of closed metadata and idle funding records.
+//! Explicit reclamation for the retained funding domain.
 use crate::{
     account::Path,
-    authority::{MemoryAuthority, Shared},
+    authority::MemoryAuthority,
     domain::FundingDomain,
     error::CapacityError,
     sync::{Arc, Ordering},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MaintenanceReason {
-    CapacityReduced,
-    ShortageCandidate,
-    ExplicitLocalReclaim,
-}
-
-#[derive(Debug)]
-pub(crate) struct RecordVisitBudget {
-    remaining: usize,
-}
-
-impl RecordVisitBudget {
-    pub const fn new(remaining: usize) -> Self {
-        Self { remaining }
-    }
-
-    pub const fn remaining(&self) -> usize {
-        self.remaining
-    }
-
-    pub(crate) fn spend(&mut self, visits: usize) -> bool {
-        let Some(remaining) = self.remaining.checked_sub(visits) else {
-            return false;
-        };
-        self.remaining = remaining;
-        true
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct MaintenanceState {
-    epoch: u64,
-    cursor: usize,
-    upper: usize,
-    domain_upper: usize,
-    busy: bool,
-    pending: bool,
-    deferred_active: u64,
-    observation_visits: usize,
-    draining_visits: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoverageReceipt {
-    pub complete: bool,
-    pub deferred_active: u64,
-}
-
-impl MaintenanceState {
-    fn receipt(&self) -> CoverageReceipt {
-        CoverageReceipt {
-            complete: !self.busy
-                && self.cursor == self.upper
-                && self.observation_visits == 0
-                && self.draining_visits == Some(0),
-            deferred_active: self.deferred_active,
-        }
-    }
-}
 
 // FundingDomain identity equality never compares sampled allocation facts.
 impl PartialEq for FundingDomain {
@@ -93,92 +32,44 @@ impl PartialEq for FundingDomain {
 }
 impl Eq for FundingDomain {}
 
-pub(crate) fn request(shared: &Shared, _reason: MaintenanceReason) -> u64 {
-    let mut m = shared.maintenance.lock().unwrap();
-    if !m.pending {
-        m.epoch += 1;
-        m.cursor = 0;
-        m.domain_upper = shared.domains.lock().unwrap().upper;
-        m.upper = m.domain_upper + shared.accounts.lock().unwrap().upper;
-        m.pending = true;
-        m.deferred_active = 0;
-        m.observation_visits = shared.observation_lanes.lock().unwrap().span();
-        m.draining_visits = None;
-    }
-    m.epoch
-}
 impl MemoryAuthority {
-    pub fn request_maintenance(&self, reason: MaintenanceReason) -> u64 {
-        request(&self.shared, reason)
-    }
-    pub fn maintain(&self, budget: usize) -> CoverageReceipt {
-        let mut budget = RecordVisitBudget::new(budget);
-        request(&self.shared, MaintenanceReason::ExplicitLocalReclaim);
-        let mut sweep = {
-            let mut m = self.shared.maintenance.lock().unwrap();
-            if m.busy {
-                return m.receipt();
-            }
-            // Preserve visible progress while the owner performs visits
-            // outside the coordinator lock.
-            m.busy = true;
-            MaintenanceState { busy: false, ..*m }
-        };
-        while sweep.cursor < sweep.upper && budget.spend(1) {
-            let cursor = sweep.cursor;
-            if cursor < sweep.domain_upper {
-                let record = self.shared.domains.lock().unwrap().records[cursor].clone();
-                if let Some(record) = record {
-                    let domain = FundingDomain(record);
-                    domain.settle();
-                    let mut state = domain.0.state.lock().unwrap();
-                    if state.active {
-                        state.drain_requested = true;
-                        sweep.deferred_active += 1;
-                    } else {
-                        drop(state);
-                        domain.drain_idle();
-                        self.reclaim_record(domain, cursor);
-                    }
-                }
+    /// Reclaim the original idle funding and closed allocation records.
+    /// Active scopes keep their issued bytes until their own safe boundary.
+    pub fn reclaim_idle_funding(&self) {
+        let _current = self.shared.reclaim.lock().unwrap();
+        let domain_upper = self.shared.domains.lock().unwrap().upper;
+        for index in 0..domain_upper {
+            let record = self.shared.domains.lock().unwrap().records[index].clone();
+            let Some(record) = record else {
+                continue;
+            };
+            let domain = FundingDomain(record);
+            domain.settle();
+            let mut state = domain.0.state.lock().unwrap();
+            if state.active {
+                state.drain_requested = true;
             } else {
-                let index = cursor - sweep.domain_upper;
-                let account = self.shared.accounts.lock().unwrap().records[index]
-                    .as_ref()
-                    .and_then(|a| a.upgrade())
-                    .map(crate::Account);
-                if let Some(account) = account {
-                    account.return_slack(u64::MAX);
-                }
+                drop(state);
+                domain.drain_idle();
+                self.reclaim_record(domain, index);
             }
-            sweep.cursor += 1;
         }
+        let account_upper = self.shared.accounts.lock().unwrap().upper;
+        for index in 0..account_upper {
+            let account = self.shared.accounts.lock().unwrap().records[index]
+                .as_ref()
+                .and_then(|entry| entry.upgrade())
+                .map(crate::Account);
+            if let Some(account) = account {
+                account.return_slack(u64::MAX);
+            }
+        }
+        let observations = self.shared.observation_lanes.lock().unwrap().span();
+        self.shared.prune_observations(observations);
         let store = self.shared.record_store.store();
-        if sweep.cursor == sweep.upper {
-            let visits = self
-                .shared
-                .prune_observations(sweep.observation_visits.min(budget.remaining()));
-            assert!(budget.spend(visits));
-            sweep.observation_visits -= visits;
-            if sweep.observation_visits == 0 {
-                let pending = sweep
-                    .draining_visits
-                    .get_or_insert_with(|| store.draining_len());
-                let batch = (*pending).min(budget.remaining());
-                let (visited, _) = store.reclaim_visits(batch);
-                assert!(budget.spend(visited));
-                *pending = if visited < batch {
-                    0
-                } else {
-                    *pending - visited
-                };
-            }
-        }
-        let receipt = sweep.receipt();
-        sweep.pending = !receipt.complete;
-        *self.shared.maintenance.lock().unwrap() = sweep;
-        receipt
+        store.reclaim(store.draining_len());
     }
+
     fn reclaim_record(&self, domain: FundingDomain, index: usize) {
         loop {
             let affiliation = domain.affiliation();

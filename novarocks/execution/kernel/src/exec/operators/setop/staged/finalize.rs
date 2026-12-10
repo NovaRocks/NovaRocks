@@ -30,7 +30,7 @@ use crate::{
             BulkBuildGraph, BulkBuildPreparation, BulkWork, IndexPurpose, SealedCapture,
         },
         pipeline::{
-            driver_step::{DriverStep, StepWork, WorkPages},
+            driver_step::{DriverStep, PublicationMemory, StepWork, WorkPages},
             operator::{
                 ExitFailure, ExitObservation, FinishWatch, InputConstructionFactory, Operator,
                 OperatorLifecycle,
@@ -57,7 +57,6 @@ use crate::{
         task::{ExecutionFailure, ExecutionResult},
     },
 };
-use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -264,13 +263,13 @@ impl SourceKernel for FinalizeSource {
                 .worker
                 .as_mut()
                 .ok_or_else(|| contract("set operation finalizer has no original worker"))?;
-            let account = ctx.delivery_account();
+            let publication = ctx.publication_memory();
             let (next, keys) = worker.step_with_delivery(
                 &prepared.frame,
                 ctx.pages(),
                 ctx.step_work(),
                 &work,
-                account,
+                publication,
             )?;
             if let (Some(count), Some(counter)) = (keys, &self.key_count) {
                 counter.set(i64::try_from(count).unwrap_or(i64::MAX));
@@ -421,7 +420,13 @@ impl FinalizeWorker {
         turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
-        self.step_with_delivery(frame, turn.pages(), &mut StepWork::default(), work, None)
+        self.step_with_delivery(
+            frame,
+            turn.pages(),
+            &mut StepWork::default(),
+            work,
+            Default::default(),
+        )
     }
 
     pub(super) fn step_with_delivery(
@@ -430,11 +435,11 @@ impl FinalizeWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
         let observable = frame.completion.observable();
         let generation = observable.generation();
-        let result = self.step_active(frame, pages, step, work, account);
+        let result = self.step_active(frame, pages, step, work, publication);
         match result {
             Err(cause)
                 if is_cancellation(&cause)
@@ -465,7 +470,7 @@ impl FinalizeWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<Option<NextStep>> {
         if self.key_preparation.is_none() {
             match frame.inputs.claim_start()? {
@@ -490,7 +495,7 @@ impl FinalizeWorker {
         let Some(graph) = preparation.advance(frame, pages, step, work)? else {
             return Ok(Some(NextStep::Runnable));
         };
-        if frame.install_keys(graph, &mut preparation.obligation, work, account)? {
+        if frame.install_keys(graph, &mut preparation.obligation, work, publication)? {
             self.key_preparation = None;
             Ok(Some(NextStep::Runnable))
         } else {
@@ -504,7 +509,7 @@ impl FinalizeWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<Option<NextStep>> {
         let Some(preparation) = self.bitmap_preparation.as_mut() else {
             return Ok(None);
@@ -544,7 +549,7 @@ impl FinalizeWorker {
             work.control,
             contract,
         )?;
-        if frame.install_bitmap(keys, init, work, account)? {
+        if frame.install_bitmap(keys, init, work, publication)? {
             Ok(Some(NextStep::Runnable))
         } else {
             Ok(self.retire(frame)?.then_some(NextStep::Finished))
@@ -557,7 +562,7 @@ impl FinalizeWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<(Option<NextStep>, Option<usize>)> {
         if frame.completion.remaining_demand()? == RemainingDemand::Released {
             return Ok((self.retire(frame)?.then_some(NextStep::Finished), None));
@@ -569,16 +574,23 @@ impl FinalizeWorker {
                 Ok((self.retire(frame)?.then_some(NextStep::Finished), None))
             }
             Phase::Failed(cause) => Err(cause),
-            Phase::Collecting => Ok((self.begin_keys(frame, pages, step, work, account)?, None)),
+            Phase::Collecting => Ok((
+                self.begin_keys(frame, pages, step, work, publication)?,
+                None,
+            )),
             Phase::WaitingForKeyWorkers => Ok((
-                self.prepare_bitmap(frame, pages, step, work, account)?,
+                self.prepare_bitmap(frame, pages, step, work, publication)?,
                 None,
             )),
             Phase::Keys { graph, .. } => {
-                let next = match self
-                    .keys
-                    .step_with_delivery(&graph, &changed, pages, step, work, account)?
-                {
+                let next = match self.keys.step_with_delivery(
+                    &graph,
+                    &changed,
+                    pages,
+                    step,
+                    work,
+                    publication,
+                )? {
                     KeyWorkerStep::Finished => {
                         drop(graph);
                         self.keys_finished = true;
@@ -587,7 +599,7 @@ impl FinalizeWorker {
                                 keys,
                                 directory: None,
                             });
-                        self.prepare_bitmap(frame, pages, step, work, account)?
+                        self.prepare_bitmap(frame, pages, step, work, publication)?
                     }
                     KeyWorkerStep::Progressed => Some(NextStep::Runnable),
                     KeyWorkerStep::Blocked => None,
@@ -604,7 +616,7 @@ impl FinalizeWorker {
                             return match bitmap.init.try_freeze()? {
                                 BitmapFreeze::Ready(bits) => Ok((
                                     Some(NextStep::Runnable),
-                                    frame.publish(bits, work, account)?,
+                                    frame.publish(bits, work, publication)?,
                                 )),
                                 BitmapFreeze::Pending | BitmapFreeze::Frozen => Ok((None, None)),
                                 BitmapFreeze::Retired => Ok((Some(NextStep::Runnable), None)),

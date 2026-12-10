@@ -88,20 +88,10 @@ pub(crate) trait RootProducerJob: Send + Sync {
 
 #[cfg(test)]
 pub(crate) fn test_job_observation() -> &'static LaneShards {
-    use novarocks_memory::{AccountKind, ExternalRef, MemoryAuthority};
-    use std::sync::OnceLock;
-
-    static TEST: OnceLock<(Arc<MemoryAuthority>, LaneShards)> = OnceLock::new();
-    &TEST
-        .get_or_init(|| {
-            let authority = crate::worker_test_support::test_memory_authority();
-            let account = authority
-                .create_account(AccountKind::Work, ExternalRef::NONE)
-                .unwrap();
-            let observation = account.create_lane_shards();
-            (authority, observation)
-        })
-        .1
+    static TEST: std::sync::OnceLock<LaneShards> = std::sync::OnceLock::new();
+    TEST.get_or_init(|| {
+        crate::worker_test_support::test_local_memory().create_service_observation()
+    })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RootCleanupProgress {
@@ -1675,9 +1665,8 @@ mod tests {
     }
 
     #[test]
-    fn m03a_pool_cancel_and_dispose_run_under_the_original_work_observation() {
+    fn root_pool_cancel_and_dispose_keep_the_original_job_observation() {
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, binding::flush_current};
-        use novarocks_memory::{AccountKind, ExternalRef};
         use std::hint::black_box;
 
         struct ObservedJob {
@@ -1726,11 +1715,7 @@ mod tests {
             }
         }
 
-        let authority = crate::worker_test_support::test_memory_authority();
-        let owner = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap()
-            .create_lane_shards();
+        let owner = crate::worker_test_support::test_local_memory().create_service_observation();
         let (pool, budget) = pool(1);
         let phases = Arc::new(Mutex::new(Vec::with_capacity(4)));
         let gate = Arc::new(Gate::default());

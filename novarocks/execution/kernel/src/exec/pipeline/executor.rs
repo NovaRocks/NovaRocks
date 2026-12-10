@@ -694,7 +694,7 @@ pub fn run_compiled_write_layout_component_for_test(
     + 'static,
 ) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
-    use crate::runtime::execution_runtime::test_execution_runtime_with_functions;
+    use crate::runtime::execution_runtime::component_worker_runtime;
     use crate::runtime::function_set::ExecutionFunctionSetBuilder;
     use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::CompiledWriterBindings;
@@ -751,7 +751,7 @@ pub fn run_compiled_write_layout_component_for_test(
         .catalog_builder_mut()
         .register(definition.clone())
         .unwrap();
-    let runtime = test_execution_runtime_with_functions(Arc::new(functions.seal().unwrap()));
+    let (runtime, _pump) = component_worker_runtime(Arc::new(functions.seal().unwrap()));
     let result = run_compiled_component_with_writers(
         program,
         Arc::clone(&runtime),

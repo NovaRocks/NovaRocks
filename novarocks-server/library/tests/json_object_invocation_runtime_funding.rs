@@ -39,47 +39,37 @@ use novarocks_functions::{
     json_value::{Kind, Node},
 };
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
-use novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES;
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_memory::{
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, QueryContext,
+};
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
-use std::{
-    num::NonZeroU64,
-    sync::{Arc, Mutex},
-};
-use support::{
-    batch_for_arguments, pooled_runtime_for_names, program_for_arguments, runtime_for_names, site,
-    task,
-};
+use std::sync::{Arc, Mutex};
+use support::{batch_for_arguments, pooled_runtime_for_names, program_for_arguments, site, task};
 
 static JSON_TEST_OWNER: Mutex<()> = Mutex::new(());
 
-fn binding(query: i64) -> QueryMemoryBinding {
-    binding_with_work_limit(query, false)
+fn binding(query: i64) -> (Arc<LocalMemoryManager>, QueryMemoryBinding) {
+    binding_with_limit(query, 12 << 20)
 }
 
-fn binding_with_work_limit(query: i64, governed: bool) -> QueryMemoryBinding {
-    binding_with_limit(query, governed.then_some(12 << 20))
-}
-
-fn binding_with_limit(query: i64, work_limit: Option<u64>) -> QueryMemoryBinding {
-    let bytes = 16u64 << 20;
-    let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
-    cfg.max_accounts = 8;
-    cfg.max_active_owners = 16;
-    cfg.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = if let Some(limit) = work_limit {
-        authority.create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
-    } else {
-        authority.create_account(AccountKind::Work, ExternalRef::NONE)
-    }
-    .unwrap();
-    let execution = novarocks_types::identity::QueryExecutionId::new(
+fn binding_with_limit(query: i64, limit: u64) -> (Arc<LocalMemoryManager>, QueryMemoryBinding) {
+    let manager = Arc::new(LocalMemoryManager::for_worker(16 << 20, 4 << 20, 12 << 20).unwrap());
+    let execution = novarocks_types::QueryExecutionId::new(
         novarocks_types::QueryId::new(37, query),
-        novarocks_types::identity::AttemptId::new(1).unwrap(),
+        novarocks_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
-    QueryMemoryBinding::try_new(execution, authority, account).unwrap()
+    let context = manager
+        .open_query(ExternalRef::new(37, query as u64), Some(limit))
+        .unwrap();
+    let scope = context
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+    (manager, binding)
 }
 
 #[test]
@@ -88,8 +78,8 @@ fn native_json_task_keeps_original_tracker_until_last_backing_alias_on_another_t
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding(309);
-    let runtime = runtime_for_names(&binding, &["json_parse"]);
+    let (memory, binding) = binding(309);
+    let (runtime, _pump) = pooled_runtime_for_names(memory, &["json_parse"]);
     let program = program_for_arguments(
         "json_parse",
         &[FunctionValueType::new(DataType::Utf8, true)],
@@ -166,8 +156,8 @@ fn json_value_task_publishes_typed_parse_data_and_requires_an_allocation_host() 
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding(311);
-    let runtime = runtime_for_names(&binding, &["json_parse"]);
+    let (memory, binding) = binding(311);
+    let (runtime, _pump) = pooled_runtime_for_names(memory, &["json_parse"]);
     let program = program_for_arguments(
         "json_parse",
         &[FunctionValueType::new(DataType::Utf8, true)],
@@ -218,9 +208,15 @@ fn publish_driver_step<T>(binding: &QueryMemoryBinding, body: impl FnOnce() -> T
     output
 }
 
-fn query_and_residual_tagged_bytes() -> i128 {
-    let sample = novarocks_server_application::memory_observation::attribution_snapshot();
-    sample.classified[0].tagged_bytes + sample.classified[1].tagged_bytes
+fn close_original_task(binding: QueryMemoryBinding) -> QueryContext {
+    let query = binding.memory_scope().unwrap().query().clone();
+    let retained = query.accounted_bytes();
+    assert!(retained > 0);
+    assert_eq!(query.pool().residual_bytes(), 0);
+    drop(binding);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().residual_bytes(), retained);
+    query
 }
 
 #[test]
@@ -230,9 +226,9 @@ fn selected_json_text_releases_each_ordinary_backing() {
         .unwrap_or_else(|error| error.into_inner());
     let _ = novarocks_server_application::memory_observation::snapshot();
     for reversed in [false, true] {
-        let binding = binding_with_work_limit(401, true);
+        let (memory, binding) = binding(401);
         let names = ["json_parse", "json_format"];
-        let runtime = runtime_for_names(&binding, &names);
+        let (runtime, _pump) = pooled_runtime_for_names(memory, &names);
         let parse = program_for_arguments(
             "json_parse",
             &[FunctionValueType::new(DataType::Utf8, true)],
@@ -309,36 +305,29 @@ fn selected_json_text_releases_each_ordinary_backing() {
         drop(parse);
         runtime.shutdown_driver_execution().unwrap();
         drop(runtime);
-        let retained = query_and_residual_tagged_bytes();
-        let visible_bytes = aliases.iter().map(|alias| alias.len() as u64).sum::<u64>();
-        let before_retirement = binding.account().work_committed_bytes().unwrap();
-        binding.account().retire_after_owner_exit().unwrap();
-        let commitment = binding.account().work_committed_bytes().unwrap();
-        assert!(commitment >= visible_bytes && commitment <= before_retirement);
-        assert_eq!(query_and_residual_tagged_bytes(), retained);
+        let query = close_original_task(binding);
+        let pool = query.pool();
+        let visible_bytes = aliases.iter().map(|alias| alias.len() as i64).sum::<i64>();
+        let retained = pool.residual_bytes();
+        assert!(retained >= visible_bytes);
         let duplicate = aliases.clone();
         drop(duplicate);
-        assert_eq!(query_and_residual_tagged_bytes(), retained);
-        assert_eq!(binding.account().work_committed_bytes(), Some(commitment));
+        assert_eq!(pool.residual_bytes(), retained);
         if reversed {
             aliases.reverse();
         }
         let mut live_bytes = visible_bytes;
         for alias in aliases {
-            let before_free = query_and_residual_tagged_bytes();
-            let before_commitment = binding.account().work_committed_bytes().unwrap();
-            let bytes = alias.len() as u64;
+            let before = pool.residual_bytes();
+            let bytes = alias.len() as i64;
             std::thread::spawn(move || drop(alias)).join().unwrap();
-            let physical_drop = before_free - query_and_residual_tagged_bytes();
-            if bytes >= ATTRIBUTION_THRESHOLD_BYTES as u64 {
-                assert!(physical_drop >= i128::from(bytes));
-            }
             live_bytes -= bytes;
-            // Backings release independently while their other aliases remain charged.
-            let committed = binding.account().work_committed_bytes().unwrap();
-            assert!(committed >= live_bytes && committed <= before_commitment);
+            let after = pool.residual_bytes();
+            assert!(before - after >= bytes);
+            assert!(after >= live_bytes);
         }
-        assert_eq!(binding.account().work_committed_bytes(), Some(0));
+        assert_eq!(pool.residual_bytes(), 0);
+        assert_eq!(pool.accounted_bytes(), 0);
     }
 }
 
@@ -386,8 +375,8 @@ fn selected_json_path_keeps_the_original_work_through_the_last_output_alias() {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding_with_work_limit(411, true);
-    let runtime = runtime_for_names(&binding, &["__json_path_query"]);
+    let (memory, binding) = binding(411);
+    let (runtime, _pump) = pooled_runtime_for_names(memory, &["__json_path_query"]);
     let (program, site) = compile_json_path_root(
         "SELECT JSON_QUERY(doc, 'lax $.payload' RETURNING JSON WITH UNCONDITIONAL ARRAY WRAPPER) FROM t",
         &[Field::new("doc", DataType::Utf8, true)],
@@ -423,20 +412,21 @@ fn selected_json_path_keeps_the_original_work_through_the_last_output_alias() {
     drop(frame);
     runtime.shutdown_driver_execution().unwrap();
     drop(runtime);
-    binding.account().retire_after_owner_exit().unwrap();
-    assert!(binding.account().work_committed_bytes().unwrap() >= alias.len() as u64);
+    let query = close_original_task(binding);
+    assert!(query.pool().residual_bytes() >= alias.len() as i64);
     std::thread::spawn(move || drop(alias)).join().unwrap();
-    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert_eq!(query.pool().residual_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 0);
 }
 
 #[test]
-fn selected_json_path_merges_dynamic_defaults_before_original_work_retires() {
+fn selected_json_path_merges_dynamic_defaults_before_task_memory_retires() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding_with_work_limit(412, true);
-    let runtime = runtime_for_names(&binding, &["__json_path_value"]);
+    let (memory, binding) = binding(412);
+    let (runtime, _pump) = pooled_runtime_for_names(memory, &["__json_path_value"]);
     let (program, site) = compile_json_path_root(
         "SELECT JSON_VALUE(doc, 'lax $.payload' DEFAULT fallback ON EMPTY) FROM t",
         &[
@@ -496,10 +486,11 @@ fn selected_json_path_merges_dynamic_defaults_before_original_work_retires() {
     drop(frame);
     runtime.shutdown_driver_execution().unwrap();
     drop(runtime);
-    binding.account().retire_after_owner_exit().unwrap();
-    assert!(binding.account().work_committed_bytes().unwrap() >= 1024);
+    let query = close_original_task(binding);
+    assert!(query.pool().residual_bytes() >= 1024);
     std::thread::spawn(move || drop(aliases)).join().unwrap();
-    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert_eq!(query.pool().residual_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 0);
 }
 
 #[test]
@@ -508,8 +499,8 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding_with_work_limit(402, true);
-    let runtime = runtime_for_names(&binding, &["json_parse"]);
+    let (memory, binding) = binding(402);
+    let (runtime, _pump) = pooled_runtime_for_names(memory, &["json_parse"]);
     let program = program_for_arguments(
         "json_parse",
         &[FunctionValueType::new(DataType::Utf8, true)],
@@ -550,33 +541,28 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
     drop(program);
     runtime.shutdown_driver_execution().unwrap();
     drop(runtime);
-    let retained = query_and_residual_tagged_bytes();
-    let before_retirement = binding.account().work_committed_bytes().unwrap();
-    binding.account().retire_after_owner_exit().unwrap();
-    assert_eq!(query_and_residual_tagged_bytes(), retained);
-    let committed = binding.account().work_committed_bytes().unwrap();
+    let query = close_original_task(binding);
     let diagnostic_backing = std::mem::size_of::<novarocks_functions::RowDataError>() * rows.len();
-    assert!(committed >= diagnostic_backing as u64 && committed <= before_retirement);
+    assert!(query.pool().residual_bytes() >= diagnostic_backing as i64);
     std::thread::spawn(move || {
         assert_eq!(alias[127].selected_ordinal(), 127);
         assert_eq!(alias[127].message(), "Invalid JSON input");
     })
     .join()
     .unwrap();
-    assert!(retained - query_and_residual_tagged_bytes() >= i128::from(committed));
-    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert_eq!(query.pool().residual_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 0);
 }
 
 #[test]
-fn nonterminal_json_wildcard_peaks_in_original_work_and_refunds_before_publication() {
+fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_limit() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _allocator = novarocks_server_application::memory_observation::snapshot();
 
-    const WORK_LIMIT: u64 = 64 << 10;
-    let binding = binding_with_limit(413, Some(WORK_LIMIT));
-    let runtime = runtime_for_names(&binding, &["__json_path_exists"]);
+    const LOW_LIMIT: u64 = 64 << 10;
+    const HIGH_LIMIT: u64 = 12 << 20;
     let (program, site) = compile_json_path_root(
         "SELECT JSON_EXISTS(doc, 'strict $[*].x' ERROR ON ERROR) FROM t",
         &[Field::new("doc", DataType::Utf8, false)],
@@ -595,14 +581,6 @@ fn nonterminal_json_wildcard_peaks_in_original_work_and_refunds_before_publicati
         )],
     )
     .unwrap();
-    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
-        program,
-        site,
-        Arc::clone(&runtime),
-        task(&binding),
-        Some(binding.clone()),
-    )
-    .unwrap();
     let warm = arrow::record_batch::RecordBatch::try_new(
         input.schema(),
         vec![path_text_input(
@@ -611,26 +589,66 @@ fn nonterminal_json_wildcard_peaks_in_original_work_and_refunds_before_publicati
         )],
     )
     .unwrap();
-    // Produce any persistent invocation state before sampling the original
-    // Work. The measured call still receives and evaluates the full array.
-    drop(frame.evaluate(&warm).unwrap());
-    let work = binding.account();
-    let baseline = work.work_committed_bytes().unwrap();
-    let prior_peak = work.work_peak_committed_bytes().unwrap();
-    let domains = binding.authority().funding_domains_created();
-    assert!(prior_peak < WORK_LIMIT);
-    let output = binding
-        .run_attributed(|| frame.evaluate(&input))
-        .unwrap()
+
+    for limit in [HIGH_LIMIT, LOW_LIMIT] {
+        let (memory, binding) = binding_with_limit(413, limit);
+        let (runtime, _pump) = pooled_runtime_for_names(memory, &["__json_path_exists"]);
+        let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+            Arc::clone(&program),
+            site,
+            Arc::clone(&runtime),
+            task(&binding),
+            Some(binding.clone()),
+        )
         .unwrap();
-    let peak = work.work_peak_committed_bytes().unwrap();
-    assert!(peak > WORK_LIMIT && peak - prior_peak >= ATTRIBUTION_THRESHOLD_BYTES as u64);
-    let output = output.as_any().downcast_ref::<BooleanArray>().unwrap();
-    assert_eq!(output.iter().collect::<Vec<_>>(), vec![Some(true)]);
-    assert_eq!(work.work_committed_bytes(), Some(baseline));
-    assert_eq!(binding.authority().funding_domains_created(), domains);
-    binding.check_publication().unwrap();
-    runtime.shutdown_driver_execution().unwrap();
+        // Warm persistent invocation state before measuring the full input.
+        drop(publish_driver_step(&binding, || {
+            frame.evaluate(&warm).unwrap()
+        }));
+        let scope = binding.memory_scope().unwrap();
+        let baseline = scope.accounted_bytes();
+        assert!(scope.peak_bytes() < LOW_LIMIT);
+        let process_before = novarocks_server_application::memory_observation::snapshot();
+        let output = binding
+            .run_attributed(|| frame.evaluate(&input))
+            .unwrap()
+            .unwrap();
+        let process_after = novarocks_server_application::memory_observation::snapshot();
+        assert!(
+            process_after.allocated_total_bytes - process_before.allocated_total_bytes > LOW_LIMIT
+        );
+        let output = output.as_any().downcast_ref::<BooleanArray>().unwrap();
+        assert_eq!(output.iter().collect::<Vec<_>>(), vec![Some(true)]);
+        assert_eq!(scope.accounted_bytes(), baseline);
+
+        let publication = binding.check_publication();
+        if limit == HIGH_LIMIT {
+            publication.unwrap();
+        } else {
+            use novarocks_execution_contract::failure::FailureProjection;
+            let refusal = publication.unwrap_err().failure_fact();
+            let report = scope.check_limit().unwrap_err();
+            let bytes = refusal.resource().unwrap();
+            assert_eq!(report.limit_bytes, LOW_LIMIT);
+            assert_eq!(bytes.limit, Some(report.limit_bytes));
+            assert_eq!(bytes.committed, u64::try_from(report.allocated_bytes).ok());
+            assert_eq!(bytes.requested, Some(report.delta_bytes));
+            assert!(
+                i128::from(report.allocated_bytes) + i128::from(report.delta_bytes)
+                    > i128::from(LOW_LIMIT)
+            );
+            assert_eq!(
+                binding.check_publication().unwrap_err().failure_fact(),
+                refusal
+            );
+        }
+        let query = scope.query().clone();
+        drop(frame);
+        drop(binding);
+        runtime.shutdown_driver_execution().unwrap();
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(query.pool().accounted_bytes(), 0);
+    }
 }
 
 #[test]
@@ -662,8 +680,8 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
         vec![Arc::new(Int64Array::from_iter_values(0..ROWS as i64))],
     )
     .unwrap();
-    let binding = binding_with_limit(415, Some(512 << 10));
-    let runtime = runtime_for_names(&binding, &["__operator_add"]);
+    let (memory, binding) = binding_with_limit(415, 512 << 10);
+    let (runtime, _pump) = pooled_runtime_for_names(memory, &["__operator_add"]);
     let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
         program,
         site,
@@ -673,10 +691,9 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     )
     .unwrap();
 
-    let work = binding.account();
-    let baseline = work.work_committed_bytes().unwrap();
-    let prior_peak = work.work_peak_committed_bytes().unwrap();
-    let domains = binding.authority().funding_domains_created();
+    let scope = binding.memory_scope().unwrap();
+    let baseline = scope.accounted_bytes();
+    let process_before = novarocks_server_application::memory_observation::snapshot();
     let output = binding
         .run_attributed(|| frame.evaluate(&input))
         .unwrap()
@@ -687,16 +704,21 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
 
     // Every candidate evaluates to a distinct BIGINT array with a real
     // backing above the allocator's attribution threshold. Retaining all
-    // candidate batches would push the original Work peak past this bound.
+    // candidate batches would meet the reporting quantum and exceed the limit.
     let candidate_bytes = (ROWS * size_of::<i64>()) as u64;
-    let peak = work.work_peak_committed_bytes().unwrap();
-    assert!(peak >= prior_peak + candidate_bytes, "Work peak was {peak}");
-    assert!(peak < baseline + candidate_bytes * CANDIDATES as u64);
+    let peak = scope.peak_bytes();
+    let process_after = novarocks_server_application::memory_observation::snapshot();
+    assert!(
+        process_after.allocated_total_bytes - process_before.allocated_total_bytes
+            >= candidate_bytes
+    );
+    assert!(
+        i128::from(peak) < i128::from(baseline) + i128::from(candidate_bytes) * CANDIDATES as i128
+    );
     binding.check_publication().unwrap();
     drop(output);
     drop(frame);
-    assert_eq!(work.work_committed_bytes(), Some(baseline));
-    assert_eq!(binding.authority().funding_domains_created(), domains);
+    assert_eq!(scope.accounted_bytes(), baseline);
     runtime.shutdown_driver_execution().unwrap();
 }
 
@@ -789,7 +811,7 @@ fn observe_preparation(
     memory: Arc<novarocks_memory::LocalMemoryManager>,
     package: Vec<u8>,
     topology: novarocks_execution_contract::ExchangeTopology,
-    functions: &[&str],
+    runtime: Arc<novarocks_execution::runtime::execution_runtime::ExecutionRuntime>,
 ) -> novarocks_native_adapter::worker_task_execution::NativePreparationMemoryObservation {
     use novarocks_native_adapter::worker_task_execution::{
         CompiledPackageInterpreter, observe_original_native_preparation,
@@ -809,17 +831,7 @@ fn observe_preparation(
         novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
         Arc::new(providers),
     ));
-    let (runtime, _pump) = pooled_runtime_for_names(memory.clone(), functions);
-    let observation = observe_original_native_preparation(
-        binding,
-        memory,
-        runtime.clone(),
-        compiler,
-        package,
-        topology,
-    );
-    runtime.shutdown_driver_execution().unwrap();
-    observation
+    observe_original_native_preparation(binding, memory, runtime, compiler, package, topology)
 }
 
 #[test]
@@ -851,12 +863,13 @@ fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits()
         FROM (VALUES ('{{"x":"a"}}'), ('{{"x":"b"}}')) AS t(doc)"#
     );
     let (package, topology) = static_path_package(&sql, binding.execution());
+    let (runtime, _pump) = pooled_runtime_for_names(manager.clone(), &["__json_path_exists"]);
     let result = observe_preparation(
         &binding,
         manager.clone(),
         package,
         topology,
-        &["__json_path_exists"],
+        Arc::clone(&runtime),
     );
     assert!(result.installed);
     assert!(result.refusal.is_none());
@@ -890,7 +903,6 @@ fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits()
         )],
     )
     .unwrap();
-    let (runtime, _pump) = pooled_runtime_for_names(manager.clone(), &["__json_path_exists"]);
     let binding = binding.for_task(1).unwrap();
     let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
         program.clone(),

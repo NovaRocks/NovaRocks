@@ -56,8 +56,7 @@ fn many_historical_residuals_do_not_exhaust_concurrent_owner_admission() {
     for origin in origins.into_iter().rev() {
         free(origin, 128);
     }
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(3).complete {}
+    a.reclaim_idle_funding();
     let pressure = a.pressure_projection();
     assert_eq!(pressure.residual_committed, 0);
     assert_eq!(pressure.residual_metadata, 0);
@@ -107,7 +106,6 @@ fn multiple_ancestor_retirements_keep_metadata_and_payload_on_one_live_branch() 
     drop(task);
     drop(q);
     drop(group);
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().residual_committed, 0);
 }

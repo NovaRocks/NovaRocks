@@ -182,76 +182,74 @@ fn l5_true_token_access_prevents_reuse_then_old_generation_is_rejected() {
 }
 
 #[test]
-fn l4_query_handoff_late_free_flush_and_control_reclaim_keep_one_record() {
+fn l4_task_close_flush_and_remote_free_keep_the_pool_and_original_record_consistent() {
     model(|| {
-        use crate::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence};
-        let mut config = AuthorityConfig::new(65_536, 65_536, 0);
-        config.max_accounts = 2;
-        config.max_active_owners = 1;
-        config.metadata_budget_bytes = 4_096;
-        let authority = loom::sync::Arc::new(MemoryAuthority::new(config).unwrap());
-        let query = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
+        use crate::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, sync::Arc,
+        };
+
+        let manager = LocalMemoryManager::for_worker(4096, 0, 2048).unwrap();
+        let query = manager.open_query(ExternalRef::new(3, 4), None).unwrap();
+        let store = RecordStorePin::owned(crate::lane::UNATTRIBUTED_RECORDS + 4);
+        let scope = query
+            .open_scope(
+                &store,
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+                None,
+            )
             .unwrap();
-        let lane = query.create_lane().unwrap();
-        let reference = lane.reference();
-        let store = authority.shared.record_store.clone();
+        let reference = scope.record_ref();
+        let producer_scope = scope.clone();
         let producer_store = store.clone();
-        let release_store = store.clone();
+        let free_store = store.clone();
+        let collector_store = store.clone();
         let (send, receive) = loom::sync::mpsc::channel();
         let (published, await_publication) = loom::sync::mpsc::channel();
+
         let producer = thread::spawn(move || {
             let mut slot = SlotCore::new();
-            // SAFETY: held owner publishes a successful allocation; an outer
-            // service step's pending slot retains its independent lifetime pin.
+            // SAFETY: the Task owns the record while publishing the allocation.
+            // Its slot independently pins the not-yet-reported facts.
             unsafe {
                 slot.add(producer_store.store(), reference, 600, 0, 1, true);
             }
+            drop(producer_scope);
             published.send(()).unwrap();
-            drop(lane);
             send.send(reference).unwrap();
             thread::yield_now();
-            // SAFETY: this exact pending slot uniquely owns its final pin.
-            unsafe {
-                slot.flush(producer_store.store());
-            }
+            // SAFETY: this is the only final flush of the original pin.
+            unsafe { slot.flush(producer_store.store()) };
         });
-        let retiring = authority.clone();
         let retire = thread::spawn(move || {
             await_publication.recv().unwrap();
-            query
-                .retire(&TeardownEvidence {
-                    tasks_exited: true,
-                    operators_destroyed: true,
-                    io: &[],
-                    now_ns: 1,
-                })
-                .unwrap();
+            drop(scope);
             assert_eq!(
-                retiring
-                    .shared
-                    .record_store
+                collector_store
                     .store()
                     .resolve(reference)
                     .unwrap()
                     .responsibility_class(),
                 ResponsibilityClass::Residual
             );
-            retiring.maintain(32);
+            collector_store.store().reclaim_exact(reference);
         });
         let free = thread::spawn(move || {
             let reference = receive.recv().unwrap();
-            // SAFETY: this is the producer's genuine distinct allocation,
-            // released once; source slot/count retains backing to final access.
-            unsafe {
-                SlotCore::direct(release_store.store(), reference, -600, 0, -1);
-            }
+            // SAFETY: the matching physical release consumes the one allocation.
+            // A negative count reaches the record before the owner's positive
+            // count only while the original slot still owns its pin.
+            unsafe { SlotCore::direct(free_store.store(), reference, -600, 0, -1) };
         });
         producer.join().unwrap();
         retire.join().unwrap();
         free.join().unwrap();
-        authority.maintain(32);
-        assert!(store.store().snapshot_ref(reference).is_none());
+        assert_eq!(query.accounted_bytes(), 0);
+        let pool = manager.pool().unwrap();
+        assert_eq!(pool.accounted_bytes(), 0);
+        assert_eq!(pool.residual_bytes(), 0);
+        assert!(store.store().reclaim_exact(reference));
+        assert!(store.store().resolve(reference).is_none());
         let faults = store.store().faults.snapshot();
         assert_eq!(
             (

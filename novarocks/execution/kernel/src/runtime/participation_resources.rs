@@ -127,24 +127,23 @@ impl Drop for ParticipationTaskGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_memory::{AccountKind, ExternalRef, MemoryAuthority};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     use novarocks_types::{AttemptId, QueryId};
 
     fn context() -> Arc<ParticipationResources> {
-        let authority = Arc::new(
-            MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-                1 << 24,
-                1 << 23,
-                1 << 23,
-            ))
-            .unwrap(),
-        );
+        let manager = LocalMemoryManager::for_worker(1 << 24, 1 << 23, 1 << 23).unwrap();
         let execution =
             QueryExecutionId::new(QueryId::new(78301, 78302), AttemptId::new(1).unwrap()).unwrap();
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::new(78301, 78302))
+        let query = manager
+            .open_query(ExternalRef::new(78301, 78302), None)
             .unwrap();
-        let binding = QueryMemoryBinding::try_new(execution, authority, account).unwrap();
+        let original = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("RuntimeFilter"),
+            )
+            .unwrap();
+        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, original).unwrap();
         Arc::new(
             ParticipationResources::try_new(
                 execution,
@@ -158,17 +157,27 @@ mod tests {
     #[test]
     fn task_guards_reference_one_original_context_and_exit_independently() {
         let context = context();
-        let first = context.task_guard();
-        let second = context.task_guard();
+        let (first_binding, first) = context.prepare_task_memory(1).unwrap();
+        let (second_binding, second) = context.prepare_task_memory(1).unwrap();
+        let first_scope = first_binding.memory_scope().unwrap();
+        let second_scope = second_binding.memory_scope().unwrap();
+        assert_ne!(first_scope.record_ref(), second_scope.record_ref());
+        assert!(std::ptr::eq(
+            first_scope.query().pool(),
+            second_scope.query().pool()
+        ));
+        assert_eq!(first_scope.query().id(), second_scope.query().id());
         assert_eq!(context.active_tasks(), 2);
+        drop(first_binding);
         drop(first);
         assert_eq!(context.active_tasks(), 1);
+        drop(second_binding);
         drop(second);
         assert_eq!(context.active_tasks(), 0);
-        assert!(
-            !context.memory_binding().account().is_retired(),
-            "Task exit cannot release the Participation's original resources"
-        );
+        let original = context.memory_binding().memory_scope().unwrap();
+        original
+            .run(|| ())
+            .expect("the original Participation memory remains open");
     }
 
     #[test]

@@ -255,6 +255,36 @@ pub(crate) fn work_failure(failure: novarocks_memory::WorkPublicationError) -> E
     ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(failure))
 }
 
+/// The original Task's memory check carried to the point of publication.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PublicationMemory<'a> {
+    scope: Option<&'a novarocks_memory::MemoryScope>,
+    account: Option<&'a novarocks_memory::Account>,
+}
+
+impl<'a> PublicationMemory<'a> {
+    #[cfg(test)]
+    pub(crate) fn for_task(scope: &'a novarocks_memory::MemoryScope) -> Self {
+        Self {
+            scope: Some(scope),
+            account: None,
+        }
+    }
+
+    pub(crate) fn check(self) -> ExecutionResult<()> {
+        match self.scope {
+            Some(scope) => scope
+                .check_limit()
+                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause)),
+            None => check_work(self.account),
+        }
+    }
+
+    pub(crate) fn run<T>(self, run: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
+        run_work(self.account, run)
+    }
+}
+
 pub struct DriverStep<'a> {
     control: &'a RuntimeErrorState,
     work: &'a mut DriverTurn,
@@ -329,14 +359,17 @@ impl<'a> DriverStep<'a> {
         self.delivery_account
     }
 
-    pub(crate) fn check_publication(&self) -> ExecutionResult<()> {
-        match self.memory_scope {
-            Some(scope) => scope
-                .check_limit()
-                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause)),
-            None => check_work(self.delivery_account),
+    pub(crate) fn publication_memory(&self) -> PublicationMemory<'a> {
+        PublicationMemory {
+            scope: self.memory_scope,
+            account: self.delivery_account,
         }
-        .map_err(|error| self.locate(error))
+    }
+
+    pub(crate) fn check_publication(&self) -> ExecutionResult<()> {
+        self.publication_memory()
+            .check()
+            .map_err(|error| self.locate(error))
     }
 
     /// Bind a new request to this operator and its original Task memory.

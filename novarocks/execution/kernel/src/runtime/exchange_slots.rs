@@ -886,7 +886,6 @@ impl Drop for ActiveExchangeDecode<'_> {
 }
 
 impl ExchangeSlotInstance {
-    #[cfg(novarocks_dev_controls)]
     pub(super) fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
         self.instance.binding.as_ref()?.memory_scope()
     }
@@ -914,13 +913,9 @@ impl ExchangeSlotInstance {
 
     pub(super) fn in_work<T>(&self, step: impl FnOnce() -> T) -> Result<T, ExchangeFailure> {
         if let Some(binding) = &self.instance.binding
-            && let Some(scope) = binding.memory_scope()
+            && binding.memory_scope().is_some()
         {
-            let value = scope.run(step).map_err(|_| {
-                ExchangeSlotError::Publication(
-                    novarocks_memory::WorkPublicationError::BindingUnavailable.into(),
-                )
-            })?;
+            let value = binding.run_attributed(step)?;
             return binding
                 .check_live_limit()
                 .map(|()| value)

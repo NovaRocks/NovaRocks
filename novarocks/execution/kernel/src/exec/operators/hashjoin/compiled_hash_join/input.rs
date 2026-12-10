@@ -688,11 +688,11 @@ impl SinkKernel for JoinInputSink {
                 ctx.check_publication()?;
                 producers.finish()?;
             }
-            frame.inputs.normal_input_with_work(
+            frame.inputs.normal_input_checked(
                 self.slot
                     .ok_or_else(|| build_contract("join input finish has no installed E slot"))?,
                 receipt,
-                ctx.delivery_account(),
+                ctx.publication_memory(),
             )?;
             if presence_required && let Some(producers) = &mut self.producers {
                 ctx.check_publication()?;
