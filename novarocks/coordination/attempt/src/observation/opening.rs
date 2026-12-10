@@ -83,7 +83,9 @@ mod tests {
             },
             event: ObservationEvent::Fact {
                 source_revision: None,
-                fact: ObservationFact::Unknown(task.identity()),
+                fact: ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+                    task.identity(),
+                )),
             },
         }
     }

@@ -23,8 +23,8 @@
 
 #[cfg(test)]
 use novarocks_execution_contract::OperationOutcome;
-use std::fmt;
 use std::time::Duration;
+use std::{fmt, num::NonZeroU64};
 
 use crate::operation::OperationDispatchResult;
 use novarocks_coordination_types::StatusObservation;
@@ -108,6 +108,19 @@ pub enum TaskExecutionError {
     /// A Worker receipt did not settle the immutable domain intent that this
     /// query coordinator released.
     DomainReceipt(String),
+    QuiesceFenceConflict {
+        participation: ParticipationRef,
+        expected: (NonZeroU64, u64),
+        observed: (NonZeroU64, u64),
+    },
+    QuiesceAcceptedCount {
+        participation: ParticipationRef,
+        expected: u64,
+        observed: u64,
+    },
+    QuiesceAcceptedWithoutStatus {
+        task: TaskIdentity,
+    },
     /// A receipt addressed a different task, stage, query, or process.
     Identity(IdentityMismatch),
     /// An update would move one of a task's domains backwards.
@@ -180,13 +193,6 @@ pub enum CapacityBound {
     BackendOperations { limit: usize },
     /// Queued bytes across every backend of this query.
     BackendBytes { limit: usize },
-    /// Tasks in one participation.
-    TasksPerParticipation { limit: usize },
-    /// Active tasks this query places on one backend.
-    ActiveTasksPerBackend {
-        backend: WorkerProcessId,
-        limit: usize,
-    },
     /// One operation's queue-side carrier.
     OperationBytes { limit: usize, actual: usize },
     /// Edge-open versions one producer task can mint.
@@ -246,14 +252,6 @@ impl novarocks_execution_contract::failure::FailureProjection for CapacityBound 
                 None,
                 u64::try_from(limit).ok(),
             ),
-            // Participation and query-on-one-backend cardinalities have no exact
-            // ResourceScope word. They are not a Task or Process measurement.
-            Self::TasksPerParticipation { limit } => {
-                (44, None, None, D::Items, None, u64::try_from(limit).ok())
-            }
-            Self::ActiveTasksPerBackend { limit, .. } => {
-                (45, None, None, D::Items, None, u64::try_from(limit).ok())
-            }
             Self::OperationBytes { limit, actual } => (
                 47,
                 Some(S::Request),
@@ -303,13 +301,6 @@ impl fmt::Display for CapacityBound {
                 write!(formatter, "queued operations reached {limit}")
             }
             Self::BackendBytes { limit } => write!(formatter, "queued bytes reached {limit}"),
-            Self::TasksPerParticipation { limit } => {
-                write!(formatter, "tasks in one participation reached {limit}")
-            }
-            Self::ActiveTasksPerBackend { backend, limit } => write!(
-                formatter,
-                "active tasks on backend {backend} reached {limit}"
-            ),
             Self::OperationBytes { limit, actual } => write!(
                 formatter,
                 "operation queue carrier is {actual} bytes, limit is {limit}"
@@ -379,6 +370,26 @@ impl fmt::Display for TaskExecutionError {
             Self::MissingReceipt(kind) => {
                 write!(formatter, "{kind} was accepted without its receipt")
             }
+            Self::QuiesceFenceConflict {
+                participation,
+                expected,
+                observed,
+            } => write!(
+                formatter,
+                "Quiesce fence for {participation:?} changed from {expected:?} to {observed:?}"
+            ),
+            Self::QuiesceAcceptedCount {
+                participation,
+                expected,
+                observed,
+            } => write!(
+                formatter,
+                "Quiesce fence for {participation:?} accepted {expected} tasks but covered {observed} statuses"
+            ),
+            Self::QuiesceAcceptedWithoutStatus { task } => write!(
+                formatter,
+                "Quiesce fence covered no status for previously accepted task {task}"
+            ),
             Self::DomainReceipt(detail) => {
                 write!(
                     formatter,

@@ -27,7 +27,6 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RootSealRefusal {
     TerminalControlRequired,
-    CoverageRecoveryExhausted,
     IncompleteObservation,
     TerminalWithoutSuccess,
     AttemptCleanup,
@@ -38,9 +37,6 @@ impl RootSealRefusal {
         match self {
             Self::TerminalControlRequired => {
                 "revoked root output requires terminal control and cannot seal success"
-            }
-            Self::CoverageRecoveryExhausted => {
-                "required covered observation evidence could not be recovered within its budget"
             }
             Self::IncompleteObservation => {
                 "success seal refused because Task status observation was incomplete before its linearization point"
@@ -80,8 +76,6 @@ pub struct SealFacts {
     /// allowed pre-ready observation turn may later learn positive root proof.
     pub current_turn_failed: bool,
     pub terminal_control_required: bool,
-    pub coverage_ready: bool,
-    pub coverage_exhausted: bool,
     /// Exact old advance_normal_drain gate, including terminal-cleanup and
     /// every Task touching either end of a MustDrain edge.
     pub normal_drain_can_start: bool,
@@ -184,14 +178,6 @@ impl RootControl {
         if facts.terminal_control_required {
             return self.refuse(RootSealRefusal::TerminalControlRequired);
         }
-        if !facts.coverage_ready {
-            return if facts.coverage_exhausted {
-                self.refuse(RootSealRefusal::CoverageRecoveryExhausted)
-            } else {
-                None
-            };
-        }
-
         if facts.root == RootCompletion::ExactFinished && facts.failure == FailureReadiness::Empty {
             let token = self.pending.take().expect("pending request checked above");
             self.sealed = true;
@@ -232,8 +218,6 @@ mod tests {
             failure: FailureReadiness::Empty,
             current_turn_failed: false,
             terminal_control_required: false,
-            coverage_ready: true,
-            coverage_exhausted: false,
             normal_drain_can_start: strict_finished,
         }
     }
@@ -284,14 +268,11 @@ mod tests {
     }
 
     #[test]
-    fn coverage_and_derived_failure_keep_same_request_pending() {
+    fn derived_failure_keeps_same_request_pending() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
         control.request(token(1)).unwrap();
         let mut facts = ready(true);
-        facts.coverage_ready = false;
-        assert_eq!(control.evaluate(facts), None);
-        facts.coverage_ready = true;
         facts.failure = FailureReadiness::DerivedPending;
         facts.root = RootCompletion::TerminalWithoutSuccess;
         assert_eq!(control.evaluate(facts), None);
@@ -329,13 +310,12 @@ mod tests {
     }
 
     #[test]
-    fn terminal_control_precedes_coverage_and_incomplete_ingress_refuses_once() {
+    fn terminal_control_and_incomplete_ingress_refuse_once() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
         control.request(token(1)).unwrap();
         let mut facts = ready(true);
         facts.terminal_control_required = true;
-        facts.coverage_ready = false;
         assert_eq!(
             control.evaluate(facts).unwrap().result,
             Err(RootSealRefusal::TerminalControlRequired)

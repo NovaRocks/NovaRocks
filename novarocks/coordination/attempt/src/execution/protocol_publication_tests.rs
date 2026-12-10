@@ -395,20 +395,6 @@ fn convergence_protocol_errors_leave_the_cursor_unchanged() {
             execution.participation_convergence_receipt(exact),
             Some(original)
         );
-        let mut request = super::subscription_request::SubscriptionRequestBuild::new(
-            &execution,
-            exact,
-            NonZeroU64::new(2).unwrap(),
-        )
-        .unwrap();
-        let actual = request
-            .advance(&execution, &mut Units::new(100))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            actual.participation_cursor.unwrap().current_version(),
-            Some(version)
-        );
         assert!(execution.accepted_protocol_task_changes().is_empty());
     }
 }

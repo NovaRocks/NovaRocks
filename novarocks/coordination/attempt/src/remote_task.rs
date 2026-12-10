@@ -40,7 +40,6 @@ use crate::domain_tracker::{
     TaskDomainIntentTracker, TaskDomainReceiptExpectation, verify_task_domain_receipt,
 };
 use crate::operation::{CoordinatorAction, OperationDispatchResult, coordinator_action};
-use crate::status_validation::{GoneObservation, classify_gone};
 use novarocks_coordination_types::{
     MonotonicInstant, ObservedTaskTransition, StatusObservation, classify_observation,
     classify_observed_task_transition,
@@ -371,11 +370,7 @@ impl RemoteTask {
         self.identity
     }
 
-    /// Where this task's status observation has reached.
-    ///
-    /// A resubscription replays from here rather than from nothing, so a
-    /// transport that dropped does not re-deliver every version this task ever
-    /// published.
+    /// Latest applied Task status version for monotonic status validation.
     pub const fn cursor(&self) -> TaskStatusCursor {
         self.cursor
     }
@@ -1377,7 +1372,13 @@ impl RemoteTask {
                     self.rejected_create_observation
                         .get_or_insert((ack.operation_id(), horizon.expiry()));
                 }
-                self.enter_terminal();
+                if outcome != OperationOutcome::ReplyCapacityExceeded
+                    || (!self.create_remote_unknown && !self.create_ownership_proven)
+                {
+                    self.enter_terminal();
+                } else {
+                    self.close_creation();
+                }
                 Ok(CreateSettlement::FailedClosed(outcome))
             }
         }
@@ -1470,7 +1471,9 @@ impl RemoteTask {
                 OperationKind::UpdateTask,
             ));
         };
-        self.enter_terminal();
+        if outcome != OperationOutcome::ReplyCapacityExceeded {
+            self.enter_terminal();
+        }
         Ok(UpdateSettlement::FailedClosed(outcome))
     }
 
@@ -1519,8 +1522,14 @@ impl RemoteTask {
         } else {
             CancelProgress::Settled
         };
-        if ack.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
-            self.stand_down_after_owner_failure();
+        let outcome = ack.worker_outcome();
+        if matches!(
+            outcome,
+            Some(OperationOutcome::OwnerFailed | OperationOutcome::ReplyCapacityExceeded)
+        ) {
+            if outcome == Some(OperationOutcome::OwnerFailed) {
+                self.stand_down_after_owner_failure();
+            }
             return Err(TaskExecutionError::OperationFailed {
                 task: Some(self.identity),
                 create_rejected_without_custody: false,
@@ -1529,7 +1538,7 @@ impl RemoteTask {
                 kind: OperationKind::CancelTask,
                 rejection: ack
                     .worker_header()
-                    .expect("owner failure is a checked Worker verdict"),
+                    .expect("known failure is a checked Worker verdict"),
             });
         }
         if ack.worker_outcome().is_none()
@@ -1565,19 +1574,12 @@ impl RemoteTask {
         }
     }
 
-    /// Classifies a `task_gone` event against what this owner holds.
-    pub fn observe_gone(&self) -> GoneObservation {
-        classify_gone(self.status.as_ref())
-    }
-
     fn adopt_status(&mut self, observed: &TaskStatus) -> Result<(), TaskExecutionError> {
         // Transition legality is a statement about consecutive versions, so it
         // may only be asked of consecutive versions. A status is an immutable
-        // versioned snapshot rather than an event: a subscription's catch-up
-        // replays only the latest version per cursor, so any resubscription --
-        // which is what an observation loss produces -- can legitimately hand
-        // this owner a version several ahead of the one it holds. The states in
-        // between existed and were passed through; they were simply not seen.
+        // versioned snapshot rather than an event. Catch-up delivers the
+        // latest value for a changed Task, so this owner may observe several
+        // versions at once without seeing the intervening states.
         //
         // Judging such a jump by the adjacent-transition table refuses it:
         // PLANNED to FINISHED is illegal between neighbours and unremarkable
@@ -1610,12 +1612,10 @@ impl RemoteTask {
         self.cursor = self.cursor.advanced_to(observed.version());
         let terminal = observed.is_terminal();
         self.status = Some(observed.clone());
-        if observed.installed() || terminal {
-            self.create_ownership_proven = true;
-            if !terminal && matches!(self.state, RemoteTaskState::Creating) {
-                self.state = RemoteTaskState::Created;
-            }
-            self.settle_creation();
+        self.create_ownership_proven = true;
+        self.settle_creation();
+        if observed.installed() && !terminal && matches!(self.state, RemoteTaskState::Creating) {
+            self.state = RemoteTaskState::Created;
         }
         if terminal {
             self.enter_terminal();

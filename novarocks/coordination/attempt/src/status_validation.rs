@@ -17,23 +17,7 @@
 
 use std::fmt;
 
-use novarocks_execution_contract::{
-    FinalTaskInfoKey, IdentityMismatch, TaskConvergenceVersion, TaskStatus,
-};
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum GoneObservation {
-    RetentionEnded,
-    TerminalNeverObserved,
-}
-
-pub fn classify_gone(held: Option<&TaskStatus>) -> GoneObservation {
-    if held.is_some_and(TaskStatus::is_terminal) {
-        GoneObservation::RetentionEnded
-    } else {
-        GoneObservation::TerminalNeverObserved
-    }
-}
+use novarocks_execution_contract::{FinalTaskInfoKey, IdentityMismatch, TaskConvergenceVersion};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FinalInfoDisagreement {

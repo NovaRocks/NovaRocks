@@ -28,6 +28,9 @@ use round_tail::RoundTail;
 use subscriptions::{SubscriptionExhaustion, SubscriptionStep, Subscriptions};
 pub use turn::{AttemptStep, InputSelection};
 
+#[cfg(test)]
+use crate::input::{ObservationEvent, ObservationFact};
+
 use crate::{
     authorization::gate::{AuthorizationGate, AuthorizationStep, ObserverStep, QaReply},
     capacity::StepContext,
@@ -42,8 +45,7 @@ use crate::{
     ids::OperationIds,
     input::{
         AttemptInputId, AttemptSourceCut, AttemptSourceId, ExecutorFact, ObservationBatch,
-        ObservationEvent, ObservationFact, OperationObservation, PublicationApplied,
-        ReceivedObservation,
+        OperationObservation, PublicationApplied, ReceivedObservation,
     },
     lease::RequestedLeaseDurations,
     observation::controller::ObservationDisposition,
@@ -304,7 +306,6 @@ impl Core {
     ) -> Result<(), TaskExecutionError> {
         if self.authorizations.waiting_for_reply()
             || self.publication.has_pending_apply()
-            || self.subscriptions.assembling()
             || !self.round_tail.is_idle()
         {
             return Err(schedule(
@@ -382,10 +383,7 @@ impl Core {
         effect: AttemptActionId,
         context: &mut dyn StepContext,
     ) -> Result<BatchDispatch, TaskExecutionError> {
-        if self.acknowledgements.run_round_tail() != Ok(true)
-            || !self.permits_residual_protocol()
-            || self.subscriptions.assembling()
-        {
+        if self.acknowledgements.run_round_tail() != Ok(true) || !self.permits_residual_protocol() {
             return Err(schedule("dispatch crossed an unfinished round phase"));
         }
         let progress =
@@ -483,7 +481,6 @@ impl Core {
         }
         if self.acknowledgements.run_round_tail() != Ok(true)
             || !self.permits_residual_protocol()
-            || self.subscriptions.assembling()
             || !self.round_tail.is_idle()
         {
             return Err(schedule(
@@ -522,7 +519,7 @@ impl Core {
                 let completed = self.execution.advance_quiesce(context)?;
                 pass.pending_quiesce = None;
                 completed
-                    .and_then(|()| self.finish_observation(now, participation, true))
+                    .and_then(|()| self.finish_observation(now, participation))
                     .map(|()| None)
             } else {
                 if pass.items.len() == 0 {
@@ -574,23 +571,11 @@ impl Core {
         observation: ReceivedObservation,
     ) -> Result<Option<SubscriptionExhaustion>, TaskExecutionError> {
         let participation = observation.participation;
-        let convergence_changed = matches!(
-            &observation.event,
-            ObservationEvent::Fact {
-                fact: ObservationFact::TaskConvergence(_)
-                    | ObservationFact::ParticipationConvergence(_),
-                ..
-            }
-        );
         let (disposition, exhaustion) = self.subscriptions.observe(now, observation)?;
         if let ObservationDisposition::ApplyEntity(accepted) = disposition {
-            let report = self.execution.apply_covered_observation(accepted)?;
+            self.execution.apply_covered_observation(accepted)?;
             if !self.execution.has_pending_quiesce() {
-                self.finish_observation(
-                    now,
-                    participation,
-                    report.accepted != 0 || convergence_changed,
-                )?;
+                self.finish_observation(now, participation)?;
             }
         }
         Ok(exhaustion)
@@ -600,20 +585,12 @@ impl Core {
         &mut self,
         now: MonotonicInstant,
         participation: ParticipationRef,
-        changed: bool,
     ) -> Result<(), TaskExecutionError> {
-        self.subscriptions.coverage_changed(
-            participation,
-            self.execution.covered_gap_pending(participation),
-        );
-        if self.execution.needs_covered_subscription(participation) {
-            if changed {
-                self.subscriptions.applied(participation);
-            }
-        } else if self
-            .execution
-            .owner(participation)
-            .is_some_and(crate::participation_owner::ParticipationOwner::establish_acknowledged)
+        if !self.execution.needs_covered_subscription(participation)
+            && self
+                .execution
+                .owner(participation)
+                .is_some_and(crate::participation_owner::ParticipationOwner::establish_acknowledged)
         {
             self.subscriptions.stop(now, participation)?;
         }
@@ -668,7 +645,7 @@ impl Core {
         if self.execution.has_subscription_reconciliation() {
             return Some(now);
         }
-        self.subscriptions.next_deadline(now)
+        self.subscriptions.next_deadline()
     }
 
     pub(crate) fn advance_subscription(
@@ -687,7 +664,7 @@ impl Core {
             ));
         }
         self.execution.set_now(now)?;
-        while !self.subscriptions.assembling() && self.execution.has_subscription_reconciliation() {
+        while self.execution.has_subscription_reconciliation() {
             if !context.charge(1) {
                 return Ok(SubscriptionStep::Yield);
             }
@@ -700,7 +677,7 @@ impl Core {
             }
         }
         self.subscriptions
-            .advance(&self.execution, now, effect, token, context)
+            .advance(&mut self.execution, now, effect, token, context)
     }
 
     /// Issue a real subscription generation without a Backend startup fixture.
@@ -717,7 +694,7 @@ impl Core {
         self.subscriptions.activate(now, participation)?;
         match self
             .subscriptions
-            .advance(&self.execution, now, effect, token, context)?
+            .advance(&mut self.execution, now, effect, token, context)?
         {
             SubscriptionStep::Effect(AttemptEffect {
                 body: EffectBody::OpenSubscription(request),
@@ -798,7 +775,7 @@ impl Core {
 
     /// Called at the old round's publication point after the Root effects.
     pub(crate) fn select_protocol_publication(&mut self) -> Result<bool, TaskExecutionError> {
-        if self.acknowledgements.run_round_tail() != Ok(true) || self.subscriptions.assembling() {
+        if self.acknowledgements.run_round_tail() != Ok(true) {
             return Err(schedule(
                 "protocol publication crossed an unfinished round phase",
             ));
@@ -811,7 +788,7 @@ impl Core {
         &mut self,
         context: &mut dyn StepContext,
     ) -> Result<PublicationProgress, TaskExecutionError> {
-        self.publication.advance(&self.execution, context)
+        self.publication.advance(&mut self.execution, context)
     }
 
     /// Take only once the host can accept the publication and its result.
@@ -847,10 +824,7 @@ impl Core {
         &mut self,
         round_failure: Option<AttemptFailure>,
     ) -> Result<(), TaskExecutionError> {
-        if self.publication.has_pending_apply()
-            || self.authorizations.waiting_for_reply()
-            || self.subscriptions.assembling()
-        {
+        if self.publication.has_pending_apply() || self.authorizations.waiting_for_reply() {
             return Err(schedule(
                 "QA settlement crossed an outstanding actual reply",
             ));
@@ -988,16 +962,14 @@ impl Core {
     }
 
     fn seal_facts(&self) -> SealFacts {
-        let mut facts = self.execution.root_seal_facts(false);
-        facts.coverage_exhausted |= self.subscriptions.coverage_recovery_exhausted();
-        facts
+        self.execution.root_seal_facts(false)
     }
 
-    /// A pending seal can retain its original control or coverage refusal at
+    /// A pending seal can retain its original control refusal at
     /// this same cut even when the ordinary exhaustion fails the round.
     fn seal_refusal_at_subscription_failure(&mut self) -> Option<SealedRootCut> {
         let facts = self.seal_facts();
-        if facts.terminal_control_required || (!facts.coverage_ready && facts.coverage_exhausted) {
+        if facts.terminal_control_required {
             self.root.evaluate(facts).map(|settlement| SealedRootCut {
                 root_before_seal: None,
                 settlement,
@@ -1145,8 +1117,6 @@ mod tests {
                     max_query_backend_queued_bytes: 1_048_576,
                     max_backend_queued_operations: 4096,
                     max_backend_queued_bytes: 4_194_304,
-                    max_tasks_per_participation: 1024,
-                    max_active_tasks_per_backend: 1024,
                     coordinator_queue_residence: Duration::from_secs(5),
                 },
                 retry: Default::default(),
@@ -1685,7 +1655,7 @@ mod tests {
                     }) = core
                         .subscriptions
                         .advance(
-                            &core.execution,
+                            &mut core.execution,
                             now,
                             AttemptActionId::new(id(sequence)),
                             AttemptRequestToken::new(id(sequence)),
@@ -2120,11 +2090,10 @@ mod tests {
         core.subscriptions.activate(opened, participation).unwrap();
 
         assert!(matches!(
-            core.advance_subscription(opened, effect(10), token(10), &mut Units(1))
+            core.advance_subscription(opened, effect(10), token(10), &mut Units(0))
                 .unwrap(),
             SubscriptionStep::Yield
         ));
-        assert!(seal(&mut core).is_err());
         assert_eq!(core.next_subscription_deadline(), Some(opened));
         let SubscriptionStep::Effect(AttemptEffect {
             body: EffectBody::OpenSubscription(request),
@@ -2133,13 +2102,9 @@ mod tests {
             .advance_subscription(opened, effect(10), token(10), &mut Units(1))
             .unwrap()
         else {
-            panic!("expected original open after the charged cursor resumes");
+            panic!("expected the original constant-size Open");
         };
-        assert_eq!(request.required_identities.len(), 1);
-        assert_eq!(
-            request.required_identities[0],
-            request.status_cursors[0].identity()
-        );
+        assert_eq!(request.resume, 0);
         let generation = request.generation;
         core.apply_subscription_input(
             opened,
@@ -2167,15 +2132,29 @@ mod tests {
                     fact: ObservationFact::Bookmark {
                         generation: generation.get(),
                         sequence: 1,
-                        covered_prefix: 0,
-                        source_cut: 0,
+                        covered_prefix: 1,
+                        source_cut: 1,
                     },
                 },
             };
+            let mut facts = Vec::new();
+            if received == at(2) {
+                facts.push(ReceivedObservation {
+                    event: ObservationEvent::Fact {
+                        source_revision: None,
+                        fact: ObservationFact::CatchUpComplete {
+                            generation: generation.get(),
+                            initial_cut: 1,
+                        },
+                    },
+                    ..bookmark.clone()
+                });
+            }
+            facts.push(bookmark);
             core.apply_observations(
                 received,
                 core.observation_source,
-                ObservationBatch::new(vec![bookmark]).unwrap(),
+                ObservationBatch::new(facts).unwrap(),
             )
             .unwrap();
             assert_eq!(core.next_subscription_deadline(), Some(at(7)));
@@ -2251,6 +2230,7 @@ mod tests {
             panic!("expected a new generation after the original stream's actual exit");
         };
         assert_eq!(reopened.generation.get(), generation.get() + 1);
+        assert_eq!(reopened.resume, 1);
         core.apply_subscription_input(
             at(15),
             &ExecutorFact::SubscriptionProgress(SubscriptionPhaseSnapshot {
@@ -2552,7 +2532,7 @@ mod tests {
             }) = core
                 .subscriptions
                 .advance(
-                    &core.execution,
+                    &mut core.execution,
                     now,
                     AttemptActionId::new(id(80)),
                     AttemptRequestToken::new(id(80)),
@@ -2896,7 +2876,7 @@ mod tests {
     }
 
     #[test]
-    fn seal_preserves_exact_root_on_leaf_exhaustion_and_refuses_expired_gap() {
+    fn seal_preserves_exact_root_on_leaf_exhaustion() {
         use crate::port_output::AttemptToLogicalBody;
         use crate::{
             AttemptCore,
@@ -2906,183 +2886,165 @@ mod tests {
         use novarocks_execution_contract::ExchangeDeliveryRequirement;
         use std::cell::Cell;
 
-        for (retain_gap, exhaust_leaf) in [(false, true), (true, false), (true, true)] {
-            let mut start = start();
-            start.plan.coordination.status_subscription_error_budget = 1;
-            let now = start.initial_now;
-            let before_deadline = now.saturating_add(Duration::from_secs(29));
-            let deadline = now.saturating_add(Duration::from_secs(30));
-            let sources = start.sources;
-            let activation = start.activation.identity;
-            let mut core = Core::new(start).unwrap();
-            let root = core.execution.graph().root_identity();
-            let leaf = core
+        let mut start = start();
+        start.plan.coordination.status_subscription_error_budget = 1;
+        let now = start.initial_now;
+        let before_deadline = now.saturating_add(Duration::from_secs(29));
+        let sources = start.sources;
+        let activation = start.activation.identity;
+        let mut core = Core::new(start).unwrap();
+        let root = core.execution.graph().root_identity();
+        let leaf = core
+            .execution
+            .graph()
+            .edges()
+            .find(|edge| edge.delivery() == ExchangeDeliveryRequirement::MustDrain)
+            .unwrap()
+            .producers()[0];
+        let mut open = |task: TaskIdentity, sequence, event| {
+            let participation = core
                 .execution
                 .graph()
-                .edges()
-                .find(|edge| edge.delivery() == ExchangeDeliveryRequirement::MustDrain)
+                .task(task.task_id())
                 .unwrap()
-                .producers()[0];
-            let mut open = |task: TaskIdentity, sequence, event| {
-                let participation = core
-                    .execution
-                    .graph()
-                    .task(task.task_id())
-                    .unwrap()
-                    .participation();
-                core.subscriptions.activate(now, participation).unwrap();
-                let SubscriptionStep::Effect(AttemptEffect {
-                    body: EffectBody::OpenSubscription(request),
-                    ..
-                }) = core
-                    .subscriptions
-                    .advance(
-                        &core.execution,
-                        now,
-                        AttemptActionId::new(id(sequence)),
-                        AttemptRequestToken::new(id(sequence)),
-                        &mut Units(16),
-                    )
-                    .unwrap()
-                else {
-                    panic!("expected the original subscription opening");
-                };
-                assert_eq!(request.participation, participation);
-                ReceivedObservation {
-                    participation,
-                    generation: request.generation,
-                    received_at: now,
-                    opening: ObservationOpening {
-                        started_at: now,
-                        opened_at: Some(now),
-                    },
-                    event,
-                }
-            };
-            let fact = |fact| ObservationEvent::Fact {
-                source_revision: None,
-                fact,
-            };
-            let finished = open(
-                root,
-                51,
-                fact(ObservationFact::Status(
-                    TaskStatus::try_new(
-                        root,
-                        TaskStatusVersion::new(1).unwrap(),
-                        TaskState::Finished,
-                        None,
-                        TaskOutputFacts::new(true),
-                    )
-                    .unwrap(),
-                )),
-            );
-            let gone = open(leaf, 52, fact(ObservationFact::Gone(leaf)));
-            let generation = gone.generation.get();
-            let next = Cell::new(1);
-            let step = |core: &mut Core, at, source, input| {
-                let input_id = AttemptInputId(id(next.get()));
-                next.set(next.get() + 1);
-                core.handle(
-                    at,
-                    AttemptInputClaim {
-                        source,
-                        input: input_id,
-                        backend_cut: Some(AttemptSourceCut {
-                            source: sources.backend_source,
-                            tail: None,
-                        }),
-                        selected_cut: Some(AttemptSourceCut {
-                            source: sources.observation,
-                            tail: (source == sources.observation).then_some(input_id),
-                        }),
-                    },
-                    input,
-                    &mut Units(128),
+                .participation();
+            core.subscriptions.activate(now, participation).unwrap();
+            let SubscriptionStep::Effect(AttemptEffect {
+                body: EffectBody::OpenSubscription(request),
+                ..
+            }) = core
+                .subscriptions
+                .advance(
+                    &mut core.execution,
+                    now,
+                    AttemptActionId::new(id(sequence)),
+                    AttemptRequestToken::new(id(sequence)),
+                    &mut Units(16),
                 )
                 .unwrap()
+            else {
+                panic!("expected the original subscription opening");
             };
-            let finish_round = |core: &mut Core, at, mut pending: AttemptStep| {
-                let mut effects = Vec::new();
-                for _ in 0..24 {
-                    let publication = pending.effect.take().and_then(|effect| {
-                        let applied = match &effect.body {
-                            EffectBody::Port(crate::port_output::AttemptToLogical {
-                                body: crate::port_output::AttemptToLogicalBody::RootStatus(_),
-                                ..
-                            }) => Some(PublicationApplied::RootStatus),
-                            EffectBody::Publish(Publication::ProtocolBatch(_)) => {
-                                Some(PublicationApplied::ProtocolBatch { published: true })
-                            }
-                            EffectBody::Port(port)
-                                if matches!(port.body, AttemptToLogicalBody::SealResult { .. }) =>
-                            {
-                                Some(PublicationApplied::SealResult)
-                            }
-                            EffectBody::CloseSubscription { .. }
-                            | EffectBody::ConfirmReadState { .. }
-                            | EffectBody::ReleaseCreationPayload { .. } => None,
-                            other => {
-                                panic!("unexpected effect in the observation round: {other:?}")
-                            }
-                        };
-                        effects.push(effect.body);
-                        applied.map(|applied| (effect.id, applied))
-                    });
-                    let (source, input) = match (pending.selection, publication) {
-                        (InputSelection::Only(source), Some((effect, applied)))
-                            if source == sources.publication =>
-                        {
-                            (
-                                source,
-                                AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                                    effect,
-                                    result: Ok(applied),
-                                }),
-                            )
+            assert_eq!(request.participation, participation);
+            ReceivedObservation {
+                participation,
+                generation: request.generation,
+                received_at: now,
+                opening: ObservationOpening {
+                    started_at: now,
+                    opened_at: Some(now),
+                },
+                event,
+            }
+        };
+        let fact = |fact| ObservationEvent::Fact {
+            source_revision: None,
+            fact,
+        };
+        let finished = open(
+            root,
+            51,
+            fact(ObservationFact::Status(
+                TaskStatus::try_new(
+                    root,
+                    TaskStatusVersion::new(1).unwrap(),
+                    TaskState::Finished,
+                    None,
+                    TaskOutputFacts::new(true),
+                )
+                .unwrap(),
+            )),
+        );
+        let closed = open(leaf, 52, ObservationEvent::Closed);
+        let next = Cell::new(1);
+        let step = |core: &mut Core, at, source, input| {
+            let input_id = AttemptInputId(id(next.get()));
+            next.set(next.get() + 1);
+            core.handle(
+                at,
+                AttemptInputClaim {
+                    source,
+                    input: input_id,
+                    backend_cut: Some(AttemptSourceCut {
+                        source: sources.backend_source,
+                        tail: None,
+                    }),
+                    selected_cut: Some(AttemptSourceCut {
+                        source: sources.observation,
+                        tail: (source == sources.observation).then_some(input_id),
+                    }),
+                },
+                input,
+                &mut Units(128),
+            )
+            .unwrap()
+        };
+        let finish_round = |core: &mut Core, at, mut pending: AttemptStep| {
+            let mut effects = Vec::new();
+            for _ in 0..24 {
+                let publication = pending.effect.take().and_then(|effect| {
+                    let applied = match &effect.body {
+                        EffectBody::Port(crate::port_output::AttemptToLogical {
+                            body: crate::port_output::AttemptToLogicalBody::RootStatus(_),
+                            ..
+                        }) => Some(PublicationApplied::RootStatus),
+                        EffectBody::Publish(Publication::ProtocolBatch(_)) => {
+                            Some(PublicationApplied::ProtocolBatch { published: true })
                         }
-                        (InputSelection::Only(source), None)
-                            if source == sources.actor || source == sources.observation =>
+                        EffectBody::Port(port)
+                            if matches!(port.body, AttemptToLogicalBody::SealResult { .. }) =>
                         {
-                            (sources.actor, AttemptInput::Timer)
+                            Some(PublicationApplied::SealResult)
                         }
-                        (InputSelection::Prefer(source), None)
-                            if source == sources.backend_source =>
-                        {
-                            assert_eq!(pending.round_result, Some(Ok(())));
-                            return effects;
-                        }
-                        selection => {
-                            panic!("unexpected selection in the observation round: {selection:?}")
+                        EffectBody::CloseSubscription { .. }
+                        | EffectBody::ConfirmReadState { .. }
+                        | EffectBody::ReleaseCreationPayload { .. } => None,
+                        other => {
+                            panic!("unexpected effect in the observation round: {other:?}")
                         }
                     };
-                    pending = step(core, at, source, input);
-                }
-                panic!("the original observation round did not finish");
-            };
-            let observe = |core: &mut Core, at, items| {
-                let input = AttemptInput::Executor(ExecutorFact::Observations(
-                    ObservationBatch::new(items).unwrap(),
-                ));
-                let pending = step(core, at, sources.observation, input);
-                finish_round(core, at, pending)
-            };
-            step(&mut core, now, sources.actor, AttemptInput::Bootstrap);
-            let mut frames = vec![finished];
-            if retain_gap {
-                frames.extend([
-                    gone.clone(),
-                    ReceivedObservation {
-                        event: fact(ObservationFact::CatchUpComplete {
-                            generation,
-                            initial_cut: 1,
-                        }),
-                        ..gone.clone()
-                    },
-                ]);
+                    effects.push(effect.body);
+                    applied.map(|applied| (effect.id, applied))
+                });
+                let (source, input) = match (pending.selection, publication) {
+                    (InputSelection::Only(source), Some((effect, applied)))
+                        if source == sources.publication =>
+                    {
+                        (
+                            source,
+                            AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                                effect,
+                                result: Ok(applied),
+                            }),
+                        )
+                    }
+                    (InputSelection::Only(source), None)
+                        if source == sources.actor || source == sources.observation =>
+                    {
+                        (sources.actor, AttemptInput::Timer)
+                    }
+                    (InputSelection::Prefer(source), None) if source == sources.backend_source => {
+                        assert_eq!(pending.round_result, Some(Ok(())));
+                        return effects;
+                    }
+                    selection => {
+                        panic!("unexpected selection in the observation round: {selection:?}")
+                    }
+                };
+                pending = step(core, at, source, input);
             }
-            let effects = observe(&mut core, now, frames);
-            assert!(effects.iter().any(|effect| matches!(
+            panic!("the original observation round did not finish");
+        };
+        let observe = |core: &mut Core, at, items| {
+            let input = AttemptInput::Executor(ExecutorFact::Observations(
+                ObservationBatch::new(items).unwrap(),
+            ));
+            let pending = step(core, at, sources.observation, input);
+            finish_round(core, at, pending)
+        };
+        step(&mut core, now, sources.actor, AttemptInput::Bootstrap);
+        let effects = observe(&mut core, now, vec![finished]);
+        assert!(effects.iter().any(|effect| matches!(
                 effect,
                 EffectBody::Port(crate::port_output::AttemptToLogical { body: crate::port_output::AttemptToLogicalBody::RootStatus(projection), .. })
                     if projection.status.identity() == root
@@ -3090,100 +3052,55 @@ mod tests {
                         && projection.status.output().responsibility_complete()
                         && projection.failure == AttemptRootFailure::None
             )));
-            assert!(!core.root.sealed());
-            assert!(!core.execution.task(leaf.task_id()).unwrap().is_terminal());
+        assert!(!core.root.sealed());
+        assert!(!core.execution.task(leaf.task_id()).unwrap().is_terminal());
 
-            let mut ending = Vec::new();
-            if retain_gap {
-                ending.push(ReceivedObservation {
-                    received_at: before_deadline,
-                    event: fact(ObservationFact::Bookmark {
-                        generation,
-                        sequence: 1,
-                        covered_prefix: 2,
-                        source_cut: 2,
-                    }),
-                    ..gone.clone()
-                });
-            }
-            if exhaust_leaf {
-                ending.push(ReceivedObservation {
-                    received_at: before_deadline,
-                    event: ObservationEvent::Closed,
-                    ..gone.clone()
-                });
-            }
-            let effects = observe(&mut core, before_deadline, ending);
-            let closed_leaf = effects.iter().filter(|effect| matches!(
+        let effects = observe(
+            &mut core,
+            before_deadline,
+            vec![ReceivedObservation {
+                received_at: before_deadline,
+                ..closed.clone()
+            }],
+        );
+        let closed_leaf = effects.iter().filter(|effect| matches!(
                 effect,
                 EffectBody::CloseSubscription { participation, generation }
-                    if *participation == gone.participation && *generation == gone.generation
+                    if *participation == closed.participation && *generation == closed.generation
             )).count();
-            assert_eq!(closed_leaf, usize::from(exhaust_leaf));
-            assert_eq!(
-                core.execution.covered_recovery_deadline(),
-                retain_gap.then_some(deadline)
-            );
-            assert_eq!(core.execution.selected_task_failure(), None);
+        assert_eq!(closed_leaf, 1);
+        assert_eq!(core.execution.selected_task_failure(), None);
 
-            let token = AttemptRequestToken::new(id(90));
-            let input = AttemptInput::Port(LogicalToAttempt {
-                activation,
-                body: LogicalToAttemptBody::SealRequest { token },
-            });
-            let accepted = step(&mut core, before_deadline, sources.observation, input);
-            assert!(accepted.root_control_processed.is_some());
-            let seal_effects = finish_round(&mut core, before_deadline, accepted);
-            let seal_replies = |effects: Vec<EffectBody>| {
-                effects
-                    .into_iter()
-                    .filter_map(|effect| {
-                        let EffectBody::Port(port) = effect else {
-                            return None;
-                        };
-                        match port.body {
-                            AttemptToLogicalBody::SealResult { token, result } => {
-                                Some((token, result))
-                            }
-                            _ => None,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let replies = seal_replies(seal_effects);
-            assert_eq!(core.root.sealed(), !retain_gap);
-            assert!(!core.execution.normal_drain_started());
-            let refusal = || {
-                [(
-                    token,
-                    Err(AttemptFailure::TaskProtocol(Box::new(schedule(
-                        RootSealRefusal::CoverageRecoveryExhausted.message(),
-                    )))),
-                )]
-            };
-            if retain_gap && exhaust_leaf {
-                // The same leaf still owes its terminal, so exhausting that
-                // stream at +29 s settles the next SealRequest immediately.
-                assert_eq!(replies, refusal());
-                assert!(!core.root.pending());
-            } else if retain_gap {
-                assert!(core.root.pending());
-                assert!(replies.is_empty());
-                let timer = step(&mut core, deadline, sources.actor, AttemptInput::Timer);
-                assert_eq!(
-                    seal_replies(finish_round(&mut core, deadline, timer)),
-                    refusal()
-                );
-                assert!(!core.root.pending());
-                assert!(!core.root.sealed());
-            } else {
-                assert!(!core.root.pending());
-                assert!(matches!(
-                    replies.as_slice(),
-                    [(reply, Ok(withdrawals))] if *reply == token && withdrawals.is_empty()
-                ));
-            }
-        }
+        let token = AttemptRequestToken::new(id(90));
+        let input = AttemptInput::Port(LogicalToAttempt {
+            activation,
+            body: LogicalToAttemptBody::SealRequest { token },
+        });
+        let accepted = step(&mut core, before_deadline, sources.observation, input);
+        assert!(accepted.root_control_processed.is_some());
+        let seal_effects = finish_round(&mut core, before_deadline, accepted);
+        let seal_replies = |effects: Vec<EffectBody>| {
+            effects
+                .into_iter()
+                .filter_map(|effect| {
+                    let EffectBody::Port(port) = effect else {
+                        return None;
+                    };
+                    match port.body {
+                        AttemptToLogicalBody::SealResult { token, result } => Some((token, result)),
+                        _ => None,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let replies = seal_replies(seal_effects);
+        assert!(core.root.sealed());
+        assert!(!core.execution.normal_drain_started());
+        assert!(!core.root.pending());
+        assert!(matches!(
+            replies.as_slice(),
+            [(reply, Ok(withdrawals))] if *reply == token && withdrawals.is_empty()
+        ));
     }
 
     #[test]
@@ -3284,7 +3201,6 @@ mod tests {
                         body:
                             EffectBody::ReleaseCreationPayload { .. }
                             | EffectBody::CloseSubscription { .. }
-                            | EffectBody::AdjustReadWindow(_)
                             | EffectBody::OpenSubscription(_),
                         ..
                     }) => {}
@@ -3539,7 +3455,6 @@ mod tests {
                 RoundTailStep::Effect(AttemptEffect {
                     body:
                         EffectBody::OpenSubscription(_)
-                        | EffectBody::AdjustReadWindow(_)
                         | EffectBody::CloseSubscription { .. }
                         | EffectBody::ReleaseCreationPayload { .. },
                     ..
@@ -3698,7 +3613,7 @@ mod tests {
     }
 
     #[test]
-    fn quiesce_continuation_keeps_the_suffix_and_common_frames_behind_its_original_cut() {
+    fn quiesce_continuation_keeps_the_backend_suffix_behind_its_original_cut() {
         use crate::{
             AttemptCore,
             execution::ack_phase::emit_quiesce,
@@ -3719,12 +3634,15 @@ mod tests {
             .task(root.task_id())
             .unwrap()
             .participation();
-        let receipt = Arc::new(QuiesceParticipationReceipt::new(
+        let receipt = Arc::new(QuiesceParticipationReceipt::new_with_fence(
             participation,
-            1,
-            vec![root],
+            NonZeroU64::new(1).unwrap(),
+            0,
             ParticipationState::Quiescing,
         ));
+        core.execution
+            .cover_fence_for_test(participation, 1)
+            .unwrap();
         let ack = emit_quiesce(&mut core.execution, Arc::clone(&receipt));
         let backend_tail = AttemptInputId(id(4));
         let claim = |source, value| AttemptInputClaim {
@@ -3761,13 +3679,7 @@ mod tests {
             .unwrap();
         assert_eq!(primary.selection, InputSelection::Only(sources.actor));
         assert!(core.execution.has_pending_quiesce());
-        assert!(
-            !core
-                .execution
-                .task(root.task_id())
-                .unwrap()
-                .create_ownership_proven()
-        );
+        assert!(!core.execution.task(root.task_id()).unwrap().fenced_out());
         let suffix = || {
             AttemptInput::Executor(ExecutorFact::SendStarted {
                 effect: AttemptActionId::new(id(500)),
@@ -3801,12 +3713,7 @@ mod tests {
         }
         assert_eq!(selection, InputSelection::Only(sources.backend_source));
         assert_eq!(core.execution.monotonic_now(), now);
-        assert!(
-            core.execution
-                .task(root.task_id())
-                .unwrap()
-                .create_ownership_proven()
-        );
+        assert!(core.execution.task(root.task_id()).unwrap().fenced_out());
         assert!(!core.execution.has_pending_quiesce());
         let after_suffix = core
             .handle(
@@ -3820,75 +3727,100 @@ mod tests {
             after_suffix.selection,
             InputSelection::Only(sources.observation)
         );
+    }
 
-        let trailing = frame(&mut core, root, TaskState::Running, None);
-        let mut quiesce = trailing.clone();
-        quiesce.event = ObservationEvent::Fact {
-            source_revision: None,
-            fact: ObservationFact::Quiesce(receipt),
+    #[test]
+    fn applied_bookmark_holds_later_observations_until_quiesce_membership_finishes() {
+        use crate::execution::ack_phase::emit_quiesce;
+        use novarocks_execution_contract::{ParticipationState, QuiesceParticipationReceipt};
+        use std::sync::Arc;
+
+        let mut core = round();
+        let now = core.execution.monotonic_now();
+        let source = core.observation_source;
+        let root = core.execution.graph().root_identity();
+        let running = frame(&mut core, root, TaskState::Running, None);
+        let generation = running.generation.get();
+        let receipt = Arc::new(QuiesceParticipationReceipt::new_with_fence(
+            running.participation,
+            NonZeroU64::new(2).unwrap(),
+            1,
+            ParticipationState::Quiescing,
+        ));
+        let _lost_ack = emit_quiesce(&mut core.execution, Arc::clone(&receipt));
+        let event = |source_revision, fact| ReceivedObservation {
+            event: ObservationEvent::Fact {
+                source_revision,
+                fact,
+            },
+            ..running.clone()
         };
-        let batch = ObservationBatch::new(vec![quiesce, trailing]).unwrap();
-        let first = core
-            .handle(
-                later,
-                claim(sources.observation, 40),
-                AttemptInput::Executor(ExecutorFact::Observations(batch)),
-                &mut Units(2),
-            )
-            .unwrap();
-        assert!(core.execution.has_pending_quiesce());
-        assert_eq!(first.selection, InputSelection::Only(sources.actor));
+        core.apply_observations(
+            now,
+            source,
+            ObservationBatch::new(vec![
+                running.clone(),
+                event(None, ObservationFact::Quiesce(receipt)),
+                event(
+                    None,
+                    ObservationFact::CatchUpComplete {
+                        generation,
+                        initial_cut: 2,
+                    },
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!core.execution.has_pending_quiesce());
+        let finished = TaskStatus::try_new(
+            root,
+            TaskStatusVersion::new(2).unwrap(),
+            TaskState::Finished,
+            None,
+            TaskOutputFacts::new(true),
+        )
+        .unwrap();
+        let batch = ObservationBatch::new(vec![
+            event(
+                None,
+                ObservationFact::Bookmark {
+                    generation,
+                    sequence: 1,
+                    covered_prefix: 2,
+                    source_cut: 2,
+                },
+            ),
+            event(Some(3), ObservationFact::Status(finished)),
+        ])
+        .unwrap();
+        let mut pass = core.begin_observations(now, source, batch).unwrap();
         assert!(
-            core.execution
-                .task(root.task_id())
-                .unwrap()
-                .status()
+            core.advance_observations(now, &mut pass, &mut Units(1))
                 .is_none()
         );
-        let seal = AttemptInput::Port(LogicalToAttempt {
-            activation: core.activation,
-            body: LogicalToAttemptBody::SealRequest {
-                token: AttemptRequestToken::new(id(700)),
-            },
-        });
-        assert!(
-            core.handle(later, claim(sources.observation, 41), seal, &mut Units(1))
-                .is_err()
-        );
-
-        let mut timers = 0;
-        for n in 42..64 {
+        assert!(core.execution.has_pending_quiesce());
+        for _ in 0..8 {
+            assert_eq!(
+                core.execution.task(root.task_id()).unwrap().task_state(),
+                TaskState::Running
+            );
             if !core.execution.has_pending_quiesce() {
                 break;
             }
-            core.handle(
-                later,
-                claim(sources.actor, n),
-                AttemptInput::Timer,
-                &mut Units(2),
-            )
-            .unwrap();
-            timers += 1;
+            assert!(
+                core.advance_observations(now, &mut pass, &mut Units(1))
+                    .is_none()
+            );
         }
-        assert!(timers > 1);
         assert!(!core.execution.has_pending_quiesce());
         assert!(
-            core.execution
-                .task(root.task_id())
-                .unwrap()
-                .status()
-                .is_none()
+            core.advance_observations(now, &mut pass, &mut Units(1))
+                .is_some()
         );
-        core.handle(
-            later,
-            claim(sources.actor, 64),
-            AttemptInput::Timer,
-            &mut Units(2),
-        )
-        .unwrap();
         assert_eq!(
             core.execution.task(root.task_id()).unwrap().task_state(),
-            TaskState::Running
+            TaskState::Finished
         );
     }
 

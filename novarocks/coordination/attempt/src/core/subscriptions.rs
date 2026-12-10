@@ -21,7 +21,7 @@ use crate::{
     capacity::StepContext,
     effect::{AttemptEffect, EffectBody, EffectClass},
     error::{ParticipantObservationFailure, TaskExecutionError},
-    execution::{QueryTaskExecution, SubscriptionRequestBuild},
+    execution::QueryTaskExecution,
     ids::IdSeed,
     input::{ExecutorFact, ReceivedObservation},
     observation::controller::{
@@ -38,7 +38,6 @@ struct Row {
     controller: CoveredSubscription,
     deadline: Option<MonotonicInstant>,
     opened: Option<(AttemptActionId, NonZeroU64)>,
-    missing_coverage: bool,
 }
 
 impl Row {
@@ -53,10 +52,6 @@ impl Row {
             _ => None,
         }
     }
-
-    fn coverage_recovery_exhausted(&self) -> bool {
-        self.missing_coverage && self.exhaustion().is_some()
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,18 +61,9 @@ pub(super) struct SubscriptionExhaustion {
 }
 
 #[derive(Debug)]
-struct Request {
-    build: SubscriptionRequestBuild,
-    open: bool,
-}
-
-#[derive(Debug)]
 pub(super) struct Subscriptions {
     rows: BTreeMap<ParticipationRef, Row>,
     due: BTreeSet<(MonotonicInstant, ParticipationRef)>,
-    adjust: BTreeSet<ParticipationRef>,
-    request: Option<Request>,
-    exhausted_coverage: usize,
     exhausted: BTreeMap<ParticipationRef, ParticipantObservationFailure>,
 }
 
@@ -106,7 +92,6 @@ impl Subscriptions {
                         controller: CoveredSubscription::new(participation, seed, error_budget)?,
                         deadline: None,
                         opened: None,
-                        missing_coverage: false,
                     },
                 ))
             })
@@ -114,9 +99,6 @@ impl Subscriptions {
         Ok(Self {
             rows,
             due: BTreeSet::new(),
-            adjust: BTreeSet::new(),
-            request: None,
-            exhausted_coverage: 0,
             exhausted: BTreeMap::new(),
         })
     }
@@ -131,7 +113,6 @@ impl Subscriptions {
             .rows
             .get_mut(&participation)
             .ok_or(TaskExecutionError::UnknownOperation)?;
-        let was_exhausted = row.coverage_recovery_exhausted();
         let prior_exhaustion = row.exhaustion();
         let result = apply(row);
         let deadline = row.controller.next_deadline(now);
@@ -144,12 +125,7 @@ impl Subscriptions {
             }
             row.deadline = deadline;
         }
-        if row.controller.status() != SubscriptionStatus::Live {
-            self.adjust.remove(&participation);
-        }
-        let exhausted = row.coverage_recovery_exhausted();
         let exhaustion = row.exhaustion();
-        self.update_coverage_exhaustion(was_exhausted, exhausted);
         let mut newly_exhausted = None;
         if exhaustion != prior_exhaustion {
             if let Some(state) = exhaustion {
@@ -163,31 +139,6 @@ impl Subscriptions {
             }
         }
         result.map(|value| (value, newly_exhausted))
-    }
-
-    pub(super) fn coverage_changed(&mut self, participation: ParticipationRef, missing: bool) {
-        let row = self
-            .rows
-            .get_mut(&participation)
-            .expect("original coverage owner");
-        let was_exhausted = row.coverage_recovery_exhausted();
-        row.missing_coverage = missing;
-        let exhausted = row.coverage_recovery_exhausted();
-        self.update_coverage_exhaustion(was_exhausted, exhausted);
-    }
-
-    fn update_coverage_exhaustion(&mut self, before: bool, after: bool) {
-        match (before, after) {
-            (false, true) => self.exhausted_coverage += 1,
-            (true, false) => self.exhausted_coverage -= 1,
-            _ => {}
-        }
-    }
-
-    /// Count only exhausted streams with missing applied evidence for the
-    /// same participation. The Root can check this without scanning the roster.
-    pub(super) fn coverage_recovery_exhausted(&self) -> bool {
-        self.exhausted_coverage != 0
     }
 
     /// The frozen roster order also selects previously exhausted rows when
@@ -227,7 +178,6 @@ impl Subscriptions {
         now: MonotonicInstant,
         participation: ParticipationRef,
     ) -> Result<(), TaskExecutionError> {
-        self.adjust.remove(&participation);
         self.update(now, participation, |row| {
             row.controller.stop();
             Ok(())
@@ -262,12 +212,6 @@ impl Subscriptions {
             }
             Ok(disposition)
         })
-    }
-
-    pub(super) fn applied(&mut self, participation: ParticipationRef) {
-        if self.rows[&participation].controller.status() == SubscriptionStatus::Live {
-            self.adjust.insert(participation);
-        }
     }
 
     /// Retain the prior generation's close and actual exit independently. A
@@ -307,108 +251,54 @@ impl Subscriptions {
         Ok(exhaustion)
     }
 
-    pub(super) fn assembling(&self) -> bool {
-        self.request.is_some()
-    }
-
-    pub(super) fn next_deadline(&self, now: MonotonicInstant) -> Option<MonotonicInstant> {
-        if self.assembling() || !self.adjust.is_empty() {
-            return Some(now);
-        }
+    pub(super) fn next_deadline(&self) -> Option<MonotonicInstant> {
         self.due.first().map(|&(at, _)| at)
     }
 
     pub(super) fn advance(
         &mut self,
-        execution: &QueryTaskExecution,
+        execution: &mut QueryTaskExecution,
         now: MonotonicInstant,
         action: AttemptActionId,
         token: AttemptRequestToken,
         context: &mut dyn StepContext,
     ) -> Result<SubscriptionStep, TaskExecutionError> {
-        if self.request.is_none() {
-            if let Some((at, participation)) = self.due.first().copied()
-                && now.has_reached(at)
-            {
-                if !context.charge(1) {
-                    return Ok(SubscriptionStep::Yield);
-                }
-                let minimum = execution.next_covered_generation(participation)?;
-                let directive = self
-                    .update(now, participation, |row| {
-                        row.controller.drive(now, minimum, Some(token))
-                    })?
-                    .0
-                    .expect("indexed deadline has a real directive");
-                let body = match directive {
-                    SubscriptionDirective::Open { generation } => {
-                        self.adjust.remove(&participation);
-                        let build =
-                            SubscriptionRequestBuild::new(execution, participation, generation)?;
-                        self.request = Some(Request { build, open: true });
-                        return self.finish_request(execution, action, context);
-                    }
-                    SubscriptionDirective::Close { generation } => {
-                        self.adjust.remove(&participation);
-                        EffectBody::CloseSubscription {
-                            participation,
-                            generation,
-                        }
-                    }
-                    SubscriptionDirective::Confirm(request) => EffectBody::ConfirmReadState {
-                        token: request.token,
-                        participation: request.participation,
-                        generation: request.generation,
-                        requested_at: request.requested_at,
-                    },
-                };
-                return Ok(SubscriptionStep::Effect(AttemptEffect {
-                    id: action,
-                    class: EffectClass::Settlement,
-                    body,
-                }));
-            }
-            let Some(participation) = self.adjust.first().copied() else {
-                return Ok(SubscriptionStep::Idle);
-            };
-            if !context.charge(1) {
-                return Ok(SubscriptionStep::Yield);
-            }
-            self.adjust.pop_first();
-            let row = &self.rows[&participation];
-            let generation = row
-                .controller
-                .generation()
-                .expect("live subscription generation");
-            let build = SubscriptionRequestBuild::new(execution, participation, generation)?;
-            self.request = Some(Request { build, open: false });
+        let Some((at, participation)) = self.due.first().copied() else {
+            return Ok(SubscriptionStep::Idle);
+        };
+        if !now.has_reached(at) {
+            return Ok(SubscriptionStep::Idle);
         }
-        self.finish_request(execution, action, context)
-    }
-
-    fn finish_request(
-        &mut self,
-        execution: &QueryTaskExecution,
-        action: AttemptActionId,
-        context: &mut dyn StepContext,
-    ) -> Result<SubscriptionStep, TaskExecutionError> {
-        let pending = self
-            .request
-            .as_mut()
-            .expect("selected original subscription request");
-        let Some(request) = pending.build.advance(execution, context)? else {
+        if !context.charge(1) {
             return Ok(SubscriptionStep::Yield);
+        }
+        let minimum = execution.next_covered_generation(participation)?;
+        let directive = self
+            .update(now, participation, |row| {
+                row.controller.drive(now, minimum, Some(token))
+            })?
+            .0
+            .expect("indexed deadline has a real directive");
+        let body = match directive {
+            SubscriptionDirective::Open { generation } => {
+                let request = execution.begin_covered_subscription(participation, generation)?;
+                self.rows
+                    .get_mut(&participation)
+                    .expect("original subscription")
+                    .opened = Some((action, generation));
+                EffectBody::OpenSubscription(std::sync::Arc::new(request))
+            }
+            SubscriptionDirective::Close { generation } => EffectBody::CloseSubscription {
+                participation,
+                generation,
+            },
+            SubscriptionDirective::Confirm(request) => EffectBody::ConfirmReadState {
+                token: request.token,
+                participation: request.participation,
+                generation: request.generation,
+                requested_at: request.requested_at,
+            },
         };
-        let body = if pending.open {
-            self.rows
-                .get_mut(&request.participation)
-                .expect("original subscription")
-                .opened = Some((action, request.generation));
-            EffectBody::OpenSubscription(std::sync::Arc::new(request))
-        } else {
-            EffectBody::AdjustReadWindow(std::sync::Arc::new(request))
-        };
-        self.request = None;
         Ok(SubscriptionStep::Effect(AttemptEffect {
             id: action,
             class: EffectClass::Settlement,

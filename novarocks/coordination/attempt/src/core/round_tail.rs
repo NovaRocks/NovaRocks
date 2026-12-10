@@ -97,10 +97,7 @@ impl Core {
     /// and its Root effects have already been handled. Receive-only rounds
     /// retain publication and observation but do not send queued batches.
     pub(crate) fn begin_round_tail(&mut self, dispatch: bool) -> Result<(), TaskExecutionError> {
-        if !self.round_tail.is_idle()
-            || self.publication.has_pending_apply()
-            || self.subscriptions.assembling()
-        {
+        if !self.round_tail.is_idle() || self.publication.has_pending_apply() {
             return Err(schedule("the original round tail is already selected"));
         }
         let can_run = self
@@ -142,8 +139,7 @@ impl Core {
                         self.round_tail.phase,
                         Phase::Idle | Phase::BeginSettlement | Phase::Settle
                     ) && self.acknowledgements.run_round_tail().is_ok()
-                        && !self.publication.has_pending_apply()
-                        && !self.subscriptions.assembling() =>
+                        && !self.publication.has_pending_apply() =>
                 {
                     // An ordinary tail failure still drains the whole old QA
                     // journal. Invariant failures in a live cursor fail closed.

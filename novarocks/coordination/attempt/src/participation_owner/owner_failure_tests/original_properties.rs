@@ -32,12 +32,13 @@ fn release_is_withheld_while_the_third_create_remains_unresolved() {
     );
     let mut ids = OperationIds::new(crate::ids::IdSeed::new(101, 1));
     let now = MonotonicInstant::ORIGIN;
-    owner.install_quiesce(Arc::new(QuiesceParticipationReceipt::new(
+    owner.install_quiesce(Arc::new(QuiesceParticipationReceipt::new_with_fence(
         owner.participation,
-        1,
-        Vec::new(),
+        std::num::NonZeroU64::new(1).unwrap(),
+        0,
         ParticipationState::Quiescing,
     )));
+    owner.resolve_quiesce_membership();
     for _ in 0..3 {
         owner.note_task_drained();
         owner.note_output_released();
@@ -54,6 +55,27 @@ fn release_is_withheld_while_the_third_create_remains_unresolved() {
         panic!("the final Create ownership proof opens the original Release");
     };
     assert_eq!(release.participation(), owner.participation);
+    assert_eq!(
+        owner
+            .on_release_ack(
+                &OperationReply {
+                    operation_id: release.envelope().operation_id(),
+                    kind: OperationKind::ReleaseParticipation,
+                    result: OperationReplyResult::Worker(
+                        novarocks_execution_contract::operation::OperationResult::Verdict {
+                            outcome: OperationOutcome::ReplyCapacityExceeded,
+                            detail: None,
+                            acknowledgement: None,
+                        },
+                    ),
+                },
+                now,
+            )
+            .unwrap(),
+        ReleaseSettlement::FailedClosed(OperationOutcome::ReplyCapacityExceeded),
+    );
+    assert!(!owner.is_released());
+    assert!(owner.release_intent(now, &mut ids).is_none());
 }
 
 #[test]

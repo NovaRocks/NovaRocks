@@ -1448,12 +1448,6 @@ impl DrainTrace {
                     );
                 }
                 RoundTailStep::Effect(AttemptEffect {
-                    body: EffectBody::AdjustReadWindow(request),
-                    ..
-                }) => {
-                    assert_eq!(self.openings[&request.participation], request.generation);
-                }
-                RoundTailStep::Effect(AttemptEffect {
                     body:
                         EffectBody::ReleaseCreationPayload { .. }
                         | EffectBody::ReleaseQueuedInput { .. },

@@ -352,14 +352,15 @@ impl Fixture {
         assert!(execution.normal_drain_started());
         let quiesce = emit_quiesce(
             execution,
-            Arc::new(QuiesceParticipationReceipt::new(
+            Arc::new(QuiesceParticipationReceipt::new_with_fence(
                 part,
-                1,
-                vec![],
+                std::num::NonZeroU64::new(1).unwrap(),
+                0,
                 ParticipationState::Quiescing,
             )),
         );
         execution.apply_dispatched_reply(&quiesce).1.unwrap();
+        execution.cover_fence_for_test(part, 1).unwrap();
         execution.advance_quiesce(&mut Units(32)).unwrap().unwrap();
         if matches!(state, Quiescing) {
             return;
