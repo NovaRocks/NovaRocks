@@ -1239,8 +1239,7 @@ impl ParticipationHostRecord {
 
 pub(crate) mod requests;
 pub(crate) use requests::{
-    PARTICIPATION_REQUEST_STORAGE, ParticipationRequestError, ParticipationRequestHandle,
-    TaskRequestHandle,
+    ParticipationRequestError, ParticipationRequestHandle, TaskRequestHandle,
 };
 
 #[cfg(test)]
