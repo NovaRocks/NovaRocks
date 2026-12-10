@@ -580,7 +580,7 @@ mod tests {
             (DataType::Int32, SqlType::Int),
             (DataType::Int64, SqlType::BigInt),
             (
-                DataType::FixedSizeBinary(novarocks_types::largeint::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
                 SqlType::Binary,
             ),
             (

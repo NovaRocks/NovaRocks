@@ -19,7 +19,6 @@
 use arrow_schema::{DataType, TimeUnit};
 
 use crate::decimal::{LEGACY_DECIMALV2_PRECISION, LEGACY_DECIMALV2_SCALE};
-use crate::largeint;
 use crate::primitive::PrimitiveType;
 
 /// Returns the Arrow storage type when `primitive` carries enough type detail.
@@ -31,7 +30,7 @@ pub fn primitive_to_arrow_type(primitive: PrimitiveType) -> Option<DataType> {
         PrimitiveType::SmallInt => DataType::Int16,
         PrimitiveType::Int => DataType::Int32,
         PrimitiveType::BigInt => DataType::Int64,
-        PrimitiveType::LargeInt => DataType::FixedSizeBinary(largeint::LARGEINT_BYTE_WIDTH),
+        PrimitiveType::LargeInt => DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
         PrimitiveType::Float => DataType::Float32,
         PrimitiveType::Double => DataType::Float64,
         PrimitiveType::Date => DataType::Date32,

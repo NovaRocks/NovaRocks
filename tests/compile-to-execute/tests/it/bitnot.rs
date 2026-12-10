@@ -472,7 +472,7 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
             )
             .unwrap();
         assert!(out.errors().is_empty());
-        let expected = novarocks_types::largeint::array_from_i128(&expected).unwrap();
+        let expected = novarocks_functions::largeint::array_from_i128(&expected).unwrap();
         assert_eq!(out.values().to_data(), expected.to_data());
     }
 }

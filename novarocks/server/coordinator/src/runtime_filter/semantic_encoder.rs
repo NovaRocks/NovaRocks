@@ -20,7 +20,7 @@ use novarocks_plan_codec::execution_type_table::{
 };
 use novarocks_proto::{common, plan};
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
-use novarocks_types::largeint::LARGEINT_BYTE_WIDTH;
+use novarocks_type_contract::LARGEINT_BYTE_WIDTH;
 use sha2::{Digest, Sha256};
 
 const ORDER_CONTRACT_DOMAIN: &[u8] = b"novarocks.runtime-filter.order-contract";

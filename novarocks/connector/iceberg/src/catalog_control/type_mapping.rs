@@ -199,7 +199,7 @@ fn iceberg_type_with_output(
         }
         ConnectorDataType::BigInt => primitive(PrimitiveType::Long),
         ConnectorDataType::LargeInt => primitive(PrimitiveType::Fixed(
-            u64::try_from(novarocks_types::largeint::LARGEINT_BYTE_WIDTH)
+            u64::try_from(novarocks_type_contract::LARGEINT_BYTE_WIDTH)
                 .expect("positive LargeInt width"),
         )),
         ConnectorDataType::Float => primitive(PrimitiveType::Float),

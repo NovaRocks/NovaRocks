@@ -25,7 +25,7 @@ use std::fmt;
 
 use arrow::array::{Array, ArrayRef};
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_types::largeint::LARGEINT_BYTE_WIDTH;
+use novarocks_type_contract::LARGEINT_BYTE_WIDTH;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -2108,7 +2108,7 @@ fn value_domain_from_array(
                     contains_null = true;
                 } else {
                     let bytes = fixed_value::<16>(&data, row, expected)?;
-                    let value = novarocks_types::largeint::i128_from_be_bytes(&bytes)
+                    let value = novarocks_functions::largeint::i128_from_be_bytes(&bytes)
                         .map_err(|error| invalid_array(expected, error.to_string()))?;
                     collected.push(value);
                 }

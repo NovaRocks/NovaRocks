@@ -47,7 +47,7 @@ pub(crate) use map_identity::{
     append_map_identity_nullable, contains_map, hash_map_identity_column_observed,
     identity_bytes_equal, sort_key_references,
 };
-use novarocks_types::largeint;
+use novarocks_functions::largeint;
 
 use super::hash::{canonical_f32_bits, canonical_f64_bits, content_f32_bits, content_f64_bits};
 

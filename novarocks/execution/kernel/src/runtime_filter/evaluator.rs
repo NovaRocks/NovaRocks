@@ -426,7 +426,7 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
                 },
             ),
             DataType::FixedSizeBinary(width)
-                if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH =>
+                if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH =>
             {
                 evaluate_data(
                     policy,
@@ -436,7 +436,7 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
                     logical_version,
                     |data, row| {
                         let value =
-                            novarocks_types::largeint::i128_from_be_bytes(&fixed_value::<16>(
+                            novarocks_functions::largeint::i128_from_be_bytes(&fixed_value::<16>(
                                 data, row,
                             )?)
                             .map_err(|_| violation("invalid FixedSizeBinary(16) LargeInt value"))?;

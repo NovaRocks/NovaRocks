@@ -568,7 +568,7 @@ impl CompiledGroupedTopNProcessor {
                 } else {
                     Some(decimal.value(0))
                 }];
-                novarocks_types::largeint::array_from_i128_observed(&value, &mut |_| {
+                novarocks_functions::largeint::array_from_i128_observed(&value, &mut |_| {
                     self.control.checkpoint(0)
                 })?
             } else {

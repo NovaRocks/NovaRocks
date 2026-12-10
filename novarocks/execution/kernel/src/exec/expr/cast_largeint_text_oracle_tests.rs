@@ -54,7 +54,7 @@ fn largeint_text_original_v1_all_policy_nullability_min_max_slice_and_empty() {
         if nullable {
             values.push(None);
         }
-        let input = novarocks_types::largeint::array_from_i128(&values).unwrap();
+        let input = novarocks_functions::largeint::array_from_i128(&values).unwrap();
         let fixed = [
             Some("-170141183460469231731687303715884105728"),
             Some("170141183460469231731687303715884105727"),
@@ -108,7 +108,7 @@ fn largeint_text_shared_raw_adapter_retains_original_full_errors() {
     ));
     assert_eq!(refusal.failure_fact().class(), FailureClass::Invariant);
     assert_eq!(refusal.failure_fact().reason().code(), 292);
-    let arr = novarocks_types::largeint::array_from_i128(&[Some(-1)]).unwrap();
+    let arr = novarocks_functions::largeint::array_from_i128(&[Some(-1)]).unwrap();
     assert_eq!(
         novarocks_functions::largeint_text::cast_array(&arr)
             .unwrap()

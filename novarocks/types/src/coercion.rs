@@ -197,7 +197,7 @@ mod tests {
             comparison_common_type(&DataType::Utf8, &DataType::Float64).unwrap(),
             Some(DataType::Float64)
         );
-        let largeint = DataType::FixedSizeBinary(crate::largeint::LARGEINT_BYTE_WIDTH);
+        let largeint = DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH);
         assert_eq!(
             comparison_common_type(&largeint, &DataType::Decimal128(10, 2)).unwrap(),
             None
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn comparison_common_type_boolean_null_and_largeint_edges() {
-        let largeint = DataType::FixedSizeBinary(crate::largeint::LARGEINT_BYTE_WIDTH);
+        let largeint = DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH);
 
         assert_eq!(
             comparison_common_type(&DataType::Boolean, &DataType::Int64).unwrap(),

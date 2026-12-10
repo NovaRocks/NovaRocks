@@ -38,7 +38,7 @@ use arrow::array::{
 use arrow::datatypes::{DataType, TimeUnit};
 
 use crate::exec::min_max_predicate::{MinMaxPredicate, MinMaxPredicateValue};
-use novarocks_types::largeint;
+use novarocks_functions::largeint;
 
 use super::binary::{read_i8, read_i16_le, read_i32_le, read_i64_le, read_u8, read_u64_le};
 use super::{RuntimeDecimalWidth, RuntimeFilterType};
@@ -1274,7 +1274,7 @@ mod tests {
     use super::{MinMaxValue, RuntimeMinMaxFilter};
     use crate::exec::min_max_predicate::MinMaxPredicateValue;
     use crate::exec::runtime_filter::RuntimeFilterType;
-    use novarocks_types::largeint;
+    use novarocks_functions::largeint;
 
     #[test]
     fn test_largeint_min_max_from_arrays() {

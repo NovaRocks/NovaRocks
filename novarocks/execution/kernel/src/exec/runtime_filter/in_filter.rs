@@ -40,7 +40,7 @@ use hashbrown::HashSet;
 use crate::exec::chunk::Chunk;
 use crate::exec::min_max_predicate::MinMaxPredicateValue;
 use novarocks_types::SlotId;
-use novarocks_types::largeint;
+use novarocks_functions::largeint;
 
 #[derive(Clone, Debug)]
 /// Typed IN runtime filter storing exact candidate values for one expression.

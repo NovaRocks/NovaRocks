@@ -27,7 +27,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use arrow_schema::{DECIMAL128_MAX_PRECISION, DECIMAL128_MAX_SCALE, DataType, TimeUnit};
-use novarocks_types::largeint::LARGEINT_BYTE_WIDTH;
+use novarocks_type_contract::LARGEINT_BYTE_WIDTH;
 use sha2::{Digest, Sha256};
 
 #[path = "runtime_filter/order_keys.rs"]

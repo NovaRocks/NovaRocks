@@ -81,7 +81,7 @@ fn is_wire_encodable_literal_type(value_type: &FunctionValueType) -> bool {
             | DataType::List(_)
             | DataType::LargeList(_)
             | DataType::Struct(_)
-    ) || novarocks_types::largeint::is_largeint_data_type(data_type)
+    ) || novarocks_type_contract::is_largeint_data_type(data_type)
 }
 
 // Design: ADR-0242 (docs/adr/ADR-0242-constant-folding-compiles-expression-units.md)

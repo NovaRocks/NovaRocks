@@ -50,7 +50,7 @@ use novarocks_value_arrays::{
 };
 use std::sync::Arc;
 
-use novarocks_types::largeint;
+use novarocks_functions::largeint;
 
 mod key_failure;
 mod operation_failure;

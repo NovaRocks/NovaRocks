@@ -13,13 +13,9 @@ doctest = false
 [dependencies]
 novarocks-connector-contract.workspace = true
 novarocks-failure-types.workspace = true
-arrow-array.workspace = true
-arrow-buffer.workspace = true
-arrow-cast.workspace = true
 arrow-schema.workspace = true
 chrono.workspace = true
 novarocks-type-contract.workspace = true
-novarocks-functions.workspace = true
 serde = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4", "v7"] }
 

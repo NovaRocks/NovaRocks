@@ -178,7 +178,7 @@ fn wire_whitelist_accepts_exactly_the_decodable_literal_types() {
         DataType::Date32,
         DataType::Decimal128(38, 9),
         DataType::Decimal256(76, 10),
-        DataType::FixedSizeBinary(novarocks_types::largeint::LARGEINT_BYTE_WIDTH),
+        DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
         DataType::List(std::sync::Arc::new(arrow::datatypes::Field::new(
             "item",
             DataType::Int64,

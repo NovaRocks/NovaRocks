@@ -558,7 +558,7 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         SqlType::Int => Ok(DataType::Int32),
         SqlType::BigInt => Ok(DataType::Int64),
         SqlType::LargeInt => Ok(DataType::FixedSizeBinary(
-            novarocks_types::largeint::LARGEINT_BYTE_WIDTH,
+            novarocks_type_contract::LARGEINT_BYTE_WIDTH,
         )),
         SqlType::Float => Ok(DataType::Float32),
         SqlType::Double => Ok(DataType::Float64),
@@ -659,7 +659,7 @@ pub fn arrow_data_type_to_sql_type(dt: &DataType) -> Result<SqlType, String> {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => SqlType::String,
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => SqlType::Binary,
         // StarRocks LARGEINT is stored as a fixed 16-byte signed integer.
-        DataType::FixedSizeBinary(w) if *w == novarocks_types::largeint::LARGEINT_BYTE_WIDTH => {
+        DataType::FixedSizeBinary(w) if *w == novarocks_type_contract::LARGEINT_BYTE_WIDTH => {
             SqlType::LargeInt
         }
         DataType::Date32 => SqlType::Date,
@@ -1602,7 +1602,7 @@ mod source_failure_tests {
     #[test]
     fn literal_source_keeps_original_bitmap_facts_without_text_classification() {
         if let Some(entries) = (u32::MAX as usize).checked_add(1) {
-            let bitmap = novarocks_types::value::bitmap::BitmapValueFailure::EntryCount { entries };
+            let bitmap = novarocks_functions::bitmap_value::BitmapValueFailure::EntryCount { entries };
             let expected = bitmap.failure_fact();
             let error = LiteralFailure::from(bitmap);
             assert_eq!(error.failure_fact(), expected);
@@ -1610,7 +1610,7 @@ mod source_failure_tests {
                 error
                     .source()
                     .unwrap()
-                    .is::<novarocks_types::value::bitmap::BitmapValueFailure>()
+                    .is::<novarocks_functions::bitmap_value::BitmapValueFailure>()
             );
         }
         let error = LiteralFailure::rejected("cancelled resource exhausted numeric overflow");

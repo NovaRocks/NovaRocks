@@ -4639,14 +4639,10 @@ dependencies = [
 name = "novarocks-types"
 version = "0.1.0"
 dependencies = [
- "arrow-array",
- "arrow-buffer",
- "arrow-cast",
  "arrow-schema",
  "chrono",
  "novarocks-connector-contract",
  "novarocks-failure-types",
- "novarocks-functions",
  "novarocks-type-contract",
  "serde",
  "serde_json",

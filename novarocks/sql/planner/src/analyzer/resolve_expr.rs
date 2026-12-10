@@ -7314,7 +7314,7 @@ mod tests {
             let ctx = logical_context(&control);
             let source = analyze_projection_expr(&format!("SELECT '{value}'")).unwrap();
             let target = FunctionValueType::try_with_logical_type(
-                DataType::FixedSizeBinary(novarocks_types::largeint::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
                 true,
                 ValueLogicalType::LargeInt,
             )

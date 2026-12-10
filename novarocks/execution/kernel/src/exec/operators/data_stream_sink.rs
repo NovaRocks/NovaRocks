@@ -310,7 +310,7 @@ mod data_stream_sink_hash_partition {
     };
     use crate::exec::hash_table::partition_keys::number_partition_leaf_hash;
     use novarocks_type_contract::ValueLogicalType;
-    use novarocks_types::largeint;
+    use novarocks_functions::largeint;
     use novarocks_value_arrays::{ByteLayout, access::ByteSource};
 
     // FNV hash constants (from StarRocks BE)

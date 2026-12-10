@@ -17,6 +17,4 @@
 
 //! Canonical in-memory and byte representations for SQL value formats.
 
-pub mod bitmap;
-pub mod hll;
 pub mod variant;

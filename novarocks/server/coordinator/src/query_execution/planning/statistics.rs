@@ -440,7 +440,7 @@ fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
             | DataType::UInt64
             | DataType::Float32
             | DataType::Float64
-    ) || novarocks_types::largeint::is_largeint_data_type(data_type)
+    ) || novarocks_type_contract::is_largeint_data_type(data_type)
 }
 
 fn metric_request(

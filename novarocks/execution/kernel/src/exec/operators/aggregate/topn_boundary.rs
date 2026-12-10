@@ -608,7 +608,7 @@ fn validate_legacy_topn_boundary_contract(
     ) && !matches!(
         data_type,
         DataType::FixedSizeBinary(width)
-            if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH
+            if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH
     ) {
         return Err(AggregateTopNBoundaryError::UnsupportedOrderKeyType {
             actual: topn_type_description(data_type),
@@ -839,7 +839,7 @@ pub(crate) fn visit_key_read_page<'a>(
             visit!(TimestampNanosecondArray, OrderedScalarRef::Timestamp)
         }
         DataType::FixedSizeBinary(width)
-            if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH =>
+            if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH =>
         {
             let array = array
                 .as_any()
@@ -858,7 +858,7 @@ pub(crate) fn visit_key_read_page<'a>(
                     None
                 } else {
                     Some(OrderedScalarRef::LargeInt(
-                        novarocks_types::largeint::value_at(array, selected.row).map_err(
+                        novarocks_functions::largeint::value_at(array, selected.row).map_err(
                             |source| AggregateTopNBoundaryError::CandidateCarrier(source.into()),
                         )?,
                     ))
@@ -945,7 +945,7 @@ fn scalar_from_group_array(
         }
         DataType::Decimal128(_, _) => primitive!(Decimal128Array, Decimal128),
         DataType::FixedSizeBinary(width)
-            if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH =>
+            if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH =>
         {
             require_exact_array_type(expected, array)?;
             let array = array
@@ -953,7 +953,7 @@ fn scalar_from_group_array(
                 .downcast_ref::<FixedSizeBinaryArray>()
                 .expect("matching Arrow FixedSizeBinary type");
             OrderedScalarRef::LargeInt(
-                novarocks_types::largeint::value_at(array, row).map_err(|source| {
+                novarocks_functions::largeint::value_at(array, row).map_err(|source| {
                     AggregateTopNBoundaryError::CandidateCarrier(source.into())
                 })?,
             )
@@ -1224,7 +1224,7 @@ mod tests {
                 vec![OrderedScalar::Int64(4), OrderedScalar::Int64(-2)],
             ),
             (
-                DataType::FixedSizeBinary(novarocks_types::largeint::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
                 vec![OrderedScalar::LargeInt(4), OrderedScalar::LargeInt(-2)],
             ),
             (
@@ -1411,7 +1411,7 @@ mod tests {
 
     #[test]
     fn topn_boundary_aggregate_hook_projects_every_supported_group_key_type() {
-        let largeint = novarocks_types::largeint::array_from_i128(&[Some(-2)]).unwrap();
+        let largeint = novarocks_functions::largeint::array_from_i128(&[Some(-2)]).unwrap();
         let decimal = Decimal128Array::from(vec![-2])
             .with_precision_and_scale(18, 3)
             .unwrap();
@@ -1437,7 +1437,7 @@ mod tests {
                 OrderedScalar::Int64(-2),
             ),
             (
-                DataType::FixedSizeBinary(novarocks_types::largeint::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
                 largeint,
                 OrderedScalar::LargeInt(-2),
             ),

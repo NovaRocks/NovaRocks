@@ -680,3 +680,34 @@ pub fn encode_external_bitmap(values: &BTreeSet<u64>) -> Result<Vec<u8>, BitmapV
 pub fn roaring_cookie_no_run() -> u32 {
     ROARING_COOKIE_NO_RUNCONTAINER
 }
+
+#[cfg(test)]
+mod wire_value_tests {
+    use super::*;
+
+    #[test]
+    fn sqlx2_value_codec_bitmap_empty_single_and_set_are_stable() {
+        assert_eq!(
+            encode_internal_bitmap(&BTreeSet::new()).unwrap(),
+            vec![BITMAP_TYPE_EMPTY]
+        );
+        assert_eq!(
+            encode_bitmap_single(7),
+            vec![BITMAP_TYPE_SINGLE32, 7, 0, 0, 0]
+        );
+        assert_eq!(
+            decode_bitmap(&[BITMAP_TYPE_SET, 2, 0, 0, 0, 1, 172, 2]).unwrap(),
+            BTreeSet::from([1, 300])
+        );
+    }
+
+    #[test]
+    fn sqlx2_value_codec_bitmap_string_and_malformed_payloads_are_checked() {
+        assert_eq!(
+            parse_bitmap_string(" 1, 2, 1 ").unwrap(),
+            BTreeSet::from([1, 2])
+        );
+        assert!(parse_bitmap_string("one").is_err());
+        assert!(decode_internal_bitmap(&[BITMAP_TYPE_SINGLE32]).is_err());
+    }
+}

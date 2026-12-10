@@ -238,12 +238,12 @@ pub(super) fn evidence_to_base_statistics(
                 .then_some(*value as f64)?,
             Some(StatisticsMetricValue::F64(value)) => *value,
             Some(StatisticsMetricValue::Bytes(value))
-                if matches!(data_type, Some(arrow::datatypes::DataType::FixedSizeBinary(width)) if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH)
+                if matches!(data_type, Some(arrow::datatypes::DataType::FixedSizeBinary(width)) if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH)
                     && value.len()
-                        == usize::try_from(novarocks_types::largeint::LARGEINT_BYTE_WIDTH)
+                        == usize::try_from(novarocks_type_contract::LARGEINT_BYTE_WIDTH)
                             .ok()? =>
             {
-                let value = novarocks_types::largeint::i128_from_be_bytes(value).ok()?;
+                let value = novarocks_functions::largeint::i128_from_be_bytes(value).ok()?;
                 (value.unsigned_abs() <= MAX_CONSERVATIVE_EXACT_INTEGER).then_some(value as f64)?
             }
             _ => return None,
