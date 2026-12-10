@@ -1326,13 +1326,6 @@ fn preinstalled_protocol(
     let activation = start.activation.identity;
     let required = start.plan.graph.tasks.len();
     let root = start.plan.graph.root;
-    let tasks = start
-        .plan
-        .graph
-        .tasks
-        .values()
-        .map(|task| task.identity)
-        .collect::<Vec<_>>();
     let participation = start.plan.graph.tasks[&root.task_id()].participation;
     let mut core = Core::new(start).unwrap();
     // Pure metadata from the same public Core output, before any actual

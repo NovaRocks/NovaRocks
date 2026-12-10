@@ -925,7 +925,7 @@ mod tests {
         let size = terminal_runtime_filter_reply_bound(1, 1, 1, 1, 32, 32).unwrap();
         assert_eq!(telemetry.encode_to_vec().len(), size);
 
-        let (participation, _) = super::super::covered_wire_tests::participation_and_task();
+        let (participation, _) = super::super::observation_test_identity();
         let receipt = encode_receipt(
             TaskOperationId::new_v7(),
             OperationResult::Verdict {
