@@ -682,9 +682,14 @@ impl<A: Actor> Inbox<A> {
             .min(METADATA_CREDIT_WAKE_BUDGET);
         self.metadata_credit[class.index()].grant(available)
     }
-    fn take_input_credit(&mut self, class: InputClass, source: ActorId) -> Option<ActorId> {
+    fn take_input_credit(
+        &mut self,
+        class: InputClass,
+        member_source: Option<ActorId>,
+    ) -> Option<ActorId> {
         self.counts[class.index()] += 1;
         self.observation.input_credit_taken(class);
+        let source = member_source?;
         self.member_inputs.get_mut(&source).map(|member| {
             member.outstanding += 1;
             source
@@ -3273,7 +3278,13 @@ impl<A: Actor> ActorRuntime<A> {
             )?],
             None => Vec::new(),
         };
-        let member = inbox.take_input_credit(class, source);
+        // A cross-scope request brings its own admitted role. Keep its
+        // scheduling source for order, while accounting for it in the actor's
+        // base positions so it can outlive that member's execution.
+        let member_source = author
+            .is_none_or(|work| work.scope().same_scope(&execution_scope))
+            .then_some(source);
+        let member = inbox.take_input_credit(class, member_source);
         inbox.inputs.insert(
             id,
             InputRecord {
@@ -6659,7 +6670,7 @@ impl<A: Actor> ActorRuntime<A> {
             state: Arc::new(Mutex::new(MetadataConsumption::Pending)),
         };
         inbox.next_input = next;
-        let member = inbox.take_input_credit(class, source.actor);
+        let member = inbox.take_input_credit(class, Some(source.actor));
         inbox.inputs.insert(
             input,
             InputRecord {
