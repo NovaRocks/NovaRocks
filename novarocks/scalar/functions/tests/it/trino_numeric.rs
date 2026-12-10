@@ -539,3 +539,171 @@ fn shift_retains_the_original_bounded_allocation_shape() {
         assert_eq!(facts.requests(), expected_requests);
     }
 }
+
+#[cfg(novarocks_dev_controls)]
+mod binary_runtime {
+    use super::*;
+    use novarocks_functions::testkit::scalar::{
+        ArgumentKind, Coverage, ExpectedRow, ScalarCase, ScalarReport, check_scalar,
+    };
+    use novarocks_functions::testkit::{
+        CallBinding, CallCase, CaseArgumentUses, ControlEvent,
+        shared_installed_builtin_owner_catalogue,
+    };
+    use novarocks_functions::{
+        KernelFailure, PureCallPreparation, PureKernelAbi, ScopedExpressionEffects,
+    };
+    use novarocks_type_contract::{
+        CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
+        ExpressionEffectContext, ExpressionUseId,
+    };
+
+    fn check_binary(
+        name: &str,
+        inputs: [f64; 2],
+        expected: f64,
+        rows: usize,
+        nullable: bool,
+    ) -> ScalarReport {
+        let catalogue = shared_installed_builtin_owner_catalogue();
+        let result = FunctionValueType::new(DataType::Float64, nullable);
+        let arguments = [(); 2].map(|_| FunctionArgument::Value {
+            value_type: result.clone(),
+            constant: None,
+        });
+        let mut call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &arguments);
+        let context = ExpressionEffectContext {
+            use_id: ExpressionUseId::new(41),
+            region: EvaluationRegionId::new(7),
+            demand: EvaluationDemand::Value,
+        };
+        call.context = context.into();
+        call.argument_uses = CaseArgumentUses::SelectedChannels(vec![
+            Some(ExpressionUseId::new(42)),
+            Some(ExpressionUseId::new(43)),
+        ]);
+        call.proof_scope = CallProofScope::Unconditional;
+        call.decimal_overflow_policy = DecimalOverflowPolicy::ReportError;
+        call.preparation = PureCallPreparation::Scalar {
+            arguments: ScopedExpressionEffects::pure_value(context),
+        };
+
+        let operands = inputs.map(|input| Arc::new(Float64Array::from(vec![input])) as ArrayRef);
+        let runtime = [
+            EvaluatedArgument::Scalar(&operands[0]),
+            EvaluatedArgument::Scalar(&operands[1]),
+        ];
+        let expected: ArrayRef = Arc::new(Float64Array::from(vec![expected; rows]));
+        let expected_rows = vec![ExpectedRow::Value; rows];
+        let mut case = ScalarCase::new(
+            call,
+            rows,
+            &runtime,
+            &result,
+            Some(&expected),
+            &expected_rows,
+        );
+        case.runtime_diagnostics = [
+            "original invalid",
+            "original internal",
+            "original operational",
+        ];
+        case.compare_values = Some(float_value_matches);
+        let report = check_scalar(&case).unwrap();
+        assert_eq!(
+            report.pair.fresh().implementation().abi,
+            PureKernelAbi::ScalarV1
+        );
+        let author = &report.runs[0];
+        assert_eq!(author.context.selected_rows.len(), rows);
+        assert_eq!(author.context.arguments.len(), 2);
+        assert!(
+            author
+                .context
+                .arguments
+                .iter()
+                .all(|argument| { argument.kind == ArgumentKind::Scalar && argument.rows == 1 })
+        );
+        let positions = author.trace.injectable_positions().count();
+        assert!(positions > 0);
+        assert_eq!(report.evaluation_replays.len(), positions * 7);
+
+        let empty = report
+            .runs
+            .iter()
+            .find(|run| run.coverage.contains(&Coverage::Empty))
+            .unwrap();
+        assert!(empty.values.is_empty() && empty.errors.is_empty());
+        assert_eq!(empty.values.data_type(), &DataType::Float64);
+        report
+    }
+
+    fn float_value_matches(
+        actual: &dyn Array,
+        actual_row: usize,
+        expected: &dyn Array,
+        expected_row: usize,
+    ) -> bool {
+        let actual = actual
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(actual_row);
+        let expected = expected
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(expected_row);
+        if expected.is_nan() {
+            return actual.is_nan();
+        }
+        if expected == 0.0 || expected.is_infinite() {
+            return actual.to_bits() == expected.to_bits();
+        }
+        (actual - expected).abs() <= expected.abs().max(1.0) * 1e-14
+    }
+
+    #[test]
+    fn binary_numeric_loop_reports_work_and_replays_every_callback() {
+        for (name, expected) in [("atan2", 0.5880026035475675), ("power", 8.0), ("pow", 8.0)] {
+            let report = check_binary(name, [2.0, 3.0], expected, 320, true);
+            let work = report.runs[0]
+                .trace
+                .events
+                .iter()
+                .map(|event| match event {
+                    ControlEvent::Checkpoint { units } => u64::from(*units),
+                    event => panic!("binary numeric work must use checkpoints, got {event:?}"),
+                })
+                .sum::<u64>();
+            // Nullable output and two Scalar inputs do not require per-row
+            // wrapper validation. The body itself must report the row loop.
+            assert!(work >= 320, "{name} reported only {work} units");
+        }
+    }
+
+    #[test]
+    fn binary_numeric_replays_keep_all_seven_typed_causes_and_original_diagnostics() {
+        for (name, expected) in [("atan2", f64::NAN), ("power", 1.0), ("pow", 1.0)] {
+            let report = check_binary(name, [f64::NAN, 0.0], expected, 513, false);
+            let last = report.evaluation_replays.chunks_exact(7).last().unwrap();
+            let diagnostics = last
+                .iter()
+                .filter_map(|replay| match &replay.injection.cause {
+                    KernelFailure::InvalidProgram(diagnostic)
+                    | KernelFailure::Internal(diagnostic)
+                    | KernelFailure::Operational(diagnostic) => Some(diagnostic.message()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                diagnostics,
+                [
+                    "original invalid",
+                    "original internal",
+                    "original operational"
+                ]
+            );
+        }
+    }
+}

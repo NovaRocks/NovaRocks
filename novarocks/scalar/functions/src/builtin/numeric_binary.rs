@@ -149,31 +149,17 @@ mod tests {
 
     #[derive(Default)]
     struct Control {
-        calls: Mutex<Vec<u32>>,
-        refusal: Option<(usize, KernelFailure)>,
+        work: Mutex<u64>,
     }
     impl Control {
-        fn refusing(index: usize, error: KernelFailure) -> Self {
-            Self {
-                calls: Mutex::new(Vec::new()),
-                refusal: Some((index, error)),
-            }
-        }
-        fn calls(&self) -> Vec<u32> {
-            self.calls.lock().unwrap().clone()
+        fn work(&self) -> u64 {
+            *self.work.lock().unwrap()
         }
     }
     impl KernelEvaluationControl for Control {
         fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
             assert!(units <= crate::MAX_UNOBSERVED_KERNEL_WORK);
-            let mut calls = self.calls.lock().unwrap();
-            let index = calls.len();
-            calls.push(units);
-            if let Some((at, error)) = &self.refusal
-                && *at == index
-            {
-                return Err(error.clone());
-            }
+            *self.work.lock().unwrap() += u64::from(units);
             Ok(())
         }
         fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
@@ -290,81 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_selection_preserves_exact_result_and_skips_binary_body() {
-        let left: ArrayRef = Arc::new(Float64Array::from(vec![None]));
-        let right: ArrayRef = Arc::new(Float64Array::from(vec![0.0]));
-        let arguments = [
-            EvaluatedArgument::Scalar(&left),
-            EvaluatedArgument::Scalar(&right),
-        ];
-        let source = FunctionValueType::new(DataType::Float64, true);
-        let mut instance = instance("pow", &[source.clone(), source]);
-        let control = Control::default();
-        let result = instance
-            .evaluate(Selection::all(0), &arguments, &control)
-            .unwrap();
-        assert!(result.values().is_empty());
-        assert_eq!(result.values().data_type(), &DataType::Float64);
-        assert!(result.errors().is_empty());
-        assert_eq!(
-            control.calls().iter().filter(|units| **units == 0).count(),
-            3
-        );
-    }
-
-    #[test]
-    fn every_body_keeps_entry_256_tail_and_publication_errors_typed_and_latched() {
-        let left: ArrayRef = Arc::new(Float64Array::from(vec![2.0]));
-        let right: ArrayRef = Arc::new(Float64Array::from(vec![3.0]));
-        let arguments = [
-            EvaluatedArgument::Scalar(&left),
-            EvaluatedArgument::Scalar(&right),
-        ];
-        let source = FunctionValueType::new(DataType::Float64, true);
-        let types = [source.clone(), source];
-        let selection = Selection::all(320);
-        for name in ["atan2", "power", "pow"] {
-            let mut baseline = instance(name, &types);
-            let control = Control::default();
-            baseline.evaluate(selection, &arguments, &control).unwrap();
-            let calls = control.calls();
-            let body_entry = calls
-                .iter()
-                .enumerate()
-                .filter(|(_, units)| **units == 0)
-                .nth(3)
-                .unwrap()
-                .0;
-            let interior = calls.iter().position(|units| *units == 256).unwrap();
-            assert!(body_entry < interior);
-            assert_eq!(calls[interior + 1], 64);
-            for error in [
-                KernelFailure::Cancelled,
-                KernelFailure::DeadlineExceeded,
-                KernelFailure::ResourceExhausted,
-            ] {
-                for at in [0, body_entry, interior, interior + 1, calls.len() - 1] {
-                    let mut instance = instance(name, &types);
-                    let control = Control::refusing(at, error.clone());
-                    assert_eq!(
-                        instance
-                            .evaluate(selection, &arguments, &control)
-                            .unwrap_err(),
-                        error
-                    );
-                    assert_eq!(control.calls().len(), at + 1);
-                    assert_eq!(
-                        instance
-                            .evaluate(selection, &arguments, &Control::default())
-                            .unwrap_err(),
-                        KernelFailure::InstanceFailed
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn capacity_overflow_fails_before_builder_allocation_or_row_formula() {
         let left: ArrayRef = Arc::new(Float64Array::from(vec![2.0]));
         let right: ArrayRef = Arc::new(Float64Array::from(vec![0.0]));
@@ -373,69 +284,26 @@ mod tests {
             EvaluatedArgument::Scalar(&right),
         ];
         let source = FunctionValueType::new(DataType::Float64, true);
+        let selection = Selection::all(usize::MAX);
+        assert_eq!(
+            output_capacity(selection.len()).unwrap_err(),
+            KernelFailure::ResourceExhausted
+        );
+        let validation = Control::default();
+        for argument in arguments {
+            crate::validate_evaluated_argument_observed(argument, selection, &source, &validation)
+                .unwrap();
+        }
         for name in ["atan2", "power", "pow"] {
             let mut instance = instance(name, &[source.clone(), source.clone()]);
             let control = Control::default();
             assert_eq!(
                 instance
-                    .evaluate(Selection::all(usize::MAX), &arguments, &control)
+                    .evaluate(selection, &arguments, &control)
                     .unwrap_err(),
                 KernelFailure::ResourceExhausted
             );
-            assert!(control.calls().iter().all(|units| *units < 256));
-            assert_eq!(
-                control.calls().iter().filter(|units| **units == 0).count(),
-                4
-            );
-        }
-    }
-
-    #[test]
-    fn shared_binary_every_actual_callback_preserves_all_seven_causes_and_failed_latch() {
-        let left: ArrayRef = Arc::new(Float64Array::from(vec![f64::NAN]));
-        let right: ArrayRef = Arc::new(Float64Array::from(vec![0.0]));
-        let arguments = [
-            EvaluatedArgument::Scalar(&left),
-            EvaluatedArgument::Scalar(&right),
-        ];
-        let types = [
-            FunctionValueType::new(DataType::Float64, false),
-            FunctionValueType::new(DataType::Float64, false),
-        ];
-        let selection = Selection::all(513);
-        for name in ["atan2", "pow", "power"] {
-            let mut baseline = instance(name, &types);
-            let control = Control::default();
-            baseline.evaluate(selection, &arguments, &control).unwrap();
-            for cause in [
-                KernelFailure::Cancelled,
-                KernelFailure::DeadlineExceeded,
-                KernelFailure::ResourceExhausted,
-                crate::kernel_control::invalid("original invalid"),
-                crate::kernel_control::internal("original internal"),
-                KernelFailure::Operational(crate::kernel_control::KernelDiagnostic::new(
-                    "original operational",
-                )),
-                KernelFailure::InstanceFailed,
-            ] {
-                for at in 0..control.calls().len() {
-                    let mut kernel = instance(name, &types);
-                    let refusal = Control::refusing(at, cause.clone());
-                    assert_eq!(
-                        kernel
-                            .evaluate(selection, &arguments, &refusal)
-                            .unwrap_err(),
-                        cause
-                    );
-                    assert_eq!(refusal.calls().len(), at + 1);
-                    assert_eq!(
-                        kernel
-                            .evaluate(selection, &arguments, &Control::default())
-                            .unwrap_err(),
-                        KernelFailure::InstanceFailed
-                    );
-                }
-            }
+            assert_eq!(control.work(), validation.work(), "{name} started row work");
         }
     }
 }

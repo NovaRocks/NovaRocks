@@ -163,7 +163,7 @@ impl Host {
     pub(super) fn opaque_attempts(&self) -> usize {
         self.ledger.lock().unwrap().opaque_attempts
     }
-    fn opaque_bytes(&self) -> usize {
+    pub(super) fn opaque_bytes(&self) -> usize {
         self.ledger.lock().unwrap().opaque
     }
 }
@@ -174,10 +174,9 @@ impl Host {
     }
 }
 
-/// Exercise the actual catalogue-owned preparation and original scalar wrapper
-/// at the same sparse selection. Depend on the row's value, not on how its
-/// source backing was repeated.
-pub(super) fn assert_scalar_broadcast_equivalent(
+/// Compare every array lookup broadcast combination while observing its original
+/// source copy, scalar host, and retained output through the final alias drop.
+pub(super) fn assert_broadcast_combinations_preserve_resources(
     name: &str,
     inputs: &[(&arrow_array::ArrayRef, usize)],
     expect_row_error: bool,
@@ -351,6 +350,7 @@ pub(super) fn assert_scalar_broadcast_equivalent(
         assert!(baseline.is_null(ordinal));
     }
     let retained = baseline_host.opaque_bytes();
+    assert!(retained > 0);
     for mask in 1..(1 << arguments.len()) {
         let (host, output, errors, copy_host, copied_bytes) = invoke(mask);
         assert_eq!(

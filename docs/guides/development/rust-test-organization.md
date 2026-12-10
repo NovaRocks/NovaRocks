@@ -63,7 +63,7 @@ owner 启动真实进程。
 
 | 要验证的性质 | 去处 |
 |---|---|
-| 单个函数、转换或运算的值、类型与失败 | Functions 的 Rust 测试；Functions 的 testkit 建成后使用它 |
+| 单个函数、转换或运算的值、类型与失败 | Functions 的 Rust 测试；普通 ScalarV1 调用使用门控 testkit 的 `scalar::check_scalar` |
 | 构造经表达式层定型与求值的类型、值与错误 | `novarocks-expression/tests/it` 使用门控的表达式文本入口，输入为表达式文本、列布局及实际环境 |
 | 算子与 pipeline 的局部行为 | Execution 的 Rust 测试 |
 | 只有在编译产物与求值器之间才看得见的性质；需要特殊输入形状、注入控制或非法 package 才能触发的行为 | 接缝测试 package `tests/compile-to-execute` |
@@ -430,6 +430,19 @@ testkit 构造领域输入，也可以按 ADR-0140 承载跨实现共用的行�
 门控模块只能使用 owner 的生产依赖；这份 helper 需要生产闭包之外的依赖时，它构造的是别的 crate 的事实，放进那个事实 owner
 持有、不依赖本 crate 的 testkit crate，见[测试支持的暴露方式](#测试支持的暴露方式)第 4 步。
 
+普通 ScalarV1 样本用 `novarocks_functions::testkit::CallCase` 显式传入目录、绑定方式和原调用请求，
+再用 `scalar::ScalarCase` 提供输入、完整结果声明和按原行手写的值、SQL NULL 或行错误。以整数取负为例，
+`[MIN, 7, 99, NULL, MIN, -5]` 的手写类别让默认选择取原行 `[1, 3, 4]`。原列与紧凑列都应得到
+`[-7, NULL, NULL]`，唯一的行错在选中序号 2、原行 4。原行 3 的 NULL 属于正常结果。
+函数样本还会自动检查全选、空选、支持位的同源广播、fresh／frozen 契约和可比较的结果，
+并在绑定、两种准备及主形态求值的实际回调处逐点注入。每轮求值新建实例和测试分配宿主。
+待检查范围取本次调用细化后的效应。Volatile、采样或受控等待保留主形态、注入与 frozen 契约，
+其中只有受控等待允许发起等待。
+
+框架的精确回调顺序、拒绝后的锁存及计量器的量子和余量由各自 owner 的直接测试断言。
+领域样本可以追加诊断、总工作量或宿主释放断言。保护真实分配及最后别名释放的白盒测试继续使用领域宿主。
+其他调用协议可复用 `CallCase` 和编译控制，在自己的执行器里检查该协议的契约。
+
 ### 测试支持的暴露方式
 
 一份要给 owner 之外的测试使用的支持代码，按顺序判断它放在哪里。owner 自己的 `tests/it/` 也算 owner 之外，它是另一个 crate。
@@ -450,6 +463,10 @@ testkit 构造领域输入，也可以按 ADR-0140 承载跨实现共用的行�
    它由所构造事实的 owner 持有。例如 Execution 白盒测试与 `tests/it` 共用、经局部编译器构造 `LocalProgram` 的 helper，
    放进 `novarocks-local-program` 的领域 testkit crate：Local Program 在 Execution 的生产闭包内，这个 testkit 带入的
    局部编译器与物理计划都在 Execution 的允许范围内，它也不依赖 Execution。目前还没有这个 crate，由第一个需要它的改动新建。
+
+Functions 的门控目录 fixture 负责安装真实内置 owner。通用的调用构造、控制、计数宿主及普通标量执行器由
+调用者传入目录，通过公开协议运行，可随框架 crate 移动；内置目录 fixture 留在组装层。
+Expression 从原 testkit 路径重导出共享的控制替身和计数宿主，已有接缝测试继续消费同一实现。
 
 门控代码的写法与约束：
 

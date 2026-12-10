@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod synthetic;
+
 use std::error::Error;
 use std::sync::Arc;
 
