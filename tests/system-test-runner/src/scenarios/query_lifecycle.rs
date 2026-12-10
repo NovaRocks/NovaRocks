@@ -1,19 +1,25 @@
 use super::result_delivery_deadline::set_query_timeout;
-use super::trino_protocol::{observation, require_error};
+use super::trino_protocol::{
+    Observation, query_detail_tasks, require_error, require_original_statement_held,
+    timed_observation,
+};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::actors::trino_protocol::TrinoClient;
+use crate::actors::trino_protocol::{QueryDetails, RawResponse, TrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use crate::scenarios::task_evidence;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     CrossProcessRpcFaultProxyConfig, QueryExecutionResourceSnapshot,
-    QueryLifecycleStructuredSnapshot, TestClusterOwner,
+    QueryLifecycleStructuredSnapshot, RoleFile, RoleTarget, TestClusterOwner,
+    process_resources::ProcessLaunchIdentity,
     rpc_fault_proxy::{ProxyDirection, ProxyMode},
 };
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -361,16 +367,24 @@ impl Scenario for DistributedBaseline {
 
 struct ClientAbandonment;
 
+const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_millis(3500);
+const RENEWAL_WITNESS: Duration = Duration::from_secs(5);
+const ACTIVE_TASKS: &str = "native_query_active_tasks";
+const ABANDONMENT_QUERY: &str = "SELECT v FROM (SELECT sleep(30) AS v UNION ALL SELECT sleep(30) UNION ALL SELECT sleep(30)) t ORDER BY v";
+
 impl Scenario for ClientAbandonment {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("query.cancel")
+        ScenarioFeatures {
+            primary: "query.cancel",
+            secondary: &["trino.protocol"],
+        }
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::DuringExecution(
-                "original Trino continuation and resource convergence after abandonment",
+                "Trino continuation renewal, attributed remote Task, abandonment and resource convergence",
             ))
     }
 
@@ -378,105 +392,661 @@ impl Scenario for ClientAbandonment {
         "query-cancel/client-abandonment"
     }
 
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_millis(300_000);
-        require_three_backends(context)?;
-        ensure!(
-            context.remaining("observe default Trino client inactivity deadline")?
-                > CLIENT_IDLE_TIMEOUT + IO_TIMEOUT_CAP,
-            "client abandonment needs a case budget beyond the production 300-second timeout"
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Config,
+            "query.client.timeout",
+            format!("{}ms", CLIENT_IDLE_TIMEOUT.as_millis()),
         );
-        let baseline = resource_snapshot(context)?;
-        let before = observation(context, "lifecycle-abandon-before")?;
-        ensure!(before.active == 0, "expected an idle Trino registry");
+        Ok(launch)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        // The shared actor captures full responses. Keep bearer continuations
+        // private and publish only the observations recorded by this scenario.
+        let private_http = tempfile::tempdir_in(context.runtime_dir())?;
         let actor = TrinoClient::new(
             context.trino_port(),
             context.sql_user(),
             context.deadline(),
-            &context.scenario_root().join("abandon-http"),
+            private_http.path(),
         )?;
-        let mut live_uri = None;
-        let outcome = (|| -> Result<()> {
-            let post = actor.submit(NID2_FENCE_QUERY)?;
-            live_uri = post.next_uri()?;
-            let admitted = post.assert_success()?;
-            let id = admitted["id"]
-                .as_str()
-                .context("POST omitted query identity")?;
-            let first = live_uri.as_deref().context("POST omitted nextUri")?;
-            let last_request_started = Instant::now();
-            let running = actor.get(first)?;
-            live_uri = running.next_uri()?;
-            let value = running.assert_success()?;
+        let run = AbandonmentRun {
+            actor,
+            origin: Instant::now(),
+            events: Mutex::default(),
+        };
+        let mut registered_uri = None;
+        let mut running_uri = None;
+        let mut baseline = None;
+        let outcome = (|| {
+            let initial = AbandonmentBaseline::idle(context, &run, "initial")?;
+            baseline = Some(initial);
+            run.registered_expiry(context, &mut registered_uri)?;
+            let initial = baseline.as_ref().expect("initial baseline captured");
+            initial.converge(context, &run, "after-post-only")?;
+            let executing = AbandonmentBaseline::idle(context, &run, "before-renewal")?;
             ensure!(
-                value["id"] == id && value.get("data").is_none() && live_uri.is_some(),
-                "first GET did not leave the original query running without rows"
+                executing.launches == initial.launches,
+                "role identities changed between abandonment phases"
             );
-            await_resource_activity(context, &baseline)?;
-            context.action(
-                "observed the original distributed query before stopping continuation requests",
-            );
-            let mut samples = Vec::new();
-            // Only the management endpoint is polled while the query is idle.
-            // A statement GET, HEAD, or DELETE here would renew its timer.
-            let after = loop {
-                let elapsed = last_request_started.elapsed();
-                let snapshot = observation(context, "lifecycle-abandon-idle")?;
-                samples.push(serde_json::json!({
-                    "elapsed_ms": elapsed.as_millis(),
-                    "active": snapshot.active,
-                    "abandoned": snapshot.abandoned,
-                }));
-                if snapshot.active == 0 {
-                    ensure!(
-                        last_request_started.elapsed() >= CLIENT_IDLE_TIMEOUT,
-                        "query settled before the production inactivity timeout"
-                    );
-                    break snapshot;
-                }
-                ensure!(
-                    snapshot.active == 1 && snapshot.abandoned == before.abandoned,
-                    "unexpected registry transition while the original client was idle"
-                );
-                ensure!(
-                    elapsed < CLIENT_IDLE_TIMEOUT + IO_TIMEOUT_CAP,
-                    "original query did not settle after the production inactivity timeout"
-                );
-                thread::sleep(
-                    context
-                        .remaining("observe client inactivity")?
-                        .min(Duration::from_secs(1)),
-                );
-            };
-            std::fs::write(
-                context.scenario_root().join("abandonment-clock.json"),
-                serde_json::to_vec_pretty(&samples)?,
-            )?;
-            ensure!(
-                after.abandoned == before.abandoned + 1
-                    && after.complete == before.complete
-                    && after.failed == before.failed
-                    && after.client_cancel == before.client_cancel,
-                "client inactivity did not produce exactly one abandonment settlement"
-            );
-            let terminal = actor.get(live_uri.as_deref().context("missing idle continuation")?)?;
-            let value = require_error(&terminal, (2, "ABANDONED_QUERY", "USER_ERROR"))?;
-            ensure!(
-                value["id"] == id,
-                "abandonment changed the original query id"
-            );
-            live_uri = None;
-            Ok(())
+            baseline = Some(executing);
+            run.executing_abandonment(
+                context,
+                baseline.as_ref().expect("execution baseline captured"),
+                &mut running_uri,
+            )
         })();
-        let cleanup = cancel_live_trino_query(&actor, live_uri.as_deref());
-        let convergence = await_resource_convergence(context, &baseline);
-        if outcome.is_err() || cleanup.is_err() || convergence.is_err() {
+
+        let registered_cancel = run.cancel("cleanup-post-only", registered_uri);
+        let running_cancel = run.cancel("cleanup-renewal", running_uri);
+        let private_cleanup = private_http.close();
+        // Persist the request history before any potentially lengthy cleanup wait.
+        let retained = run.write(context);
+        let convergence = baseline.as_ref().map_or(Ok(()), |baseline| {
+            baseline.converge(context, &run, "after-renewal")
+        });
+        let final_evidence = run.write(context);
+        if outcome.is_err()
+            || registered_cancel.is_err()
+            || running_cancel.is_err()
+            || convergence.is_err()
+            || private_cleanup.is_err()
+            || retained.is_err()
+            || final_evidence.is_err()
+        {
             bail!(
-                "Trino lifecycle abandonment failed: outcome={outcome:?}, cleanup={cleanup:?}, convergence={convergence:?}"
+                "Trino abandonment failed: outcome={outcome:?}, post_only_cancel={registered_cancel:?}, running_cancel={running_cancel:?}, convergence={convergence:?}, private_capture_cleanup={private_cleanup:?}, evidence={retained:?}, final_evidence={final_evidence:?}"
+            );
+        }
+        context
+            .action("verified original query renewal, remote execution, abandonment and recovery");
+        Ok(())
+    }
+}
+
+struct AbandonmentBaseline {
+    launches: Vec<ProcessLaunchIdentity>,
+    resources: QueryExecutionResourceSnapshot,
+    registry: Observation,
+}
+
+impl AbandonmentBaseline {
+    fn idle(context: &mut ScenarioContext, trace: &AbandonmentRun, phase: &str) -> Result<Self> {
+        let launches = trace.roles(context, phase)?;
+        let worker_ids = launches
+            .iter()
+            .skip(1)
+            .filter_map(|launch| launch.ready.as_ref().map(|ready| &ready.process_id))
+            .collect::<BTreeSet<_>>();
+        let resources = trace.resources(context, phase)?;
+        let (registry, _) = trace.registry(context, phase, None)?;
+        ensure!(
+            launches.len() == REQUIRED_BACKENDS + 1
+                && worker_ids.len() == REQUIRED_BACKENDS
+                && resources.fe_running
+                && resources.backends.len() == REQUIRED_BACKENDS
+                && resources
+                    .backends
+                    .iter()
+                    .enumerate()
+                    .all(|(index, backend)| {
+                        backend.index == index
+                            && backend.process_running
+                            && backend.resources.values().all(|&value| value == 0.0)
+                    })
+                && registry.active == 0,
+            "abandonment requires an idle FE and all three workers"
+        );
+        Ok(Self {
+            launches,
+            resources,
+            registry,
+        })
+    }
+
+    fn converge(
+        &self,
+        context: &mut ScenarioContext,
+        trace: &AbandonmentRun,
+        phase: &str,
+    ) -> Result<()> {
+        loop {
+            let current = trace.resources(context, phase)?;
+            ensure!(
+                current.fe_running
+                    && current.backends.len() == REQUIRED_BACKENDS
+                    && current
+                        .backends
+                        .iter()
+                        .all(|backend| backend.process_running),
+                "an original role is not live during abandonment cleanup"
+            );
+            if current == self.resources {
+                break;
+            }
+            thread::sleep(
+                context
+                    .remaining("await exact abandonment resource baseline")?
+                    .min(RESOURCE_POLL_INTERVAL),
+            );
+        }
+        let launches = trace.roles(context, phase)?;
+        ensure!(
+            launches == self.launches,
+            "an original role was replaced during abandonment"
+        );
+        Ok(())
+    }
+}
+
+struct AbandonmentRun {
+    actor: TrinoClient,
+    origin: Instant,
+    events: Mutex<Vec<Value>>,
+}
+
+impl AbandonmentRun {
+    fn record(&self, event: &str, phase: &str, sent: Instant, returned: Instant, observed: Value) {
+        let entry = json!({
+            "event": event,
+            "phase": phase,
+            "sent_us": sent.duration_since(self.origin).as_micros(),
+            "returned_us": returned.duration_since(self.origin).as_micros(),
+            "observed": observed,
+        });
+        self.events
+            .lock()
+            .expect("abandonment evidence")
+            .push(entry);
+    }
+
+    fn http(
+        &self,
+        phase: &str,
+        uri: Option<&str>,
+        send: impl FnOnce() -> Result<RawResponse>,
+    ) -> Result<(RawResponse, Instant, Instant)> {
+        let sent = Instant::now();
+        let response = send();
+        let returned = Instant::now();
+        let body = response
+            .as_ref()
+            .ok()
+            .and_then(|response| response.json().ok());
+        self.record("http", phase, sent, returned, json!({
+            "status": response.as_ref().ok().map(|response| response.status),
+            "requested_continuation_sha256": uri.map(continuation_digest),
+            "next_continuation_sha256": body.as_ref().and_then(|body| body["nextUri"].as_str().map(continuation_digest)),
+            "next_page_token": body.as_ref().and_then(|body| body["nextUri"].as_str())
+                .and_then(|uri| uri.rsplit_once('/')).and_then(|(_, token)| token.parse::<u64>().ok()),
+            "query_id": body.as_ref().and_then(|body| body["id"].as_str()),
+            "query_state": body.as_ref().and_then(|body| body["stats"]["state"].as_str()),
+            "error": body.as_ref().and_then(|body| body.get("error")).map(|error| json!({
+                "code": error["errorCode"], "name": error["errorName"], "type": error["errorType"],
+            })),
+        }));
+        Ok((response?, sent, returned))
+    }
+
+    fn registry(
+        &self,
+        context: &mut ScenarioContext,
+        phase: &str,
+        last_get: Option<Instant>,
+    ) -> Result<(Observation, Instant)> {
+        let sent = Instant::now();
+        let result = timed_observation(context, phase);
+        let returned = result
+            .as_ref()
+            .map_or_else(|_| Instant::now(), |(_, returned)| *returned);
+        self.record(
+            "registry",
+            phase,
+            sent,
+            returned,
+            json!({
+                "crosses_timeout": last_get.is_some_and(|get| {
+                    sent.duration_since(get) < CLIENT_IDLE_TIMEOUT
+                        && returned.duration_since(get) >= CLIENT_IDLE_TIMEOUT
+                }),
+                "counters": result.as_ref().ok().map(|(snapshot, _)| snapshot),
+            }),
+        );
+        result
+    }
+
+    fn roles(&self, context: &ScenarioContext, phase: &str) -> Result<Vec<ProcessLaunchIdentity>> {
+        let sent = Instant::now();
+        let launches = context.recheck_live_process_launch_identities();
+        self.record(
+            "roles",
+            phase,
+            sent,
+            Instant::now(),
+            json!(launches.as_ref().ok()),
+        );
+        launches
+    }
+
+    fn resources(
+        &self,
+        context: &mut ScenarioContext,
+        phase: &str,
+    ) -> Result<QueryExecutionResourceSnapshot> {
+        let sent = Instant::now();
+        let result = resource_snapshot(context);
+        self.record(
+            "resources",
+            phase,
+            sent,
+            Instant::now(),
+            json!(result.as_ref().ok()),
+        );
+        result
+    }
+
+    fn write(&self, context: &ScenarioContext) -> Result<()> {
+        std::fs::write(
+            context.scenario_root().join("abandonment-clock.json"),
+            serde_json::to_vec_pretty(&json!({
+                "timeout_ms": CLIENT_IDLE_TIMEOUT.as_millis(),
+                "renewal_minimum_ms": RENEWAL_WITNESS.as_millis(),
+                "events": self.events.lock().expect("abandonment evidence").as_slice(),
+            }))?,
+        )
+        .context("retain redacted abandonment observations")
+    }
+
+    fn remember_uri(&self, page: &Value, id: &str, live_uri: &mut Option<String>) -> Result<u64> {
+        let next = page["nextUri"]
+            .as_str()
+            .context("Trino page omitted the next continuation")?;
+        let prefix = format!("{}/v1/statement/executing/{id}/", self.actor.base());
+        let (slug, token) = next
+            .strip_prefix(&prefix)
+            .and_then(|path| path.split_once('/'))
+            .context("continuation does not identify the original coordinator and query")?;
+        ensure!(
+            !slug.is_empty() && slug.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "continuation does not carry an original query slug"
+        );
+        let token: u64 = token
+            .parse()
+            .context("continuation has an invalid page token")?;
+        if let Some(previous) = live_uri.as_deref() {
+            let (previous_query, previous_token) = previous
+                .rsplit_once('/')
+                .context("invalid previous continuation")?;
+            let (next_query, _) = next.rsplit_once('/').context("invalid next continuation")?;
+            ensure!(
+                previous_query == next_query
+                    && previous_token.parse::<u64>()?.checked_add(1) == Some(token),
+                "original continuation did not advance"
+            );
+        }
+        *live_uri = Some(next.to_owned());
+        Ok(token)
+    }
+
+    fn post(
+        &self,
+        phase: &str,
+        sql: &str,
+        live_uri: &mut Option<String>,
+    ) -> Result<(RawResponse, Instant)> {
+        let (response, _, returned) = self.http(phase, None, || self.actor.submit(sql))?;
+        ensure!(
+            response.status == 200,
+            "Trino POST returned HTTP {}",
+            response.status
+        );
+        let page = response.json()?;
+        let id = page["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .context("original POST omitted query id")?;
+        let token = self.remember_uri(&page, id, live_uri)?;
+        ensure!(
+            token == 0 && page["stats"]["state"] == "QUEUED" && page.get("error").is_none(),
+            "original POST did not return its registered continuation"
+        );
+        Ok((response, returned))
+    }
+
+    fn cancel(&self, phase: &str, uri: Option<String>) -> Result<()> {
+        if let Some(uri) = uri.as_deref() {
+            let (response, _, _) = self.http(phase, Some(uri), || self.actor.delete(uri))?;
+            ensure!(
+                response.status == 204,
+                "cleanup DELETE returned HTTP {}",
+                response.status
             );
         }
         Ok(())
     }
+
+    fn registered_expiry(
+        &self,
+        context: &mut ScenarioContext,
+        live_uri: &mut Option<String>,
+    ) -> Result<()> {
+        let (_, returned) = self.post("post-only-submit", "SELECT 1", live_uri)?;
+        let due = returned + CLIENT_IDLE_TIMEOUT + Duration::from_millis(300);
+        let wait = due.saturating_duration_since(Instant::now());
+        ensure!(
+            context.remaining("await POST-only expiry")? > wait,
+            "POST-only expiry exceeds case budget"
+        );
+        thread::sleep(wait);
+        let uri = live_uri
+            .as_deref()
+            .context("missing registered continuation")?;
+        let (response, sent, _) =
+            self.http("post-only-first-get", Some(uri), || self.actor.get(uri))?;
+        ensure!(
+            sent >= due && response.status == 404,
+            "registered query did not expire to HTTP 404"
+        );
+        ensure!(
+            self.registry(context, "post-only-expired", None)?.0.active == 0,
+            "registered query held active execution after expiry"
+        );
+        *live_uri = None;
+        Ok(())
+    }
+
+    fn executing_abandonment(
+        &self,
+        context: &mut ScenarioContext,
+        baseline: &AbandonmentBaseline,
+        live_uri: &mut Option<String>,
+    ) -> Result<()> {
+        let (post, _) = self.post("renewal-submit", ABANDONMENT_QUERY, live_uri)?;
+        let details = self.actor.bind_query_details(&post)?;
+        let last_get = self.renew_until_remote_work(context, &details, baseline, live_uri)?;
+        let latest = CLIENT_IDLE_TIMEOUT + IO_TIMEOUT_CAP;
+        let mut active_before_timeout = false;
+        loop {
+            context.remaining("observe abandoned query settlement")?;
+            let (current, returned) = self.registry(context, "idle", Some(last_get))?;
+            let elapsed = returned.duration_since(last_get);
+            if current.active == 0 {
+                ensure!(
+                    active_before_timeout && (CLIENT_IDLE_TIMEOUT..=latest).contains(&elapsed),
+                    "first idle settlement observation was outside the original timeout window at {elapsed:?}"
+                );
+                let expected = Observation {
+                    abandoned: baseline.registry.abandoned + 1,
+                    ..baseline.registry.clone()
+                };
+                ensure!(
+                    current == expected,
+                    "invalid abandonment settlement: {current:?}; expected {expected:?}"
+                );
+                break;
+            }
+            require_active_abandonment(&current, &baseline.registry)?;
+            active_before_timeout |= elapsed < CLIENT_IDLE_TIMEOUT;
+            ensure!(
+                elapsed < latest,
+                "original query exceeded its abandonment observation window"
+            );
+            thread::sleep(
+                context
+                    .remaining("await abandoned query")?
+                    .min(RESOURCE_POLL_INTERVAL),
+            );
+        }
+        let uri = live_uri
+            .as_deref()
+            .context("missing unvisited continuation after renewal")?;
+        let (terminal, _, _) =
+            self.http("abandoned-terminal", Some(uri), || self.actor.get(uri))?;
+        let page =
+            require_error(&terminal, (2, "ABANDONED_QUERY", "USER_ERROR")).map_err(|_| {
+                anyhow::anyhow!(
+                    "original continuation did not return the typed abandonment terminal"
+                )
+            })?;
+        ensure!(
+            page["id"] == details.id(),
+            "abandonment changed the original query id"
+        );
+        *live_uri = None;
+        Ok(())
+    }
+
+    fn renew_until_remote_work(
+        &self,
+        context: &mut ScenarioContext,
+        details: &QueryDetails,
+        baseline: &AbandonmentBaseline,
+        live_uri: &mut Option<String>,
+    ) -> Result<Instant> {
+        // Keep taking original continuations while the main thread samples all roles.
+        let (first_page, active) = mpsc::channel();
+        let (notify, attributed) = mpsc::channel();
+        thread::scope(|scope| -> Result<Instant> {
+            let pager = thread::Builder::new()
+                .name("abandonment-pagination".into())
+                .spawn_scoped(scope, || {
+                    self.read_renewal_pages(details.id(), live_uri, first_page, attributed)
+                })
+                .context("start the original query pager")?;
+            let witness = (|| -> Result<()> {
+                active
+                    .recv_timeout(context.remaining("await first active continuation")?)
+                    .context("first active continuation was not available")?;
+                require_active_abandonment(
+                    &self.registry(context, "renewing", None)?.0,
+                    &baseline.registry,
+                )?;
+                require_original_statement_held(context, "abandonment-renewing")?;
+                loop {
+                    ensure!(
+                        !pager.is_finished(),
+                        "query stopped renewing before remote Task attribution"
+                    );
+                    if self.observe_task(context, details, baseline)? {
+                        notify
+                            .send(())
+                            .context("pager exited during remote Task attribution")?;
+                        return Ok(());
+                    }
+                    thread::sleep(
+                        context
+                            .remaining("attribute original remote Task")?
+                            .min(RESOURCE_POLL_INTERVAL),
+                    );
+                }
+            })();
+            drop(notify);
+            let renewal = pager
+                .join()
+                .map_err(|_| anyhow::anyhow!("original query pager panicked"))
+                .and_then(|result| result);
+            match (renewal, witness) {
+                (Ok(final_get), Ok(())) => Ok(final_get),
+                (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+                (Err(renewal), Err(witness)) => bail!(
+                    "query renewal failed: {renewal:#}; remote-work witness failed: {witness:#}"
+                ),
+            }
+        })
+    }
+
+    fn read_renewal_pages(
+        &self,
+        query_id: &str,
+        live_uri: &mut Option<String>,
+        first_page: mpsc::Sender<()>,
+        attributed: mpsc::Receiver<()>,
+    ) -> Result<Instant> {
+        let mut first = None;
+        let mut remote_work_seen = false;
+        loop {
+            if !remote_work_seen {
+                match attributed.try_recv() {
+                    Ok(()) => remote_work_seen = true,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        bail!("remote-work observation failed")
+                    }
+                }
+            }
+            let uri = live_uri
+                .as_deref()
+                .context("missing original continuation")?;
+            let (response, sent, returned) =
+                self.http("renewal-get", Some(uri), || self.actor.get(uri))?;
+            ensure!(
+                response.status == 200,
+                "renewal GET returned HTTP {}",
+                response.status
+            );
+            let page = response.json()?;
+            ensure!(
+                page["id"] == query_id,
+                "renewal changed the original query id"
+            );
+            if page["nextUri"].is_null()
+                && (page.get("error").is_some() || page["stats"]["state"] == "FINISHED")
+            {
+                *live_uri = None;
+                bail!("original query reached a terminal page during renewal");
+            }
+            self.remember_uri(&page, query_id, live_uri)?;
+            ensure!(
+                page["stats"]["state"] == "RUNNING"
+                    && page.get("error").is_none()
+                    && page.get("data").is_none(),
+                "renewal did not return an error-free activity page"
+            );
+            if first.is_none() {
+                first = Some(returned);
+                first_page
+                    .send(())
+                    .context("active continuation observer exited")?;
+            }
+            if remote_work_seen
+                && sent.saturating_duration_since(first.expect("first activity page"))
+                    >= RENEWAL_WITNESS
+            {
+                return Ok(sent);
+            }
+        }
+    }
+
+    fn observe_task(
+        &self,
+        context: &mut ScenarioContext,
+        details: &QueryDetails,
+        baseline: &AbandonmentBaseline,
+    ) -> Result<bool> {
+        let query_sent = Instant::now();
+        let response = details.read(None);
+        let query_returned = Instant::now();
+        let detail = response
+            .as_ref()
+            .ok()
+            .and_then(|response| response.json().ok());
+        let tasks = detail
+            .as_ref()
+            .into_iter()
+            .flat_map(query_detail_tasks)
+            .filter_map(|task| {
+                let worker = task["backendProcessId"].as_str()?;
+                let task_id = task["taskId"].as_u64()?;
+                (task_id != 0 && task["acceptance"] == "accepted").then_some((worker, task_id))
+            })
+            .collect::<Vec<_>>();
+        self.record(
+            "query-detail",
+            "running-task",
+            query_sent,
+            query_returned,
+            json!({
+                "query_id": details.id(),
+                "status": response.as_ref().ok().map(|response| response.status),
+                "state": detail.as_ref().map(|detail| &detail["state"]),
+                "accepted_tasks": tasks,
+            }),
+        );
+        let response = response?;
+        ensure!(
+            response.status == 200,
+            "original query detail returned HTTP {}",
+            response.status
+        );
+        let detail = detail.as_ref().context("decode original query detail")?;
+        if detail["state"] != "RUNNING" {
+            return Ok(false);
+        }
+        let resources = self.resources(context, "running-task")?;
+        for (worker, task_id) in tasks {
+            // Launch order is coordinator followed by workers in resource-index order.
+            // The harness binds each worker's canonical READY id to its managed PID.
+            let Some(index) = baseline.launches[1..].iter().position(|launch| {
+                launch
+                    .ready
+                    .as_ref()
+                    .is_some_and(|ready| ready.process_id == worker)
+            }) else {
+                continue;
+            };
+            let backend = resources
+                .backends
+                .get(index)
+                .context("matched worker resource sample is absent")?;
+            let active = *backend
+                .resources
+                .get(ACTIVE_TASKS)
+                .context("matched worker task gauge is absent")?;
+            let before = *baseline.resources.backends[index]
+                .resources
+                .get(ACTIVE_TASKS)
+                .context("baseline worker task gauge is absent")?;
+            if backend.index != index || !backend.process_running || active <= before {
+                continue;
+            }
+            ensure!(
+                self.roles(context, "running-task")? == baseline.launches,
+                "worker identity changed during remote Task attribution"
+            );
+            self.record(
+                "attribution",
+                "running-task",
+                query_sent,
+                Instant::now(),
+                json!({
+                    "query_id": details.id(), "task_id": task_id, "backend_process_id": worker,
+                    "backend_index": index, "baseline_active_tasks": before, "active_tasks": active,
+                }),
+            );
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+fn continuation_digest(uri: &str) -> String {
+    format!("{:x}", Sha256::digest(uri.as_bytes()))
+}
+
+fn require_active_abandonment(current: &Observation, baseline: &Observation) -> Result<()> {
+    let expected = Observation {
+        active: 1,
+        ..baseline.clone()
+    };
+    ensure!(
+        *current == expected,
+        "original query did not remain solely active: {current:?}; expected {expected:?}"
+    );
+    Ok(())
 }
 
 struct QueryTimeout;
