@@ -811,7 +811,6 @@ fn optional_refusal(cause: &CapacityError) -> bool {
     matches!(
         cause,
         CapacityError::QueryLimit(_)
-            | CapacityError::NodeQueryLimit(_)
             | CapacityError::ImpossibleRequest(_)
             | CapacityError::ShortageCandidate(_)
             | CapacityError::MetadataExhausted { .. }

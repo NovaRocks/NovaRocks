@@ -784,31 +784,16 @@ mod evidence {
 }
 
 #[tokio::test]
-async fn replacement_participation_binds_the_original_node_query_without_replacing_work() {
-    for (retained, requested) in [(60, 60), (70, 50)] {
-        for release_first in [false, true] {
-            run_replacement_with_backing(retained, requested, release_first).await;
-        }
-    }
-}
+async fn replacement_participation_accounts_for_output_ownership_and_bare_residual() {
+    use novarocks_memory::{
+        AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer, PrepaidMemoryError,
+        QueryMemoryError, attribution::AttributingAllocator,
+    };
+    use std::alloc::System;
 
-#[cfg(test)]
-async fn run_replacement_with_backing(retained: u64, requested: u64, release_first: bool) {
-    use novarocks_memory::{WorkPublicationError, attribution::AttributingAllocator};
-    use std::{alloc::System, num::NonZeroU64};
     const MIB: u64 = 1024 * 1024;
-    let retained = retained * MIB;
-    let requested = requested * MIB;
-    let allocator = AttributingAllocator::new(System);
-    let authority = Arc::new(
-        MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-            400 * MIB,
-            400 * MIB,
-            0,
-        ))
-        .unwrap(),
-    );
     let query = QueryId::new(18, 19);
+    let memory_id = ExternalRef::new(query.high() as u64, query.low() as u64);
     let coordinator = CoordinatorProcessId::new_v7();
     let backend = WorkerProcessId::new_v7();
     let owner = |attempt| {
@@ -818,69 +803,67 @@ async fn run_replacement_with_backing(retained: u64, requested: u64, release_fir
             backend,
         ))
     };
-    let original = owner(1);
-    let (mut old_exit, old) = original.instance().into_parts();
-    old_exit.start().unwrap();
-    let limit = NodeQueryMemoryLimit::new(100 * MIB, None);
-    let work_limit = NonZeroU64::new(200 * MIB).unwrap();
-    let scope = old
-        .open_node_query_memory_binding(&authority, work_limit, limit)
-        .unwrap();
-    let backing = AttributedBacking::allocate(scope.account(), &allocator, retained).unwrap();
-    let replay = old
-        .open_node_query_memory_binding(&authority, work_limit, limit)
-        .unwrap();
-    assert_eq!(scope.account().id(), replay.account().id());
-    let old_work = scope.account().id();
-    assert_eq!(scope.account().work_committed_bytes(), Some(retained));
-    drop(replay);
-    drop(scope);
-    old_exit.exited().unwrap();
-    original.finish().await;
-    drop(old);
-    assert_eq!(allocator.snapshot().live_bytes, retained);
+    for (retained, requested) in [(60 * MIB, 60 * MIB), (70 * MIB, 50 * MIB)] {
+        for retain_output in [false, true] {
+            let manager = LocalMemoryManager::for_worker(400 * MIB, 0, 100 * MIB).unwrap();
+            let allocator = AttributingAllocator::new(System);
+            let original = owner(1);
+            let (mut old_exit, old) = original.instance().into_parts();
+            old_exit.start().unwrap();
+            let original_query = manager.open_query(memory_id, None).unwrap();
+            assert!(matches!(
+                manager.open_query(memory_id, Some(90 * MIB)),
+                Err(QueryMemoryError::LimitMismatch { .. })
+            ));
+            let scope = original_query
+                .open_memory_scope(
+                    &Arc::new(AttemptMemoryLimit::new()),
+                    MemoryConsumer::Stage(1),
+                )
+                .unwrap();
+            let backing = AttributedBacking::allocate(&scope, &allocator, retained);
+            let output_owner = retain_output.then(|| scope.clone());
+            assert_eq!(original_query.accounted_bytes(), retained as i64);
+            old_exit.exited().unwrap();
+            original.finish().await;
+            drop((old, scope));
 
-    let replacement = owner(2);
-    let (mut next_exit, next) = replacement.instance().into_parts();
-    next_exit.start().unwrap();
-    assert!(matches!(
-        next.open_node_query_memory_binding(
-            &authority,
-            work_limit,
-            NodeQueryMemoryLimit::new(100 * MIB, Some(100 * MIB)),
-        ),
-        Err(CapacityError::Invalid { .. })
-    ));
-    let scope = next
-        .open_node_query_memory_binding(&authority, work_limit, limit)
-        .unwrap();
-    assert_ne!(scope.account().id(), old_work);
-    if !release_first {
-        let refusal = AttributedBacking::allocate(scope.account(), &allocator, requested);
-        assert!(matches!(
-            refusal,
-            Err(WorkPublicationError::Capacity(CapacityError::NodeQueryLimit(facts)))
-                if facts.account == scope.account().id()
-                    && facts.committed == retained
-                    && facts.requested == requested
-                    && facts.required_growth == requested
-                    && facts.limit == 100 * MIB
-        ));
-        assert_eq!(scope.account().work_committed_bytes(), Some(0));
-        assert!(scope.account().work_terminal_failure().is_none());
-        assert_eq!(allocator.snapshot().live_bytes, retained);
+            let replacement = owner(2);
+            let (mut next_exit, next) = replacement.instance().into_parts();
+            next_exit.start().unwrap();
+            let replacement_query = manager.open_query(memory_id, Some(100 * MIB)).unwrap();
+            assert!(replacement_query.same_query(&original_query));
+            let replacement_scope = replacement_query
+                .open_memory_scope(
+                    &Arc::new(AttemptMemoryLimit::new()),
+                    MemoryConsumer::Stage(1),
+                )
+                .unwrap();
+            let pool = manager.pool().unwrap();
+            assert_eq!(pool.accounted_bytes(), retained as i64);
+            if let Some(alias) = output_owner {
+                assert_eq!(pool.residual_bytes(), 0);
+                assert!(matches!(
+                    replacement_scope.try_prepaid(requested),
+                    Err(PrepaidMemoryError::QueryLimit { allocated, .. }) if allocated == retained as i64
+                ));
+                drop(alias);
+            }
+            assert_eq!(pool.residual_bytes(), retained as i64);
+            assert_eq!(replacement_query.accounted_bytes(), 0);
+            let credit = replacement_scope.try_prepaid(requested).unwrap();
+            assert_eq!(pool.accounted_bytes(), (retained + requested) as i64);
+            drop(backing);
+            assert_eq!(allocator.snapshot().live_bytes, 0);
+            assert_eq!(pool.residual_bytes(), 0);
+            assert_eq!(pool.accounted_bytes(), requested as i64);
+            drop((credit, replacement_scope));
+            assert_eq!(pool.accounted_bytes(), 0);
+            next_exit.exited().unwrap();
+            replacement.finish().await;
+            drop(next);
+        }
     }
-    drop(backing);
-    assert_eq!(allocator.snapshot().live_bytes, 0);
-    let replacement_backing =
-        AttributedBacking::allocate(scope.account(), &allocator, requested).unwrap();
-    assert_eq!(scope.account().work_committed_bytes(), Some(requested));
-    assert_eq!(allocator.snapshot().live_bytes, requested);
-    drop(replacement_backing);
-    assert_eq!(scope.account().work_committed_bytes(), Some(0));
-    drop(scope);
-    next_exit.exited().unwrap();
-    replacement.finish().await;
 }
 
 #[cfg(test)]
@@ -893,30 +876,21 @@ struct AttributedBacking<'a> {
 #[cfg(test)]
 impl<'a> AttributedBacking<'a> {
     fn allocate(
-        work: &Account,
+        scope: &novarocks_memory::MemoryScope,
         allocator: &'a novarocks_memory::attribution::AttributingAllocator<std::alloc::System>,
         charged_bytes: u64,
-    ) -> Result<Self, novarocks_memory::WorkPublicationError> {
+    ) -> Self {
         use novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES;
         use std::alloc::{GlobalAlloc, Layout};
 
         let payload = usize::try_from(charged_bytes).unwrap() - ATTRIBUTION_TOKEN_BYTES;
         let layout = Layout::from_size_align(payload, 8).unwrap();
-        let mut backing = None;
-        work.run_work_scope(|| {
-            work.run_prepaid_allocation(layout, || {
-                // SAFETY: this nonzero layout was just admitted. The backing
-                // owns the pointer and returns it with that same layout.
-                let ptr = unsafe { allocator.alloc(layout) };
-                backing = std::ptr::NonNull::new(ptr).map(|ptr| Self {
-                    allocator,
-                    ptr,
-                    layout,
-                });
-                backing.is_some()
-            })
-        })??;
-        Ok(backing.expect("the test allocation must succeed"))
+        let pointer = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        Self {
+            allocator,
+            ptr: std::ptr::NonNull::new(pointer).expect("the test allocation must succeed"),
+            layout,
+        }
     }
 }
 

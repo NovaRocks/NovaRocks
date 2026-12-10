@@ -21,7 +21,6 @@ use crate::{
     account::{Account, AccountState},
     error::{CapacityError, ConfigError, MetadataRegistryLabel},
     ids::{AccountKind, ConfigVersion, ExternalRef},
-    node_query::{NodeQueryMemoryLimit, NodeQueryRegistry},
     policy::LimitDimension,
     snapshot::AuthoritySnapshot,
 };
@@ -97,9 +96,7 @@ pub(crate) struct Shared {
     pub observation_only: bool,
     pub record_store: crate::lane::RecordStorePin,
     pub work_authority: crate::lane::work::WorkAuthority,
-    pub node_queries: Arc<NodeQueryRegistry>,
     pub funding_authority: crate::lane::work::WorkAuthority,
-    pub funding_observer: crate::lane::work::WorkCommitmentRef,
     pub unbound_funding_accounting: Arc<crate::lane::work::RecordAccounting>,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
@@ -167,16 +164,13 @@ impl MemoryAuthority {
         let funding_authority = crate::lane::work::WorkAuthority::default();
         let funding_observer =
             crate::lane::work::WorkCommitmentRef::observation_only(&funding_authority);
-        let unbound_funding_accounting = Arc::new(crate::lane::work::RecordAccounting::Funding {
-            observer: funding_observer.clone(),
-            origin: None,
-        });
+        let unbound_funding_accounting = Arc::new(crate::lane::work::RecordAccounting::Funding(
+            funding_observer,
+        ));
         let shared = Arc::new(Shared {
             observation_only,
             record_store,
             work_authority: crate::lane::work::WorkAuthority::default(),
-            node_queries: Arc::new(NodeQueryRegistry::default()),
-            funding_observer,
             unbound_funding_accounting,
             funding_authority,
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
@@ -378,29 +372,7 @@ impl MemoryAuthority {
                 detail: "Work limit exceeds configured node capacity",
             });
         }
-        self.root.create_governed_work(external, limit, None)
-    }
-
-    /// Binds an original Work to this process's constraint for a logical query.
-    pub fn create_node_query_work(
-        &self,
-        query: ExternalRef,
-        work_limit: std::num::NonZeroU64,
-        limit: NodeQueryMemoryLimit,
-    ) -> Result<Account, CapacityError> {
-        if query == ExternalRef::NONE
-            || work_limit.get() > self.config.capacity_bytes
-            || limit.administrator_bytes() > self.config.capacity_bytes
-        {
-            return Err(CapacityError::Invalid {
-                detail: "invalid query identity or Work or node query memory limit",
-            });
-        }
-        let quota = NodeQueryRegistry::bind(&self.shared.node_queries, query, limit, || {
-            self.shared.next_identity()
-        })?;
-        self.root
-            .create_governed_work(query, work_limit, Some(quota))
+        self.root.create_governed_work(external, limit)
     }
 
     /// Precommit the floor before admitting work. Duplicate or late assembly

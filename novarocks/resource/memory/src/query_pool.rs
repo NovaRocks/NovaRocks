@@ -20,7 +20,7 @@
 use std::{collections::BTreeMap, io, os::unix::net::UnixDatagram};
 
 use crate::{
-    ExternalRef, NodeQueryMemoryLimit,
+    ExternalRef,
     sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
 };
 
@@ -143,10 +143,9 @@ impl LocalMemoryManager {
     }
 
     pub fn effective_query_limit(&self, requested_bytes: Option<u64>) -> Option<u64> {
-        self.worker.as_ref().map(|worker| {
-            NodeQueryMemoryLimit::new(worker.administrator_limit_bytes, requested_bytes)
-                .effective_bytes()
-        })
+        self.worker
+            .as_ref()
+            .map(|worker| worker.effective_query_limit(requested_bytes))
     }
 
     pub fn open_query(
@@ -155,9 +154,15 @@ impl LocalMemoryManager {
         requested_bytes: Option<u64>,
     ) -> Result<QueryContext, QueryMemoryError> {
         let worker = self.worker.as_ref().ok_or(QueryMemoryError::WorkerOnly)?;
-        let limit = NodeQueryMemoryLimit::new(worker.administrator_limit_bytes, requested_bytes)
-            .effective_bytes();
+        let limit = worker.effective_query_limit(requested_bytes);
         QueryRegistry::open(&worker.registry, &worker.pool, id, limit)
+    }
+}
+
+impl WorkerMemory {
+    fn effective_query_limit(&self, requested_bytes: Option<u64>) -> u64 {
+        let admin = self.administrator_limit_bytes;
+        requested_bytes.map_or(admin, |requested| requested.min(admin))
     }
 }
 

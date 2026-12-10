@@ -20,7 +20,7 @@
 
 use crate::lane::{
     CoverageError, RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass,
-    work::{FundingOrigin, RecordAccounting},
+    work::RecordAccounting,
 };
 use crate::query_pool::RecordRoute;
 use crate::sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering};
@@ -164,24 +164,15 @@ struct FundingState {
 #[derive(Debug)]
 struct PooledDomain {
     record: Arc<RecordOwner>,
-    origin: Arc<FundingOrigin>,
+    origin: Arc<PoolFundingOrigin>,
     state: Mutex<FundingState>,
     scope: MemoryScope,
 }
 
-impl PooledDomain {
-    fn origin(&self) -> &PoolFundingOrigin {
-        match &*self.origin {
-            FundingOrigin::Pool(origin) => origin,
-            FundingOrigin::Legacy { .. } => unreachable!("pooled domain installs a pool origin"),
-        }
-    }
-}
-
 impl Drop for PooledDomain {
     fn drop(&mut self) {
-        self.origin().close();
-        let idle = self.origin().take_idle(0);
+        self.origin.close();
+        let idle = self.origin.take_idle(0);
         if let Some(mut credit) = self.state.get_mut().unwrap().credit.take() {
             credit.refund(idle);
             // The remaining actual backing is refunded by its physical frees.
@@ -222,9 +213,7 @@ impl PooledFundingDomain {
             ResponsibilityClass::Query,
             RecordRegion::Funding,
         )?);
-        let origin = Arc::new(FundingOrigin::Pool(PoolFundingOrigin::new(
-            scope.prepaid_reporter(),
-        )));
+        let origin = Arc::new(PoolFundingOrigin::new(scope.prepaid_reporter()));
         // SAFETY: no allocation has seen this record generation yet.
         unsafe {
             record
@@ -244,14 +233,14 @@ impl PooledFundingDomain {
         // All storage needed for a usable domain was prepared before applying
         // for a pool grant. The success path only installs the original credit.
         let credit = domain.0.scope.try_prepaid(initial)?;
-        domain.0.origin().issue(credit.bytes());
+        domain.0.origin.issue(credit.bytes());
         domain.0.state.lock().unwrap().credit = Some(credit);
         Ok(domain)
     }
 
     #[cfg(all(test, loom))]
     pub(crate) fn seal_physical_reports_for_model(&self) {
-        self.0.origin().seal_entry();
+        self.0.origin.seal_entry();
     }
 
     pub fn record_ref(&self) -> RecordRef {
@@ -271,7 +260,7 @@ impl PooledFundingDomain {
             return Err(PooledFundingError::WriterActive);
         }
 
-        let available = self.0.origin().remaining();
+        let available = self.0.origin.remaining();
         if available < 0 {
             return Err(PooledFundingError::UnfundedBacking {
                 bytes: available.unsigned_abs(),
@@ -280,7 +269,7 @@ impl PooledFundingDomain {
         let additional = bytes.saturating_sub(available as u64);
         if additional > 0 {
             let credit = self.0.scope.try_prepaid(additional)?;
-            self.0.origin().issue(additional);
+            self.0.origin.issue(additional);
             state.credit.as_mut().unwrap().merge(credit);
         }
         state.active = true;
@@ -292,7 +281,7 @@ impl PooledFundingDomain {
     pub fn trim_idle(&self) {
         let mut state = self.0.state.lock().unwrap();
         if !state.active {
-            let idle = self.0.origin().take_idle(0);
+            let idle = self.0.origin.take_idle(0);
             state.credit.as_mut().unwrap().refund(idle);
         }
     }
@@ -303,8 +292,8 @@ impl PooledFundingDomain {
             return Err(PooledFundingError::WriterActive);
         }
         state.sealed = true;
-        let remaining = self.0.origin().remaining();
-        let idle = self.0.origin().take_idle(0);
+        let remaining = self.0.origin.remaining();
+        let idle = self.0.origin.take_idle(0);
         let credit = state.credit.as_mut().unwrap();
         credit.refund(idle);
         if remaining < 0 {
@@ -327,7 +316,7 @@ pub struct PooledFundingTurn<'a>(&'a PooledFundingDomain);
 
 impl PooledFundingTurn<'_> {
     pub fn check_funded(&self) -> Result<(), PooledFundingError> {
-        let remaining = self.0.0.origin().remaining();
+        let remaining = self.0.0.origin.remaining();
         if remaining < 0 {
             return Err(PooledFundingError::UnfundedBacking {
                 bytes: remaining.unsigned_abs(),

@@ -45,9 +45,7 @@ use novarocks_execution_contract::{
     ParticipationRef,
     failure::{FailureClass, FailureFact, FailureProjection, SharedFailureCause},
 };
-use novarocks_memory::{
-    Account, AccountKind, CapacityError, ExternalRef, MemoryAuthority, NodeQueryMemoryLimit,
-};
+use novarocks_memory::{Account, AccountKind, CapacityError, ExternalRef, MemoryAuthority};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -646,44 +644,12 @@ impl InstanceWorkIssuer {
         authority: &Arc<MemoryAuthority>,
         effective_limit: Option<std::num::NonZeroU64>,
     ) -> Result<QueryMemoryBinding, CapacityError> {
-        self.open_memory_binding(authority, None, |external| match effective_limit {
-            Some(cap) => authority.create_governed_work(external, cap),
-            None => authority.create_account(AccountKind::Work, external),
-        })
-    }
-
-    /// Attaches this Participation's one Work to the original logical query.
-    pub fn open_node_query_memory_binding(
-        &self,
-        authority: &Arc<MemoryAuthority>,
-        work_limit: std::num::NonZeroU64,
-        limit: NodeQueryMemoryLimit,
-    ) -> Result<QueryMemoryBinding, CapacityError> {
-        self.open_memory_binding(authority, Some((work_limit, limit)), |query| {
-            authority.create_node_query_work(query, work_limit, limit)
-        })
-    }
-
-    fn open_memory_binding(
-        &self,
-        authority: &Arc<MemoryAuthority>,
-        node_limits: Option<(std::num::NonZeroU64, NodeQueryMemoryLimit)>,
-        create: impl FnOnce(ExternalRef) -> Result<Account, CapacityError>,
-    ) -> Result<QueryMemoryBinding, CapacityError> {
         let original = &self.registry.0;
         let mut state = original
             .state
             .lock()
             .expect("Participation work registry lock");
         if state.query_memory.is_some() {
-            if let Some((work_limit, limit)) = node_limits
-                && let Some(existing) = &state.query_binding
-                && Arc::ptr_eq(existing.authority(), authority)
-                && existing.account().work_limit_bytes() == Some(work_limit.get())
-                && existing.account().node_query_memory_limit() == Some(limit)
-            {
-                return Ok(existing.clone());
-            }
             return Err(CapacityError::Invalid {
                 detail: "query memory open conflicts with the original Participation binding",
             });
@@ -691,7 +657,10 @@ impl InstanceWorkIssuer {
         let execution = original.participation.query_execution_id();
         let query = execution.query_id();
         let external = ExternalRef::new(query.high() as u64, query.low() as u64);
-        let account = create(external)?;
+        let account = match effective_limit {
+            Some(cap) => authority.create_governed_work(external, cap)?,
+            None => authority.create_account(AccountKind::Work, external)?,
+        };
         state.query_memory = Some(QueryMemoryRetirement::Pending(
             QueryMemoryRetirementObligation(account.clone()),
         ));

@@ -80,6 +80,8 @@ fn query_switches_and_safe_points_report_only_when_required() {
             let failure = task.check_limit().unwrap_err();
             assert_eq!(failure.allocated_bytes, 0);
             assert_eq!(failure.delta_bytes, 1040);
+            task.run(|| assert_eq!(task.check_limit(), Err(failure)))
+                .unwrap();
             (first, second)
         })
         .unwrap();

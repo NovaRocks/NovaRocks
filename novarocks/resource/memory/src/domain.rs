@@ -22,10 +22,7 @@ use crate::sync::{Arc, Mutex, Ordering};
 use crate::{
     account::{Account, Path, grow_locked, qualify},
     error::{CapacityError, FundingAdmissionError, MetadataRegistryLabel},
-    lane::{
-        Lane,
-        work::{FundingOrigin, RecordAccounting},
-    },
+    lane::Lane,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,18 +190,13 @@ impl Account {
                 drain_requested: false,
             }),
         });
-        let accounting = match Path::new(self)
-            .work()
-            .and_then(|(_, _, work)| work.node_query_origin())
-        {
-            Some(origin) => Arc::new(RecordAccounting::Funding {
-                observer: shared.funding_observer.clone(),
-                origin: Some(FundingOrigin::new(origin)),
-            }),
-            None => shared.unbound_funding_accounting.clone(),
-        };
         // SAFETY: this funding domain has not exposed its record.
-        unsafe { record.lane.record().install_accounting(accounting) };
+        unsafe {
+            record
+                .lane
+                .record()
+                .install_accounting(shared.unbound_funding_accounting.clone());
+        }
         let member = crate::membership::MemberNode::lane(&record.lane.0, Some(&record));
         let path = Path::new(self);
         let _gates = path.shared_gates();

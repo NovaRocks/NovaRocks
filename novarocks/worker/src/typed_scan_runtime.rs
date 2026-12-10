@@ -307,24 +307,17 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
 
     fn allocate_layout(
         &self,
-        layout: std::alloc::Layout,
+        _layout: std::alloc::Layout,
         allocate: &mut dyn FnMut() -> bool,
     ) -> Result<(), ConnectorError> {
-        let installed = self.binding.get().ok_or_else(|| {
+        self.binding.get().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector attempted to allocate before fragment admission",
             )
         })?;
-        match &installed.work {
-            Some(work) => work
-                .run_prepaid_allocation(layout, allocate)
-                .map_err(crate::host::connector_work_failure),
-            None => {
-                allocate();
-                Ok(())
-            }
-        }
+        allocate();
+        Ok(())
     }
 }
 

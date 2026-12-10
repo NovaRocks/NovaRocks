@@ -17,8 +17,8 @@
 
 //! Constant, destructor-free TLS. Hooks only copy Cells and use lane atomics.
 use crate::lane::{RecordRef, SlotCore, global_store, work::WorkCommitment};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{alloc::Layout, cell::Cell};
 static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
 const UNASSIGNED_SHARD: u8 = u8::MAX;
 #[derive(Clone, Copy)]
@@ -58,104 +58,9 @@ const _: () = assert!(!std::mem::needs_drop::<ThreadState>());
 thread_local! { static STATE: Cell<ThreadState> = const { Cell::new(ThreadState::new()) }; }
 thread_local! {
     static RESIZE_SMALL_DELTA: Cell<(RecordRef, i64)> = const { Cell::new((RecordRef::NONE, 0)) };
-    static PREPAID_ALLOCATION: Cell<Option<PrepaidAllocation>> = const { Cell::new(None) };
     static SETTLEMENT_PAGES: Cell<u64> = const { Cell::new(0) };
 }
 
-#[derive(Clone, Copy)]
-struct PrepaidAllocation {
-    source: RecordRef,
-    layout: Layout,
-    redeemed: bool,
-}
-
-struct ReturnUnusedPrepayment<'a> {
-    work: &'a WorkCommitment,
-    bytes: u64,
-}
-
-impl Drop for ReturnUnusedPrepayment<'_> {
-    fn drop(&mut self) {
-        let prepaid = PREPAID_ALLOCATION.with(|slot| slot.take());
-        if !prepaid.is_some_and(|allocation| allocation.redeemed) {
-            self.work.refund(self.bytes);
-        }
-    }
-}
-
-/// Pays a single exact tagged allocation under the original ordinary source.
-/// The hook redeems only a successful allocation of that layout and source.
-pub(crate) fn run_prepaid_allocation(
-    source: RecordRef,
-    work: &WorkCommitment,
-    layout: Layout,
-    bytes: u64,
-    charge: impl FnOnce() -> Result<(), crate::CapacityError>,
-    allocate: impl FnOnce() -> bool,
-) -> Result<(), crate::WorkPublicationError> {
-    let matching = STATE
-        .try_with(|cell| {
-            let state = cell.get();
-            state.work.source == source && !state.work.cleanup && state.explicit.is_none()
-        })
-        .map_err(|_| crate::WorkPublicationError::BindingUnavailable)?;
-    if !matching || PREPAID_ALLOCATION.with(|slot| slot.get().is_some()) {
-        return Err(crate::CapacityError::Invalid {
-            detail: "exact allocation requires its active ordinary Work binding",
-        }
-        .into());
-    }
-    charge()?;
-    PREPAID_ALLOCATION.with(|slot| {
-        slot.set(Some(PrepaidAllocation {
-            source,
-            layout,
-            redeemed: false,
-        }));
-    });
-    let _refund = ReturnUnusedPrepayment { work, bytes };
-    if allocate()
-        && !PREPAID_ALLOCATION.with(|slot| slot.get().is_some_and(|payment| payment.redeemed))
-    {
-        return Err(crate::CapacityError::Invalid {
-            detail: "successful allocation did not redeem its exact Work backing",
-        }
-        .into());
-    }
-    Ok(())
-}
-
-/// A later free uses the original ordinary source carried in the footer.
-pub(crate) fn redeem_prepaid_allocation(
-    footer: RecordRef,
-    layout: Layout,
-    allocated_bytes: usize,
-) -> bool {
-    let (source, ordinary) = footer.split_footer();
-    ordinary
-        && PREPAID_ALLOCATION
-            .try_with(|slot| {
-                if let Some(mut prepaid) = slot.get()
-                    && prepaid.source == source
-                    && prepaid.layout == layout
-                    && !prepaid.redeemed
-                {
-                    prepaid.redeemed = true;
-                    slot.set(Some(prepaid));
-                    let _ = STATE.try_with(|cell| {
-                        let mut state = cell.get();
-                        if state.work.source == source {
-                            state.work.net_bytes += allocated_bytes as i128;
-                            cell.set(state);
-                        }
-                    });
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false)
-}
 #[cfg(test)]
 thread_local! { static ACCESSES: Cell<u64> = const { Cell::new(0) }; }
 #[inline]

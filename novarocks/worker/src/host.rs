@@ -315,24 +315,17 @@ impl TaskScanSourceIssuer {
                 .with_work_delivery(move |step| run_connector_memory_step(&scope, step))
                 .with_work_allocation(move |_, step| run_connector_memory_step(&allocation, step));
         } else if let Some(account) = self.memory_delivery.clone() {
-            let allocation = account.clone();
-            operations = operations
-                .with_work_delivery(move |step| {
-                    if account
-                        .run_work_scope(step)
-                        .map_err(connector_work_failure)?
-                    {
-                        account
-                            .check_work_publication()
-                            .map_err(|cause| connector_work_failure(cause.into()))?;
-                    }
-                    Ok(())
-                })
-                .with_work_allocation(move |layout, allocate| {
-                    allocation
-                        .run_prepaid_allocation(layout, allocate)
-                        .map_err(connector_work_failure)
-                });
+            operations = operations.with_work_delivery(move |step| {
+                if account
+                    .run_work_scope(step)
+                    .map_err(connector_work_failure)?
+                {
+                    account
+                        .check_work_publication()
+                        .map_err(|cause| connector_work_failure(cause.into()))?;
+                }
+                Ok(())
+            });
         }
         Ok((range, operations))
     }

@@ -206,19 +206,6 @@ fn refusal_facts(refusal: &Refusal) -> ResourceFacts {
 impl FailureProjection for CapacityFailureProjection<'_> {
     fn failure_fact(&self) -> FailureFact {
         match self.0 {
-            CapacityError::NodeQueryLimit(refusal) => {
-                FailureFact::new(FailureClass::Resource, memory_reason::NODE_QUERY_LIMIT)
-                    .with_resource(ResourceFacts {
-                        request_scope: Some(ResourceScope::Request),
-                        constraint_scope: Some(ResourceScope::Query),
-                        dimension: ResourceDimension::Bytes,
-                        requested: Some(refusal.requested),
-                        required_growth: Some(refusal.required_growth),
-                        limit: Some(refusal.limit),
-                        live: None,
-                        committed: Some(refusal.committed),
-                    })
-            }
             CapacityError::QueryLimit(refusal) => {
                 let mut resources = refusal_facts(refusal);
                 if refusal.dimension == Some(novarocks_memory::LimitDimension::Work) {
@@ -262,30 +249,6 @@ impl FailureProjection for ShortageFailureProjection<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn node_refusal_is_distinct_from_a_private_work_refusal() {
-        let cause = CapacityError::NodeQueryLimit(novarocks_memory::NodeQueryRefusal {
-            query: novarocks_memory::ExternalRef::from_u128(11),
-            account: novarocks_memory::AccountId::new(12),
-            requested: 60,
-            required_growth: 60,
-            committed: 60,
-            limit: 100,
-        });
-        let fact = CapacityFailureProjection::new(&cause).failure_fact();
-        assert_eq!(fact.reason(), memory_reason::NODE_QUERY_LIMIT);
-        assert_eq!(fact.class(), FailureClass::Resource);
-        let facts = fact.resource().unwrap();
-        assert_eq!(facts.request_scope, Some(ResourceScope::Request));
-        assert_eq!(facts.constraint_scope, Some(ResourceScope::Query));
-        assert_eq!(
-            (facts.requested, facts.required_growth),
-            (Some(60), Some(60))
-        );
-        assert_eq!((facts.committed, facts.limit), (Some(60), Some(100)));
-        assert_eq!(facts.live, None);
-    }
 
     #[test]
     fn ordinary_publication_reports_known_query_commitment_without_fabricated_bytes() {

@@ -22,7 +22,7 @@ use std::cell::UnsafeCell;
 
 use super::{
     RecordRef,
-    work::{FundingOrigin, RecordAccounting, WorkCommitment, WorkCommitmentRef},
+    work::{RecordAccounting, WorkCommitment, WorkCommitmentRef},
 };
 
 pub(crate) const COUNT_BITS: u32 = 40;
@@ -148,17 +148,18 @@ impl LaneRecord {
     pub(crate) unsafe fn work_commitment(&self) -> Option<&WorkCommitment> {
         match unsafe { self.accounting() }? {
             RecordAccounting::Work(work) => Some(work.get()),
-            RecordAccounting::Funding { .. }
+            RecordAccounting::Funding(_)
             | RecordAccounting::Live(_)
             | RecordAccounting::Prepaid(_) => None,
         }
     }
 
     /// Same exact generation and lifetime requirement as `work_commitment`.
-    pub(crate) unsafe fn funded_origin(&self) -> Option<&FundingOrigin> {
+    pub(crate) unsafe fn funded_origin(&self) -> Option<&crate::domain::pooled::PoolFundingOrigin> {
         match unsafe { self.accounting() }? {
-            RecordAccounting::Work(_) | RecordAccounting::Live(_) => None,
-            RecordAccounting::Funding { origin, .. } => origin.as_ref(),
+            RecordAccounting::Work(_)
+            | RecordAccounting::Live(_)
+            | RecordAccounting::Funding(_) => None,
             RecordAccounting::Prepaid(origin) => Some(origin),
         }
     }
@@ -174,7 +175,7 @@ impl LaneRecord {
 
     unsafe fn observation_commitment_with_flags(&self, flags: u32) -> Option<&WorkCommitment> {
         match unsafe { self.accounting_with_flags(flags) }? {
-            RecordAccounting::Work(observer) | RecordAccounting::Funding { observer, .. } => {
+            RecordAccounting::Work(observer) | RecordAccounting::Funding(observer) => {
                 Some(observer.get())
             }
             RecordAccounting::Live(_) | RecordAccounting::Prepaid(_) => None,

@@ -212,10 +212,7 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::RecursionDepthExceeded
         } else if self.fact().class() == FailureClass::Resource
-            && matches!(
-                self.fact().reason(),
-                memory_reason::NODE_QUERY_LIMIT | memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
-            )
+            && self.fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
         {
             K::ExceededLocalMemoryLimit
         } else if self.fact().class() == FailureClass::Control

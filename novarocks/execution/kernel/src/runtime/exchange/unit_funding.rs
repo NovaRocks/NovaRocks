@@ -122,9 +122,6 @@ fn request(
         KernelMemoryAdmission::Refused(CapacityError::QueryLimit(refusal)) => {
             refusal.required_growth <= refusal.limit
         }
-        KernelMemoryAdmission::Refused(CapacityError::NodeQueryLimit(refusal)) => {
-            refusal.required_growth <= refusal.limit
-        }
         _ => false,
     };
     if may_reclaim && let Ok(budget) = binding.authority().settlement_page(1) {

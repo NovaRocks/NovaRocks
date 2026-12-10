@@ -998,22 +998,7 @@ impl ExchangeSlotInstance {
             })
         })?;
         let mut records = VecDeque::new();
-        let mut allocate = || records.try_reserve_exact(capacity).is_ok();
-        let allocated = match self.delivery_account() {
-            Some(work) => {
-                let mut allocated = false;
-                work.run_work_scope(|| {
-                    work.run_prepaid_allocation(layout, || {
-                        allocated = allocate();
-                        allocated
-                    })
-                })
-                .map_err(|error| ExchangeSlotError::Publication(error.into()))?
-                .map_err(|error| ExchangeSlotError::Publication(error.into()))?;
-                allocated
-            }
-            None => self.in_work(allocate)?,
-        };
+        let allocated = self.in_work(|| records.try_reserve_exact(capacity).is_ok())?;
         if !allocated {
             return Err(ExchangeSlotError::Receipt(
                 ExchangeReceiptError::RecordStorageAllocation {

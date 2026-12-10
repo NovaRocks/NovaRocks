@@ -593,315 +593,33 @@ fn already_started_cleanup_is_attributed_without_reopening_production() {
     assert_eq!(work.work_committed_bytes(), Some(0));
 }
 
-fn query_work(
-    authority: &MemoryAuthority,
-    query: ExternalRef,
-    work_limit: u64,
-    node_limit: u64,
-    request: Option<u64>,
-) -> Account {
-    authority
-        .create_node_query_work(
-            query,
-            NonZeroU64::new(work_limit).unwrap(),
-            NodeQueryMemoryLimit::new(node_limit, request),
+#[test]
+fn sealed_prepaid_resize_refunds_the_pool_residual_without_settlement() {
+    use std::sync::Arc;
+
+    let manager = LocalMemoryManager::for_worker(16 * MIB, 0, 2000).unwrap();
+    let query = manager.open_query(ExternalRef::from_u128(7), None).unwrap();
+    let owner = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
         )
-        .unwrap()
-}
-
-#[test]
-fn optional_funding_distinguishes_node_query_decline_from_a_held_node_query_stop() {
-    let authority = common::authority(16 * MIB);
-    let query = ExternalRef::from_u128(9);
-    let sibling = query_work(&authority, query, 2 * MIB, MIB, None);
-    let _credit = sibling.reserve_already_funded(3 * MIB / 4).unwrap();
-    let work = query_work(&authority, query, 2 * MIB, MIB, None);
-    let existing = work.create_optional_domain(0).unwrap();
-    existing.activate(0).unwrap().finish();
-    let before = work.work_committed_bytes();
-    let peak = work.work_peak_committed_bytes();
-    let request = MIB / 2;
-
-    for decision in [
-        work.create_optional_domain(request).unwrap_err(),
-        existing.activate_optional(request).unwrap_err(),
-    ] {
-        assert!(matches!(
-            decision,
-            FundingAdmissionError::Declined(CapacityError::NodeQueryLimit(refusal))
-                if refusal.requested == request
-        ));
-        assert_eq!(work.work_committed_bytes(), before);
-        assert_eq!(work.work_peak_committed_bytes(), peak);
-        work.check_work_publication().unwrap();
-    }
-
-    let allocator = AttributingAllocator::new(System);
-    let layout = Layout::from_size_align((request - 8) as usize, 8).unwrap();
-    let Err(WorkPublicationError::Capacity(first @ CapacityError::NodeQueryLimit(_))) = work
-        .run_work_scope(|| {
-            // SAFETY: the valid backing is uniquely owned until its sole free.
-            unsafe {
-                let backing = allocator.alloc(layout);
-                assert!(!backing.is_null());
-                allocator.dealloc(backing, layout);
-            }
-        })
-    else {
-        panic!("actual ordinary backing must stop the original Work");
-    };
-    assert_eq!(work.work_committed_bytes(), before);
-    assert_eq!(work.work_terminal_failure(), Some(first.clone()));
-    for decision in [
-        work.create_optional_domain(1).unwrap_err(),
-        existing.activate_optional(1).unwrap_err(),
-    ] {
-        assert_eq!(decision, FundingAdmissionError::Failed(first.clone()));
-    }
-}
-
-#[test]
-fn prepaid_ordinary_allocation_refuses_before_calling_the_allocator_and_redeems_once() {
-    let authority = common::authority(16 * MIB);
-    let query = ExternalRef::from_u128(311);
-    let limit = 64 * 1024;
-    let original = query_work(&authority, query, 2 * MIB, limit, None);
-    let replacement = query_work(&authority, query, 2 * MIB, limit, None);
-    let retained = original.reserve_already_funded(40 * 1024).unwrap();
-    let layout = Layout::from_size_align((limit - 8) as usize, 8).unwrap();
-    let allocator = AttributingAllocator::new(System);
-    let refused = replacement
-        .run_work_scope(|| {
-            replacement.run_prepaid_allocation(layout, || {
-                panic!("underlying allocator must not run after a quota refusal");
-            })
-        })
         .unwrap();
-    assert!(matches!(
-        refused,
-        Err(WorkPublicationError::Capacity(CapacityError::NodeQueryLimit(facts)))
-            if facts.committed == 40 * 1024
-                && facts.required_growth == limit
-                && facts.limit == limit
-    ));
-    assert_eq!(replacement.work_committed_bytes(), Some(0));
-    assert!(replacement.work_terminal_failure().is_none());
-    drop(retained);
-
-    replacement
-        .run_work_scope(|| replacement.run_prepaid_allocation(layout, || false))
-        .unwrap()
-        .unwrap();
-    assert_eq!(replacement.work_committed_bytes(), Some(0));
-    assert!(matches!(
-        replacement
-            .run_work_scope(|| replacement.run_prepaid_allocation(layout, || true))
-            .unwrap(),
-        Err(WorkPublicationError::Capacity(
-            CapacityError::Invalid { .. }
-        ))
-    ));
-    assert_eq!(replacement.work_committed_bytes(), Some(0));
-
-    let mut pointer = std::ptr::null_mut();
-    replacement
-        .run_work_scope(|| {
-            replacement.run_prepaid_allocation(layout, || {
-                pointer = unsafe { allocator.alloc(layout) };
-                !pointer.is_null()
-            })
-        })
-        .unwrap()
-        .unwrap();
-    assert!(!pointer.is_null());
-    assert_eq!(replacement.work_committed_bytes(), Some(limit));
-    replacement.check_work_publication().unwrap();
-    assert_eq!(allocator.snapshot().live_bytes, limit);
-    struct Transfer(*mut u8);
-    // SAFETY: the unique allocation is moved to the releasing thread.
-    unsafe impl Send for Transfer {}
-    impl Transfer {
-        fn release(self, allocator: &AttributingAllocator<System>, layout: Layout) {
-            // SAFETY: this is the original pointer and exact allocator layout.
-            unsafe { allocator.dealloc(self.0, layout) }
-        }
-    }
-    std::thread::scope(|scope| {
-        let backing = Transfer(pointer);
-        let allocator = &allocator;
-        scope
-            .spawn(move || backing.release(allocator, layout))
-            .join()
-            .unwrap();
-    });
-    assert_eq!(replacement.work_committed_bytes(), Some(0));
-}
-
-#[test]
-fn retired_work_backing_remains_in_the_original_query_until_the_last_release() {
-    for (retained, replacement) in [(60 * MIB, 60 * MIB), (70 * MIB, 50 * MIB)] {
-        for release_first in [false, true] {
-            let authority = common::authority(400 * MIB);
-            let query = ExternalRef::from_u128(1);
-            let old = query_work(&authority, query, 200 * MIB, 100 * MIB, None);
-            let credit = old.reserve_already_funded(retained).unwrap();
-            old.retire_after_owner_exit().unwrap();
-            drop(old);
-
-            let next = query_work(&authority, query, 200 * MIB, 100 * MIB, None);
-            let other = query_work(
-                &authority,
-                ExternalRef::from_u128(2),
-                200 * MIB,
-                100 * MIB,
-                None,
-            );
-            let unrelated = other.reserve_already_funded(75 * MIB).unwrap();
-            if !release_first {
-                let refusal = next.prefund(replacement).unwrap_err();
-                assert_eq!(
-                    refusal,
-                    CapacityError::NodeQueryLimit(NodeQueryRefusal {
-                        query,
-                        account: next.id(),
-                        requested: replacement,
-                        required_growth: replacement,
-                        committed: retained,
-                        limit: 100 * MIB,
-                    }),
-                );
-                assert_eq!(next.work_committed_bytes(), Some(0));
-            }
-            std::thread::scope(|scope| scope.spawn(move || drop(credit)).join().unwrap());
-            next.prefund(replacement).unwrap();
-            let equal_limit = next
-                .reserve_already_funded(100 * MIB - replacement)
-                .unwrap();
-            assert_eq!(next.work_committed_bytes(), Some(100 * MIB));
-            assert_eq!(next.reserve_already_funded(0).unwrap().bytes(), 0);
-            drop(equal_limit);
-            assert_eq!(next.return_slack(replacement), replacement);
-            drop(unrelated);
-        }
-    }
-}
-
-#[test]
-fn ordinary_growth_latches_the_node_failure_even_if_the_backing_is_freed_in_the_same_scope() {
-    let authority = common::authority(16 * MIB);
-    let query = ExternalRef::from_u128(3);
-    let old = query_work(&authority, query, MIB, 1000, None);
-    let old_credit = old.reserve_already_funded(600).unwrap();
-    let next = query_work(&authority, query, MIB, 1000, None);
-    let allocator = AttributingAllocator::new(System);
-    let layout = Layout::from_size_align(600 - 8, 8).unwrap();
-    let expected = CapacityError::NodeQueryLimit(NodeQueryRefusal {
-        query,
-        account: next.id(),
-        requested: 600,
-        required_growth: 600,
-        committed: 600,
-        limit: 1000,
-    });
-    assert_eq!(
-        next.run_work_scope(|| {
-            let backing = unsafe { allocator.alloc(layout) };
-            assert!(!backing.is_null());
-            unsafe { allocator.dealloc(backing, layout) };
-        }),
-        Err(WorkPublicationError::Capacity(expected.clone())),
-    );
-    assert_eq!(next.work_committed_bytes(), Some(0));
-    drop(old_credit);
-    assert_eq!(next.work_terminal_failure(), Some(expected.clone()));
-    assert_eq!(next.check_work_publication(), Err(expected));
-    let fresh = query_work(&authority, query, MIB, 1000, None);
-    fresh.prefund(1000).unwrap();
-}
-
-#[test]
-fn the_exact_optional_request_is_frozen_across_works_and_zero_allows_no_growth() {
-    let authority = common::authority(16 * MIB);
-    let query = ExternalRef::from_u128(4);
-    let zero = query_work(&authority, query, MIB, 1000, Some(0));
-    let replay = query_work(&authority, query, MIB, 1000, Some(0));
-    let limit = zero.node_query_memory_limit().unwrap();
-    assert_eq!(limit.effective_bytes(), 0);
-    assert_eq!(limit.requested_bytes(), Some(0));
-    zero.run_work_scope(|| ()).unwrap();
-    assert_eq!(replay.reserve_already_funded(0).unwrap().bytes(), 0);
-    assert!(matches!(
-        replay.prefund(1),
-        Err(CapacityError::NodeQueryLimit(facts))
-            if facts.committed == 0 && facts.required_growth == 1 && facts.limit == 0
-    ));
-    assert!(matches!(
-        authority.create_node_query_work(
-            query,
-            NonZeroU64::new(MIB).unwrap(),
-            NodeQueryMemoryLimit::new(1000, None),
-        ),
-        Err(CapacityError::Invalid { .. })
-    ));
-
-    let explicit = query_work(&authority, ExternalRef::from_u128(5), MIB, 700, Some(800));
-    assert_eq!(
-        explicit
-            .node_query_memory_limit()
-            .unwrap()
-            .effective_bytes(),
-        700
-    );
-    assert!(matches!(
-        authority.create_node_query_work(
-            explicit.external_ref(),
-            NonZeroU64::new(MIB).unwrap(),
-            NodeQueryMemoryLimit::new(700, Some(900)),
-        ),
-        Err(CapacityError::Invalid { .. })
-    ));
-}
-
-#[test]
-fn a_failed_private_work_charge_does_not_debit_the_node_query() {
-    let authority = common::authority(16 * MIB);
-    let query = ExternalRef::from_u128(6);
-    let constrained = query_work(&authority, query, 300, 1000, None);
-    let unrestricted = query_work(&authority, query, MIB, 1000, None);
-    assert!(matches!(
-        constrained.reserve_already_funded(400),
-        Err(CapacityError::QueryLimit(refusal)) if refusal.limit == 300
-    ));
-    assert_eq!(constrained.work_committed_bytes(), Some(0));
-    unrestricted.prefund(1000).unwrap();
-}
-
-#[test]
-fn funded_residual_refunds_physical_payload_without_waiting_for_domain_settlement() {
-    let authority = common::authority(16 * MIB);
-    let query = ExternalRef::from_u128(7);
-    let old = query_work(&authority, query, MIB, 2000, None);
-    let domain = old.create_domain(708).unwrap();
-    let origin = domain.lane().explicit_owner();
+    let domain = PooledFundingDomain::open(&owner, "TrackedState", 708).unwrap();
     let allocator = AttributingAllocator::new(System);
     let large = Layout::from_size_align(700, 8).unwrap();
     let small = Layout::from_size_align(160, 8).unwrap();
-    let backing = origin
-        .allocate_with(large, || {
-            let block = unsafe { allocator.alloc(large) };
-            (!block.is_null()).then_some(block).ok_or(())
-        })
-        .unwrap();
-    old.retire_after_owner_exit().unwrap();
-    assert_eq!(old.work_committed_bytes(), Some(0));
-    drop(old);
+    let turn = domain.prepay(708).unwrap();
+    let backing = turn.run(|| unsafe { allocator.alloc(large) }).unwrap();
+    assert!(!backing.is_null());
+    turn.check_funded().unwrap();
+    drop(turn);
+    let origin = domain.explicit_owner();
+    assert_eq!(domain.seal().unwrap(), 708);
+    drop(domain);
 
-    let next = query_work(&authority, query, MIB, 2000, None);
-    assert!(matches!(
-        next.reserve_already_funded(1293),
-        Err(CapacityError::NodeQueryLimit(facts)) if facts.committed == 708
-    ));
-
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().residual_bytes(), 708);
     let backing = unsafe {
         origin.resize_with(large, small, || {
             let block = allocator.realloc(backing, large, small.size());
@@ -909,15 +627,12 @@ fn funded_residual_refunds_physical_payload_without_waiting_for_domain_settlemen
         })
     }
     .unwrap();
-    assert!(matches!(
-        next.reserve_already_funded(1841),
-        Err(CapacityError::NodeQueryLimit(facts)) if facts.committed == 160
-    ));
-    let remaining = next.reserve_already_funded(1840).unwrap();
-    unsafe {
-        origin.deallocate_with(small, || allocator.dealloc(backing, small));
-    }
-    let returned = next.reserve_already_funded(160).unwrap();
-    assert_eq!(next.work_committed_bytes(), Some(2000));
-    drop((remaining, returned, origin, domain));
+    assert_eq!(query.pool().residual_bytes(), 160);
+    let replacement = owner.try_prepaid(2000).unwrap();
+    assert_eq!(query.accounted_bytes(), 2000);
+    assert_eq!(query.pool().accounted_bytes(), 2160);
+    unsafe { origin.deallocate_with(small, || allocator.dealloc(backing, small)) };
+    assert_eq!(query.pool().residual_bytes(), 0);
+    drop(replacement);
+    assert_eq!(query.pool().accounted_bytes(), 0);
 }

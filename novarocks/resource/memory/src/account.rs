@@ -313,21 +313,16 @@ impl Account {
         &self,
         external: ExternalRef,
         limit: std::num::NonZeroU64,
-        quota: Option<Arc<crate::node_query::NodeQueryQuota>>,
     ) -> Result<Self, CapacityError> {
         let _assembly = self.0.shared.assembly.lock().unwrap();
-        self.create_child_with_budget(
-            AccountKind::Work,
-            external,
-            Some(work::WorkBudgetConfig { limit, quota }),
-        )
+        self.create_child_with_budget(AccountKind::Work, external, Some(limit))
     }
 
     fn create_child_with_budget(
         &self,
         kind: AccountKind,
         external: ExternalRef,
-        work: Option<work::WorkBudgetConfig>,
+        work: Option<std::num::NonZeroU64>,
     ) -> Result<Self, CapacityError> {
         if kind == AccountKind::Process || self.0.path_len == MAX_DEPTH {
             return Err(CapacityError::Invalid {
@@ -338,7 +333,7 @@ impl Account {
         // while the parent lifecycle gate prevents closing underneath it.
         let id = AccountId::new(self.0.shared.next_identity()?);
         let work = work
-            .map(|config| WorkBudget::new(id, &self.0.shared, config))
+            .map(|limit| WorkBudget::new(id, &self.0.shared, limit))
             .transpose()?;
         let child = Self(Arc::new(AccountState {
             work,

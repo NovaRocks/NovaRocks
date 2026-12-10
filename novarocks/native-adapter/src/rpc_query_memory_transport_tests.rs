@@ -345,33 +345,42 @@ fn fragment_query_refused_early_type_memory_does_not_create_a_task_guard() {
 }
 
 #[test]
-fn query_memory_keeps_the_optional_node_request_separate_from_the_work_limit() {
+fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
     let request = QueryMemoryRequest {
-        work_bytes: Some(200 << 20),
+        work_bytes: None,
         node_query_bytes: Some(96 << 20),
     };
     for (administrator, expected_limit) in [(64 << 20, 64 << 20), (128 << 20, 96 << 20)] {
-        let runtime = RpcQueryContextRuntime::new_fixture(authority(32))
-            .with_query_work_limit(NonZeroU64::new(250 << 20))
-            .with_node_query_limit(NonZeroU64::new(administrator));
+        let manager =
+            Arc::new(LocalMemoryManager::for_worker(256 << 20, 0, administrator).unwrap());
+        let runtime = RpcQueryContextRuntime::new(authority(32), manager.clone());
         let context = runtime
-            .establish_query_resources(execution(39), request)
+            .establish_pooled_resources(
+                &manager,
+                execution(39),
+                request,
+                &Arc::new(AttemptMemoryLimit::new()),
+            )
             .unwrap();
-        let account = context.memory_binding().account();
-        assert_eq!(account.work_limit_bytes(), Some(200 << 20));
-        let node = account.node_query_memory_limit().unwrap();
-        assert_eq!(node.effective_bytes(), expected_limit);
-        assert_eq!(node.requested_bytes(), Some(96 << 20));
-        assert_eq!(
-            runtime
-                .prepare_query_memory_typed(&context, request)
-                .unwrap()
+        let query = context.memory_binding().memory_scope().unwrap().query();
+        assert_eq!(query.limit_bytes(), expected_limit);
+        let equivalent = QueryMemoryRequest {
+            node_query_bytes: Some(expected_limit as i64),
+            ..request
+        };
+        let original = runtime
+            .prepare_query_memory_typed(&context, equivalent)
+            .unwrap();
+        assert!(
+            original
                 .binding()
-                .account()
-                .id(),
-            account.id()
+                .memory_scope()
+                .unwrap()
+                .query()
+                .same_query(query)
         );
-        for changed in [None, Some(0), Some(192 << 20)] {
+        drop(original);
+        for changed in [Some(0), Some(32 << 20)] {
             assert!(matches!(
                 runtime.prepare_query_memory_typed(
                     &context,
@@ -388,44 +397,57 @@ fn query_memory_keeps_the_optional_node_request_separate_from_the_work_limit() {
 }
 
 #[test]
-fn query_memory_zero_rejects_actual_growth_and_an_unprotected_mode_rejects_the_request() {
+fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
+    use novarocks_memory::{PrepaidMemoryError, attribution::AttributingAllocator};
+    use std::alloc::{GlobalAlloc, Layout, System};
+
     let request = QueryMemoryRequest {
         work_bytes: None,
         node_query_bytes: Some(0),
     };
-    let memory = authority(32);
-    let runtime = RpcQueryContextRuntime::new_fixture(memory.clone())
-        .with_query_work_limit(NonZeroU64::new(64 << 20));
+    let observation = authority(32);
+    let manager = Arc::new(LocalMemoryManager::for_worker(128 << 20, 0, 64 << 20).unwrap());
+    let runtime = RpcQueryContextRuntime::new(observation.clone(), manager.clone());
+    let attempt = Arc::new(AttemptMemoryLimit::new());
     assert!(matches!(
-        runtime.establish_query_resources(execution(40), request),
-        Err(RpcTaskAdmissionError::NodeQueryMemoryUnsupported)
-    ));
-    assert_eq!(memory.live_accounts(), 1);
-    let runtime = runtime.with_node_query_limit(NonZeroU64::new(64 << 20));
-    assert!(matches!(
-        runtime.establish_query_resources(
+        runtime.establish_pooled_resources(
+            &manager,
             execution(40),
             QueryMemoryRequest {
                 node_query_bytes: Some(-1),
                 ..request
-            }
+            },
+            &attempt,
         ),
         Err(RpcTaskAdmissionError::InvalidLimit(-1))
     ));
-    assert_eq!(memory.live_accounts(), 1);
+    assert_eq!(manager.live_queries(), 0);
+    assert_eq!(observation.live_accounts(), 1);
     let context = runtime
-        .establish_query_resources(execution(40), request)
+        .establish_pooled_resources(&manager, execution(40), request, &attempt)
         .unwrap();
-    let account = context.memory_binding().account();
-    assert_eq!(
-        account.node_query_memory_limit().unwrap().effective_bytes(),
-        0
-    );
-    assert_eq!(account.reserve_already_funded(0).unwrap().bytes(), 0);
+    let scope = context.memory_binding().memory_scope().unwrap();
+    assert_eq!(scope.query().limit_bytes(), 0);
+    assert_eq!(scope.try_prepaid(0).unwrap().bytes(), 0);
     assert!(matches!(
-        account.prefund(1),
-        Err(CapacityError::NodeQueryLimit(facts)) if facts.committed == 0 && facts.limit == 0
+        scope.try_prepaid(1),
+        Err(PrepaidMemoryError::QueryLimit {
+            allocated: 0,
+            limit: 0,
+            ..
+        })
     ));
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(512, 8).unwrap();
+    scope
+        .run(|| unsafe {
+            let pointer = allocator.alloc(layout);
+            assert!(!pointer.is_null());
+            assert_eq!(scope.check_limit().unwrap_err().limit_bytes, 0);
+            allocator.dealloc(pointer, layout);
+        })
+        .unwrap();
+    assert_eq!(scope.query().accounted_bytes(), 0);
     assert!(matches!(
         runtime.type_construction_tracker(
             &context,

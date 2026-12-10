@@ -244,12 +244,7 @@ impl FundingDomain {
             if let Some((index, _, work)) = path.work()
                 && index < receiver
             {
-                // SAFETY: this domain retains its original funding record.
-                if let Some(origin) = unsafe { self.0.lane.record().funded_origin() } {
-                    origin.transfer(obligation);
-                } else {
-                    work.refund_funded(obligation);
-                }
+                work.refund_funded(obligation);
             }
             for (i, state) in states.iter_mut().enumerate().take(receiver) {
                 let state = state.as_mut().unwrap();
