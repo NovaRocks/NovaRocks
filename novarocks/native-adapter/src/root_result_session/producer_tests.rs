@@ -37,8 +37,8 @@ use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, RootInputAdmission, RootInputAuthority, RootInputPermit,
-    RootInputReservationAdmission, RootProducerState, RootResultSession, RootResultWriteSpec,
-    RootWorkExitProgress,
+    RootInputReservationAdmission, RootProducerState, RootResultInput, RootResultSession,
+    RootResultWriteSpec, RootWorkExitProgress,
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_contract::TaskIdentity;
@@ -1294,7 +1294,7 @@ async fn repeated_cancel_issuer_observer_panics_keep_notification_unknown_after_
         RootProducerState::Failed(_)
     ));
     drop(subscription);
-    let available = (512 << 20) - fixture.pool.reserved_bytes() - (1 << 20);
+    let available = (512 << 20) - (1 << 20);
     let ResultWriteAdmission::Granted(credit) =
         fixture.budget.try_reserve_process(available).unwrap()
     else {
@@ -1347,10 +1347,9 @@ async fn count_only_panicking_issuer_observer_keeps_unknown_after_cpu_and_grant_
         RootProducerState::Failed(_)
     ));
     assert!(fixture.session.try_acquire_input().is_err());
-    // A reservation of every byte apart from the still-live fixed pool and
-    // channel proves the original 96 MiB grant has returned. No body allocation
-    // accompanies this process credit, and no private testing counter is used.
-    let available = (512 << 20) - fixture.pool.reserved_bytes() - (1 << 20);
+    // Reserving the process budget minus the channel allowance checks
+    // that the original 96 MiB grant has returned.
+    let available = (512 << 20) - (1 << 20);
     let ResultWriteAdmission::Granted(credit) =
         fixture.budget.try_reserve_process(available).unwrap()
     else {
@@ -1612,6 +1611,10 @@ fn decoded_fixture_schema(schema: &Schema, slots: &[u32]) -> Arc<ChunkSchema> {
 }
 
 fn statistics_chunk(ids: &[i32], blob: &str, body: &[u8]) -> (Chunk, std::sync::Weak<BinaryArray>) {
+    statistics_batch(&[(ids, blob, body)])
+}
+
+fn statistics_batch(rows: &[(&[i32], &str, &[u8])]) -> (Chunk, std::sync::Weak<BinaryArray>) {
     use arrow::array::{ListArray, MapArray, StructArray};
     use arrow::buffer::OffsetBuffer;
     let entries = Arc::new(Field::new(
@@ -1647,20 +1650,22 @@ fn statistics_chunk(ids: &[i32], blob: &str, body: &[u8]) -> (Chunk, std::sync::
         panic!("entries");
     };
     let empty = || Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef;
-    let body_array = Arc::new(BinaryArray::from_iter_values([body]));
+    let body_array = Arc::new(BinaryArray::from_iter_values(rows.iter().map(|row| row.2)));
     let weak = Arc::downgrade(&body_array);
     let columns: Vec<ArrayRef> = vec![
         Arc::new(ListArray::new(
             item.clone(),
-            OffsetBuffer::new(vec![0, ids.len() as i32].into()),
-            Arc::new(Int32Array::from(ids.to_vec())),
+            OffsetBuffer::from_lengths(rows.iter().map(|row| row.0.len())),
+            Arc::new(Int32Array::from_iter_values(
+                rows.iter().flat_map(|row| row.0.iter().copied()),
+            )),
             None,
         )),
-        Arc::new(StringArray::from(vec![blob])),
+        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.1))),
         body_array,
         Arc::new(MapArray::new(
             entries.clone(),
-            OffsetBuffer::new(vec![0, 0].into()),
+            OffsetBuffer::from_lengths(rows.iter().map(|_| 0)),
             StructArray::new(fields.clone(), vec![empty(), empty()], None),
             None,
             false,
@@ -1727,6 +1732,134 @@ async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs
     );
     drop(second);
     assert_end(&read(&fixture.channel, Some(3), 2).await, 3, 2);
+    shutdown(&fixture.pool).await;
+}
+
+async fn collect_statistics_records(fixture: &Fixture, expected: u64) -> Vec<u8> {
+    use novarocks_result_types::RootProfileV1;
+
+    let mut bytes = Vec::new();
+    let mut sequence = 1;
+    loop {
+        let delivery = read(&fixture.channel, Some(sequence), sequence - 1).await;
+        match &delivery.reply().outcome {
+            RootReadOutcome::Data(data) => {
+                assert!(data.body().len() <= RootProfileV1::SEGMENT_BYTES);
+                bytes.extend_from_slice(data.body());
+            }
+            RootReadOutcome::End(end) => {
+                assert_eq!(end.output_rows, expected);
+                return bytes;
+            }
+            RootReadOutcome::NotReady => continue,
+            other => panic!("unexpected statistics Root outcome {other:?}"),
+        }
+        sequence += 1;
+    }
+}
+
+#[tokio::test]
+async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_records() {
+    use crate::root_statistics_codec::{StatisticsArtifactHeader, StatisticsArtifactRecordView};
+    use novarocks_result_types::InternalResultDomain;
+
+    let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
+        InternalResultDomain::StatisticsArtifactV1,
+    ));
+    let bodies = [
+        vec![0x35; 12 << 20],
+        vec![0xa7; 12 << 20],
+        vec![0x01; 12 << 20],
+    ];
+    // Match the ANALYZE statistics materializer's 36 MiB input fixture.
+    let rows: [(&[i32], &str, &[u8]); 3] = [
+        (&[11], "first", &bodies[0]),
+        (&[21], "second", &bodies[1]),
+        (&[31], "third", &bodies[2]),
+    ];
+    let (chunk, weak) = statistics_batch(&rows);
+    let permit = input(&fixture.session).await;
+    assert!(permit.original_backing_bytes() >= 36 << 20);
+    assert!(permit.retained_bytes() > permit.original_backing_bytes());
+    let mut submitted = Some(RootResultInput::new(chunk, permit));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+
+    let bytes = tokio::time::timeout(DEADLINE, collect_statistics_records(&fixture, 3))
+        .await
+        .expect("wide statistics batch reached its End");
+
+    let mut rest = bytes.as_slice();
+    for (ids, kind, body) in rows {
+        let header = StatisticsArtifactHeader::parse(rest).unwrap();
+        let (record, tail) = rest.split_at(header.record_bytes());
+        let record = StatisticsArtifactRecordView::parse(record).unwrap();
+        assert!(record.field_ids().eq(ids.iter().copied()));
+        assert_eq!(record.blob_type(), kind);
+        assert_eq!(record.body(), body);
+        rest = tail;
+    }
+    assert!(rest.is_empty());
+    await_whole_exit(&fixture.session).await;
+    assert!(weak.upgrade().is_none());
+    shutdown(&fixture.pool).await;
+
+    let grouped = Fixture::new(FrozenRootOutput::InternalFacts(
+        InternalResultDomain::StatisticsArtifactV1,
+    ));
+    let (backings, grouped_bytes) = tokio::time::timeout(DEADLINE, async {
+        let submit = async {
+            let mut backings = Vec::new();
+            for group in [&rows[..2], &rows[2..]] {
+                let permit = input(&grouped.session).await;
+                let (chunk, backing) = statistics_batch(group);
+                let mut submitted = Some(RootResultInput::new(chunk, permit));
+                grouped.session.submit_input(&mut submitted).unwrap();
+                assert!(submitted.is_none());
+                backings.push(backing);
+            }
+            grouped.session.finish_input().unwrap();
+            backings
+        };
+        tokio::join!(submit, collect_statistics_records(&grouped, 3))
+    })
+    .await
+    .expect("grouped statistics batches reached their End");
+    assert!(
+        bytes == grouped_bytes,
+        "batch boundaries changed the encoded statistics records"
+    );
+    await_whole_exit(&grouped.session).await;
+    assert!(backings.iter().all(|backing| backing.upgrade().is_none()));
+    shutdown(&grouped.pool).await;
+}
+
+#[tokio::test]
+async fn a_twenty_four_mib_statistics_body_crosses_actual_root_segments() {
+    use crate::root_statistics_codec::StatisticsArtifactRecordView;
+    use novarocks_result_types::InternalResultDomain;
+
+    let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
+        InternalResultDomain::StatisticsArtifactV1,
+    ));
+    let expected = vec![0xda; 24 << 20];
+    let (chunk, backing) = statistics_chunk(&[5], "wide", &expected);
+    let permit = input(&fixture.session).await;
+    let mut submitted = Some(RootResultInput::new(chunk, permit));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+
+    let result = tokio::time::timeout(DEADLINE, collect_statistics_records(&fixture, 1))
+        .await
+        .expect("one wide statistics record reached End");
+    let record = StatisticsArtifactRecordView::parse(&result).unwrap();
+    assert!(record.field_ids().eq([5]));
+    assert_eq!(record.blob_type(), "wide");
+    assert_eq!(record.body(), expected.as_slice());
+    await_whole_exit(&fixture.session).await;
+    assert!(backing.upgrade().is_none());
     shutdown(&fixture.pool).await;
 }
 

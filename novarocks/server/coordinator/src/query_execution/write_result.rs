@@ -69,6 +69,7 @@ use novarocks_spi::connector::write_stack::{
     target_ordinal_from_wire, validate_artifact_draft_nested_values,
 };
 use novarocks_spi::connector::{
+    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
     MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, StatisticsArtifactDraft, StatisticsArtifactIdentity,
 };
 
@@ -312,7 +313,7 @@ fn fragment_decode_author(
 #[derive(Clone, Debug)]
 pub(crate) struct RootWriteDecodeContract {
     expected_targets: BTreeSet<WriteTargetOrdinal>,
-    expected_artifacts: BTreeSet<(WriteTargetOrdinal, StatisticsArtifactIdentity)>,
+    expected_artifacts: Vec<(WriteTargetOrdinal, StatisticsArtifactIdentity)>,
     declared_summary_kinds: PerKind<()>,
     #[cfg(test)]
     schema: RootWriteResultSchema,
@@ -353,7 +354,7 @@ impl RootWriteDecodeContract {
         }
         Ok(Self {
             expected_targets,
-            expected_artifacts,
+            expected_artifacts: expected_artifacts.into_iter().collect(),
             declared_summary_kinds,
             #[cfg(test)]
             schema: RootWriteResultSchema::new(),
@@ -367,7 +368,11 @@ impl RootWriteDecodeContract {
     ) -> Self {
         Self {
             expected_targets: targets.into_iter().collect(),
-            expected_artifacts: artifacts.into_iter().collect(),
+            expected_artifacts: artifacts
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             declared_summary_kinds: PerKind::empty(),
             schema: RootWriteResultSchema::new(),
         }
@@ -393,13 +398,19 @@ struct RootWriteRow<'a> {
 pub(crate) struct RootWriteResultDecoder {
     relay_assembly: RootRecordAssembly,
     relayed_record_count: u64,
+    #[cfg(novarocks_dev_controls)]
+    relayed_record_bytes: u64,
+    #[cfg(novarocks_dev_controls)]
+    relay_record_extent: (u64, usize),
     contract: RootWriteDecodeContract,
     rows: WriteRowCountAccumulator,
     delete_verification: Option<DeleteVerificationCounts>,
     fragment_count: usize,
     #[cfg(test)]
     fragments: Vec<(WriteTargetOrdinal, Vec<u8>)>,
-    statistics: BTreeMap<(WriteTargetOrdinal, StatisticsArtifactIdentity), WriteStatisticsArtifact>,
+    statistics: Vec<WriteStatisticsArtifact>,
+    statistics_seen: Vec<bool>,
+    _statistics_seen_receipt: Option<ConnectorPayloadRetentionGuard>,
     membership: RootWriteResultMembershipValidator,
     property_bytes: usize,
     root_eof: bool,
@@ -414,19 +425,23 @@ pub(crate) struct RootWriteResultDecoder {
 
 impl RootWriteResultDecoder {
     pub(crate) fn new(contract: RootWriteDecodeContract) -> Self {
+        let artifacts = contract.expected_artifacts.len();
         Self {
             relayed_record_count: 0,
-            relay_assembly: RootRecordAssembly::new(
-                RootRecordDomain::WriteCommit,
-                32 * 1024 * 1024,
-            ),
+            #[cfg(novarocks_dev_controls)]
+            relayed_record_bytes: 0,
+            #[cfg(novarocks_dev_controls)]
+            relay_record_extent: (0, 0),
+            relay_assembly: RootRecordAssembly::new(RootRecordDomain::WriteCommit),
             contract,
             rows: WriteRowCountAccumulator::new(),
             delete_verification: None,
             fragment_count: 0,
             #[cfg(test)]
             fragments: Vec::new(),
-            statistics: BTreeMap::new(),
+            statistics: Vec::with_capacity(artifacts),
+            statistics_seen: vec![false; artifacts],
+            _statistics_seen_receipt: None,
             membership: RootWriteResultMembershipValidator::default(),
             property_bytes: 0,
             root_eof: false,
@@ -447,9 +462,27 @@ impl RootWriteResultDecoder {
     pub(crate) fn new_with_capacity(
         contract: RootWriteDecodeContract,
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, RootWriteDecodeFailure> {
         let retention = InternalResultRetention::try_new(binding)?;
+        let count = contract.expected_artifacts.len();
+        let seen = if count == 0 {
+            None
+        } else {
+            let bytes = std::alloc::Layout::array::<WriteStatisticsArtifact>(count)
+                .map_err(|_| RootWriteDecodeFailure::source(write_artifact_size_overflow()))?
+                .size();
+            retention
+                .reserve_bytes(bytes)
+                .map_err(RootWriteDecodeFailure::source)?;
+            Some(
+                retention
+                    .spi_guard()
+                    .reserve_owned_bytes(count)
+                    .map_err(RootWriteDecodeFailure::source)?,
+            )
+        };
         let mut decoder = Self::new(contract);
+        decoder._statistics_seen_receipt = seen;
         decoder.retention = Some(retention);
         Ok(decoder)
     }
@@ -602,6 +635,11 @@ impl RootWriteResultDecoder {
 
     /// Reserve partial record backing against the original result byte budget.
     /// A complete borrowed record needs no assembly copy.
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn relay_record_extent(&self) -> (u64, usize) {
+        self.relay_record_extent
+    }
+
     pub(crate) fn apply_relay_body_with(
         &mut self,
         body: &[u8],
@@ -626,9 +664,17 @@ impl RootWriteResultDecoder {
             .map_err(RootWriteDecodeFailure::source)?;
         let mut assembly = std::mem::replace(
             &mut self.relay_assembly,
-            RootRecordAssembly::new(RootRecordDomain::WriteCommit, 32 * 1024 * 1024),
+            RootRecordAssembly::new(RootRecordDomain::WriteCommit),
         );
         let consume = |record: &[u8]| {
+            #[cfg(novarocks_dev_controls)]
+            {
+                self.relay_record_extent = (self.relayed_record_bytes, record.len());
+                self.relayed_record_bytes = self
+                    .relayed_record_bytes
+                    .checked_add(record.len() as u64)
+                    .ok_or("internal root byte observation overflows")?;
+            }
             if let Some((target, bytes)) = self.parse_record(record)? {
                 arrive(self, target, bytes)?;
                 self.record_fragment_arrival()?;
@@ -736,6 +782,33 @@ impl RootWriteResultDecoder {
         let header = view.header();
         let kind = header.kind();
         let artifact = kind == RootRowKind::ArtifactDraft;
+        let _row_scratch = if artifact {
+            self.retention
+                .as_ref()
+                .map(|retention| {
+                    let fields = std::alloc::Layout::array::<Option<i32>>(header.field_count())
+                        .map_err(|_| {
+                            RootWriteDecodeFailure::source(write_artifact_size_overflow())
+                        })?;
+                    let properties = std::alloc::Layout::array::<(Option<&str>, Option<&str>)>(
+                        header.property_count(),
+                    )
+                    .map_err(|_| RootWriteDecodeFailure::source(write_artifact_size_overflow()))?;
+                    let bytes = fields
+                        .size()
+                        .checked_add(properties.size())
+                        .ok_or_else(|| {
+                            RootWriteDecodeFailure::source(write_artifact_size_overflow())
+                        })?;
+                    retention
+                        .spi_guard()
+                        .reserve_owned_bytes(bytes)
+                        .map_err(RootWriteDecodeFailure::source)
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let verification = view.delete_verification().map(|value| value.into_wire());
         self.apply_row(RootWriteRow {
             kind,
@@ -867,92 +940,150 @@ impl RootWriteResultDecoder {
                 }
                 let field_values = field_values.expect("validated above");
                 let pairs = pairs.expect("validated above");
+                let validation_receipt = self
+                    .retention
+                    .as_ref()
+                    .map(|retention| {
+                        use novarocks_type_contract::owned_resources::hashmap::fresh_table_layout;
+                        let fields =
+                            fresh_table_layout::<i32, ()>(field_values.len()).map_err(|_| {
+                                RootWriteDecodeFailure::source(write_artifact_size_overflow())
+                            })?;
+                        let keys = fresh_table_layout::<&str, ()>(pairs.len()).map_err(|_| {
+                            RootWriteDecodeFailure::source(write_artifact_size_overflow())
+                        })?;
+                        let bytes = fields
+                            .request_bytes_upper_bound
+                            .checked_add(keys.request_bytes_upper_bound)
+                            .ok_or_else(|| {
+                                RootWriteDecodeFailure::source(write_artifact_size_overflow())
+                            })?;
+                        retention
+                            .spi_guard()
+                            .reserve_owned_bytes(bytes)
+                            .map_err(RootWriteDecodeFailure::source)
+                    })
+                    .transpose()?;
                 validate_artifact_draft_nested_values(&field_values, &pairs).map_err(|error| {
                     RootWriteDecodeFailure::source(error).context("write Root artifact values")
                 })?;
+                drop(validation_receipt);
                 let field_ids = field_values
-                    .into_iter()
-                    .map(|field| field.expect("validated non-null field"))
-                    .collect::<Vec<_>>();
-                let identity = StatisticsArtifactIdentity::try_new(
-                    field_ids.clone(),
-                    blob_type.expect("validated above"),
-                )
-                .map_err(|error| {
-                    RootWriteDecodeFailure::source(error).context("write Root artifact identity")
-                })?;
-                let key = (target, identity.clone());
-                if !self.contract.expected_artifacts.contains(&key) {
+                    .iter()
+                    .map(|field| field.expect("validated non-null field"));
+                let blob_type = blob_type.expect("validated above");
+                StatisticsArtifactIdentity::validate_borrowed(field_ids.clone(), blob_type)
+                    .map_err(|error| {
+                        RootWriteDecodeFailure::source(error)
+                            .context("write Root artifact identity")
+                    })?;
+                let index = self
+                    .contract
+                    .expected_artifacts
+                    .binary_search_by(|(expected_target, expected)| {
+                        expected_target
+                            .cmp(&target)
+                            .then_with(|| {
+                                expected
+                                    .input_fields()
+                                    .iter()
+                                    .copied()
+                                    .cmp(field_ids.clone())
+                            })
+                            .then_with(|| expected.blob_type().cmp(blob_type))
+                    })
+                    .map_err(|_| {
+                        format!(
+                            "write Root emitted an unexpected artifact for target {}",
+                            target.get()
+                        )
+                    })?;
+                let expected = &self.contract.expected_artifacts[index].1;
+                if self.statistics_seen[index] {
                     return Err(format!(
-                        "write Root emitted an unexpected artifact for target {}: {identity:?}",
-                        target.get()
-                    )
-                    .into());
-                }
-                if self.statistics.contains_key(&key) {
-                    return Err(format!(
-                        "write Root emitted a duplicate artifact for target {}: {identity:?}",
+                        "write Root emitted a duplicate artifact for target {}: {expected:?}",
                         target.get()
                     )
                     .into());
                 }
                 let body = body.expect("validated above");
-                let mut property_map = BTreeMap::new();
-                let mut row_property_bytes = 0usize;
-                for (key, value) in pairs {
-                    let key = key.expect("validated property key");
-                    let value = value.expect("validated property value");
-                    row_property_bytes = row_property_bytes
-                        .checked_add(key.len())
-                        .and_then(|total| total.checked_add(value.len()))
-                        .ok_or_else(|| {
-                            RootWriteDecodeFailure::source(
-                                novarocks_spi::connector::ConnectorError::new(
-                                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
-                                    "write Root property budget overflow",
-                                ),
-                            )
-                        })?;
-                    if let Some(retention) = &self.retention {
-                        let bytes = key.len().checked_add(value.len()).ok_or_else(|| {
-                            RootWriteDecodeFailure::source(
-                                novarocks_workload_control::WorkError::ArithmeticOverflow,
-                            )
-                        })?;
-                        retention.reserve_bytes(bytes).map_err(|error| {
-                            RootWriteDecodeFailure::source(error)
-                                .context("write artifact property retained bytes")
-                        })?;
-                    }
-                    property_map.insert(key.to_string(), value.to_string());
-                }
-                self.property_bytes = charge_total(
+                let row_property_bytes = pairs
+                    .iter()
+                    .try_fold(0usize, |total, (key, value)| {
+                        total
+                            .checked_add(key.expect("validated property key").len())?
+                            .checked_add(value.expect("validated property value").len())
+                    })
+                    .ok_or_else(
+                        || RootWriteDecodeFailure::source(write_artifact_size_overflow()),
+                    )?;
+                let next_property_bytes = charge_total(
                     self.property_bytes,
                     row_property_bytes,
                     MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
                     "write Root artifact properties",
                 )?;
-                if let Some(retention) = &self.retention {
-                    retention.reserve_bytes(body.len()).map_err(|error| {
-                        RootWriteDecodeFailure::source(error)
-                            .context("write artifact retained bytes")
-                    })?;
-                }
-                let draft = StatisticsArtifactDraft::try_new(
-                    field_ids,
-                    identity.blob_type(),
-                    bytes::Bytes::copy_from_slice(body),
-                    property_map,
-                )
-                .map_err(|error| {
-                    RootWriteDecodeFailure::source(error).context("write Root artifact draft")
-                })?;
+                let count = pairs.len();
+                let copy_body = || bytes::Bytes::copy_from_slice(body);
+                let copy_properties = || {
+                    let mut properties = BTreeMap::new();
+                    for (key, value) in pairs {
+                        properties.insert(
+                            key.expect("validated property key").to_owned(),
+                            value.expect("validated property value").to_owned(),
+                        );
+                    }
+                    properties
+                };
                 let draft = match &self.retention {
-                    Some(retention) => draft.attach_guard(retention.spi_guard()),
-                    None => draft,
+                    Some(retention) => {
+                        let author = retention.spi_guard();
+                        let identity = author
+                            .allocate_owned(std::mem::size_of_val(expected.input_fields()), || {
+                                expected.clone()
+                            })
+                            .map_err(RootWriteDecodeFailure::source)?;
+                        let body_bytes = StatisticsArtifactDraft::copied_body_bytes(body.len())
+                            .ok_or_else(|| {
+                                RootWriteDecodeFailure::source(write_artifact_size_overflow())
+                            })?;
+                        let body = author
+                            .allocate_owned(body_bytes, copy_body)
+                            .map_err(RootWriteDecodeFailure::source)?;
+                        let properties = if count == 0 {
+                            None
+                        } else {
+                            let bytes =
+                                novarocks_type_contract::owned_resources::btree::node_layout::<
+                                    String,
+                                    String,
+                                >()
+                                .ok()
+                                .and_then(|layout| layout.size().checked_mul(1 + (count - 1) / 5))
+                                .and_then(|bytes| bytes.checked_add(row_property_bytes))
+                                .ok_or_else(|| {
+                                    RootWriteDecodeFailure::source(write_artifact_size_overflow())
+                                })?;
+                            Some(
+                                author
+                                    .allocate_owned(bytes, copy_properties)
+                                    .map_err(RootWriteDecodeFailure::source)?,
+                            )
+                        };
+                        StatisticsArtifactDraft::from_retained_parts(identity, body, properties)
+                            .map_err(RootWriteDecodeFailure::source)?
+                    }
+                    None => StatisticsArtifactDraft::from_identity(
+                        expected.clone(),
+                        copy_body(),
+                        copy_properties(),
+                    )
+                    .map_err(RootWriteDecodeFailure::source)?,
                 };
                 self.statistics
-                    .insert(key, WriteStatisticsArtifact::new(target, draft));
+                    .push(WriteStatisticsArtifact::new(target, draft));
+                self.statistics_seen[index] = true;
+                self.property_bytes = next_property_bytes;
             }
         }
         Ok(None)
@@ -966,7 +1097,7 @@ impl RootWriteResultDecoder {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<DecodedPreparedWriteSet, RootWriteDecodeFailure> {
+    pub(crate) fn finish(mut self) -> Result<DecodedPreparedWriteSet, RootWriteDecodeFailure> {
         if !self.root_eof {
             return Err("write Root EOF was not observed".into());
         }
@@ -982,31 +1113,43 @@ impl RootWriteResultDecoder {
         {
             return Err("write Root is missing declared summary kind DeleteVerification".into());
         }
-        let observed = self.statistics.keys().cloned().collect::<BTreeSet<_>>();
-        if observed != self.contract.expected_artifacts {
+        if self.statistics.len() != self.contract.expected_artifacts.len() {
             let missing = self
                 .contract
                 .expected_artifacts
-                .difference(&observed)
-                .collect::<Vec<_>>();
+                .iter()
+                .zip(&self.statistics_seen)
+                .find(|(_, seen)| !**seen);
             return Err(format!(
                 "write Root artifact membership is incomplete; missing {missing:?}"
             )
             .into());
         }
+        self.statistics.sort_unstable_by(|left, right| {
+            left.target()
+                .cmp(&right.target())
+                .then_with(|| left.draft().identity().cmp(right.draft().identity()))
+        });
         Ok(DecodedPreparedWriteSet {
             row_count: self.rows.get(),
             delete_verification: self.delete_verification,
             fragment_count: self.fragment_count,
             #[cfg(test)]
             fragments: self.fragments,
-            statistics: self.statistics.into_values().collect(),
+            statistics: self.statistics,
             retention: self.retention,
             #[cfg(test)]
             local_decode: self.local_assembly,
             production_execution: self.production_execution,
         })
     }
+}
+
+fn write_artifact_size_overflow() -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::ResourceExhausted,
+        "write statistics result backing size overflows",
+    )
 }
 
 fn charge_total(

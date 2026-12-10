@@ -18,7 +18,7 @@
 //! Start and stop one exact role while its final installation step is held.
 
 use crate::scenario::ScenarioObservation;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ use novarocks_failpoint::{
     session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
     target_binding::RoleProcessReceipt,
 };
-use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
+use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort, capture_command_until};
 use serde_json::{Value, json};
 
 use crate::actors::sql::{SqlSession, StatementFailure};
@@ -80,8 +80,155 @@ impl Scenario for RoleStartupSigterm {
         context.action(
             "observed startup-first and SIGTERM-first outcomes on exact FE and BE processes",
         );
+        refuse_unrepresentable_root_pool(context)?;
         Ok(())
     }
+}
+
+fn refuse_unrepresentable_root_pool(context: &mut ScenarioContext) -> Result<()> {
+    let root = context.scenario_root().join("root-pool-layout-refusal");
+    let private = tempfile::Builder::new().prefix("nr-root-pool-").tempdir()?;
+    let etc = private.path().join("etc");
+    fs::create_dir(&root)?;
+    fs::create_dir(&etc)?;
+    let http = ReservedTcpPort::new()?;
+    let rpc = ReservedTcpPort::new()?;
+    let status = ReservedTcpPort::new()?;
+    let discovery = ReservedTcpPort::new()?;
+    let coordinator_sql = ReservedTcpPort::new()?;
+    let discovery_port = discovery.port();
+    let sql_port = coordinator_sql.port();
+    let deadline = context.deadline();
+    let secret = ClusterTestSessionPlan::new(deadline)?.fresh_domain_secret()?;
+    let coordinator_etc = private.path().join("coordinator-etc");
+    fs::create_dir(&coordinator_etc)?;
+    fs::write(
+        coordinator_etc.join("node.properties"),
+        format!(
+            "node.environment=role_startup_test\nnode.id=root-pool-observer\nnode.internal-address=127.0.0.1\nnode.bind-ip=127.0.0.1\nnode.data-dir={}\n",
+            root.join("coordinator-data").display(),
+        ),
+    )?;
+    fs::write(
+        coordinator_etc.join("config.properties"),
+        format!(
+            "coordinator=true\nhttp-server.http.port={discovery_port}\ninternal-communication.shared-secret={secret}\n",
+        ),
+    )?;
+    fs::write(
+        coordinator_etc.join("novarocks.properties"),
+        format!(
+            "novarocks.local-client.port={sql_port}\nnovarocks.local-client.user={STARTUP_SQL_USER}\n"
+        ),
+    )?;
+    fs::write(
+        etc.join("node.properties"),
+        format!(
+            "node.environment=role_startup_test\nnode.id=root-pool-layout-refusal\nnode.internal-address=127.0.0.1\nnode.bind-ip=127.0.0.1\nnode.data-dir={}\n",
+            root.join("data").display(),
+        ),
+    )?;
+    fs::write(
+        etc.join("config.properties"),
+        format!(
+            "coordinator=false\nhttp-server.http.port={}\ninternal-communication.shared-secret={secret}\ndiscovery.uri=http://127.0.0.1:{}\n",
+            http.port(),
+            discovery_port,
+        ),
+    )?;
+    fs::write(
+        etc.join("novarocks.properties"),
+        format!(
+            "novarocks.internal-communication.port={}\nnovarocks.internal-communication.control-port={}\nnovarocks.runtime.root-result-producer-positions={}\n",
+            rpc.port(),
+            status.port(),
+            i64::MAX,
+        ),
+    )?;
+    let mut command = build_novarocks_command(context.primary_binary(), &etc);
+    command
+        .current_dir(&root)
+        .observe_group_exit_until(deadline);
+    drop((http, rpc, status));
+    let log = |kind: &str| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(root.join(kind))
+    };
+    let mut coordinator_command =
+        build_novarocks_command(context.primary_binary(), &coordinator_etc);
+    coordinator_command.current_dir(&root);
+    discovery.release();
+    coordinator_sql.release();
+    let mut coordinator = ManagedProcess::spawn(
+        "root-pool-observer".to_owned(),
+        coordinator_command,
+        ReadyMarker::StdoutContains(READY.to_owned()),
+        deadline.saturating_duration_since(Instant::now()),
+        root.join("coordinator.log"),
+    )?;
+    let observation = (|| -> Result<_> {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let roster = || -> Result<Value> {
+            Ok(client
+                .get(format!(
+                    "http://127.0.0.1:{discovery_port}/novarocks/v1/workers"
+                ))
+                .header("X-Trino-User", STARTUP_SQL_USER)
+                .send()?
+                .error_for_status()?
+                .json()?)
+        };
+        let before = roster()?;
+        let run = capture_command_until(command, log("stdout")?, log("stderr")?, deadline)?;
+        let after = roster()?;
+        fs::write(
+            root.join("worker-roster.json"),
+            serde_json::to_vec_pretty(&json!({
+                "before": before, "after": after,
+            }))?,
+        )?;
+        ensure!(
+            before["workers"].as_array().is_some_and(Vec::is_empty)
+                && after["workers"].as_array().is_some_and(Vec::is_empty),
+            "Coordinator roster changed after the rejected Worker start"
+        );
+        Ok(run)
+    })();
+    let stopped = coordinator.request_termination().and_then(|()| {
+        coordinator
+            .wait_for_successful_exit_until(deadline)
+            .map(|_| ())
+    });
+    let run = observation?;
+    stopped?;
+    let stdout = String::from_utf8_lossy(&run.output.stdout);
+    let stderr = String::from_utf8_lossy(&run.output.stderr);
+    ensure!(
+        run.group_exit_observed()
+            && !run.timed_out
+            && run.failures.is_empty()
+            && !run.output.status.success(),
+        "unrepresentable Root pool did not return an observed startup failure"
+    );
+    ensure!(
+        stderr.contains("root producer pool") && stderr.contains("layout overflow"),
+        "unexpected Root pool startup refusal: {stderr}"
+    );
+    ensure!(
+        !stdout.contains(READY) && !stdout.contains(WORKER_FIRST_RUNNING_ANNOUNCE),
+        "failed Root pool allowed startup publication or a running announcement"
+    );
+    run.release_diagnostics()?;
+    context.action(
+        "observed worker exit on Root pool layout overflow before readiness, with the live Coordinator roster unchanged",
+    );
+    Ok(())
 }
 
 pub(super) struct RoleRendezvous {

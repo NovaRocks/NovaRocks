@@ -35,7 +35,7 @@ use novarocks_sql_parser::{
 };
 use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
-use crate::view_service::{DEFAULT_CATALOG, build_query_result};
+use crate::view_service::DEFAULT_CATALOG;
 
 pub(crate) fn require_mutable_view_target(
     parts: &[String],
@@ -283,8 +283,8 @@ pub(crate) fn show_create_view(
         &view.definition.raw_query_source,
     )
     .map_err(|error| error.to_string())?;
-    Ok(ViewStatementResult::Query(build_query_result(vec![
-        ("View".to_string(), vec![target.view]),
-        ("Create View".to_string(), vec![ddl]),
-    ])?))
+    Ok(ViewStatementResult::Definition {
+        name: target.view,
+        ddl,
+    })
 }

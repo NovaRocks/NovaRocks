@@ -24,8 +24,8 @@ use novarocks_spi::connector::{
     ExternalMutationEvidence, LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
     MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_METRICS,
     MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
-    ProviderBindingEpoch, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsMetric,
-    StatisticsMetricRequest,
+    ProviderBindingEpoch, StatisticsArtifactDraft, StatisticsDataVersion,
+    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -267,6 +267,84 @@ fn statistics_tokens_are_bounded_and_redacted() {
         .kind(),
         ConnectorErrorKind::ResourceExhausted
     );
+}
+
+#[test]
+fn statistics_artifacts_allow_wide_bodies_and_still_bound_properties() {
+    let body = Bytes::from(vec![0xaf; 24 << 20]);
+    let artifact =
+        StatisticsArtifactDraft::try_new(vec![1], "test", body.clone(), Default::default())
+            .unwrap();
+    assert_eq!(artifact.body().len(), body.len());
+
+    let failure = StatisticsArtifactDraft::try_new(
+        vec![1],
+        "test",
+        body,
+        [(
+            "key".into(),
+            "x".repeat(MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES),
+        )]
+        .into(),
+    )
+    .unwrap_err();
+    assert_eq!(failure.kind(), ConnectorErrorKind::ResourceExhausted);
+}
+
+#[test]
+fn statistics_body_alias_releases_only_its_own_retained_backing() {
+    use novarocks_spi::connector::{
+        ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, StatisticsArtifactIdentity,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Budget(Arc<AtomicUsize>);
+    struct Receipt {
+        live: Arc<AtomicUsize>,
+        bytes: usize,
+    }
+    impl Drop for Receipt {
+        fn drop(&mut self) {
+            self.live.fetch_sub(self.bytes, Ordering::Relaxed);
+        }
+    }
+    impl ConnectorPayloadByteBudget for Budget {
+        fn reserve_bytes(
+            &self,
+            bytes: usize,
+        ) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
+            self.0.fetch_add(bytes, Ordering::Relaxed);
+            Ok(ConnectorPayloadRetentionGuard::new(Receipt {
+                live: Arc::clone(&self.0),
+                bytes,
+            }))
+        }
+    }
+
+    let live = Arc::new(AtomicUsize::new(0));
+    let author = ConnectorPayloadRetentionGuard::from_byte_budget(Arc::new(Budget(live.clone())));
+    let blob: Arc<str> = Arc::from("test");
+    let identity_bytes = size_of::<i32>();
+    let identity = author
+        .allocate_owned(identity_bytes, || {
+            StatisticsArtifactIdentity::try_new(vec![7], blob.clone()).unwrap()
+        })
+        .unwrap();
+    let body_data = b"some statistics";
+    let body_bytes = StatisticsArtifactDraft::copied_body_bytes(body_data.len()).unwrap();
+    let body = author
+        .allocate_owned(body_bytes, || Bytes::copy_from_slice(body_data))
+        .unwrap();
+    let artifact = StatisticsArtifactDraft::from_retained_parts(identity, body, None).unwrap();
+    assert_eq!(artifact.identity().blob_type().as_ptr(), blob.as_ptr());
+    assert_eq!(live.load(Ordering::Relaxed), identity_bytes + body_bytes);
+
+    let alias = artifact.body().slice(5..);
+    drop(artifact);
+    assert_eq!(live.load(Ordering::Relaxed), body_bytes);
+    assert_eq!(alias.as_ref(), b"statistics");
+    drop(alias);
+    assert_eq!(live.load(Ordering::Relaxed), 0);
 }
 
 #[test]

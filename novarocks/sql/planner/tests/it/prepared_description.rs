@@ -160,7 +160,7 @@ fn ctas_description_checks_original_definition_names_before_presentation() {
     };
     let described = describe_ctas("SELECT CAST(? AS BIGINT) AS id, x FROM t").unwrap();
     assert_eq!(described.parameters[0].data_type(), &DataType::Null);
-    assert_eq!(described.columns[0].name, "id");
+    assert_eq!(described.columns[0].display_name(), "id");
     assert_eq!(
         described.columns[0].value_type.data_type(),
         &DataType::Int64
@@ -217,14 +217,20 @@ fn visible_columns_keep_direct_origin_and_only_their_own_output_alias() {
         described
             .columns
             .iter()
-            .map(|field| { (field.name.as_str(), field.origin.as_ref(), field.aliased) })
+            .map(|field| {
+                (
+                    field.display_name().into_owned(),
+                    field.origin.as_deref(),
+                    field.aliased,
+                )
+            })
             .collect::<Vec<_>>(),
         [
-            ("nested", Some(&origin), false),
-            ("é😀", Some(&origin), true),
-            ("nested", Some(&origin), false),
-            ("_col3", None, false),
-            ("_col4", None, false),
+            ("nested".to_owned(), Some(&origin), false),
+            ("é😀".to_owned(), Some(&origin), true),
+            ("nested".to_owned(), Some(&origin), false),
+            ("_col3".to_owned(), None, false),
+            ("_col4".to_owned(), None, false),
         ],
     );
 }
@@ -232,7 +238,7 @@ fn visible_columns_keep_direct_origin_and_only_their_own_output_alias() {
 #[test]
 fn merged_using_output_does_not_claim_one_input_table() {
     let described = describe("SELECT x AS merged FROM t a JOIN t b USING (x)", None).unwrap();
-    assert_eq!(described.columns[0].name, "merged");
+    assert_eq!(described.columns[0].display_name(), "merged");
     assert!(described.columns[0].aliased);
     assert_eq!(described.columns[0].origin, None);
 }
@@ -332,7 +338,7 @@ fn description_only_defers_the_type_of_the_original_unbound_min_parameter() {
     let described = describe("SELECT min(?) AS minimum FROM t", None).unwrap();
     assert_eq!(described.parameters.len(), 1);
     assert_eq!(described.parameters[0].data_type(), &DataType::Null);
-    assert_eq!(described.columns[0].name, "minimum");
+    assert_eq!(described.columns[0].display_name(), "minimum");
     assert_eq!(described.columns[0].value_type.data_type(), &DataType::Null);
 
     let described = describe("SELECT min(CAST(? AS BIGINT)) AS minimum FROM t", None).unwrap();

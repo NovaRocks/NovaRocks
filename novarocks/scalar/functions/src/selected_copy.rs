@@ -43,12 +43,13 @@ mod construction;
 pub(crate) use construction::preflight_null_extent;
 pub use construction::{
     ValuesCopyKind, copy_nested_values_construction, copy_nested_values_for_layout_construction,
-    preflight_arrow_node_structure_construction, preflight_empty_construction,
-    preflight_empty_construction_observed, preflight_flat_array_structure_construction,
-    preflight_flat_arrow_structure_construction, preflight_interleave_construction,
-    preflight_interleave_for_layout_construction, preflight_null_arrow_structure_observed,
-    preflight_null_construction, preflight_null_structure_construction,
-    preflight_null_structure_construction_observed, preflight_primitive_vec_adoption_construction,
+    null_array_buffer_capacity, preflight_arrow_node_structure_construction,
+    preflight_empty_construction, preflight_empty_construction_observed,
+    preflight_flat_array_structure_construction, preflight_flat_arrow_structure_construction,
+    preflight_interleave_construction, preflight_interleave_for_layout_construction,
+    preflight_null_arrow_structure_observed, preflight_null_construction,
+    preflight_null_structure_construction, preflight_null_structure_construction_observed,
+    preflight_primitive_vec_adoption_construction,
     preflight_primitive_vec_adoption_construction_observed, preflight_uint64_indices_construction,
     values_copy_kind_for_layout_observed, values_copy_kind_observed,
 };

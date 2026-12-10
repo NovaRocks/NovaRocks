@@ -580,6 +580,15 @@ pub fn described_type_name(ty: &RenderType, mut facts: TrinoJsonFacts) -> Result
     exact_type_name(ty, facts).map_err(|error| error.to_string())
 }
 
+/// Count the same presentation bytes emitted by `described_type_name`.
+pub fn described_type_name_bytes(
+    ty: &RenderType,
+    mut facts: TrinoJsonFacts,
+) -> Result<usize, String> {
+    facts.parametric_datetime = true;
+    counted_type_name(ty, facts).map_err(|error| error.to_string())
+}
+
 fn exact_type_name(ty: &RenderType, facts: TrinoJsonFacts) -> Result<String, ColumnsError> {
     let length = counted_type_name(ty, facts)?;
     let mut writer = ExactName {

@@ -27,7 +27,7 @@ pub use settings::TrinoListenerSettings;
 
 mod body;
 mod columns;
-pub use columns::described_type_name;
+pub use columns::{described_type_name, described_type_name_bytes};
 mod driver;
 mod entry;
 mod envelope;

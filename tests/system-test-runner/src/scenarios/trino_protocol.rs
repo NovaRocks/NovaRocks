@@ -845,11 +845,75 @@ fn prepared_session_effects(actor: &TrinoClient) -> Result<()> {
     Ok(())
 }
 
+fn wide_prepared_description(actor: &TrinoClient) -> Result<()> {
+    const ROWS: usize = 65_537;
+    let mut sql = String::with_capacity(31 + 2 * ROWS);
+    sql.push_str("PREPARE cap1f_wide FROM SELECT ");
+    sql.push('1');
+    for _ in 1..ROWS {
+        sql.push_str(",1");
+    }
+    let prepared = success(actor, &sql)?;
+    let definition = terminal(&prepared)?
+        .headers
+        .get("x-trino-added-prepare")
+        .context("wide PREPARE omitted its definition")?
+        .to_str()?;
+    let client = actor.with_session(&[("x-trino-prepared-statement", definition)]);
+    let mut page = client.submit("DESCRIBE OUTPUT cap1f_wide")?;
+    let mut columns = None;
+    let mut count = 0;
+    let mut previous_uri: Option<String> = None;
+    loop {
+        let value = page.json()?;
+        ensure!(
+            value.get("error").is_none(),
+            "wide DESCRIBE failed: {value}"
+        );
+        if let Some(rows) = value.get("data").and_then(serde_json::Value::as_array) {
+            let observed = value
+                .get("columns")
+                .context("data page omitted its columns")?;
+            ensure!(observed.as_array().is_some_and(|value| value.len() == 7));
+            ensure!(&*columns.get_or_insert_with(|| observed.clone()) == observed);
+            for row in rows {
+                ensure!(count < ROWS, "wide DESCRIBE returned an extra row");
+                let expected = json!([format!("_col{count}"), "", "", "", "integer", 4, false]);
+                ensure!(
+                    *row == expected,
+                    "wide DESCRIBE returned {row}, expected {expected}"
+                );
+                count += 1;
+            }
+        }
+        let Some(next) = page.next_uri()? else {
+            ensure!(value.get("data").is_none());
+            ensure!(value.get("columns") == columns.as_ref());
+            let uri = previous_uri.context("wide DESCRIBE omitted a terminal request URI")?;
+            let replay = client.get(&uri)?.json()?;
+            ensure!(
+                replay == value,
+                "wide DESCRIBE replay changed the terminal page"
+            );
+            break;
+        };
+        page = client.get(&next)?;
+        previous_uri = Some(next);
+    }
+    ensure!(
+        count == ROWS,
+        "wide DESCRIBE returned {count} rows, expected {ROWS}"
+    );
+    Ok(())
+}
+
 fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     configured_session_defaults(actor)?;
     context.action("checked the FE deployment defaults, independent connection, resets and immediate query expiry");
     single_statement_admission(actor)?;
     prepared_session_effects(actor)?;
+    wide_prepared_description(actor)?;
+    context.action("verified all 65,537 descriptor rows and replayed the successful terminal page");
     context.action("verified one POST cannot apply the first SET or CREATE in a rejected batch");
     let client = actor.with_session(&[
         ("x-trino-catalog", "trc1_catalog"),

@@ -167,21 +167,48 @@ fn decode(
 fn original_decode_receipt_moves_to_compact_entry_and_refunds_on_last_use() {
     let adapter = adapter(1);
     let (window, author) = window();
+    let observe = || {
+        let window = window.lock().unwrap();
+        (
+            window.live,
+            window.reservations.clone(),
+            window.refunds.clone(),
+        )
+    };
     let mut original = Some(decode(&adapter, data(), &author));
-    let original_bytes = window.lock().unwrap().live;
+    let (original_bytes, decode_reservations, decode_refunds) = observe();
+    let (domain_bytes, temporary_decode) = decode_reservations
+        .split_last()
+        .expect("private decode must retain its domain receipt");
+    // The wire scan and Prost may need separate temporary receipts in
+    // addition to the one for the decoded DTO.
+    assert!(!temporary_decode.is_empty());
+    assert_eq!(*domain_bytes, original_bytes);
+    let ordered = |mut bytes: Vec<usize>| {
+        bytes.sort_unstable();
+        bytes
+    };
+    assert_eq!(
+        ordered(decode_refunds.clone()),
+        ordered(temporary_decode.to_vec())
+    );
+
     let entry = CompactEntry::from_arrival(&adapter, &mut original, 0, &author).unwrap();
     assert!(original.is_none());
     assert_eq!(entry.receipt.original_bytes, original_bytes);
     assert_eq!(entry.receipt.additional_bytes, 0);
-    {
-        let window = window.lock().unwrap();
-        assert_eq!(window.reservations[0], original_bytes);
-        assert_eq!(window.live, original_bytes);
-        assert_eq!(window.refunds, window.reservations[1..]);
-    }
+    let (live, reservations, refunds) = observe();
+    assert_eq!(live, original_bytes);
+    assert!(reservations.starts_with(&decode_reservations));
+    let mut projection_refunds = decode_refunds;
+    projection_refunds.extend_from_slice(&reservations[decode_reservations.len()..]);
+    assert_eq!(ordered(refunds.clone()), ordered(projection_refunds));
     assert!(!entry.addition.as_ref().unwrap().payload.is_empty());
+
     drop(entry);
-    assert_eq!(window.lock().unwrap().live, 0);
+    let mut final_refunds = refunds;
+    final_refunds.push(original_bytes);
+    assert_eq!(observe(), (0, reservations, final_refunds));
 }
 
 #[test]

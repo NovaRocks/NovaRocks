@@ -48,14 +48,11 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, StringArray};
-use arrow::datatypes::DataType;
-
 use crate::mv::domain::readiness::MvReadinessPort;
-use novarocks_query::api::{
-    QueryResult, ResultField as QueryResultColumn, build_arrow_query_result,
-};
+use novarocks_query::admitted_query_context::RequestContext;
+use novarocks_query::api::{LocalResultProducer, OwnedLocalResult};
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
+use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::PreparedMaintenanceCall;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError, ConnectorErrorKind,
@@ -182,22 +179,28 @@ pub fn execute_typed_novarocks_imv_stateless_rebuild(
     readiness: &MvReadinessPort,
     product: &novarocks_mv::service::MvKeyedProductService,
     statement: &PreparedMaintenanceCall,
-    current_database: &str,
+    request: &RequestContext,
     connector_context: ConnectorRequestContext,
-) -> Result<Option<StatementResult>, String> {
-    let Some(req) = ImvStatelessRebuildRequest::from_typed_call(statement, current_database)?
+) -> Result<Option<StatementResult>, QueryServiceError> {
+    let Some(req) = ImvStatelessRebuildRequest::from_typed_call(
+        statement,
+        request.session().current_database(),
+    )
+    .map_err(rebuild_result_error)?
     else {
         return Ok(None);
     };
     let controls = readiness
         .test_controls()
-        .ok_or("MV test CALL requires explicit authorization")?;
-    let claim = controls.claim_call(
-        &req.catalog,
-        &req.namespace,
-        &req.mv,
-        req.required_level.as_sql(),
-    )?;
+        .ok_or_else(|| rebuild_result_error("MV test CALL requires explicit authorization"))?;
+    let claim = controls
+        .claim_call(
+            &req.catalog,
+            &req.namespace,
+            &req.mv,
+            req.required_level.as_sql(),
+        )
+        .map_err(rebuild_result_error)?;
     execute_request_with_context(
         connector_control,
         readiness,
@@ -205,6 +208,7 @@ pub fn execute_typed_novarocks_imv_stateless_rebuild(
         &req,
         connector_context,
         claim,
+        crate::query::local_command_producer(request)?,
     )
     .map(Some)
 }
@@ -216,11 +220,17 @@ fn execute_request_with_context(
     req: &ImvStatelessRebuildRequest,
     connector_context: ConnectorRequestContext,
     mut claim: novarocks_failpoint::scope::ActionClaim,
-) -> Result<StatementResult, String> {
-    let instance_id = ConnectorInstanceId::parse(&req.catalog)
-        .map_err(|error| format!("parse stateless rebuild catalog identity: {error}"))?;
+    producer: LocalResultProducer,
+) -> Result<StatementResult, QueryServiceError> {
+    let instance_id = ConnectorInstanceId::parse(&req.catalog).map_err(|error| {
+        rebuild_result_error(format!("parse stateless rebuild catalog identity: {error}"))
+    })?;
     let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &instance_id)
-        .map_err(|error| format!("acquire stateless rebuild catalog generation: {error}"))?;
+        .map_err(|error| {
+            rebuild_result_error(format!(
+                "acquire stateless rebuild catalog generation: {error}"
+            ))
+        })?;
     // `wipe` is deliberately not a rebuild level. It proves the exact MV exists
     // in the lake, clears only the closed current Accelerator family, and
     // returns with admission permanently stopped. The runner must then kill/restart
@@ -233,37 +243,49 @@ fn execute_request_with_context(
         namespace: Arc::from(req.namespace.as_str()),
         view: Arc::from(req.mv.as_str()),
     };
-    let documents =
-        observe_current_documents(readiness, &exact_lease, identity, connector_context)?;
+    let documents = observe_current_documents(readiness, &exact_lease, identity, connector_context)
+        .map_err(rebuild_result_error)?;
+    let definition = documents.versions.definition_revision();
+    let interpretation = documents.versions.interpretation_revision();
+    let publication = documents.publication_revision;
+    let text_bytes = 2
+        * (definition.as_bytes().len()
+            + interpretation.as_bytes().len()
+            + publication
+                .as_ref()
+                .map_or(0, |revision| revision.as_bytes().len()));
+    let _text_backing = producer.reserve(text_bytes)?;
+    let definition = hex::encode(definition.as_bytes());
+    let interpretation = hex::encode(interpretation.as_bytes());
+    let publication = publication.map(|revision| hex::encode(revision.as_bytes()));
     if req.required_level == StatelessLevel::Wipe {
-        readiness.wipe_accelerator_for_test(product, uuid::Uuid::now_v7(), &mut claim)?;
-        return Ok(StatementResult::Query(build_rebuild_result(
+        let result = build_rebuild_result(
+            producer,
             StatelessLevel::Wipe,
-            &hex::encode(documents.versions.definition_revision().as_bytes()),
-            &hex::encode(documents.versions.interpretation_revision().as_bytes()),
-            documents
-                .publication_revision
-                .map(|revision| hex::encode(revision.as_bytes()))
-                .as_deref(),
+            &definition,
+            &interpretation,
+            publication.as_deref(),
             "accelerator-wiped",
-        )?));
+        )?;
+        readiness
+            .wipe_accelerator_for_test(product, uuid::Uuid::now_v7(), &mut claim)
+            .map_err(rebuild_result_error)?;
+        return Ok(StatementResult::Local(result, None));
     }
 
-    claim.record_hit().map_err(|error| error.to_string())?;
-    let publication_revision = documents
-        .publication_revision
-        .map(|revision| hex::encode(revision.as_bytes()));
-    let available = available_level(publication_revision.is_some());
-    // For the non-destructive levels the procedure reports the level it CAN
-    // reconstruct; the sql-test runner asserts `available >= required`, so
-    // `required_level` is not gated here.
-    Ok(StatementResult::Query(build_rebuild_result(
-        available,
-        &hex::encode(documents.versions.definition_revision().as_bytes()),
-        &hex::encode(documents.versions.interpretation_revision().as_bytes()),
-        publication_revision.as_deref(),
+    claim
+        .record_hit()
+        .map_err(|error| rebuild_result_error(error.to_string()))?;
+    // The caller confirms the reported level is at least the one it requested.
+    let result = build_rebuild_result(
+        producer,
+        available_level(publication.is_some()),
+        &definition,
+        &interpretation,
+        publication.as_deref(),
         "lake-documents",
-    )?))
+    )?;
+    Ok(StatementResult::Local(result, None))
 }
 
 fn available_level(has_publication: bool) -> StatelessLevel {
@@ -311,44 +333,28 @@ fn observe_current_documents(
 }
 
 fn build_rebuild_result(
+    producer: LocalResultProducer,
     available: StatelessLevel,
     definition_revision: &str,
     interpretation_revision: &str,
     publication_revision: Option<&str>,
     rebuild_source: &str,
-) -> Result<QueryResult, String> {
-    let columns = vec![
-        column("AvailableLevel", false),
-        column("DefinitionRevision", false),
-        column("InterpretationRevision", false),
-        column("PublicationRevision", true),
-        column("RebuildSource", false),
-    ];
-    let arrays: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from(vec![available.as_sql().to_string()])),
-        Arc::new(StringArray::from(vec![definition_revision.to_string()])),
-        Arc::new(StringArray::from(vec![interpretation_revision.to_string()])),
-        Arc::new(StringArray::from(vec![
-            publication_revision.map(str::to_string),
-        ])),
-        Arc::new(StringArray::from(vec![rebuild_source.to_string()])),
-    ];
-    build_query_result(columns, arrays)
+) -> Result<OwnedLocalResult, QueryServiceError> {
+    producer.nullable_text_row(&[
+        ("AvailableLevel", false, Some(available.as_sql())),
+        ("DefinitionRevision", false, Some(definition_revision)),
+        (
+            "InterpretationRevision",
+            false,
+            Some(interpretation_revision),
+        ),
+        ("PublicationRevision", true, publication_revision),
+        ("RebuildSource", false, Some(rebuild_source)),
+    ])
 }
 
-fn build_query_result(
-    columns: Vec<QueryResultColumn>,
-    arrays: Vec<ArrayRef>,
-) -> Result<QueryResult, String> {
-    build_arrow_query_result(columns, arrays)
-        .map_err(|e| format!("build stateless rebuild result failed: {e}"))
-}
-
-fn column(name: &str, nullable: bool) -> QueryResultColumn {
-    QueryResultColumn::new(
-        name,
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, nullable),
-    )
+fn rebuild_result_error(detail: impl Into<String>) -> QueryServiceError {
+    QueryServiceError::new(QueryServiceErrorKind::Internal, detail)
 }
 
 #[cfg(test)]

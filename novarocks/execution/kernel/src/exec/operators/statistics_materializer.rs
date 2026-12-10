@@ -33,10 +33,10 @@ use arrow::array::{
 use arrow::buffer::{Buffer, MutableBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
+use novarocks_execution_contract::result_support::ResultSupportGeometry;
 use novarocks_result_types::RootProfileV1;
 use novarocks_spi::connector::{
-    MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES, MAX_CONNECTOR_STATISTICS_COLUMNS,
-    MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
+    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
 use novarocks_types::SlotId;
 
@@ -139,6 +139,7 @@ struct Definition {
     input_ordinals: Vec<usize>,
     schema: StatisticsSchemaPreparation,
     batch_rows: usize,
+    batch_target_bytes: usize,
 }
 
 pub(crate) struct StatisticsMaterializerFactory(Arc<Definition>);
@@ -213,7 +214,7 @@ impl StatisticsMaterializerFactory {
             || value_slot != slots[2]
             || literal_slots.as_slice() != [slots[0], slots[1], slots[3]]
             || max_rows == 0
-            || max_bytes != MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
+            || max_bytes == 0
             || mappings.is_empty()
         {
             return Err(statistics_contract(
@@ -375,6 +376,7 @@ impl StatisticsMaterializerFactory {
             input_ordinals,
             schema,
             batch_rows: max_rows.min(BATCH_ROWS),
+            batch_target_bytes: max_bytes,
         })))
     }
 }
@@ -385,7 +387,7 @@ fn statistics_fixed_capacity(schema: &ChunkSchemaRef) -> ExecutionResult<usize> 
     let metadata = borrowed_root_chunk_schema_storage(
         schema,
         RootArrayStorageLimits {
-            bytes: MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
+            bytes: ResultSupportGeometry::V1.root_original_input_backing_capacity_bytes as usize,
             nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
             depth: RootProfileV1::MAX_DEPTH,
         },
@@ -410,8 +412,7 @@ fn statistics_fixed_capacity(schema: &ChunkSchemaRef) -> ExecutionResult<usize> 
         .and_then(|n| {
             n.checked_add(size_of::<Chunk>() + size_of::<RecordBatch>() + size_of::<Workspace>())
         })
-        .filter(|&n| n < MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES)
-        .ok_or_else(|| statistics_contract("statistics fixed backing exceeds its batch profile"))?;
+        .ok_or_else(|| statistics_contract("statistics fixed backing overflow"))?;
     Ok(fixed_capacity)
 }
 impl OperatorFactory for StatisticsMaterializerFactory {
@@ -434,7 +435,6 @@ impl OperatorFactory for StatisticsMaterializerFactory {
             input: None,
             workspace: None,
             cursor: 0,
-            metadata_bytes: 0,
             finishing: false,
         })
     }
@@ -450,7 +450,6 @@ struct StatisticsMaterializer {
     input: Option<Chunk>,
     workspace: Option<Workspace>,
     cursor: usize,
-    metadata_bytes: usize,
     finishing: bool,
 }
 impl OperatorLifecycle for StatisticsMaterializer {
@@ -633,40 +632,35 @@ impl StatisticsMaterializer {
                 let total = input.len() * self.definition.mappings.len();
                 let mut sizes = Sizes::default();
                 let mut rows = 0;
-                for flat in self.cursor..total.min(self.cursor + self.definition.batch_rows) {
+                let row_limit = (total - self.cursor).min(self.definition.batch_rows);
+                let original_bytes = permit.original_backing_bytes();
+                for flat in self.cursor..self.cursor + row_limit {
                     let (ids, blob, body) = record(input, &self.definition, flat)?;
-                    if body.len() > MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES {
-                        return Err(statistics_extent(
-                            "statistics artifact body",
-                            body.len() as u128,
-                            MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES,
-                        ));
-                    }
                     let next = sizes.add(ids.len(), blob.len(), body.len())?;
-                    if self
-                        .metadata_bytes
-                        .checked_add(next.metadata(rows + 1)?)
-                        .is_none_or(|n| n > 16 * 1024 * 1024)
-                    {
-                        return Err(statistics_limit(
-                            "statistics result metadata",
-                            novarocks_failure_types::ResourceDimension::Bytes,
-                            self.metadata_bytes as u128 + next.metadata(rows + 1)? as u128,
-                            16 * 1024 * 1024,
-                        ));
-                    }
-                    let backing = next.capacity(rows + 1, self.fixed_capacity)?;
-                    if backing > MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
-                        || backing > permit.retained_bytes()
-                    {
+                    let offset = next.ids.max(next.blob).max(next.body);
+                    if offset > i32::MAX as usize {
                         if rows == 0 {
                             return Err(statistics_extent(
-                                "statistics artifact backing",
-                                backing as u128,
-                                MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
-                                    .min(permit.retained_bytes()),
+                                "statistics Arrow offsets",
+                                offset as u128,
+                                i32::MAX as usize,
                             ));
                         }
+                        break;
+                    }
+                    let backing = next.capacity(rows + 1, self.fixed_capacity)?;
+                    if backing > original_bytes {
+                        if rows == 0 {
+                            return Err(statistics_limit(
+                                "statistics artifact backing",
+                                novarocks_failure_types::ResourceDimension::Bytes,
+                                backing as u128,
+                                original_bytes,
+                            ));
+                        }
+                        break;
+                    }
+                    if rows > 0 && backing > self.definition.batch_target_bytes {
                         break;
                     }
                     sizes = next;
@@ -697,12 +691,10 @@ impl StatisticsMaterializer {
             }
             let workspace = self.workspace.take().unwrap();
             let rows = workspace.rows;
-            let metadata = workspace.sizes.metadata(rows)?;
             let chunk = workspace.finish(self.output.as_ref().ok_or_else(|| {
                 statistics_contract("statistics output schema has not been prepared")
             })?)?;
             self.cursor += rows;
-            self.metadata_bytes += metadata;
             if self.cursor == input.len() * self.definition.mappings.len() {
                 drop(self.input.take());
                 self.cursor = 0;
@@ -868,12 +860,6 @@ struct Sizes {
     body: usize,
 }
 impl Sizes {
-    fn metadata(self, rows: usize) -> ExecutionResult<usize> {
-        rows.checked_mul(24)
-            .and_then(|n| n.checked_add(self.ids.checked_mul(4)?))
-            .and_then(|n| n.checked_add(self.blob))
-            .ok_or_else(|| statistics_contract("statistics metadata size overflow"))
-    }
     fn add(self, ids: usize, blob: usize, body: usize) -> ExecutionResult<Self> {
         Ok(Self {
             ids: self
@@ -918,7 +904,6 @@ fn round64(bytes: usize) -> ExecutionResult<usize> {
 struct Workspace {
     start: usize,
     rows: usize,
-    sizes: Sizes,
     generation: u64,
     row: usize,
     phase: u8,
@@ -941,7 +926,6 @@ impl Workspace {
         Self {
             start,
             rows,
-            sizes,
             generation,
             row: 0,
             phase: 0,
@@ -1165,7 +1149,7 @@ impl novarocks_failure_types::FailureProjection for StatisticsFailure {
             )
             .with_resource(ResourceFacts {
                 request_scope: Some(ResourceScope::Operator),
-                constraint_scope: Some(ResourceScope::Operator),
+                constraint_scope: Some(ResourceScope::Task),
                 dimension: *dimension,
                 requested: u64::try_from(*requested).ok(),
                 required_growth: None,

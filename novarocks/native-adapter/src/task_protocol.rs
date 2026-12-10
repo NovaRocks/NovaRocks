@@ -601,11 +601,11 @@ mod tests {
     use novarocks_proto_codec::FieldPath;
     use novarocks_task_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-        DecodedCoveredSubscription, MAX_ROOT_RESULT_PAYLOAD_BYTES,
-        RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_status_event,
-        decode_covered_subscribe_task_status, encode_covered_status_event,
-        encode_covered_subscribe_task_status,
+        DecodedCoveredSubscription, RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+        decode_covered_status_event, decode_covered_subscribe_task_status,
+        encode_covered_status_event, encode_covered_subscribe_task_status,
     };
+    use novarocks_task_codec::resource_preflight::check_root_result_reply;
     use novarocks_types::{
         AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
         WorkerProcessId,
@@ -614,12 +614,12 @@ mod tests {
         CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest,
         ObservationSource, QuiesceObservationCursor, SubscriptionId,
     };
+
     use prost::Message;
 
     #[test]
     fn rpc_root_payload_ceiling_fits_the_actual_grpc_response_envelope() {
-        let payload_bytes =
-            usize::try_from(MAX_ROOT_RESULT_PAYLOAD_BYTES).expect("the Result ceiling fits usize");
+        let payload_bytes = novarocks_result_types::RootProfileV1::SEGMENT_BYTES;
         let response = proto::FetchRootResultResponse {
             root_task: Some(novarocks_task_codec::identity::encode_task_identity(
                 TaskIdentity::new(
@@ -653,12 +653,7 @@ mod tests {
                 },
             )),
         };
-        let encoded_bytes = response.encoded_len();
-        assert!(
-            encoded_bytes <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
-            "the maximum legal payload produces a {encoded_bytes}-byte response above the {}-byte decode ceiling",
-            RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-        );
+        check_root_result_reply(&response.encode_to_vec()).unwrap();
     }
 
     struct CoveredFixture {

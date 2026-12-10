@@ -25,6 +25,7 @@ pub use encoder::ArrowTrinoJsonEncoder as ClientRowEncoder;
 pub use encoder::{ArrowTrinoJsonEncoder, ValidatedClientInput};
 pub use encoder::{
     java_float_text, render_session_double, render_session_double as java_double_text,
+    with_java_double_text, with_java_float_text,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

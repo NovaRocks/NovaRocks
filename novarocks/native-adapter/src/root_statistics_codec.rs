@@ -36,12 +36,10 @@
 use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field};
 use novarocks_spi::connector::{
-    MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES, MAX_CONNECTOR_STATISTICS_COLUMNS,
-    MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
+    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
 
 pub const STATISTICS_HEADER_BYTES: usize = 24;
-pub const STATISTICS_METADATA_BYTES: usize = 16 * 1024 * 1024;
 pub const STATISTICS_TURN_BYTES: usize = 64 * 1024;
 pub const STATISTICS_TURN_WORK: usize = 1024;
 const BUCKETS: usize = 2 * MAX_CONNECTOR_STATISTICS_COLUMNS;
@@ -53,9 +51,8 @@ pub enum StatisticsCodecError {
     NullValue,
     FieldIds,
     BlobType,
-    BodyLimit,
     RowCountOverflow,
-    MetadataLimit,
+    ByteCountOverflow,
     Properties,
     TruncatedHeader,
     HeaderVersion,
@@ -72,9 +69,8 @@ impl std::fmt::Display for StatisticsCodecError {
             Self::NullValue => "statistics artifact contains a null value",
             Self::FieldIds => "statistics artifact field IDs must be positive, unique and bounded",
             Self::BlobType => "statistics artifact blob type is empty or too large",
-            Self::BodyLimit => "statistics artifact body exceeds its bounded profile",
             Self::RowCountOverflow => "statistics artifact row count overflow",
-            Self::MetadataLimit => "statistics artifact metadata exceeds its bounded profile",
+            Self::ByteCountOverflow => "statistics artifact byte count overflow",
             Self::Properties => "ANALYZE statistics artifact properties must be empty",
             Self::TruncatedHeader => "statistics artifact header is truncated",
             Self::HeaderVersion => "unsupported statistics artifact header version",
@@ -98,18 +94,12 @@ pub struct StatisticsCodecTotals {
     pub metadata_bytes: usize,
 }
 impl StatisticsCodecTotals {
-    fn validate(self) -> Result<(), StatisticsCodecError> {
-        if self.metadata_bytes > STATISTICS_METADATA_BYTES {
-            return Err(StatisticsCodecError::MetadataLimit);
-        }
-        Ok(())
-    }
     /// Pure cumulative declaration preflight; publishes no artifact facts.
     pub fn checked_add(
         self,
         header: StatisticsArtifactHeader,
     ) -> Result<Self, StatisticsCodecError> {
-        let next = Self {
+        Ok(Self {
             rows: self
                 .rows
                 .checked_add(1)
@@ -117,14 +107,12 @@ impl StatisticsCodecTotals {
             body_bytes: self
                 .body_bytes
                 .checked_add(header.body_bytes())
-                .ok_or(StatisticsCodecError::BodyLimit)?,
+                .ok_or(StatisticsCodecError::ByteCountOverflow)?,
             metadata_bytes: self
                 .metadata_bytes
                 .checked_add(header.metadata_bytes())
-                .ok_or(StatisticsCodecError::MetadataLimit)?,
-        };
-        next.validate()?;
-        Ok(next)
+                .ok_or(StatisticsCodecError::ByteCountOverflow)?,
+        })
     }
 }
 
@@ -142,9 +130,6 @@ impl StatisticsArtifactHeader {
         }
         if blob == 0 || blob > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES {
             return Err(StatisticsCodecError::BlobType);
-        }
-        if body > MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES {
-            return Err(StatisticsCodecError::BodyLimit);
         }
         let record = STATISTICS_HEADER_BYTES
             .checked_add(
@@ -243,7 +228,7 @@ impl<'a> StatisticsArtifactRecordView<'a> {
         std::str::from_utf8(view.blob_bytes()).map_err(|_| StatisticsCodecError::BlobType)?;
         Ok(view)
     }
-    pub fn field_ids(&self) -> impl Iterator<Item = i32> + 'a {
+    pub fn field_ids(&self) -> impl ExactSizeIterator<Item = i32> + Clone + 'a {
         self.payload[..self.header.field_count() * 4]
             .as_chunks::<4>()
             .0
@@ -319,7 +304,6 @@ impl StatisticsArtifactEncoder {
         batch: RecordBatch,
         totals: StatisticsCodecTotals,
     ) -> Result<Self, StatisticsCodecError> {
-        totals.validate()?;
         validate_schema(&batch)?;
         Ok(Self {
             state: CursorState {
@@ -545,7 +529,10 @@ fn advance(
                 }
                 turn.work += 1;
                 turn.examined_bytes += std::mem::size_of::<Entry>();
-                let generation = state.row as u32 + 1;
+                let generation = u32::try_from(state.row)
+                    .ok()
+                    .and_then(|row| row.checked_add(1))
+                    .ok_or(StatisticsCodecError::RowCountOverflow)?;
                 let candidate = state.candidate.unwrap();
                 let entry = &mut state.seen[state.probe];
                 if entry.generation != generation {
@@ -616,9 +603,8 @@ impl novarocks_execution_contract::failure::FailureProjection for StatisticsCode
             Self::NullValue => (FailureClass::Data, 101),
             Self::FieldIds => (FailureClass::Data, 102),
             Self::BlobType => (FailureClass::Data, 103),
-            Self::BodyLimit => (FailureClass::Resource, 104),
             Self::RowCountOverflow => (FailureClass::Resource, 105),
-            Self::MetadataLimit => (FailureClass::Resource, 106),
+            Self::ByteCountOverflow => (FailureClass::Resource, 106),
             Self::Properties => (FailureClass::Data, 107),
             Self::TruncatedHeader => (FailureClass::Data, 108),
             Self::HeaderVersion => (FailureClass::Data, 109),

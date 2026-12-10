@@ -202,7 +202,7 @@ impl CtasDescriptionTarget {
             .map(|column| {
                 let definition =
                     crate::query_execution::dml::iceberg_ctas::source_column_to_table_column_def(
-                        &column.name,
+                        &column.display_name(),
                         &column.value_type,
                     )?;
                 crate::catalog_application::statement::connector_column(&definition)

@@ -49,12 +49,47 @@ async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_e
         StatusCode::NOT_FOUND
     );
     drop(replay);
-    drop(data);
+    let column_backing = |page: &Page| {
+        page.chunks
+            .windows(2)
+            .find(|pair| pair[0].as_ref() == b",\"columns\":")
+            .unwrap()[1]
+            .clone()
+    };
+    let columns = column_backing(&data);
+    let row_pointer = data
+        .chunks
+        .windows(2)
+        .find(|pair| pair[0].as_ref() == b",\"data\":[")
+        .unwrap()[1]
+        .as_ptr();
+    let mut body = body::response(data, entry.progress.clone()).into_body();
+    let old_data = loop {
+        let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+            .await
+            .unwrap()
+            .unwrap();
+        let payload = frame.into_data().unwrap();
+        if payload.as_ptr() == row_pointer {
+            break payload;
+        }
+    };
     let terminal = get(&fixture.registry, &entry, token).await;
     assert!(json(&terminal).get("nextUri").is_none());
     assert!(json(&terminal).get("data").is_none());
     assert!(json(&terminal).get("updateType").is_none());
     assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
+    assert_eq!(column_backing(&terminal).as_ptr(), columns.as_ptr());
+    assert_eq!(
+        fixture.state.capacity.snapshot().held_positions,
+        [0, 1, 0, 0]
+    );
+    drop(body);
+    assert_eq!(
+        fixture.state.capacity.snapshot().held_positions,
+        [0, 1, 0, 0]
+    );
+    drop(old_data);
     fixture.assert_released().await;
     assert_eq!(fixture.protocol_metrics(), (0, 1));
     let repeated = get(&fixture.registry, &entry, token).await;
@@ -66,5 +101,33 @@ async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_e
     );
     fixture.registry.cancel(&entry).await;
     assert_eq!(fixture.protocol_metrics(), (0, 1));
+
+    let terminal_owner = Arc::downgrade(&terminal);
+    let expected = columns.to_vec();
+    let terminal_column_pointer = columns.as_ptr();
+    let mut terminal_body = body::response(terminal, entry.progress.clone()).into_body();
+    let terminal_data = loop {
+        let frame = poll_fn(|cx| Pin::new(&mut terminal_body).poll_frame(cx))
+            .await
+            .unwrap()
+            .unwrap();
+        let payload = frame.into_data().unwrap();
+        if payload.as_ptr() == terminal_column_pointer {
+            break payload;
+        }
+    };
+    drop((terminal_body, repeated, columns));
+    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * fixture.idle_timeout;
+    entry.requests.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while terminal_owner.upgrade().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("expired registry entry drops the terminal page");
+    assert_eq!(terminal_data.as_ref(), expected.as_slice());
+    assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
+    drop(terminal_data);
     fixture.registry.finalize().await;
 }

@@ -1516,6 +1516,103 @@ mod tests {
         listener.wait_stopped().await.unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trino_describe_output_refunds_a_small_original_local_window() {
+        use novarocks_query::session_value::{
+            PreparedStatementDefinition, PreparedStatementSnapshot, SessionValue,
+        };
+        use novarocks_workload_control::WorkError;
+
+        let registry = test_state_store_registry();
+        let mut receiving = None;
+        let mut host =
+            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
+                &mut receiving,
+                Some(test_state_store_input("describe-output-local-budget")),
+                &registry,
+                CoordinatorExecutionConfig::new_for_test(
+                    NonZeroUsize::new(1).unwrap(),
+                    builtin_function_catalog(),
+                    crate::application::test_constant_policy(),
+                )
+                .try_with_local_result_bytes_for_test(32 * 1024)
+                .expect("install a small original Local result window"),
+                coordinator_backend_open_config(),
+                Vec::new(),
+                tokio::runtime::Handle::current(),
+                test_rpc_trust(),
+                CoordinatorRpcTransport::plaintext(),
+            )
+            .await
+            .expect("open coordinator application host");
+        let observation = host.workload_observation();
+        let (session_factory, mut products) = build_coordinator_query_session_factory(
+            &mut host,
+            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
+            Arc::new(UnavailableMvStorageObservationPort),
+        )
+        .await
+        .expect("build ready coordinator session factory");
+        let mut prepared_source = "SELECT 1".to_owned();
+        for _ in 1..65_537 {
+            prepared_source.push_str(",1");
+        }
+        let prepared = PreparedStatementSnapshot::new(vec![(
+            "p".into(),
+            PreparedStatementDefinition::new(Arc::from(prepared_source)),
+        )])
+        .unwrap();
+        let request = StatementSessionRequest::new(
+            products.query_control.mint_client_query_id(),
+            "root",
+            SessionValue::try_new(
+                None,
+                None,
+                Vec::new(),
+                None,
+                novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                    novarocks_result_types::TrinoJsonFacts::default(),
+                ),
+            )
+            .unwrap()
+            .with_prepared_statements(prepared),
+        );
+        let session = session_factory.open_statement_session(request).unwrap();
+        let statement = session
+            .execute_statement("DESCRIBE OUTPUT p")
+            .await
+            .unwrap();
+        let (output, terminal) = statement.into_parts();
+        let StatementResult::GovernedError(result) = output else {
+            panic!("a wide descriptor must not publish after its original directory is refused");
+        };
+        let (error, mut protocol) = result.into_parts();
+        assert!(matches!(
+            error
+                .failure_cause()
+                .and_then(|cause| cause.downcast_ref::<WorkError>()),
+            Some(WorkError::Capacity("retained result bytes"))
+        ));
+        let _ = protocol.fail();
+        terminal.complete();
+        session.close();
+        drop(session);
+        drop(session_factory);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while observation.result_capacity_snapshot().held_positions != [0; 4] {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the refused Local descriptor must return its actual result position");
+        drop(observation);
+        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
+            .await
+            .expect("shutdown coordinator role products");
+        host.shutdown().await.expect("host shutdown");
+    }
+
     fn test_statement_request(
         control: &novarocks_query::session_control::QueryControlService,
         principal: &str,

@@ -50,7 +50,6 @@ use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
     OptionalCommandFuture, QueryExecutionError, StatisticsCommandConsumer,
 };
-use novarocks_query::api::{QueryResult, build_string_query_result};
 use novarocks_query::api::{WorkerTopologyService, WorkerTopologySnapshot};
 use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationView};
 use novarocks_query::cpu::QueryBlockingExecutor;
@@ -190,7 +189,7 @@ fn execute_optional_product_command_edge<F>(
     call: F,
 ) -> OptionalCommandFuture
 where
-    F: FnOnce(&RequestContext, &CommandContext) -> Result<Option<StatementResult>, String>
+    F: FnOnce(&RequestContext, &CommandContext) -> Result<Option<StatementResult>, CommandError>
         + Send
         + 'static,
 {
@@ -224,8 +223,7 @@ where
                     )
                 })?;
                 let window = command_context.result_window_alias();
-                let result = call(&request_context, &command_context)
-                    .map_err(|error| command_error(CommandErrorKind::Failed, error));
+                let result = call(&request_context, &command_context);
                 // The receipt retains this alias even if the awaiting future
                 // disappears while the blocking worker is still producing.
                 Ok((result, window))
@@ -377,11 +375,31 @@ impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
                         context.session().current_catalog(),
                         context.session().current_database(),
                         command_context.connector_context(),
+                        context,
                     ),
                 }
             },
         )
     }
+}
+
+pub(crate) fn local_command_producer(
+    request: &RequestContext,
+) -> Result<novarocks_query::api::LocalResultProducer, QueryServiceError> {
+    let family = request
+        .session()
+        .presentation()
+        .copied()
+        .ok_or_else(|| internal_error("Local command has no client presentation"))?;
+    let capacity = request
+        .execution()
+        .result_capacity()
+        .ok_or_else(|| internal_error("Local command has no admitted result window"))?;
+    novarocks_query::api::LocalResultProducer::try_new_with_error(
+        capacity.scope(),
+        capacity.window_alias().clone(),
+        family,
+    )
 }
 
 #[derive(Clone)]
@@ -538,7 +556,7 @@ impl TypedCommandRoute {
             move |context, command_context| {
                 mv_call.try_execute_typed_call(
                     &statement,
-                    context.session().current_database(),
+                    context,
                     command_context.connector_context(),
                 )
             },
@@ -750,6 +768,9 @@ fn selected_execution_or_worker_fallback(
             .with_compile_control(compile_control)
             .attach_publication_terminal(terminal),
         Err(RoutedExecutionError::Control(control)) => fallback.with_compile_control(Some(control)),
+        Ok(StatementResult::Local(_, Some(effect))) => {
+            fallback.attach_external_effect_disposition(effect)
+        }
         _ => fallback,
     }
 }
@@ -1292,27 +1313,6 @@ impl CoordinatorQuerySession {
         }
     }
 
-    fn governed_local_result(
-        &self,
-        result: QueryResult,
-        statement: novarocks_query::session_control::GovernedQueryStatementOwner,
-    ) -> StatementResult {
-        let family = match self.state.lock() {
-            Ok(state) => state.presentation().copied(),
-            Err(error) => return self.governed_typed_error(poisoned_state(error), statement),
-        };
-        let Some(family) = family else {
-            return self.governed_typed_error(
-                internal_error("client result requires an explicit presentation"),
-                statement,
-            );
-        };
-        match GovernedImmediateStatementResult::try_new(result, statement, family) {
-            Ok(result) => StatementResult::GovernedQuery(result),
-            Err((error, statement)) => self.governed_typed_error(internal_error(error), statement),
-        }
-    }
-
     async fn init_database_with_cancellation(
         &self,
         namespace: SessionNamespace<'_>,
@@ -1448,7 +1448,17 @@ impl CoordinatorQuerySession {
             ));
         }
         match result {
-            Ok(StatementResult::Query(result)) => Ok(self.governed_local_result(result, statement)),
+            Ok(StatementResult::Query(_)) => Ok(self.governed_typed_error(
+                internal_error("command result bypassed its original Local producer"),
+                statement,
+            )),
+            Ok(StatementResult::Local(result, effect)) => Ok(
+                match GovernedImmediateStatementResult::from_owned_local(result, statement, effect)
+                {
+                    Ok(result) => StatementResult::GovernedQuery(result),
+                    Err((error, statement)) => self.governed_typed_error(error, statement),
+                },
+            ),
             Ok(StatementResult::Ok) if count_projection.is_some() => {
                 let projection = count_projection.expect("guard selected command count projection");
                 // The branch TRUNCATE publication reports a planning summary,

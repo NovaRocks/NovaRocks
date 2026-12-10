@@ -113,27 +113,41 @@ impl QueryResult {
     }
 }
 
-/// Builds one bounded, fully materialized immediate result from product-owned
-/// columns and Arrow arrays. Product adapters retain the meaning of their
-/// columns and cells; this function owns the shared query-session schema and
-/// batch projection. The arrays are checked against
-/// [`LocalResultBound::V1`](super::LocalResultBound::V1) before the result is
-/// published; sources with no structural bound push rows through
-/// [`LocalTableBuilder`](super::LocalTableBuilder) instead.
+/// Projects existing Arrow arrays and application-visible declarations.
 pub fn build_arrow_query_result(
     columns: Vec<ResultField>,
     arrays: Vec<ArrayRef>,
 ) -> Result<QueryResult, String> {
-    if columns.len() != arrays.len() {
-        return Err("immediate result column and array counts must match".to_owned());
-    }
-    super::LocalResultBound::V1.check_arrays(&arrays)?;
-    let schema = Arc::new(Schema::new(
+    build_arrow_query_result_unbounded(columns, arrays)
+}
+
+pub(super) fn build_arrow_query_result_unbounded(
+    columns: Vec<ResultField>,
+    arrays: Vec<ArrayRef>,
+) -> Result<QueryResult, String> {
+    let schema = immediate_result_arrow_schema(&columns);
+    build_arrow_query_result_with_schema(columns, arrays, schema)
+}
+
+pub(super) fn immediate_result_arrow_schema(
+    columns: &[ResultField],
+) -> arrow::datatypes::SchemaRef {
+    Arc::new(Schema::new(
         columns
             .iter()
             .map(|column| Field::new(column.name(), column.data_type().clone(), column.nullable()))
             .collect::<Vec<_>>(),
-    ));
+    ))
+}
+
+pub(super) fn build_arrow_query_result_with_schema(
+    columns: Vec<ResultField>,
+    arrays: Vec<ArrayRef>,
+    schema: arrow::datatypes::SchemaRef,
+) -> Result<QueryResult, String> {
+    if columns.len() != arrays.len() {
+        return Err("immediate result column and array counts must match".to_owned());
+    }
     let batch = RecordBatch::try_new(schema, arrays)
         .map_err(|error| format!("build immediate result batch failed: {error}"))?;
     Ok(QueryResult {
@@ -142,92 +156,16 @@ pub fn build_arrow_query_result(
     })
 }
 
-pub fn build_string_query_result(
-    column_name: &str,
-    rows: Vec<String>,
-) -> Result<QueryResult, String> {
-    let mut table =
-        super::LocalTableBuilder::try_new(&[(column_name, false)], super::LocalResultBound::V1)?;
-    for row in rows {
-        table.push_row(&[Some(row)])?;
-    }
-    table
-        .finish()
-        .map_err(|error| format!("build immediate text result failed: {error}"))
-}
-
-/// Builds a bounded immediate table whose protocol-visible cells are required
-/// UTF-8 values.
-///
-/// Command adapters retain their row semantics; this helper owns only the
-/// common Arrow/schema projection into the query-session result contract.
-/// It rejects ragged rows before appending them, so a product cannot publish
-/// a schema that disagrees with its visible cells.
-pub fn build_utf8_query_result(
-    column_names: &[&str],
-    rows: Vec<Vec<String>>,
-) -> Result<QueryResult, String> {
-    preflight_text_column_count(column_names.len())?;
-    let columns = column_names
-        .iter()
-        .map(|name| (*name, false))
-        .collect::<Vec<_>>();
-    let mut table = super::LocalTableBuilder::try_new(&columns, super::LocalResultBound::V1)?;
-    for row in rows {
-        if row.len() != columns.len() {
-            return Err(
-                "immediate tabular result contains a row with the wrong column count".to_owned(),
-            );
-        }
-        let row = row.into_iter().map(Some).collect::<Vec<_>>();
-        table.push_row(&row)?;
-    }
-    table.finish()
-}
-
-/// Builds a bounded immediate UTF-8 table with the supplied per-column
-/// nullability. Product command adapters retain ownership of the row and
-/// column semantics; this helper owns the common Arrow/schema projection.
-/// Each row is checked against [`LocalResultBound::V1`](super::LocalResultBound::V1)
-/// before it is appended.
-pub fn build_utf8_table_query_result(
-    columns: &[(&str, bool)],
-    rows: Vec<Vec<Option<String>>>,
-) -> Result<QueryResult, String> {
-    let mut table = super::LocalTableBuilder::try_new(columns, super::LocalResultBound::V1)?;
-    for row in rows {
-        table.push_row(&row)?;
-    }
-    table.finish()
-}
-
-/// Builds a bounded immediate table whose protocol-visible cells are nullable
-/// UTF-8 values.
-///
-/// Product command adapters retain ownership of their row semantics; this
-/// helper owns only the common Arrow/schema projection into the query-session
-/// result contract. It rejects ragged rows before appending them, so a
-/// product cannot publish a schema that disagrees with its visible cells.
-pub fn build_nullable_utf8_query_result(
-    column_names: &[&str],
-    rows: Vec<Vec<Option<String>>>,
-) -> Result<QueryResult, String> {
-    preflight_text_column_count(column_names.len())?;
-    let columns = column_names
-        .iter()
-        .map(|name| (*name, true))
-        .collect::<Vec<_>>();
-    build_utf8_table_query_result(&columns, rows)
-}
-
-fn preflight_text_column_count(columns: usize) -> Result<(), String> {
-    let bound = super::LocalResultBound::V1.columns;
-    if columns > bound {
-        return Err(format!(
-            "local result has {columns} columns, beyond its {bound} column bound"
-        ));
-    }
-    Ok(())
+/// Builds a plain string result for callers already holding the source values.
+/// Governed producers use LocalResultProducer to authorize their storage.
+pub fn build_string_query_result(name: &str, rows: Vec<String>) -> Result<QueryResult, String> {
+    build_arrow_query_result(
+        vec![ResultField::new(
+            name,
+            FunctionValueType::new(DataType::Utf8, false),
+        )],
+        vec![Arc::new(arrow::array::StringArray::from(rows))],
+    )
 }
 
 impl ResultSchema {
@@ -1025,100 +963,6 @@ mod tests {
         .expect_err("mismatched immediate result must fail");
 
         assert_eq!(error, "immediate result column and array counts must match");
-    }
-
-    #[test]
-    fn nullable_text_table_projection_preserves_schema_cells_and_nulls() {
-        let result = build_nullable_utf8_query_result(
-            &["job_id", "detail"],
-            vec![
-                vec![Some("job-1".to_owned()), None],
-                vec![Some("job-2".to_owned()), Some("complete".to_owned())],
-            ],
-        )
-        .expect("build nullable text table");
-
-        assert_eq!(result.columns.len(), 2);
-        assert!(result.columns.iter().all(ResultField::nullable));
-        let detail = result.batches[0]
-            .column(1)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .expect("nullable string output");
-        assert!(detail.is_null(0));
-        assert_eq!(detail.value(1), "complete");
-    }
-
-    #[test]
-    fn required_text_table_projection_preserves_schema_cells() {
-        let result = build_utf8_query_result(
-            &["name", "state"],
-            vec![vec!["be-1".to_owned(), "Live".to_owned()]],
-        )
-        .expect("build required text table");
-
-        assert_eq!(result.columns.len(), 2);
-        assert!(result.columns.iter().all(|column| !column.nullable()));
-        let state = result.batches[0]
-            .column(1)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .expect("required string output");
-        assert_eq!(state.value(0), "Live");
-    }
-
-    #[test]
-    fn nullable_text_table_projection_rejects_ragged_rows() {
-        let error = build_nullable_utf8_query_result(
-            &["job_id", "detail"],
-            vec![vec![Some("job-1".to_owned())]],
-        )
-        .expect_err("ragged rows must not produce a visible schema");
-        assert_eq!(
-            error,
-            "immediate tabular result contains a row with the wrong column count"
-        );
-    }
-
-    #[test]
-    fn text_helpers_refuse_wide_schema_and_ragged_required_rows_before_projection() {
-        let columns = vec!["column"; super::super::LocalResultBound::V1.columns + 1];
-        for error in [
-            build_utf8_query_result(&columns, Vec::new()).unwrap_err(),
-            build_nullable_utf8_query_result(&columns, Vec::new()).unwrap_err(),
-        ] {
-            assert!(error.contains("4097 columns, beyond its 4096 column bound"));
-        }
-        let error = build_utf8_query_result(&["one"], vec![vec!["x".into(), "y".into()]])
-            .expect_err("required row width must be checked before Option projection");
-        assert_eq!(
-            error,
-            "immediate tabular result contains a row with the wrong column count"
-        );
-    }
-
-    #[test]
-    fn mixed_text_table_projection_preserves_per_column_nullability() {
-        let result = build_utf8_table_query_result(
-            &[("catalog_name", false), ("sql_path", true)],
-            vec![vec![Some("lake".to_owned()), None]],
-        )
-        .expect("build mixed-nullability text table");
-
-        assert!(!result.columns[0].nullable());
-        assert!(result.columns[1].nullable());
-        assert!(!result.batches[0].schema().field(0).is_nullable());
-        assert!(result.batches[0].schema().field(1).is_nullable());
-    }
-
-    #[test]
-    fn mixed_text_table_projection_rejects_null_in_required_column() {
-        let error = build_utf8_table_query_result(&[("catalog_name", false)], vec![vec![None]])
-            .expect_err("required column must reject null");
-        assert_eq!(
-            error,
-            "immediate tabular result contains null in a required column"
-        );
     }
 
     #[tokio::test]

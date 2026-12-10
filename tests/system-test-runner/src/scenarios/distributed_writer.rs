@@ -62,10 +62,10 @@ use novarocks_cluster_harness::{
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::{
     TaskFailurePhase,
-    failure::{FailureClass, FailureFact, FailureReason, domain},
+    failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
 use novarocks_iceberg::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
-use novarocks_iceberg::iceberg::spec::TableMetadata;
+use novarocks_iceberg::iceberg::spec::{DataContentType, Manifest, ManifestList, TableMetadata};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::thread;
@@ -119,11 +119,10 @@ const SEED_ROWS: i64 = SEED_ROWS_PER_FILE * SEED_FILES;
 const SEED_SUM: i64 = SEED_ROWS * (SEED_ROWS + 1) / 2;
 const WIDE_STATISTICS_CHANNELS: usize = 1_024;
 const WIDE_SEED_FILES: i64 = 12;
-// Compact Theta v3 stores 16 + 8*n bytes for exact n > 1. Sixteen
-// distinct inputs produce 144 bytes, crossing the IPC 64-byte payload bucket.
-// This keeps the 1024-channel case a real sparse-packing fixture when an
-// all-valid IPC bitmap is omitted, without changing the packet limit.
-const WIDE_ROWS_PER_FILE: i64 = 16;
+// A file's 40 distinct values give a 336-byte exact Theta body and
+// eight bytes of Arrow offsets per channel. Across 1,024 channels, those
+// buffers alone exceed the 320 KiB grouping target.
+const WIDE_ROWS_PER_FILE: i64 = 40;
 const WIDE_ROWS: i64 = WIDE_ROWS_PER_FILE * WIDE_SEED_FILES;
 const STATISTICS_PACKET_BYTES: usize = 320 * 1024;
 
@@ -141,6 +140,14 @@ const ABORT_DELAY_S: i64 = 5;
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(DistributedWriterDataflow::default()),
+        Box::new(DistributedWriterWideFragment {
+            clamped_sender: None,
+            intent: SqlIntentOwner::default(),
+        }),
+        Box::new(DistributedWriterWideFragment {
+            clamped_sender: Some(0),
+            intent: SqlIntentOwner::default(),
+        }),
         Box::new(DistributedWriterConcurrentProgress::default()),
         Box::new(DistributedStatisticsDataflow),
         Box::new(DistributedWriterRowLevel::default()),
@@ -1482,6 +1489,680 @@ impl Scenario for DistributedWriterDataflow {
     }
 }
 
+/// An independent file-content oracle exercises one legitimate commit fragment
+/// whose exact Parquet upper bound cannot be shortened by incrementing a prefix.
+struct DistributedWriterWideFragment {
+    clamped_sender: Option<usize>,
+    intent: SqlIntentOwner,
+}
+
+const WIDE_FRAGMENT_BYTES: usize = 33 * 1024 * 1024;
+const WIDE_SENDER_INGRESS_BYTES: usize = 32 * 1024 * 1024;
+const WIDE_PLACEMENT_PROBE: &str = "SELECT sum(n) FROM wide_writer.wide_fragment_db.src";
+const WIDE_WRITE: &str = "INSERT INTO wide_writer.wide_fragment_db.dst SELECT rpad(X'FF', n, X'FF') FROM wide_writer.wide_fragment_db.src";
+
+impl Scenario for DistributedWriterWideFragment {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("distributed-writer")
+    }
+
+    fn name(&self) -> &'static str {
+        if self.clamped_sender.is_some() {
+            "connector/distributed-writer-wide-fragment-refusal"
+        } else {
+            "connector/distributed-writer-wide-fragment"
+        }
+    }
+
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenario::ScenarioDeclaration::container(file!())
+            .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
+            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch("wide WriterResults unit"))
+    }
+
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = connector_launch_config();
+        if let Some(sender) = self.clamped_sender {
+            launch.config_overlay.set(
+                RoleTarget::Be(sender),
+                RoleFile::Sidecar,
+                "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes",
+                WIDE_SENDER_INGRESS_BYTES.to_string(),
+            );
+        }
+        Ok(launch)
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        let mut statements = vec![StatementSpec {
+            sql: WIDE_WRITE.into(),
+            faults: vec![],
+            observations: (0..cluster_size)
+                .map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str(), None))
+                .collect(),
+        }];
+        if self.clamped_sender.is_some() {
+            statements.extend((0..2).map(|_| StatementSpec {
+                sql: WIDE_PLACEMENT_PROBE.into(),
+                faults: vec![],
+                observations: vec![],
+            }));
+        }
+        Ok(Some(self.intent.freeze(
+            statements,
+            &[],
+            cluster_size,
+            deadline,
+        )?))
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        use arrow_array::{Array, BinaryArray, LargeBinaryArray};
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        use sha2::{Digest, Sha256};
+
+        const CATALOG: &str = "wide_writer";
+        const DATABASE: &str = "wide_fragment_db";
+        const SOURCE: &str = "src";
+        const TARGET: &str = "dst";
+        require_three_backends(context)?;
+        let baseline = resource_baseline(context)?;
+        let mut sql =
+            SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        let warehouse = create_warehouse(context, "distributed-writer-wide-fragment")?;
+        create_catalog(&mut sql, CATALOG, &warehouse)?;
+        let database = format!("{CATALOG}.{DATABASE}");
+        let source = format!("{database}.{SOURCE}");
+        let target = format!("{database}.{TARGET}");
+        sql.execute(format!("CREATE SCHEMA {database}"))?;
+        sql.execute(format!("CREATE TABLE {source} (n BIGINT)"))?;
+        for _ in 0..SEED_FILES {
+            sql.execute(format!(
+                "INSERT INTO {source} VALUES ({WIDE_FRAGMENT_BYTES})"
+            ))?;
+        }
+        sql.execute(format!("CREATE TABLE {target} (payload VARBINARY)"))?;
+        let initial = load_rest_metadata(&warehouse, DATABASE, TARGET)?;
+        let root_path = local_file_path(initial.table.location())?;
+        let previous_writes = all_write_counters(context)?;
+        let previous_terminals = publication_terminals(context, WRITE_FAMILY)?;
+        let previous_snapshots = load_rest_metadata(&warehouse, DATABASE, TARGET)?
+            .table
+            .snapshots()
+            .len();
+        let calibrated_destination = self
+            .clamped_sender
+            .map(|sender| self.align_remote_finish(context, &mut sql, sender))
+            .transpose()?;
+        let selected = self.intent.take(0)?;
+        let pending = sql.submit(WIDE_WRITE)?;
+        let client_query = pending.query_id.to_string();
+        let (pending, binding) = selected.arm_pending(context, pending, WIDE_WRITE)?;
+        let append = sql.run_pending(pending);
+        let observed = WideRecords::read(context, &client_query)?;
+        if let Some(sender) = self.clamped_sender {
+            let Err(StatementFailure::Trino(refusal)) = append else {
+                bail!("expected a typed WriterResults refusal from BE[{sender}]");
+            };
+            anyhow::ensure!(
+                refusal.error_name == "GENERIC_INSUFFICIENT_RESOURCES",
+                "wide fragment did not receive a public resource refusal: {refusal:?}"
+            );
+            anyhow::ensure!(
+                load_rest_metadata(&warehouse, DATABASE, TARGET)?
+                    .table
+                    .snapshots()
+                    .len()
+                    == previous_snapshots,
+                "refused wide WriterResults changed the target snapshot ancestry"
+            );
+            let counters = all_write_counters(context)?;
+            let delta = write_delta(&previous_writes, &counters);
+            anyhow::ensure!(
+                delta.writing_backends.contains(&sender),
+                "the clamped sender did not open an original writer"
+            );
+            let deadline = context.deadline();
+            let snapshot = context
+                .handle()
+                .await_query_lifecycle_statement_observation(&binding, false, deadline)?;
+            let QueryLifecycleStructuredSnapshot {
+                failure_site:
+                    Some(QueryLifecycleFailureSite::Task {
+                        identity,
+                        phase: TaskFailurePhase::Execution,
+                    }),
+                ..
+            } = &snapshot
+            else {
+                bail!("original WriterResults refusal has no execution Task: {snapshot:?}");
+            };
+            let sender_id = context.handle().worker_process_id(sender)?.to_string();
+            let (destination, calibrated_sequence) = calibrated_destination
+                .context("remote TableFinish placement was not calibrated")?;
+            anyhow::ensure!(
+                snapshot.local_sequence == calibrated_sequence,
+                "the isolated Coordinator allocated an execution between the probe and wide write"
+            );
+            let destination = destination.to_string();
+            let task = identity.to_string();
+            let refused = observed.units.iter().find(|event| {
+                event.backend_index == sender
+                    && event.fields.get("task") == Some(&task)
+                    && event.fields.get("execution_id") == snapshot.execution_id.as_ref()
+                    && event.fields.get("backend") == Some(&sender_id)
+                    && event.fields.get("destination") == Some(&destination)
+                    && event.fields.get("status").is_some_and(|status| status == "unit_too_large")
+            }).context("the original oversized WriterResults row was not observed on the clamped sender")?;
+            let fragment = wide_marker_usize(&refused.fields, "fragment_bytes")?;
+            let encoded = wide_marker_usize(&refused.fields, "encoded_bytes")?;
+            let limit = wide_marker_usize(&refused.fields, "limit")?;
+            anyhow::ensure!(
+                fragment > 16 * 1024 * 1024
+                    && fragment < encoded
+                    && limit < WIDE_SENDER_INGRESS_BYTES
+                    && encoded > limit,
+                "WriterResults refusal did not cross the original grant"
+            );
+            let unit_too_large = novarocks_execution::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge;
+            anyhow::ensure!(
+                snapshot.worker_participations_converged
+                    && snapshot.failure_fact == Some(unit_too_large.failure_fact()),
+                "original Task did not return the WriterResults unit limit failure: {snapshot:?}"
+            );
+            assert_commit_never_invoked(
+                previous_terminals,
+                publication_terminals(context, WRITE_FAMILY)?,
+                "refused wide fragment",
+            )?;
+            anyhow::ensure!(
+                observed
+                    .arrivals
+                    .iter()
+                    .all(|arrival| arrival.get("digest") != refused.fields.get("digest")),
+                "the refused sealed fragment was incorrectly accepted by the original FE"
+            );
+            context.action(format!(
+                "refused single remote WriterResults row: {:?}",
+                refused.fields
+            ));
+            context.action(format!(
+                "original FE accepted {} prefix fragments",
+                observed.arrivals.len()
+            ));
+            await_resource_convergence(context, &baseline, "refused wide distributed writer")?;
+            let metadata = load_rest_metadata(&warehouse, DATABASE, TARGET)?.table;
+            let remaining = owned_root_parquet_paths(context, &warehouse, &metadata)?;
+            let remaining = wide_staged_object_paths(&metadata, remaining)?;
+            let refused_path = observed.sealed_path_digest(&refused.fields)?;
+            context.action(format!("original rejection from exchange: {refusal:?}"));
+            record_wide_object_state(context, &remaining, "refused", refused_path)?;
+            let mut accepted_paths = BTreeSet::new();
+            for arrival in &observed.arrivals {
+                let path = observed.sealed_path_digest(arrival)?;
+                anyhow::ensure!(
+                    path != refused_path && accepted_paths.insert(path),
+                    "the original FE accepted a refused or duplicate file"
+                );
+                record_wide_object_state(context, &remaining, "accepted-prefix", path)?;
+            }
+            context
+                .handle()
+                .drain_query_lifecycle_statement_binding(&binding, deadline)?;
+            return Ok(());
+        }
+        append.context("write one legal wide file statistic over WriterResults")?;
+        let remote_path = observed.require_remote_arrival(context)?;
+        let writes = all_write_counters(context)?;
+        let delta = write_delta(&previous_writes, &writes);
+        let root = identify_root(
+            &writes,
+            peak_ceiling(&previous_writes),
+            delta.commit_fragments,
+            "wide fragment",
+        )?;
+        anyhow::ensure!(
+            delta.writing_backends.iter().any(|&index| index != root),
+            "wide fragment fixture did not send a file from another BE",
+        );
+        assert_committed_once(
+            previous_terminals,
+            publication_terminals(context, WRITE_FAMILY)?,
+            "wide fragment",
+        )?;
+        let expected = {
+            let block = vec![0xff; 1024 * 1024];
+            let mut expected = Sha256::new();
+            for _ in 0..33 {
+                expected.update(&block);
+            }
+            expected.finalize()
+        };
+        let objects = owned_root_parquet_paths(
+            context,
+            &warehouse,
+            &load_rest_metadata(&warehouse, DATABASE, TARGET)?.table,
+        )?;
+        let metadata = load_rest_metadata(&warehouse, DATABASE, TARGET)?.table;
+        anyhow::ensure!(
+            metadata.snapshots().len() == previous_snapshots + 1,
+            "wide fragment must commit exactly one snapshot"
+        );
+        let manifest_files = wide_snapshot_data_files(&root_path, &metadata)?;
+        anyhow::ensure!(
+            manifest_files.keys().eq(objects.iter()),
+            "the current snapshot must reference exactly the independently observed wide files"
+        );
+        let mut accepted_paths = BTreeSet::new();
+        for arrival in &observed.arrivals {
+            anyhow::ensure!(
+                accepted_paths.insert(observed.sealed_path_digest(arrival)?),
+                "the original FE accepted the same file more than once"
+            );
+        }
+        anyhow::ensure!(
+            accepted_paths.contains(remote_path)
+                && accepted_paths
+                    == manifest_files
+                        .values()
+                        .map(|(_, digest)| digest.as_str())
+                        .collect::<BTreeSet<_>>(),
+            "manifest file identities differ from the exact FE-accepted writer files"
+        );
+        let mut rows = 0u64;
+        for (path, (expected_rows, path_digest)) in manifest_files {
+            let file = std::fs::File::open(&path)?;
+            let reader = ParquetRecordBatchReaderBuilder::try_new(file)?
+                .with_batch_size(1)
+                .build()?;
+            let mut file_rows = 0u64;
+            for batch in reader {
+                let batch = batch?;
+                let array = batch.column(0);
+                anyhow::ensure!(
+                    array.len() == 1 && !array.is_null(0),
+                    "wide file row is missing"
+                );
+                let value = if let Some(binary) = array.as_any().downcast_ref::<BinaryArray>() {
+                    binary.value(0)
+                } else {
+                    array
+                        .as_any()
+                        .downcast_ref::<LargeBinaryArray>()
+                        .context("wide Parquet file does not contain binary")?
+                        .value(0)
+                };
+                anyhow::ensure!(
+                    value.len() == WIDE_FRAGMENT_BYTES && Sha256::digest(value) == expected,
+                    "wide file row differs from the independent byte oracle"
+                );
+                file_rows += 1;
+            }
+            anyhow::ensure!(
+                file_rows == expected_rows,
+                "wide file {} has {file_rows} rows, manifest declares {expected_rows}",
+                path.display()
+            );
+            rows += file_rows;
+            context.action(format!(
+                "verified {file_rows} manifest-backed wide rows in {} with path digest {path_digest}",
+                path.display()
+            ));
+        }
+        anyhow::ensure!(
+            rows == u64::try_from(SEED_FILES)?,
+            "wide files contained {rows} vs {SEED_FILES} rows"
+        );
+        await_resource_convergence(context, &baseline, "wide distributed writer")?;
+        let deadline = context.deadline();
+        context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&binding, deadline)?;
+        Ok(())
+    }
+}
+
+impl DistributedWriterWideFragment {
+    fn align_remote_finish(
+        &self,
+        context: &mut ScenarioContext,
+        sql: &mut SqlSession,
+        sender: usize,
+    ) -> Result<(novarocks_types::WorkerProcessId, u64)> {
+        // The native scheduler rotates singleton stages by the original
+        // query sequence over the sorted eligible worker process IDs. The
+        // fixture has no other SQL actor, and both statements can use all BEs.
+        let sender = context.handle().worker_process_id(sender)?;
+        let mut workers = (0..context.handle().be_count())
+            .map(|index| context.handle().worker_process_id(index))
+            .collect::<Result<Vec<_>>>()?;
+        workers.sort_unstable();
+        let deadline = context.deadline();
+        for index in 1..=2 {
+            let selected = self.intent.take(index)?;
+            let pending = sql.submit(WIDE_PLACEMENT_PROBE)?;
+            let (pending, binding) =
+                selected.arm_pending(context, pending, WIDE_PLACEMENT_PROBE)?;
+            sql.run_pending(pending)
+                .context("calibrate wide WriterResults placement")?;
+            let snapshot = context
+                .handle()
+                .await_query_lifecycle_statement_observation(&binding, false, deadline)?;
+            context
+                .handle()
+                .drain_query_lifecycle_statement_binding(&binding, deadline)?;
+            let next_sequence = snapshot
+                .local_sequence
+                .checked_add(1)
+                .context("query sequence overflow")?;
+            let destination = workers[usize::try_from(next_sequence)? % workers.len()];
+            if destination != sender {
+                context.action(format!(
+                    "calibrated TableFinish on {destination} for execution sequence {next_sequence}, with {sender} clamped"
+                ));
+                return Ok((destination, next_sequence));
+            }
+        }
+        bail!("could not select a TableFinish on a worker other than the clamped sender");
+    }
+}
+
+fn wide_snapshot_data_files(
+    table_root: &Path,
+    metadata: &TableMetadata,
+) -> Result<BTreeMap<std::path::PathBuf, (u64, String)>> {
+    let owned = table_root.canonicalize()?;
+    let local_path = |location: &str| -> Result<_> {
+        let path = Path::new(location.strip_prefix("file://").unwrap_or(location));
+        anyhow::ensure!(
+            path.is_absolute(),
+            "expected an absolute local Iceberg path"
+        );
+        let path = path.canonicalize()?;
+        anyhow::ensure!(path.starts_with(&owned), "Iceberg path escaped its table");
+        Ok(path)
+    };
+    let snapshot = metadata
+        .current_snapshot()
+        .context("wide table has no current snapshot")?;
+    let list = std::fs::read(local_path(snapshot.manifest_list())?)?;
+    let list = ManifestList::parse_with_version(&list, metadata.format_version())?;
+    let mut files = BTreeMap::new();
+    for entry in list.entries() {
+        let bytes = std::fs::read(local_path(&entry.manifest_path)?)?;
+        let manifest = Manifest::parse_avro(&bytes)?;
+        for file in manifest.entries().iter().filter(|file| file.is_alive()) {
+            anyhow::ensure!(
+                file.content_type() == DataContentType::Data,
+                "append snapshot contains a live delete file"
+            );
+            let path = local_path(file.file_path())?;
+            anyhow::ensure!(
+                files
+                    .insert(
+                        path,
+                        (file.record_count(), wide_path_digest(file.file_path()))
+                    )
+                    .is_none(),
+                "append snapshot contains a duplicate live data file"
+            );
+        }
+    }
+    Ok(files)
+}
+
+fn wide_path_digest(location: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    format!("{:x}", Sha256::digest(location))
+}
+
+/// Recreate the original storage location spelling from the target's frozen
+/// data root and each independently observed relative filesystem path.
+fn wide_staged_object_paths(
+    metadata: &TableMetadata,
+    objects: Vec<std::path::PathBuf>,
+) -> Result<BTreeMap<String, std::path::PathBuf>> {
+    if objects.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let data = metadata
+        .properties()
+        .get("write.data.path")
+        .cloned()
+        .unwrap_or_else(|| format!("{}/data", metadata.location().trim_end_matches('/')));
+    let root = local_file_path(&data)?.canonicalize()?;
+    let mut by_digest = BTreeMap::new();
+    for object in objects {
+        let relative = object
+            .strip_prefix(&root)?
+            .to_str()
+            .context("local Iceberg relative path is not UTF-8")?;
+        let location = format!("{}/{relative}", data.trim_end_matches('/'));
+        anyhow::ensure!(
+            by_digest
+                .insert(wide_path_digest(&location), object)
+                .is_none(),
+            "duplicate staged path digest"
+        );
+    }
+    Ok(by_digest)
+}
+
+fn record_wide_object_state(
+    context: &mut ScenarioContext,
+    remaining: &BTreeMap<String, std::path::PathBuf>,
+    outcome: &str,
+    path_digest: &str,
+) -> Result<()> {
+    if let Some(object) = remaining.get(path_digest) {
+        let (bytes, digest) = sealed_object_digest(object)?;
+        context.action(format!(
+            "{outcome} sealed file path_digest={path_digest} remains at {} with length {bytes} and content SHA256 {digest:02x?}; recovery unresolved before teardown",
+            object.display(),
+        ));
+    } else {
+        context.action(format!(
+            "{outcome} sealed file path_digest={path_digest} absent from the original private data directory before teardown; deletion outcome unproven"
+        ));
+    }
+    Ok(())
+}
+
+struct WriterUnitEvidence {
+    backend_index: usize,
+    fields: BTreeMap<String, String>,
+}
+
+struct WideRecords {
+    units: Vec<WriterUnitEvidence>,
+    sealed: Vec<BTreeMap<String, String>>,
+    arrivals: Vec<BTreeMap<String, String>>,
+    segments: Vec<BTreeMap<String, String>>,
+}
+
+impl WideRecords {
+    fn read(context: &mut ScenarioContext, query: &str) -> Result<Self> {
+        use novarocks_failpoint::observation_marker as markers;
+        let mut units = Vec::new();
+        let mut sealed = Vec::new();
+        for backend_index in 0..context.handle().be_count() {
+            let log = context.handle().be_current_log_contents(backend_index)?;
+            sealed.extend(wide_marker_fields(&log, markers::WRITER_SEALED_FRAGMENT));
+            units.extend(
+                wide_marker_fields(&log, markers::WRITER_RESULTS_UNIT).map(|fields| {
+                    WriterUnitEvidence {
+                        backend_index,
+                        fields,
+                    }
+                }),
+            );
+        }
+        let log = context.handle().fe_log_contents()?;
+        let only_query = |fields: &BTreeMap<String, String>| {
+            fields
+                .get("client_query_id")
+                .is_some_and(|value| value == query)
+        };
+        Ok(Self {
+            units,
+            sealed,
+            arrivals: wide_marker_fields(&log, markers::COORDINATOR_WRITE_FRAGMENT_ARRIVED)
+                .filter(only_query)
+                .collect(),
+            segments: wide_marker_fields(&log, markers::COORDINATOR_WRITE_ROOT_SEGMENT)
+                .filter(only_query)
+                .collect(),
+        })
+    }
+
+    fn sealed_path_digest(&self, fragment: &BTreeMap<String, String>) -> Result<&str> {
+        let fragment_digest = fragment
+            .get("digest")
+            .context("missing canonical fragment digest")?;
+        let execution = fragment
+            .get("execution_id")
+            .context("missing fragment execution")?;
+        let mut matching = self.sealed.iter().filter(|sealed| {
+            sealed.get("digest") == Some(fragment_digest)
+                && sealed.get("execution_id") == Some(execution)
+                && fragment
+                    .get("task")
+                    .is_none_or(|task| sealed.get("task") == Some(task))
+        });
+        let path_digest = matching
+            .next()
+            .and_then(|sealed| sealed.get("path_digest"))
+            .context("canonical fragment lacks an exact sealed file identity")?;
+        anyhow::ensure!(
+            matching.next().is_none(),
+            "duplicate sealed file evidence for a canonical fragment"
+        );
+        Ok(path_digest)
+    }
+
+    fn require_remote_arrival(&self, context: &mut ScenarioContext) -> Result<&str> {
+        let (unit, arrival) = self
+            .units
+            .iter()
+            .find_map(|unit| {
+                if unit
+                    .fields
+                    .get("status")
+                    .is_none_or(|status| status != "fits")
+                {
+                    return None;
+                }
+                self.arrivals
+                    .iter()
+                    .find(|arrival| {
+                        arrival.get("digest") == unit.fields.get("digest")
+                            && arrival.get("execution_id") == unit.fields.get("execution_id")
+                            && arrival.get("backend") == unit.fields.get("destination")
+                    })
+                    .map(|arrival| (unit, arrival))
+            })
+            .context(
+                "no remote WriterResults fragment matched its exact FE arrival and destination BE",
+            )?;
+        anyhow::ensure!(
+            self.arrivals
+                .iter()
+                .filter(|item| item.get("digest") == unit.fields.get("digest"))
+                .count()
+                == 1,
+            "the original FE accepted the same remote fragment more than once"
+        );
+        let fragment = wide_marker_usize(&unit.fields, "fragment_bytes")?;
+        let ipc = wide_marker_usize(&unit.fields, "encoded_bytes")?;
+        let record = wide_marker_usize(arrival, "record_bytes")?;
+        let start = wide_marker_usize(arrival, "start")?;
+        let end = start
+            .checked_add(record)
+            .context("PWC1 record range overflows")?;
+        anyhow::ensure!(
+            fragment > 16 * 1024 * 1024
+                && ipc > fragment
+                && record > 32 * 1024 * 1024
+                && record == fragment + 48,
+            "real WriterResults/Root lengths did not cross the approved boundaries"
+        );
+        let extents = self
+            .segments
+            .iter()
+            .filter(|fields| {
+                fields.get("execution_id") == arrival.get("execution_id")
+                    && fields.get("backend") == arrival.get("backend")
+            })
+            .map(|fields| {
+                Ok((
+                    wide_marker_usize(fields, "sequence")?,
+                    wide_marker_usize(fields, "bytes")?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut offset = 0usize;
+        let mut covered = Vec::new();
+        for (index, (sequence, bytes)) in extents.into_iter().enumerate() {
+            anyhow::ensure!(
+                sequence == index + 1,
+                "the original Root stream is missing Data sequence {}",
+                index + 1
+            );
+            let next = offset
+                .checked_add(bytes)
+                .context("Root Data range overflows")?;
+            if offset < end && start < next {
+                covered.push(sequence);
+            }
+            offset = next;
+        }
+        anyhow::ensure!(
+            offset >= end && covered.len() > 1,
+            "the observed Root segments did not cover the original PWC1"
+        );
+        context.action(format!("remote WriterResults unit: {:?}", unit.fields));
+        context.action(format!(
+            "PWC1 arrival: {arrival:?}, Root sequences {covered:?}"
+        ));
+        self.sealed_path_digest(&unit.fields)
+    }
+}
+
+fn wide_marker_fields<'a>(
+    log: &'a str,
+    marker: &'a str,
+) -> impl Iterator<Item = BTreeMap<String, String>> + 'a {
+    log.lines().filter_map(move |line| {
+        let (_, fields) = line.split_once(marker)?;
+        Some(
+            fields
+                .split_ascii_whitespace()
+                .filter_map(|field| {
+                    let (name, value) = field.split_once('=')?;
+                    Some((name.to_owned(), value.to_owned()))
+                })
+                .collect(),
+        )
+    })
+}
+
+fn wide_marker_usize(fields: &BTreeMap<String, String>, name: &str) -> Result<usize> {
+    fields
+        .get(name)
+        .with_context(|| format!("observation missing {name}"))?
+        .parse()
+        .with_context(|| format!("observation has invalid {name}"))
+}
+
 /// Acceptance for the ordinary-aggregate statistics data plane.
 ///
 /// This intentionally combines a full-table ANALYZE with a collect-on-write
@@ -1536,6 +2217,7 @@ impl Scenario for DistributedStatisticsDataflow {
         const DATABASE: &str = "statistics_db";
         const SOURCE: &str = "statistics_source";
         const TABLE: &str = "statistics_target";
+        const EMPTY: &str = "statistics_empty";
         let warehouse = create_warehouse(context, "statistics-dataflow")?;
         let source = format!("{CATALOG}.{DATABASE}.{SOURCE}");
         let target = format!("{CATALOG}.{DATABASE}.{TABLE}");
@@ -1679,6 +2361,25 @@ impl Scenario for DistributedStatisticsDataflow {
         if rows != SEED_ROWS {
             bail!("collect-on-write target contains {rows} rows; expected {SEED_ROWS}");
         }
+
+        let empty = format!("{CATALOG}.{DATABASE}.{EMPTY}");
+        context.action("verify that empty-table ANALYZE leaves REST publication unchanged");
+        control
+            .execute(format!(
+                "CREATE TABLE {empty} (v BIGINT) WITH (statistics_collect_on_write = false)"
+            ))
+            .context("create empty statistics table")?;
+        let empty_before = warehouse.table_metadata_location(DATABASE, EMPTY)?;
+        control
+            .execute(format!("ANALYZE {empty}"))
+            .context("analyze empty statistics table")?;
+        let empty_after = load_rest_metadata(&warehouse, DATABASE, EMPTY)?;
+        anyhow::ensure!(
+            empty_after.location == empty_before
+                && empty_after.table.current_snapshot().is_none()
+                && empty_after.table.statistics_iter().next().is_none(),
+            "ANALYZE published metadata or Puffin statistics for {empty}"
+        );
 
         const WIDE_SOURCE: &str = "statistics_wide_source";
         const WIDE_TARGET: &str = "statistics_wide_target";

@@ -389,13 +389,9 @@ impl GovernedStatementAction for StatisticsReadAction {
         let window = owner
             .result_window_alias()
             .ok_or_else(|| service_error("statistics read lost original window"))?;
-        let producer = LocalResultProducer::try_new(owner.scope(), window, self.family)
-            .map_err(service_error)?;
+        let producer = LocalResultProducer::try_new_with_error(owner.scope(), window, self.family)?;
         Poll::Ready(
-            producer
-                .produce(|| result_from_summary(&evidence))
-                .map(StatementActionValue::Local)
-                .map_err(service_error),
+            super::show_stats::render_local(producer, &evidence).map(StatementActionValue::Local),
         )
     }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
@@ -597,26 +593,6 @@ fn target_error(
     } else {
         connector_error(error)
     }
-}
-fn result_from_summary(
-    summary: &TableStatisticsSummary,
-) -> Result<novarocks_query::api::QueryResult, String> {
-    let batch = super::show_stats::render_show_stats(summary).map_err(|error| error.to_string())?;
-    let columns = batch
-        .schema()
-        .fields()
-        .iter()
-        .map(|field| {
-            novarocks_query::api::ResultField::new(
-                field.name().as_str(),
-                novarocks_type_contract::FunctionValueType::new(
-                    field.data_type().clone(),
-                    field.is_nullable(),
-                ),
-            )
-        })
-        .collect();
-    novarocks_query::api::build_arrow_query_result(columns, batch.columns().to_vec())
 }
 async fn read_summary(
     source: Arc<dyn StatisticsSummaryReadOriginal>,

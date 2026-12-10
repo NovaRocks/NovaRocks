@@ -31,19 +31,22 @@ use novarocks_query::{
 };
 use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain, RootOutputKind};
 use novarocks_spi::connector::ConnectorTableObjectId;
-use novarocks_spi::connector::StatisticsArtifactDraft;
+use novarocks_spi::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
 use std::sync::{Arc, Mutex};
 
 use super::{
     attempt_handoff::{AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox},
     domain_cpu::{DomainCpuCustody, domain_error},
-    domain_state::InternalDomainState,
+    domain_state::{InternalDomainFailure, InternalDomainState},
 };
 use crate::{
     query_execution::{
         internal_result_cpu::{InternalResultCpu, InternalResultValue},
         lifecycle_plan::AttemptCredentialStorage,
-        statistics::{StatisticsCollectionProgram, completion::StatisticsProtocolTracker},
+        statistics::{
+            StatisticsArtifactList, StatisticsCollectionProgram,
+            completion::StatisticsProtocolTracker,
+        },
     },
     rpc::data_runtime::CoordinatorDataRuntime,
     task_execution::protocol_facts::AttemptProtocolFactsReceiver,
@@ -58,6 +61,8 @@ pub(crate) struct DecodedConsumerRuntime {
     pub(crate) cpu: InternalResultCpu,
     pub(crate) runtime: CoordinatorDataRuntime,
     pub(crate) cancellation: QueryCancellationView,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,7 +99,7 @@ impl Domain {
 }
 
 enum Payload {
-    Statistics(Vec<StatisticsArtifactDraft>),
+    Statistics(StatisticsArtifactList),
     DeleteVerification(DeleteVerificationCounts),
 }
 struct Staged {
@@ -180,6 +185,9 @@ pub(crate) struct StatisticsComputationOutput {
 pub(crate) struct ReadyStatisticsComputation {
     pub(crate) _binding: QueryResultCapacityBinding,
     pub(crate) artifacts: Vec<StatisticsArtifactDraft>,
+    // The original publication owner keeps this credit while the Provider
+    // borrows or moves the admitted directory into its publication session.
+    _artifact_index: Option<ConnectorPayloadRetentionGuard>,
     pub(crate) _credentials: Option<Arc<AttemptCredentialStorage>>,
 }
 
@@ -218,13 +226,14 @@ impl StatisticsComputationOutput {
                     ),
                 )
             })?;
-        let artifacts = staged.payload.hand_off(|payload, _| match payload {
-            Payload::Statistics(artifacts) => Ok(artifacts),
+        let (artifacts, artifact_index) = staged.payload.hand_off(|payload, _| match payload {
+            Payload::Statistics(artifacts) => Ok(artifacts.into_parts()),
             _ => Err(domain_error("statistics has no original artifact payload")),
         })?;
         Ok(ReadyStatisticsComputation {
             _binding: binding,
             artifacts,
+            _artifact_index: artifact_index,
             _credentials: staged._credentials,
         })
     }
@@ -331,7 +340,13 @@ pub(crate) fn statistics_computation_consumer(
     let binding = runtime.binding.clone();
     let decoder = program
         .result_decoder_with_capacity(&runtime.binding)
-        .map_err(|_| domain_error("statistics decoder has no complete admitted capacity"))?;
+        .map_err(|error| {
+            let error = InternalDomainFailure::from(error);
+            error.execution_input().map_or_else(
+                || domain_error("statistics decoder has no complete admitted capacity"),
+                QueryExecutionError::from_execution,
+            )
+        })?;
     let (consumer, offers, holder) = construct(
         description,
         plan,

@@ -20,7 +20,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::api::{QueryResult, build_utf8_query_result};
 use crate::persisted_query_definition::{PersistedQueryDefinition, PersistedQueryDialect};
 use crate::view::{
     CreateViewCommand, ViewCommand, ViewEngine, ViewRequestContext, ViewService,
@@ -321,27 +320,4 @@ fn query_definition(
         context.current_catalog.unwrap_or(DEFAULT_CATALOG),
         context.current_database,
     )
-}
-
-pub(crate) fn build_query_result(
-    columns: Vec<(String, Vec<String>)>,
-) -> Result<QueryResult, String> {
-    let row_count = columns.first().map(|(_, rows)| rows.len()).unwrap_or(0);
-    if columns.iter().any(|(_, rows)| rows.len() != row_count) {
-        return Err("view query result columns have different row counts".to_string());
-    }
-    let names = columns
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>();
-    let rows = (0..row_count)
-        .map(|row| {
-            columns
-                .iter()
-                .map(|(_, values)| values[row].clone())
-                .collect()
-        })
-        .collect();
-    build_utf8_query_result(&names, rows)
-        .map_err(|error| format!("build view query result failed: {error}"))
 }

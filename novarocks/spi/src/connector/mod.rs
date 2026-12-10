@@ -275,7 +275,9 @@ pub use original_result_scope::{
     ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, OriginalResultCheckClass,
     OriginalResultCheckError,
 };
-pub use payload_retention::{ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard};
+pub use payload_retention::{
+    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRetainedPayload,
+};
 pub use predicate::{
     ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorStaticComparisonOp,
     ConnectorStaticPredicate, ConnectorStaticPredicateColumn, ConnectorStaticPredicateId,
@@ -357,8 +359,7 @@ pub use staged_create::{
 };
 pub use statistics::{
     AsyncStatisticsCollectionSession, AsyncStatisticsCollectionStart, ConnectorStatistics,
-    ConnectorStatisticsResolver, ConnectorStatisticsSession,
-    MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES, MAX_CONNECTOR_STATISTICS_COLUMNS,
+    ConnectorStatisticsResolver, ConnectorStatisticsSession, MAX_CONNECTOR_STATISTICS_COLUMNS,
     MAX_CONNECTOR_STATISTICS_METRICS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
     MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES, StatisticsArtifactDraft,
     StatisticsArtifactIdentity, StatisticsArtifactParts, StatisticsArtifactsCpuSource,

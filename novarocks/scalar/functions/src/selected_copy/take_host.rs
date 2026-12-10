@@ -175,6 +175,7 @@ pub(super) struct CopyInvoiceTotals {
     initial_buffers: usize,
     selected_buffers: usize,
     exact_buffers: usize,
+    zeroed_buffer_capacity: usize,
     metadata: usize,
     // These classifications are populated only for the paired structural port.
     // The existing full-operation facts and arithmetic remain unchanged.
@@ -292,9 +293,13 @@ impl CopyInvoiceTotals {
             usize::from(!rows.is_multiple_of(8)),
         )?)?)
     }
+    pub(super) fn zeroed_buffer_capacity(&self) -> usize {
+        self.zeroed_buffer_capacity
+    }
     pub(super) fn empty_offsets(&mut self, width: usize) -> Result<(), CopyError> {
-        // new_empty's from_len_zeroed has one initial rounded allocation and
-        // no append/realloc path. This is a locked upper bound, not Layout.
+        // Keep the construction funding upper bound, and provide the exact
+        // unrounded requested buffers for layout-based batch grouping.
+        self.zeroed_buffer_capacity = add(self.zeroed_buffer_capacity, width)?;
         self.exact(zip::rounded_capacity(width)?)
     }
     pub(super) fn original_comparator_scratch(&mut self, bytes: usize) -> Result<(), CopyError> {

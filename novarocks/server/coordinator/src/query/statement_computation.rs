@@ -624,6 +624,8 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
                     owner.cancellation().clone(),
                     owner.timeout_ms(),
                 ),
+                #[cfg(novarocks_dev_controls)]
+                observation: self.observation.clone(),
             };
             let assembly = self
                 .assembly

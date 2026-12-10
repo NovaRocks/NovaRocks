@@ -41,7 +41,7 @@ use crate::compiler::SqlFunctionCatalog;
 use novarocks_functions::ResolvedFunctionBinding;
 
 const MAX_UNPIVOT_OUTPUT_ROWS: usize = 4_096;
-const MAX_UNPIVOT_OUTPUT_BYTES: usize =
+const STATISTICS_UNPIVOT_BATCH_TARGET_BYTES: usize =
     novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 
 #[derive(Clone, Debug)]
@@ -507,7 +507,7 @@ pub fn plan_writer_statistics(
         ],
         mappings,
         max_output_rows: MAX_UNPIVOT_OUTPUT_ROWS,
-        max_output_bytes: MAX_UNPIVOT_OUTPUT_BYTES,
+        max_output_bytes: STATISTICS_UNPIVOT_BATCH_TARGET_BYTES,
     };
     validate_plan(&schema, &partial_by_target, &final_calls, &unpivot)?;
     Ok(WriterAuxiliaryPlan {

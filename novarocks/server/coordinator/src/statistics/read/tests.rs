@@ -17,10 +17,6 @@
 
 //! SQL statistics results preserve their typed fields and domain failures.
 use super::*;
-use arrow::{
-    array::{Array, Float64Array, StringArray},
-    datatypes::DataType,
-};
 use novarocks_query::api::ExecutionFailurePresentation;
 fn target(catalog: &str, namespace: &str) -> application::StatisticsTableTarget {
     application::StatisticsTableTarget {
@@ -28,59 +24,6 @@ fn target(catalog: &str, namespace: &str) -> application::StatisticsTableTarget 
         namespace: namespace.into(),
         table: "orders".into(),
     }
-}
-#[test]
-fn result_projection_keeps_double_columns_and_last_summary_row() {
-    let summary = TableStatisticsSummary {
-        row_count: 3,
-        columns: vec![novarocks_spi::connector::StatisticsSummaryColumn {
-            name: "order_id".into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-            column_type: novarocks_spi::connector::StatisticsSummaryColumnType::Integer,
-            null_count: Some(0),
-            column_size: Some(24),
-            lower_bound: Some(1.0),
-            upper_bound: Some(3.0),
-            ndv: Some(3),
-        }],
-    };
-    let result = result_from_summary(&summary).unwrap();
-    assert_eq!(
-        result
-            .columns
-            .iter()
-            .map(|field| field.name())
-            .collect::<Vec<_>>(),
-        vec![
-            "column_name",
-            "data_size",
-            "distinct_values_count",
-            "nulls_fraction",
-            "row_count",
-            "low_value",
-            "high_value"
-        ]
-    );
-    assert_eq!(result.columns[1].data_type(), &DataType::Float64);
-    assert_eq!(result.columns[2].data_type(), &DataType::Float64);
-    let batch = &result.batches[0];
-    assert_eq!(batch.num_rows(), 2);
-    assert_eq!(
-        batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap()
-            .value(0),
-        "order_id"
-    );
-    let rows = batch
-        .column(4)
-        .as_any()
-        .downcast_ref::<Float64Array>()
-        .unwrap();
-    assert!(rows.is_null(0));
-    assert_eq!(rows.value(1), 3.0);
 }
 #[test]
 fn missing_table_has_a_sql_owned_identity_and_keeps_the_original_cause() {
