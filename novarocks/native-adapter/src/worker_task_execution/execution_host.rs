@@ -3025,20 +3025,34 @@ fn preparation_failure_to_host(
     identity: TaskIdentity,
     error: &LocalTaskLaunchError,
 ) -> HostRejection {
+    use novarocks_execution_contract::failure::{
+        BoundedDetail, FailureProjection, SharedFailureCause, memory_reason,
+    };
+
+    let fact = error.failure_fact();
+    let category = failure_category(error);
+    let detail = error.cause().safe_detail_for_fact(fact);
+    let source = RpcTaskPreparationFailure {
+        identity,
+        source: error.clone(),
+    };
+    if fact.reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT {
+        // The Task terminal receives this shared cause after the operation
+        // response is retired. Keep the original authored detail with it.
+        let source = SharedFailureCause::from_prefixed_public_detail(
+            source,
+            "",
+            "",
+            BoundedDetail::truncating(detail.as_str()),
+        );
+        return HostRejection::from_domain_with_detail(category, source, detail);
+    }
     let detail = SafeDetail::truncating_display(format_args!(
-        "task {identity} could not be prepared during {} ({}): {}",
+        "task {identity} could not be prepared during {} ({}): {detail}",
         error.stage(),
-        error.kind(),
-        error.cause().safe_detail()
+        error.kind()
     ));
-    HostRejection::from_domain_with_detail(
-        failure_category(error),
-        RpcTaskPreparationFailure {
-            identity,
-            source: error.clone(),
-        },
-        detail,
-    )
+    HostRejection::from_domain_with_detail(category, source, detail)
 }
 
 /// This is only the legacy status category projection. The producer's neutral
@@ -6048,6 +6062,63 @@ pub(crate) mod tests {
                 TaskFailureCategory::Internal,
             );
         }
+    }
+
+    #[test]
+    fn preparation_keeps_the_original_local_memory_detail_in_the_task_source() {
+        use novarocks_execution::runtime::task::{LocalTaskLaunchErrorKind, LocalTaskLaunchStage};
+        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_contract::local_memory::{
+            LocalMemoryConsumers, LocalMemoryLimitFacts,
+        };
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExceededMemoryLimit, ExternalRef, LocalMemoryManager,
+            MemoryConsumer,
+        };
+
+        let manager = LocalMemoryManager::for_worker(4096, 100, 100).unwrap();
+        let query = manager.open_query(ExternalRef::new(2, 3), None).unwrap();
+        let memory = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let _credit = memory.try_prepaid(90).unwrap();
+        let original = ExecutionFailure::task_memory_limit(
+            &memory,
+            ExceededMemoryLimit {
+                limit_bytes: 100,
+                allocated_bytes: 90,
+                delta_bytes: 20,
+            },
+        );
+        let launch = LocalTaskLaunchError::from_failure(
+            LocalTaskLaunchStage::BuildPipelines,
+            LocalTaskLaunchErrorKind::PipelineBuild,
+            original.clone(),
+        );
+        let refusal = super::preparation_failure_to_host(identity(80_027, 1, 1), &launch);
+        assert_eq!(refusal.detail(), &original.safe_detail());
+        let published = refusal.into_failure();
+        assert_eq!(published.failure_fact(), original.failure_fact());
+        let detail = published.safe_detail();
+        assert_eq!(detail, original.safe_detail());
+        assert_eq!(
+            LocalMemoryLimitFacts::from_failure(published.failure_fact(), detail.as_str()),
+            Some(LocalMemoryLimitFacts {
+                limit_bytes: 100,
+                allocated_bytes: 90,
+                delta_bytes: 20
+            })
+        );
+        assert_eq!(
+            LocalMemoryConsumers::decode(detail.as_str()).unwrap()[0].bytes,
+            90
+        );
+        let carried = crate::worker_test_support::find_source::<LocalTaskLaunchError>(&published)
+            .expect("the native preparation source retains its original launch error");
+        assert!(std::ptr::eq(carried.cause().cause(), original.cause()));
     }
 
     #[test]

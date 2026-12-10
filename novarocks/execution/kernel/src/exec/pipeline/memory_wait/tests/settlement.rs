@@ -79,10 +79,7 @@ impl StepOperator for RequestingSink {
                 grant.seal().unwrap();
                 InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
             }
-            Ok(FundingPoll::Ready(Err(cause))) => InputResult::Rejected {
-                input,
-                failure: cause.into(),
-            },
+            Ok(FundingPoll::Ready(Err(failure))) => InputResult::Rejected { input, failure },
             Err(failure) => InputResult::Rejected { input, failure },
         }
     }

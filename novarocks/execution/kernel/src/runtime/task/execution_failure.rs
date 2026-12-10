@@ -411,6 +411,9 @@ impl ExecutionFailure {
         if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
             && let ExecutionFailureCause::Domain(source) = self.cause()
         {
+            if let Some(detail) = source.prefixed_public_detail() {
+                return novarocks_execution_contract::status::SafeDetail::truncating(detail);
+            }
             if let Some(memory) = source.downcast_ref::<TaskMemoryLimitFailure>() {
                 return memory.consumers.clone();
             }
