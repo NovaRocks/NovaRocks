@@ -250,6 +250,10 @@ pub(crate) struct DataPage {
     pub(crate) envelope: EnvelopeFunding,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the Local envelope moves its original receipt and buffer inline into the published page"
+)]
 pub(crate) enum EnvelopeFunding {
     Root(Arc<ResultPayloadBytes>),
     Local {
@@ -710,6 +714,10 @@ impl RootPages {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the Local pager keeps its original receipts inline for each statement without an extra delivery allocation"
+)]
 enum PageSource {
     Root(RootPages),
     Local(LocalPages),

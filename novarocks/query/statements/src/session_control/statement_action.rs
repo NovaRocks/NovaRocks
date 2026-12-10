@@ -61,6 +61,10 @@ impl StatementCommandCompletion {
 }
 
 /// An action cannot return a second governed owner through its value slot.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the Local graph and its original receipts move inline through completion without allocating after external effects"
+)]
 pub enum StatementActionValue {
     Rows(crate::api::ExecutionOutputObligation),
     Local(crate::api::OwnedLocalResult),
