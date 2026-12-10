@@ -738,6 +738,7 @@ mod source_value_type_tests {
         ConnectorTableColumnSemanticKind as K, ConnectorTableColumnVisibility as V,
         ConnectorTablePlanningFacts,
     };
+    use novarocks_sql::column_value_type::ColumnValueType;
     use std::sync::Arc;
 
     fn facts(schema: &SchemaRef, kinds: &[K]) -> ConnectorTablePlanningFacts {
