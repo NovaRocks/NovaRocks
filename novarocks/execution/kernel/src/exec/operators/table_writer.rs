@@ -374,6 +374,8 @@ impl TableWriterOperatorFactory {
             local_partial_source: plan.local_partial_source.clone(),
             #[cfg(novarocks_dev_controls)]
             aggregate_guard: Arc::clone(&plan.aggregate_guard),
+            #[cfg(novarocks_dev_controls)]
+            writer_diagnostics: None,
             state: TableWriterState::Open,
             physical_rows: 0,
             physical_written_bytes,
@@ -472,6 +474,8 @@ struct TableWriterOperator {
     local_partial_source: Option<LocalPreparedWriterPartial>,
     #[cfg(novarocks_dev_controls)]
     aggregate_guard: Arc<dyn TableWriteAggregateFaultHook>,
+    #[cfg(novarocks_dev_controls)]
+    writer_diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
     state: TableWriterState,
     physical_rows: u64,
     physical_written_bytes: Option<novarocks_spi::connector::ConnectorIoBytes>,
@@ -652,6 +656,11 @@ impl OperatorLifecycle for TableWriterOperator {
             return Err(WriterFailure::AlreadyBound.into());
         }
         self.runtime_error = Some(incoming);
+        #[cfg(novarocks_dev_controls)]
+        {
+            self.writer_diagnostics =
+                crate::runtime::writer_diagnostics::WriterDiagnostics::from_runtime(state);
+        }
         if let Err(error) = self.projection.bind_runtime_state(state) {
             self.state = TableWriterState::Failed;
             return Err(error);
@@ -1074,6 +1083,12 @@ impl TableWriterOperator {
                         actual: completion.accepted_rows,
                     }
                     .into());
+                }
+                #[cfg(novarocks_dev_controls)]
+                if let Some(diagnostics) = &self.writer_diagnostics {
+                    for fragment in &completion.fragments {
+                        diagnostics.observe_sealed_fragment(&fragment.bytes);
+                    }
                 }
                 self.writer_completion = Some(completion);
                 self.state = TableWriterState::Producing;

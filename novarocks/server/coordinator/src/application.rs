@@ -1179,7 +1179,18 @@ impl CoordinatorExecutionConfig {
         )
     }
 
-    /// Full original-source composition for the three real statement-entry
+    #[cfg(test)]
+    pub(crate) fn try_with_local_result_bytes_for_test(
+        mut self,
+        bytes: u64,
+    ) -> Result<Self, novarocks_workload_control::WorkError> {
+        let mut declared = self.result_profile.declared();
+        declared.all_objects_bytes[1] = bytes;
+        self.result_profile = CoordinatorResultCapacityProfile::try_new(declared)?;
+        self.try_with_empty_provider_read_profile_for_test()
+    }
+
+    /// Full original-source composition for real statement-entry
     /// tests whose host has no Connector factories and an empty BE topology.
     /// Other lifecycle-only tests keep their explicit original profile.
     #[cfg(test)]

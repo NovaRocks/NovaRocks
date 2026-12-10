@@ -162,55 +162,59 @@ impl RpcRootResultReader {
         self
     }
 
-    /// Observe first Data, actual EOS, and original accepted ACK-only requests.
-    /// Control-only replies cannot spend this finite stream grant or mint EOS.
+    /// Observe original replies without spending the finite stream grant on
+    /// ACK-only requests.
     #[cfg(novarocks_dev_controls)]
     fn observe_read(&self, request: &RootResultRead, response: &RpcRootReadResponse) {
+        use novarocks_failpoint::observation_marker::{ObservationAction, ROOT_ACK_ACCEPTED};
+
+        let RpcRootReadResponse::Owned(reply) = response else {
+            return;
+        };
+        let reply = reply.reply();
+        let identity = request.root_task();
+        if request.wanted().is_none()
+            && request.consumed() > 0
+            && reply.accepted_consumed >= request.consumed()
+        {
+            self.observe_read_marker(identity, ObservationAction::RootAcknowledgement, || {
+                Some(format!(
+                    "{ROOT_ACK_ACCEPTED} root={identity} attempt={} requested={} accepted_consumed={}",
+                    identity.query_execution_id().attempt_id().get(),
+                    request.consumed(),
+                    reply.accepted_consumed,
+                ))
+            });
+        }
+        self.observe_read_marker(identity, ObservationAction::TaskProtocol, || {
+            root_reply_marker(reply)
+        });
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn observe_read_marker(
+        &self,
+        identity: novarocks_execution_contract::task_execution::identity::TaskIdentity,
+        action: novarocks_failpoint::observation_marker::ObservationAction,
+        marker: impl FnOnce() -> Option<String>,
+    ) {
         let Some(controls) = &self.observation_controls else {
             return;
         };
-        let identity = request.root_task();
         if !controls.owns_backend(identity.worker_process_id()) {
             return;
         }
-        let observer = match controls.observation_for(
-            novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
-            identity.query_execution_id(),
-        ) {
-            Ok(Some(observer)) => observer,
-            Ok(None) => return,
+        match controls.observation_for(action.as_str(), identity.query_execution_id()) {
+            Ok(Some(observer)) if observer.is_active() => {
+                if let Some(marker) = marker() {
+                    observer.observe(&marker);
+                }
+            }
+            Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%error, task = %identity, "root read observation refused");
-                return;
             }
-        };
-        if !observer.is_active() {
-            return;
         }
-        let marker = match response {
-            RpcRootReadResponse::Owned(reply) => {
-                let reply = reply.reply();
-                if request.wanted().is_none()
-                    && request.consumed() > 0
-                    && reply.accepted_consumed >= request.consumed()
-                {
-                    observer.observe(&format!(
-                        "{} root={identity} requested={} accepted_consumed={}",
-                        novarocks_failpoint::observation_marker::ROOT_ACK_ACCEPTED,
-                        request.consumed(),
-                        reply.accepted_consumed,
-                    ));
-                }
-                root_reply_marker(reply)
-            }
-            RpcRootReadResponse::Refused(_)
-            | RpcRootReadResponse::AwaitTerminalControl { .. }
-            | RpcRootReadResponse::Deferred(_) => None,
-        };
-        let Some(marker) = marker else {
-            return;
-        };
-        observer.observe(&marker);
     }
 
     /// A finite original-role action holds only the second read, before any

@@ -109,6 +109,18 @@ fn factory(
     max_rows: usize,
     mappings: usize,
 ) -> ExecutionResult<StatisticsMaterializerFactory> {
+    fixture_factory(
+        vec![(SlotId::new(99), ids, blob); mappings],
+        &[SlotId::new(99)],
+        max_rows,
+    )
+}
+
+fn fixture_factory(
+    mappings: Vec<(SlotId, Vec<i32>, String)>,
+    input_slots: &[SlotId],
+    max_rows: usize,
+) -> ExecutionResult<StatisticsMaterializerFactory> {
     use crate::exec::operators::family_fixture::{self, constant_sources};
     use novarocks_expression_types::RootScope;
     use novarocks_physical_plan::{ConstantPools, FragmentId, NodeId, ValueOrigin};
@@ -122,32 +134,34 @@ fn factory(
     let project = NodeId::new(1);
     let ty = FunctionValueType::new(DataType::Utf8, false);
     family_fixture::values(&mut builder, source, &[], &[vec![]]);
-    let definition = builder.constant(
-        project,
-        ty.clone(),
-        constant_sources::utf8(blob.into_boxed_str()),
-    );
-    let root = builder
-        .unit(project)
-        .unwrap()
-        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    let output = builder
-        .add_value(
-            ty,
-            ValueOrigin::Expr {
-                node: project,
-                root,
-            },
-        )
-        .unwrap();
-    builder
-        .add_project(
+    let mut bindings = Vec::with_capacity(mappings.len());
+    let mut assignments = Vec::with_capacity(mappings.len());
+    for (slot, ids, blob) in mappings {
+        let definition = builder.constant(
             project,
-            source,
-            Box::from([(root, output)]),
-            Box::from([output]),
-        )
+            ty.clone(),
+            constant_sources::utf8(blob.into_boxed_str()),
+        );
+        let root = builder
+            .unit(project)
+            .unwrap()
+            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let output = builder
+            .add_value(
+                ty.clone(),
+                ValueOrigin::Expr {
+                    node: project,
+                    root,
+                },
+            )
+            .unwrap();
+        bindings.push((slot, ids));
+        assignments.push((root, output));
+    }
+    let outputs = assignments.iter().map(|&(_, value)| value).collect();
+    builder
+        .add_project(project, source, assignments.into_boxed_slice(), outputs)
         .unwrap();
     let program = family_fixture::compile(
         family_fixture::package(builder, project, ConstantPools::empty(), 1),
@@ -158,24 +172,28 @@ fn factory(
     else {
         panic!("the label author is Project");
     };
-    let expr_id = exprs[0];
-    let mapping = UnpivotValueMapping {
-        input_value_slot_id: SlotId::new(99),
-        constants: vec![
-            UnpivotConstant::Int32List(ids),
-            UnpivotConstant::Scalar {
-                expr_id,
-                nullable: false,
-            },
-            UnpivotConstant::Utf8Map(Vec::new()),
-        ],
-    };
+    assert_eq!(bindings.len(), exprs.len());
+    let mappings = bindings
+        .into_iter()
+        .zip(exprs)
+        .map(|((slot, ids), &expr_id)| UnpivotValueMapping {
+            input_value_slot_id: slot,
+            constants: vec![
+                UnpivotConstant::Int32List(ids),
+                UnpivotConstant::Scalar {
+                    expr_id,
+                    nullable: false,
+                },
+                UnpivotConstant::Utf8Map(Vec::new()),
+            ],
+        })
+        .collect();
     StatisticsMaterializerFactory::from_test_facts(
         program,
         SlotId::new(3),
         vec![SlotId::new(1), SlotId::new(2), SlotId::new(4)],
-        vec![mapping; mappings],
-        &[SlotId::new(99)],
+        mappings,
+        input_slots,
         schema(),
         0,
         max_rows,
@@ -1181,16 +1199,56 @@ fn one_large_artifact_per_batch_does_not_shrink_the_upstream_aggregate() {
 #[test]
 fn one_36_mib_input_is_grouped_by_its_actual_output_layout() {
     let state = RuntimeState::default();
-    let mut source = operator(factory(vec![1], "theta".into(), 4096, 1).unwrap());
-    let bodies = [
-        vec![0x35; 12 << 20],
-        vec![0xa7; 12 << 20],
-        vec![0x01; 12 << 20],
+    // Use the exact fixture also consumed directly by the Native Root session.
+    let rows = [
+        (11, "first", vec![0x35; 12 << 20]),
+        (21, "second", vec![0xa7; 12 << 20]),
+        (31, "third", vec![0x01; 12 << 20]),
     ];
-    let (chunk, weak) = input(&[&bodies[0], &bodies[1], &bodies[2]]);
+    let slots = [SlotId::new(99), SlotId::new(100), SlotId::new(101)];
+    let mappings = slots
+        .into_iter()
+        .zip(&rows)
+        .map(|(slot, (id, blob, _))| (slot, vec![*id], (*blob).to_owned()))
+        .collect();
+    let mut source = operator(fixture_factory(mappings, &slots, 4096).unwrap());
+
+    // Each statistics mapping consumes its corresponding final aggregate
+    // column. This single input batch owns all three distinct bodies.
+    let schema = Arc::new(
+        ChunkSchema::try_new(
+            slots
+                .into_iter()
+                .enumerate()
+                .map(|(index, slot)| {
+                    crate::exec::chunk::ChunkSlotSchema::new_with_field(
+                        slot,
+                        arrow::datatypes::Field::new(
+                            format!("aggregate_{index}"),
+                            DataType::Binary,
+                            false,
+                        ),
+                        None,
+                        None,
+                    )
+                })
+                .collect(),
+        )
+        .unwrap(),
+    );
+    let arrays = rows
+        .each_ref()
+        .map(|(_, _, bytes)| Arc::new(BinaryArray::from_iter_values([bytes.as_slice()])));
+    let weak = arrays.each_ref().map(Arc::downgrade);
+    let columns = arrays.into_iter().map(|array| array as ArrayRef).collect();
+    let chunk = Chunk::try_new_with_chunk_schema(
+        RecordBatch::try_new(schema.arrow_schema_ref(), columns).unwrap(),
+        schema,
+    )
+    .unwrap();
     push(&mut source, &state, chunk).unwrap();
     finish(&mut source, &state).unwrap();
-    for (window, expected) in [&bodies[..2], &bodies[2..]].into_iter().enumerate() {
+    for (window, expected) in [&rows[..2], &rows[2..]].into_iter().enumerate() {
         let permit = permit();
         loop {
             match covered(&mut source, &state, &permit).unwrap() {
@@ -1200,14 +1258,18 @@ fn one_36_mib_input_is_grouped_by_its_actual_output_layout() {
                     ..
                 }) => {
                     assert_eq!(chunk.len(), expected.len());
-                    let body = chunk
-                        .record_batch()
-                        .column(2)
-                        .as_any()
-                        .downcast_ref::<BinaryArray>()
-                        .unwrap();
-                    for (row, bytes) in expected.iter().enumerate() {
-                        assert_eq!(body.value(row), bytes);
+                    let columns = chunk.record_batch().columns();
+                    let ids = columns[0].as_any().downcast_ref::<ListArray>().unwrap();
+                    let labels = columns[1].as_any().downcast_ref::<StringArray>().unwrap();
+                    let bodies = columns[2].as_any().downcast_ref::<BinaryArray>().unwrap();
+                    let properties = columns[3].as_any().downcast_ref::<MapArray>().unwrap();
+                    for (row, (id, label, bytes)) in expected.iter().enumerate() {
+                        let fields = ids.value(row);
+                        let fields = fields.as_any().downcast_ref::<Int32Array>().unwrap();
+                        assert_eq!(fields.values().as_ref(), &[*id]);
+                        assert_eq!(labels.value(row), *label);
+                        assert_eq!(bodies.value(row), bytes.as_slice());
+                        assert_eq!(properties.value_length(row), 0);
                     }
                     assert!(
                         borrowed_root_chunk_storage(
@@ -1228,7 +1290,10 @@ fn one_36_mib_input_is_grouped_by_its_actual_output_layout() {
                 RootStep::Pending(other) => panic!("unexpected continuation: {other:?}"),
             }
         }
-        assert_eq!(weak.upgrade().is_some(), window == 0);
+        assert!(
+            weak.iter()
+                .all(|backing| backing.upgrade().is_some() == (window == 0))
+        );
     }
     assert!(matches!(source.data_next(), NextStep::Finished));
 }

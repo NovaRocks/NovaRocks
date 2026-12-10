@@ -1771,6 +1771,7 @@ async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_rec
         vec![0xa7; 12 << 20],
         vec![0x01; 12 << 20],
     ];
+    // Match the ANALYZE statistics materializer's 36 MiB input fixture.
     let rows: [(&[i32], &str, &[u8]); 3] = [
         (&[11], "first", &bodies[0]),
         (&[21], "second", &bodies[1]),

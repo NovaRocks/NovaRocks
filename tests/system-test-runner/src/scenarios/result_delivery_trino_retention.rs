@@ -115,11 +115,21 @@ impl Scenario for RetainedRoot {
         backends: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        use novarocks_failpoint::observation_marker::ObservationAction;
+
+        let mut observations = Vec::new();
+        for index in 0..backends {
+            observations.push((index, ObservationAction::TaskProtocol.as_str(), None));
+            if self.mode == ProtocolMode::MinimumNewRow {
+                observations.push((index, ObservationAction::RootAcknowledgement.as_str(), None));
+            }
+        }
         Ok(Some(self.intent.freeze_root_observation(
             vec![StatementSpec {
-            sql: self.mode.shape().sql().into(), faults: vec![],
-            observations: (0..backends).map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None)).collect(),
-        }],
+                sql: self.mode.shape().sql().into(),
+                faults: vec![],
+                observations,
+            }],
             backends,
             deadline,
         )?))
@@ -387,8 +397,12 @@ impl Scenario for RetainedRoot {
                     .context("original Root identity is absent")?;
                 let log = context
                     .handle()
-                    .be_current_log_contents(identity.backend_index)?;
+                    .be_stdout_contents(identity.backend_index, 2 * 1024 * 1024)?;
                 let identity_field = format!("root={}", identity.root);
+                let attempt_field = format!(
+                    "attempt={}",
+                    identity.root.query_execution_id().attempt_id().get()
+                );
                 let receipt = log
                     .lines()
                     .find(|line| {
@@ -398,10 +412,16 @@ impl Scenario for RetainedRoot {
                                 .any(|field| field == identity_field)
                             && line
                                 .split_ascii_whitespace()
+                                .any(|field| field == attempt_field)
+                            && line
+                                .split_ascii_whitespace()
+                                .any(|field| field == "requested=3")
+                            && line
+                                .split_ascii_whitespace()
                                 .any(|field| field == "accepted_consumed=3")
                     })
                     .context(
-                        "normal Coordinator never received an accepted ACK for the observed End",
+                        "original BE did not accept the Coordinator ACK for the observed End",
                     )?;
                 evidence["accepted_end_ack"] = json!(receipt);
                 Ok(())

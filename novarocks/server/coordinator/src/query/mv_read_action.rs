@@ -433,16 +433,13 @@ impl State {
             return Poll::Ready(Err(contract("MV read borrowed a foreign original Root")));
         }
         if self.producer.is_none() {
-            self.producer = Some(
-                LocalResultProducer::try_new(
-                    owner.scope(),
-                    owner
-                        .result_window_alias()
-                        .ok_or_else(|| contract("MV read Local delivery is absent"))?,
-                    self.family,
-                )
-                .map_err(contract)?,
-            );
+            self.producer = Some(LocalResultProducer::try_new_with_error(
+                owner.scope(),
+                owner
+                    .result_window_alias()
+                    .ok_or_else(|| contract("MV read Local delivery is absent"))?,
+                self.family,
+            )?);
         }
         let work_owner = owner
             .execution_owner_slot()
