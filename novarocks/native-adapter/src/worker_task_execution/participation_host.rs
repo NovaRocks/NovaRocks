@@ -2564,19 +2564,14 @@ mod tests {
             );
             let filter_installer = Arc::clone(&filter_factory);
             let queries = match node_limit {
-                Some(limit) => crate::rpc_query_context::RpcQueryContextRuntime::new(
-                    Arc::new(
-                        novarocks_memory::MemoryAuthority::observation_only(128 << 20).unwrap(),
-                    ),
-                    Arc::new(
-                        novarocks_memory::LocalMemoryManager::for_worker(
-                            128 << 20,
-                            32 << 20,
-                            limit.get(),
-                        )
-                        .unwrap(),
-                    ),
-                ),
+                Some(limit) => crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::new(
+                    novarocks_memory::LocalMemoryManager::for_worker(
+                        128 << 20,
+                        32 << 20,
+                        limit.get(),
+                    )
+                    .unwrap(),
+                )),
                 None => crate::rpc_query_context::RpcQueryContextRuntime::new_fixture(
                     crate::worker_test_support::test_memory_authority(),
                 ),

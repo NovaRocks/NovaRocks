@@ -103,13 +103,7 @@ impl<O: FundingOperation> FundingRequest<O> {
         holder: MemoryWaitHolder,
         operation: O,
     ) -> Result<Self, CapacityError> {
-        let owns_pool = node
-            .pool
-            .lock()
-            .expect("node memory pool lock")
-            .as_ref()
-            .is_some_and(|availability| availability.owns(scope.query().pool()));
-        if !owns_pool {
+        if !node.owns_pool(scope.query().pool()) {
             return Err(CapacityError::Invalid {
                 detail: "funding request's Task belongs to a different memory pool",
             });

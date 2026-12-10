@@ -31,6 +31,7 @@ pub use limit::{AttemptMemoryLimit, ExceededMemoryLimit, MemoryLimitStatus};
 #[derive(Debug)]
 pub struct LocalMemoryManager {
     process_bound_bytes: u64,
+    service_metadata_bytes: Arc<AtomicU64>,
     worker: Option<WorkerMemory>,
 }
 
@@ -79,9 +80,10 @@ impl std::fmt::Display for QueryMemoryError {
 impl std::error::Error for QueryMemoryError {}
 
 impl LocalMemoryManager {
-    pub const fn for_coordinator(process_bound_bytes: u64) -> Self {
+    pub fn for_coordinator(process_bound_bytes: u64) -> Self {
         Self {
             process_bound_bytes,
+            service_metadata_bytes: Arc::new(AtomicU64::new(0)),
             worker: None,
         }
     }
@@ -98,6 +100,7 @@ impl LocalMemoryManager {
             .ok_or(QueryMemoryError::InvalidLayout)?;
         Ok(Self {
             process_bound_bytes,
+            service_metadata_bytes: Arc::new(AtomicU64::new(0)),
             worker: Some(WorkerMemory {
                 headroom_bytes,
                 administrator_limit_bytes,
@@ -109,6 +112,15 @@ impl LocalMemoryManager {
 
     pub const fn process_bound_bytes(&self) -> u64 {
         self.process_bound_bytes
+    }
+
+    #[cfg(not(loom))]
+    pub fn create_service_observation(&self) -> crate::lane::LaneShards {
+        crate::lane::LaneShards::new_service(&self.service_metadata_bytes)
+    }
+
+    pub fn observation_metadata_bytes(&self) -> u64 {
+        self.service_metadata_bytes.load(Ordering::Acquire)
     }
 
     pub fn headroom_bytes(&self) -> Option<u64> {

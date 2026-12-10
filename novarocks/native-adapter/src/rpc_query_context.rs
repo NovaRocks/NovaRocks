@@ -34,12 +34,12 @@ use novarocks_execution::runtime::{
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_execution_contract::TaskIdentity;
-#[cfg(any(test, novarocks_dev_controls))]
-use novarocks_memory::LimitDimension;
 use novarocks_memory::{
-    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryAuthority, MemoryConsumer,
-    QueryMemoryError, lane::CoverageError,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, QueryMemoryError,
+    lane::CoverageError,
 };
+#[cfg(any(test, novarocks_dev_controls))]
+use novarocks_memory::{LimitDimension, MemoryAuthority};
 use novarocks_types::{QueryExecutionId, UniqueId};
 #[cfg(any(test, novarocks_dev_controls))]
 use std::num::NonZeroU64;
@@ -47,7 +47,6 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct RpcQueryContextRuntime {
-    memory_authority: Arc<MemoryAuthority>,
     mode: QueryMemoryMode,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
@@ -60,6 +59,7 @@ enum QueryMemoryMode {
     Pool(Arc<LocalMemoryManager>),
     #[cfg(any(test, novarocks_dev_controls))]
     Fixture {
+        authority: Arc<MemoryAuthority>,
         work_limit: Option<NonZeroU64>,
     },
 }
@@ -92,16 +92,12 @@ impl From<Option<i64>> for QueryMemoryRequest {
 }
 
 impl RpcQueryContextRuntime {
-    pub(crate) fn new(
-        memory_authority: Arc<MemoryAuthority>,
-        manager: Arc<LocalMemoryManager>,
-    ) -> Self {
-        Self::with_mode(memory_authority, QueryMemoryMode::Pool(manager))
+    pub(crate) fn new(manager: Arc<LocalMemoryManager>) -> Self {
+        Self::with_mode(QueryMemoryMode::Pool(manager))
     }
 
-    fn with_mode(memory_authority: Arc<MemoryAuthority>, mode: QueryMemoryMode) -> Self {
+    fn with_mode(mode: QueryMemoryMode) -> Self {
         Self {
-            memory_authority,
             mode,
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
@@ -111,11 +107,11 @@ impl RpcQueryContextRuntime {
     }
 
     #[cfg(any(test, novarocks_dev_controls))]
-    pub(crate) fn new_fixture(memory_authority: Arc<MemoryAuthority>) -> Self {
-        Self::with_mode(
-            memory_authority,
-            QueryMemoryMode::Fixture { work_limit: None },
-        )
+    pub(crate) fn new_fixture(authority: Arc<MemoryAuthority>) -> Self {
+        Self::with_mode(QueryMemoryMode::Fixture {
+            authority,
+            work_limit: None,
+        })
     }
 
     #[cfg(any(test, novarocks_dev_controls))]
@@ -145,7 +141,7 @@ impl RpcQueryContextRuntime {
             u64::try_from(raw).map_err(|_| RpcTaskAdmissionError::InvalidLimit(raw))?;
             return Err(RpcTaskAdmissionError::NodeQueryMemoryUnsupported);
         }
-        let QueryMemoryMode::Fixture { work_limit } = self.mode else {
+        let QueryMemoryMode::Fixture { work_limit, .. } = self.mode else {
             panic!("fixture settings require a fixture query runtime");
         };
         Ok(work_limit.map(|limit| private.map_or(limit, |request| request.min(limit))))
@@ -245,9 +241,8 @@ impl RpcQueryContextRuntime {
             mem_tracker::query_tracker_label(id.high(), id.low()),
             &process,
         );
-        let memory =
-            QueryMemoryBinding::for_worker_scope(execution, self.memory_authority.clone(), filter)
-                .map_err(RpcTaskAdmissionError::Binding)?;
+        let memory = QueryMemoryBinding::for_worker_scope(execution, manager, filter)
+            .map_err(RpcTaskAdmissionError::Binding)?;
         ParticipationResources::try_new(execution, tracker, memory)
             .map(Arc::new)
             .map_err(RpcTaskAdmissionError::Binding)
@@ -279,7 +274,10 @@ impl RpcQueryContextRuntime {
                 .install_limit_once(limit)
                 .map_err(RpcTaskAdmissionError::Limit)?;
         }
-        let memory = open(&self.memory_authority, work_limit).map_err(|error| {
+        let QueryMemoryMode::Fixture { authority, .. } = &self.mode else {
+            unreachable!("fixture settings require a fixture query runtime");
+        };
+        let memory = open(authority, work_limit).map_err(|error| {
             RpcTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(error))
         })?;
         if work_limit.is_none()

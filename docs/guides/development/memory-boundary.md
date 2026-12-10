@@ -33,7 +33,7 @@ Server 的 `GLOBAL` 已安装 `AttributingAllocator<Jemalloc>`；`--no-default-f
 
 TLS 是无需析构的 const `Cell`，线程只有一个 Q=1 MiB 槽。切槽、同步作用域退出、没有 outer ambient 的显式 helper 退出及达到 Q 时直接发布或 flush。hook 返回后余额 <Q；在途的一笔操作没有先验大小上界。`Q × sampled pins` 排除了在途项，又是独立采样，不能当作瞬时物理峰值上界或结清证明。字节/序号先发布，count/unpin 合成最后一次状态更新。
 
-`Account::create_lane_shards` 总返回 owner 句柄：覆盖态带 16 条 lane，未覆盖态带原因。所有记录、成员节点与 Arc 外壳在账户 gate 外准备，在同一段路径共享 gate 内检查关闭并整组发布；发布段不分配。关闭/退役只看到整组或空组。观测不足经有预算追赶仍不足时报告缺口，不挤占资金区。真实分配（含 R1 small）、slot pin 或强句柄都能保留记录；不能从零 tagged 字节推断可回收。
+`LocalMemoryManager::create_service_observation` 从观测区准备 16 条分片，整组返回作用域句柄。记录紧缺时先做有界回收，仍无法准备整组时返回带原因的未覆盖句柄。Service 的分片只做归属观测，开销由进程 headroom 承担。真实分配（含 R1 small）、slot pin 或强句柄都能保留记录。回收同时核对记录拥有者、实际分配计数与 pin。
 
 `LaneShards::run` 只暴露同步闭包；线程首次使用顺序取号模 16，之后固定选片，TLS 不可用才按栈选片。私有同线程 guard 在正常返回及 unwind flush 并恢复 outer。未覆盖或所选分片封口时，owner scope 遮蔽外层 ambient，带来源分配落到本线程角色的未归属；合法 explicit 仍优先，遮蔽本身不进槽、不解析、不 pin。资金域 `Lane::run` 保留原有失败回落语义，应用须把它组合在同一 owner 的外层作用域内。资金 writer 仍独占。
 

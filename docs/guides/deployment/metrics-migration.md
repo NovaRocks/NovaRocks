@@ -145,4 +145,5 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 `novarocks_memory_pool_residual_bytes` 查看 scope 关闭后仍存活的字节。
 旧 `novarocks_memory_work_records`、`novarocks_memory_work_bytes` 与
 `novarocks_memory_work_observation_revision` 已退出。旧批量阈值、余额估算和
-`novarocks_memory_settlement_*` 同步退出。RSS、分配器和归属读数各自保持原口径。
+`novarocks_memory_settlement_*` 同步退出。RSS、分配器和归属读数各自沿原采样源。
+`novarocks_memory_observation_metadata_bytes` 报告进程仍持有的 Service 观测分片元数据，由 headroom 承担。

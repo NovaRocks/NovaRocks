@@ -15,10 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Carries the original query's memory scope and allocation observation.
+use super::execution_runtime::ExecutionRuntime;
 use novarocks_execution_contract::TaskIdentity;
 use novarocks_memory::{
-    Account, CapacityError, ExternalRef, MemoryAuthority, MemoryConsumer, MemoryScope,
-    lane::CoverageError,
+    Account, CapacityError, ExternalRef, LocalMemoryManager, MemoryAuthority, MemoryConsumer,
+    MemoryScope, lane::CoverageError,
 };
 use novarocks_types::identity::QueryExecutionId;
 use std::sync::Arc;
@@ -62,7 +63,6 @@ impl std::error::Error for QueryMemoryBindingError {
 #[derive(Clone)]
 pub struct QueryMemoryBinding {
     execution: QueryExecutionId,
-    authority: Arc<MemoryAuthority>,
     owner: QueryMemoryOwner,
     observation: novarocks_memory::lane::LaneShards,
 }
@@ -70,7 +70,10 @@ pub struct QueryMemoryBinding {
 #[derive(Clone)]
 enum QueryMemoryOwner {
     Worker(MemoryScope),
-    Fixture(Account),
+    Fixture {
+        authority: Arc<MemoryAuthority>,
+        account: Account,
+    },
 }
 
 impl QueryMemoryBinding {
@@ -99,27 +102,32 @@ impl QueryMemoryBinding {
         }
         Ok(Self {
             execution,
-            authority,
-            owner: QueryMemoryOwner::Fixture(account),
+            owner: QueryMemoryOwner::Fixture { authority, account },
             observation,
         })
     }
 
     pub fn for_worker_scope(
         execution: QueryExecutionId,
-        authority: Arc<MemoryAuthority>,
+        manager: &LocalMemoryManager,
         scope: MemoryScope,
     ) -> Result<Self, QueryMemoryBindingError> {
         let id = execution.query_id();
         if scope.query().id() != ExternalRef::new(id.high() as u64, id.low() as u64) {
             return Err(QueryMemoryBindingError::QueryIdentityMismatch);
         }
-        let observation = authority.root().create_lane_shards();
+        if !manager
+            .pool()
+            .is_some_and(|pool| std::ptr::eq(pool, scope.query().pool()))
+        {
+            return Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
+                detail: "query scope belongs to a different memory pool",
+            }));
+        }
         Ok(Self {
             execution,
-            authority,
             owner: QueryMemoryOwner::Worker(scope),
-            observation,
+            observation: manager.create_service_observation(),
         })
     }
 
@@ -133,7 +141,7 @@ impl QueryMemoryBinding {
     pub fn memory_scope(&self) -> Option<&MemoryScope> {
         match &self.owner {
             QueryMemoryOwner::Worker(scope) => Some(scope),
-            QueryMemoryOwner::Fixture(_) => None,
+            QueryMemoryOwner::Fixture { .. } => None,
         }
     }
 
@@ -159,10 +167,13 @@ impl QueryMemoryBinding {
         self.execution
     }
     pub fn authority(&self) -> &Arc<MemoryAuthority> {
-        &self.authority
+        let QueryMemoryOwner::Fixture { authority, .. } = &self.owner else {
+            panic!("only a fixture query memory binding owns a legacy authority");
+        };
+        authority
     }
     pub fn account(&self) -> &Account {
-        let QueryMemoryOwner::Fixture(account) = &self.owner else {
+        let QueryMemoryOwner::Fixture { account, .. } = &self.owner else {
             panic!("only a fixture query memory binding owns an account");
         };
         account
@@ -171,7 +182,9 @@ impl QueryMemoryBinding {
     /// never recovered from an attempt ID or current thread.
     pub fn delivery_account(&self) -> Option<&Account> {
         match &self.owner {
-            QueryMemoryOwner::Fixture(account) => account.work_limit_bytes().map(|_| account),
+            QueryMemoryOwner::Fixture { account, .. } => {
+                account.work_limit_bytes().map(|_| account)
+            }
             QueryMemoryOwner::Worker(_) => None,
         }
     }
@@ -224,7 +237,49 @@ impl QueryMemoryBinding {
     pub fn observation(&self) -> &novarocks_memory::lane::LaneShards {
         &self.observation
     }
-    pub fn validate_task(
+    pub fn validate_task_runtime(
+        &self,
+        identity: TaskIdentity,
+        runtime: &ExecutionRuntime,
+    ) -> Result<(), QueryMemoryBindingError> {
+        if identity.query_execution_id() != self.execution {
+            return Err(QueryMemoryBindingError::TaskAttemptMismatch);
+        }
+        match &self.owner {
+            QueryMemoryOwner::Worker(scope)
+                if runtime.node_memory().owns_pool(scope.query().pool()) =>
+            {
+                Ok(())
+            }
+            QueryMemoryOwner::Worker(_) => {
+                Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
+                    detail: "query scope belongs to a different runtime memory pool",
+                }))
+            }
+            QueryMemoryOwner::Fixture { .. } => {
+                self.validate_fixture_authority(runtime.fixture_authority())
+            }
+        }
+    }
+
+    fn validate_fixture_authority(
+        &self,
+        runtime_authority: Option<&Arc<MemoryAuthority>>,
+    ) -> Result<(), QueryMemoryBindingError> {
+        if let QueryMemoryOwner::Fixture { authority, account } = &self.owner
+            && runtime_authority.is_some_and(|runtime| Arc::ptr_eq(runtime, authority))
+        {
+            return authority
+                .validate_account(account)
+                .map_err(QueryMemoryBindingError::Authority);
+        }
+        Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
+            detail: "account belongs to another authority",
+        }))
+    }
+
+    #[cfg(test)]
+    fn validate_task(
         &self,
         identity: TaskIdentity,
         runtime_authority: &Arc<MemoryAuthority>,
@@ -232,17 +287,7 @@ impl QueryMemoryBinding {
         if identity.query_execution_id() != self.execution {
             return Err(QueryMemoryBindingError::TaskAttemptMismatch);
         }
-        if !Arc::ptr_eq(runtime_authority, &self.authority) {
-            return Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
-                detail: "account belongs to another authority",
-            }));
-        }
-        if let QueryMemoryOwner::Fixture(account) = &self.owner {
-            runtime_authority
-                .validate_account(account)
-                .map_err(QueryMemoryBindingError::Authority)?;
-        }
-        Ok(())
+        self.validate_fixture_authority(Some(runtime_authority))
     }
 }
 #[cfg(test)]

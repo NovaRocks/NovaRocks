@@ -353,7 +353,7 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
     for (administrator, expected_limit) in [(64 << 20, 64 << 20), (128 << 20, 96 << 20)] {
         let manager =
             Arc::new(LocalMemoryManager::for_worker(256 << 20, 0, administrator).unwrap());
-        let runtime = RpcQueryContextRuntime::new(authority(32), manager.clone());
+        let runtime = RpcQueryContextRuntime::new(manager.clone());
         let context = runtime
             .establish_pooled_resources(
                 &manager,
@@ -405,9 +405,8 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
         work_bytes: None,
         node_query_bytes: Some(0),
     };
-    let observation = authority(32);
     let manager = Arc::new(LocalMemoryManager::for_worker(128 << 20, 0, 64 << 20).unwrap());
-    let runtime = RpcQueryContextRuntime::new(observation.clone(), manager.clone());
+    let runtime = RpcQueryContextRuntime::new(manager.clone());
     let attempt = Arc::new(AttemptMemoryLimit::new());
     assert!(matches!(
         runtime.establish_pooled_resources(
@@ -422,11 +421,11 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
         Err(RpcTaskAdmissionError::InvalidLimit(-1))
     ));
     assert_eq!(manager.live_queries(), 0);
-    assert_eq!(observation.live_accounts(), 1);
+    assert_eq!(manager.observation_metadata_bytes(), 0);
     let context = runtime
         .establish_pooled_resources(&manager, execution(40), request, &attempt)
         .unwrap();
-    assert_eq!(observation.live_accounts(), 1);
+    assert!(manager.observation_metadata_bytes() > 0);
     let scope = context.memory_binding().memory_scope().unwrap();
     assert_eq!(scope.query().limit_bytes(), 0);
     assert_eq!(scope.try_prepaid(0).unwrap().bytes(), 0);

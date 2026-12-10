@@ -3922,15 +3922,9 @@ mod tests {
                 novarocks_memory::MemoryConsumer::Stage(task.stage_id().get()),
             )
             .unwrap();
-        let mut config = novarocks_memory::AuthorityConfig::new(32 << 20, 32 << 20, 0);
-        config.max_accounts = 16;
-        config.max_active_owners = 16;
-        config.event_capacity = 32;
-        config.metadata_budget_bytes = 64 << 10;
-        let authority = Arc::new(novarocks_memory::MemoryAuthority::new(config).unwrap());
         let binding = QueryMemoryBinding::for_worker_scope(
             task.query_execution_id(),
-            authority,
+            &manager,
             scope.clone(),
         )
         .unwrap();

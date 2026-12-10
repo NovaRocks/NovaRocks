@@ -44,6 +44,7 @@ use crate::workload_lifecycle::{
 use axum::routing::post;
 use novarocks_query::serving_admission::CoordinatorServingState;
 
+use novarocks_memory::LocalMemoryManager;
 use novarocks_native_adapter::management_http::ManagementWork;
 
 use super::CoordinatorMetricsRegistry;
@@ -55,7 +56,7 @@ struct CoordinatorManagementState {
     serving_reader: Arc<dyn CoordinatorServingSnapshotReader>,
     cluster_reader: Arc<dyn WorkerClusterSnapshotReader>,
     coordinator: Arc<CoordinatorNodeIdentity>,
-    process_bound_bytes: u64,
+    local_memory: Arc<LocalMemoryManager>,
     catalog_activity: Option<Weak<dyn novarocks_catalog::CatalogApplicationPort>>,
     #[cfg(novarocks_dev_controls)]
     statement_observation: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
@@ -203,7 +204,7 @@ async fn process_memory_snapshot(
                 .as_ref()
                 .map(|memory| memory.sample());
             axum::Json(ProcessMemoryManagementSnapshot::new(
-                state.process_bound_bytes,
+                state.local_memory.process_bound_bytes(),
                 observation,
             ))
             .into_response()
@@ -318,7 +319,7 @@ pub(crate) fn coordinator_management_router_with_readers(
     #[cfg(novarocks_dev_controls)] convergence_reader: Option<
         Arc<dyn QueryLifecycleConvergenceReader>,
     >,
-    process_bound_bytes: u64,
+    local_memory: Arc<LocalMemoryManager>,
     catalog_activity: Option<Weak<dyn novarocks_catalog::CatalogApplicationPort>>,
     access: HttpAccess,
     #[cfg(novarocks_dev_controls)] statement_observation: Option<
@@ -331,7 +332,7 @@ pub(crate) fn coordinator_management_router_with_readers(
         serving_reader,
         cluster_reader,
         coordinator,
-        process_bound_bytes,
+        local_memory,
         catalog_activity,
         #[cfg(novarocks_dev_controls)]
         statement_observation: statement_observation.clone(),
@@ -579,6 +580,7 @@ mod tests {
     use novarocks_http_access::{
         CATALOG_ACTIVITY_PATH, CLUSTER_PATH, HttpAccess, MEMORY_AUTHORITY_PATH, WORKERS_PATH,
     };
+    use novarocks_memory::LocalMemoryManager;
     use novarocks_native_adapter::management_http::ManagementWork;
     use tower::ServiceExt;
 
@@ -661,6 +663,10 @@ mod tests {
         )
     }
 
+    fn test_local_memory() -> Arc<LocalMemoryManager> {
+        Arc::new(LocalMemoryManager::for_coordinator(PROCESS_MEMORY_BOUND))
+    }
+
     fn router(
         _debug_enabled: bool,
         lifecycle: Arc<CoordinatorServingLifecycle>,
@@ -674,7 +680,7 @@ mod tests {
             test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             Some(Arc::new(EmptyConvergenceReader)),
-            PROCESS_MEMORY_BOUND,
+            test_local_memory(),
             None,
             test_access(),
             #[cfg(novarocks_dev_controls)]
@@ -701,7 +707,7 @@ mod tests {
             test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,
-            PROCESS_MEMORY_BOUND,
+            test_local_memory(),
             None,
             test_access(),
             #[cfg(novarocks_dev_controls)]
@@ -778,7 +784,7 @@ mod tests {
                 test_coordinator_identity(),
                 #[cfg(novarocks_dev_controls)]
                 None,
-                PROCESS_MEMORY_BOUND,
+                test_local_memory(),
                 None,
                 access,
                 #[cfg(novarocks_dev_controls)]
@@ -873,7 +879,7 @@ mod tests {
             test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,
-            PROCESS_MEMORY_BOUND,
+            test_local_memory(),
             None,
             test_access(),
             #[cfg(novarocks_dev_controls)]
@@ -1024,7 +1030,7 @@ mod tests {
             test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,
-            PROCESS_MEMORY_BOUND,
+            test_local_memory(),
             Some(Arc::downgrade(&owner)),
             test_access(),
             #[cfg(novarocks_dev_controls)]
@@ -1174,7 +1180,7 @@ mod tests {
             test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,
-            PROCESS_MEMORY_BOUND,
+            test_local_memory(),
             None,
             test_access(),
             #[cfg(novarocks_dev_controls)]

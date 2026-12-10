@@ -39,7 +39,10 @@ impl Fixture {
         window: usize,
         order: ExchangeInputOrder,
         ordinal: i64,
-        scope: Option<&novarocks_memory::MemoryScope>,
+        memory: Option<(
+            &novarocks_memory::LocalMemoryManager,
+            &novarocks_memory::MemoryScope,
+        )>,
     ) -> Self {
         let limits = ExchangeFlowLimits::try_new(
             window,
@@ -82,9 +85,8 @@ impl Fixture {
             .unwrap(),
         );
         let recipe = prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
-        let binding = scope.map(|scope| {
-            let authority = crate::runtime::execution_runtime::test_memory_authority();
-            QueryMemoryBinding::for_worker_scope(query, authority, scope.clone()).unwrap()
+        let binding = memory.map(|(manager, scope)| {
+            QueryMemoryBinding::for_worker_scope(query, manager, scope.clone()).unwrap()
         });
         let owner = registry
             .register(
@@ -330,9 +332,19 @@ fn a_gap_in_piggybacked_lengths_cannot_mint_an_unproved_byte_offset() {
 #[test]
 fn required_and_optional_credit_use_the_same_original_query_limit() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    let (_manager, scope) = receiver_pool(1 << 20, 64 * 1024);
-    let first = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 1, Some(&scope));
-    let other = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 2, Some(&scope));
+    let (manager, scope) = receiver_pool(1 << 20, 64 * 1024);
+    let first = Fixture::with_memory(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        1,
+        Some((&manager, &scope)),
+    );
+    let other = Fixture::with_memory(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        2,
+        Some((&manager, &scope)),
+    );
     const UNIT: u64 = 40 * 1024;
     assert_eq!(
         first
@@ -479,7 +491,12 @@ fn a_required_grant_waits_for_pool_refund_and_publishes_only_once() {
         )
         .unwrap();
     let occupied = blocker_scope.try_prepaid(64 * 1024).unwrap();
-    let f = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 1, Some(&scope));
+    let f = Fixture::with_memory(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        1,
+        Some((&manager, &scope)),
+    );
     assert_eq!(f.backlog(f.a, 1, 0, 7, &[7]).credit_end_offset, 0);
     assert!(matches!(f.owner.state().waiting_for_pool, Some((stream, _)) if stream == f.a));
     for first_poll in [true, false] {
@@ -502,9 +519,19 @@ fn a_required_grant_waits_for_pool_refund_and_publishes_only_once() {
 
 #[test]
 fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
-    let (_manager, scope) = receiver_pool(1 << 20, 64 * 1024);
-    let f = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 1, Some(&scope));
-    let held = Fixture::with_memory(96 * 1024, ExchangeInputOrder::Unordered, 2, Some(&scope));
+    let (manager, scope) = receiver_pool(1 << 20, 64 * 1024);
+    let f = Fixture::with_memory(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        1,
+        Some((&manager, &scope)),
+    );
+    let held = Fixture::with_memory(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        2,
+        Some((&manager, &scope)),
+    );
     const UNIT: u64 = 40 * 1024;
     assert_eq!(
         held.backlog(held.a, 1, 0, UNIT, &[UNIT]).credit_end_offset,
@@ -558,18 +585,18 @@ fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
 
 #[test]
 fn the_last_claim_defers_the_original_optional_range_to_the_next_data_step() {
-    let (_manager, scope) = receiver_pool(1 << 20, 64 * 1024);
+    let (manager, scope) = receiver_pool(1 << 20, 64 * 1024);
     let f = Fixture::with_memory(
         96 * 1024,
         ExchangeInputOrder::OrderedPerStream,
         1,
-        Some(&scope),
+        Some((&manager, &scope)),
     );
     let held = Fixture::with_memory(
         96 * 1024,
         ExchangeInputOrder::OrderedPerStream,
         2,
-        Some(&scope),
+        Some((&manager, &scope)),
     );
     const UNIT: u64 = 40 * 1024;
     assert_eq!(

@@ -344,15 +344,13 @@ fn nested_rows_keep_child_nulls_and_empty_lists() {
 #[test]
 fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
     use novarocks_memory::{
-        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryAuthority, MemoryConsumer,
-        MemoryLimitStatus,
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
     };
     use novarocks_types::{
         QueryId,
         identity::{AttemptId, QueryExecutionId},
     };
 
-    let authority = Arc::new(MemoryAuthority::observation_only(1 << 30).unwrap());
     let query = QueryId::new(97301, 97302);
     let manager = LocalMemoryManager::for_worker(1 << 30, 1 << 29, 1 << 20).unwrap();
     let context = manager
@@ -366,7 +364,7 @@ fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
         .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
-    let memory = QueryMemoryBinding::for_worker_scope(execution, authority, scope).unwrap();
+    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
 
     let factory = factory();
     let mut builder = OutputBatchBuilder::new(policy(8, 1024));

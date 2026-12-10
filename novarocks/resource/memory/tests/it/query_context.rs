@@ -230,8 +230,8 @@ fn covered_regions_preserve_pending_bytes_until_a_large_report() {
     let covered = RecordStorePin::Global
         .acquire(1, ResponsibilityClass::Service, RecordRegion::Observation)
         .unwrap();
-    let observation = novarocks_memory::MemoryAuthority::observation_only(4 * MIB).unwrap();
-    let service = observation.root().create_lane_shards();
+    let service = manager.create_service_observation();
+    assert!(manager.observation_metadata_bytes() > 0);
     let allocator = AttributingAllocator::new(System);
     let small = Layout::from_size_align(512, 8).unwrap();
     let large = Layout::from_size_align(MIB as usize, 8).unwrap();

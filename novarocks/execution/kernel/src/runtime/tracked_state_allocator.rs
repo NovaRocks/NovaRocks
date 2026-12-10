@@ -24,14 +24,8 @@ use crate::runtime::task::ExecutionFailure;
 use allocator_api2::alloc::Allocator;
 use novarocks_expression::ScalarRetentionAllocator;
 use novarocks_functions::{AggregateStateAllocator, KernelDiagnostic, KernelFailure};
-use novarocks_memory::attribution::{
-    ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES, binding::flush_current,
-    explicit::ExplicitOwner, scope::AmbientStepObservation,
-};
-use novarocks_memory::{
-    Account, CapacityError, FundingAdmissionError, FundingDomain, FundingScope, MemoryScope,
-    PooledFundingDomain, PooledFundingError,
-};
+use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
+use novarocks_memory::{CapacityError, MemoryScope, PooledFundingDomain, PooledFundingError};
 use std::{
     alloc::Layout,
     ptr::NonNull,
@@ -43,7 +37,7 @@ use std::{
 /// never undercounts live backing.
 pub(crate) struct TrackedStateAllocator<C = ()> {
     tracker: Option<Arc<MemTracker>>,
-    funded: Option<StateFunding>,
+    funded: Option<PooledStateAllocator>,
     _creation: C,
 }
 
@@ -61,25 +55,19 @@ impl TrackedStateAllocator {
         binding: Option<&QueryMemoryBinding>,
     ) -> Result<Self, KernelFailure> {
         let mut host = Self::new(tracker);
-        if let Some(binding) = binding {
-            if let Some(scope) = binding.memory_scope() {
-                let state = PooledStateAllocator::new(scope, 0)
-                    .map_err(|cause| ExecutionFailure::pooled_kernel_refusal(scope, cause))?;
-                host.funded = Some(StateFunding::Pool(state));
-            } else if let Some(work) = binding.delivery_account() {
-                let domain = work.create_domain(0).map_err(funded_refusal)?;
-                host.funded = Some(StateFunding::Legacy(FundedStateAllocator::new(domain)));
-            }
+        if let Some(scope) = binding.and_then(QueryMemoryBinding::memory_scope) {
+            let state = PooledStateAllocator::new(scope, 0)
+                .map_err(|cause| ExecutionFailure::pooled_kernel_refusal(scope, cause))?;
+            host.funded = Some(state);
         }
         Ok(host)
     }
 
     #[cfg(test)]
     pub(crate) fn refuse_next_funded_layout(&self) {
-        let StateFunding::Legacy(allocator) = self.funded.as_ref().unwrap() else {
-            panic!("legacy adapter injection requires a legacy test binding");
-        };
-        allocator
+        self.funded
+            .as_ref()
+            .expect("the test installs a pool-backed state allocator")
             .refuse_next_layout
             .store(true, std::sync::atomic::Ordering::Release);
     }
@@ -131,33 +119,11 @@ pub(crate) fn expression_allocation_host_with_creation<C: Send + Sync + 'static>
     })
 }
 
-enum StateFunding {
-    Legacy(FundedStateAllocator),
-    Pool(PooledStateAllocator),
-}
-
-impl StateFunding {
-    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
-        match self {
-            Self::Legacy(allocator) => allocator.allocate(layout),
-            Self::Pool(allocator) => allocator.allocate(layout),
-        }
-    }
-
-    unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
-        // SAFETY: the caller returns this exact host's original block.
-        unsafe {
-            match self {
-                Self::Legacy(allocator) => allocator.release(block, layout),
-                Self::Pool(allocator) => allocator.release(block, layout),
-            };
-        }
-    }
-}
-
 struct PooledStateAllocator {
     domain: PooledFundingDomain,
     turn: Mutex<()>,
+    #[cfg(test)]
+    refuse_next_layout: std::sync::atomic::AtomicBool,
 }
 
 struct TrimPooled<'a>(&'a PooledFundingDomain);
@@ -173,6 +139,8 @@ impl PooledStateAllocator {
         Ok(Self {
             domain: PooledFundingDomain::open(scope, "TrackedState", initial)?,
             turn: Mutex::new(()),
+            #[cfg(test)]
+            refuse_next_layout: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -199,7 +167,16 @@ impl PooledStateAllocator {
         let funding = self.domain.prepay(bytes)?;
         let origin = self.domain.explicit_owner();
         let result = funding.run(|| {
-            origin.allocate_with(layout, || allocator_api2::alloc::Global.allocate(layout))
+            origin.allocate_with(layout, || {
+                #[cfg(test)]
+                if self
+                    .refuse_next_layout
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    return Err(allocator_api2::alloc::AllocError);
+                }
+                allocator_api2::alloc::Global.allocate(layout)
+            })
         })?;
         if let Err(cause) = funding.check_funded() {
             if let Ok(block) = result {
@@ -233,12 +210,12 @@ impl PooledStateAllocator {
 
 /// Optional source custody opens its domain only at its first actual
 /// backing request. Declines leave no metadata-only grant behind.
-pub(crate) struct PooledRetainedScalarAllocator {
+pub(crate) struct RetainedScalarAllocator {
     owner: MemoryScope,
     funded: Mutex<Option<PooledStateAllocator>>,
 }
 
-impl PooledRetainedScalarAllocator {
+impl RetainedScalarAllocator {
     pub(crate) fn new(owner: MemoryScope) -> Self {
         Self {
             owner,
@@ -247,9 +224,9 @@ impl PooledRetainedScalarAllocator {
     }
 }
 
-impl std::panic::RefUnwindSafe for PooledRetainedScalarAllocator {}
+impl std::panic::RefUnwindSafe for RetainedScalarAllocator {}
 
-unsafe impl ScalarRetentionAllocator for PooledRetainedScalarAllocator {
+unsafe impl ScalarRetentionAllocator for RetainedScalarAllocator {
     fn try_allocate(&self, layout: Layout) -> Result<Option<NonNull<u8>>, KernelFailure> {
         if layout.size() == 0 {
             return Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
@@ -300,36 +277,6 @@ unsafe impl ScalarRetentionAllocator for PooledRetainedScalarAllocator {
 /// One original host owns one funding lane across its real container blocks.
 /// The writer holds prospective rights across allocator entry. Exact facts
 /// from the explicit source replace that prospective funding on success.
-struct FundedStateAllocator {
-    origin: ExplicitOwner,
-    domain: FundingDomain,
-    turn: Mutex<()>,
-    #[cfg(test)]
-    refuse_next_layout: std::sync::atomic::AtomicBool,
-}
-
-struct EndAllocationTurn<'a> {
-    domain: &'a FundingDomain,
-    scope: Option<FundingScope>,
-}
-
-impl EndAllocationTurn<'_> {
-    fn finish(mut self) -> novarocks_memory::StepReceipt {
-        let receipt = self.scope.take().expect("one state writer").finish();
-        self.domain.trim_idle_to(0);
-        receipt
-    }
-}
-
-impl Drop for EndAllocationTurn<'_> {
-    fn drop(&mut self) {
-        if let Some(scope) = self.scope.take() {
-            scope.finish();
-            self.domain.trim_idle_to(0);
-        }
-    }
-}
-
 #[derive(Debug)]
 struct FundedRefusal(CapacityError);
 
@@ -367,78 +314,6 @@ fn underlying_refusal(layout: Layout, cause: allocator_api2::alloc::AllocError) 
     ))
 }
 
-impl FundedStateAllocator {
-    fn new(domain: FundingDomain) -> Self {
-        Self {
-            origin: domain.lane().explicit_owner(),
-            domain,
-            turn: Mutex::new(()),
-            #[cfg(test)]
-            refuse_next_layout: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
-        self.try_allocate(layout)
-            .map_err(funded_refusal)?
-            .map(NonNull::cast)
-            .map_err(|cause| underlying_refusal(layout, cause))
-    }
-
-    fn try_allocate(
-        &self,
-        layout: Layout,
-    ) -> Result<Result<NonNull<[u8]>, allocator_api2::alloc::AllocError>, CapacityError> {
-        let _turn = self
-            .turn
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        // An active writer prevents maintenance from reclaiming the exact
-        // prospective backing between refill and the allocator callback.
-        let _writer = EndAllocationTurn {
-            domain: &self.domain,
-            scope: Some(self.domain.activate(0)?),
-        };
-        self.domain.refill(funded_layout_bytes(layout)?)?;
-        self.allocate_admitted(layout)
-    }
-
-    fn allocate_admitted(
-        &self,
-        layout: Layout,
-    ) -> Result<Result<NonNull<[u8]>, allocator_api2::alloc::AllocError>, CapacityError> {
-        self.domain
-            .lane()
-            .try_run_funded(&mut AmbientStepObservation::default(), || {
-                self.origin.allocate_with(layout, || {
-                    #[cfg(test)]
-                    if self
-                        .refuse_next_layout
-                        .swap(false, std::sync::atomic::Ordering::AcqRel)
-                    {
-                        return Err(allocator_api2::alloc::AllocError);
-                    }
-                    allocator_api2::alloc::Global.allocate(layout)
-                })
-            })
-    }
-
-    unsafe fn release(&self, pointer: NonNull<u8>, layout: Layout) {
-        let _turn = self
-            .turn
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        // SAFETY: the caller returns this exact host's original block.
-        unsafe {
-            self.origin.deallocate_with(layout, || {
-                allocator_api2::alloc::Global.deallocate(pointer, layout);
-            });
-        }
-        flush_current();
-        self.domain.trim_idle_to(0);
-    }
-}
-
 fn funded_layout_bytes(layout: Layout) -> Result<u64, CapacityError> {
     let footer = if layout.size() >= ATTRIBUTION_THRESHOLD_BYTES {
         ATTRIBUTION_TOKEN_BYTES
@@ -452,110 +327,6 @@ fn funded_layout_bytes(layout: Layout) -> Result<u64, CapacityError> {
         .ok_or(CapacityError::Invalid {
             detail: "state backing request exceeds funding width",
         })
-}
-
-/// The expression and its actual backing aliases share this original Work
-/// capability. Open the lane with its first physical request so that a
-/// reversible refusal cannot leave a metadata-only commitment behind.
-pub(crate) struct RetainedScalarAllocator {
-    work: Account,
-    funded: Mutex<Option<FundedStateAllocator>>,
-}
-
-// The Work's synchronized capability has no exposed interior mutation. A
-// retained allocation unwinds its writer before the backing can escape.
-impl std::panic::RefUnwindSafe for RetainedScalarAllocator {}
-
-impl RetainedScalarAllocator {
-    pub(crate) fn new(work: Account) -> Self {
-        Self {
-            work,
-            funded: Mutex::new(None),
-        }
-    }
-
-    fn original_failure(&self, cause: CapacityError) -> KernelFailure {
-        funded_refusal(self.work.work_terminal_failure().unwrap_or(cause))
-    }
-}
-
-// Successful blocks use the same original funding lane and physical allocator
-// on allocation and release. The mutex covers first installation and all users.
-unsafe impl ScalarRetentionAllocator for RetainedScalarAllocator {
-    fn try_allocate(&self, layout: Layout) -> Result<Option<NonNull<u8>>, KernelFailure> {
-        if layout.size() == 0 {
-            return Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
-                "scalar retention backing has no size",
-            )));
-        }
-        let bytes = funded_layout_bytes(layout).map_err(funded_refusal)?;
-        let mut state = self
-            .funded
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let mut opened = None;
-        let initial = state.is_none();
-        let funded = if let Some(funded) = state.as_ref() {
-            funded
-        } else {
-            let domain = match self.work.create_optional_domain(bytes) {
-                Ok(domain) => domain,
-                Err(FundingAdmissionError::Declined(_)) => return Ok(None),
-                Err(FundingAdmissionError::Failed(cause)) => return Err(funded_refusal(cause)),
-            };
-            opened.insert(FundedStateAllocator::new(domain))
-        };
-        let scope = if initial {
-            funded
-                .domain
-                .activate(0)
-                .map_err(|cause| self.original_failure(cause))?
-        } else {
-            match funded.domain.activate_optional(bytes) {
-                Ok(scope) => scope,
-                Err(FundingAdmissionError::Declined(_)) => return Ok(None),
-                Err(FundingAdmissionError::Failed(cause)) => return Err(funded_refusal(cause)),
-            }
-        };
-        let writer = EndAllocationTurn {
-            domain: &funded.domain,
-            scope: Some(scope),
-        };
-        let allocation = funded.allocate_admitted(layout);
-        let settlement = writer.finish();
-        let pointer = allocation
-            .map_err(|cause| self.original_failure(cause))?
-            .map(NonNull::cast)
-            .map_err(|cause| underlying_refusal(layout, cause))?;
-        if let Err(cause) = settlement.next_step {
-            // SAFETY: this turn just allocated the block, and it has never
-            // escaped the funding owner.
-            unsafe { funded.release(pointer, layout) };
-            return Err(funded_refusal(cause));
-        }
-        if initial {
-            *state = opened;
-        }
-        Ok(Some(pointer))
-    }
-
-    unsafe fn release(&self, pointer: NonNull<u8>, layout: Layout) {
-        let state = self
-            .funded
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let funded = state.as_ref().expect("retained backing pins its allocator");
-        // SAFETY: the caller returns this live original allocation once.
-        unsafe { funded.release(pointer, layout) };
-    }
-}
-
-impl Drop for FundedStateAllocator {
-    fn drop(&mut self) {
-        self.domain
-            .stop_producing()
-            .expect("last state owner has no allocation turn or external bound");
-    }
 }
 
 impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
@@ -732,22 +503,21 @@ mod tests {
     #[test]
     fn scalar_memory_retention_propagates_a_real_allocator_refusal_after_grant() {
         use novarocks_functions::allocation_failure::{AllocationRefusal, AllocatorRequestRefusal};
-        use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
         use std::error::Error;
-        use std::num::NonZeroU64;
 
-        let mut config = AuthorityConfig::new(1 << 20, 1 << 20, 0);
-        config.max_accounts = 16;
-        config.max_active_owners = 8;
-        config.metadata_budget_bytes = 16 << 10;
-        let authority = MemoryAuthority::new(config).unwrap();
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1 << 18).unwrap())
+        let manager = LocalMemoryManager::for_worker(1 << 20, 0, 1 << 18).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let scope = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
-        let allocator = RetainedScalarAllocator::new(work.clone());
+        let allocator = RetainedScalarAllocator::new(scope);
         let layout = Layout::from_size_align(32, 8).unwrap();
         let existing = allocator.try_allocate(layout).unwrap().unwrap();
-        let before = work.work_committed_bytes();
+        let before = query.accounted_bytes();
         allocator
             .funded
             .lock()
@@ -761,9 +531,8 @@ mod tests {
         while !cause.is::<AllocationRefusal<AllocatorRequestRefusal>>() {
             cause = cause.source().expect("original allocator refusal");
         }
-        assert_eq!(work.work_committed_bytes(), before);
-        assert_eq!(work.work_terminal_failure(), None);
-        work.check_work_publication().unwrap();
+        assert_eq!(query.accounted_bytes(), before);
+        assert_eq!(attempt.status(), novarocks_memory::MemoryLimitStatus::Open);
         // SAFETY: this pointer is the original live block and still has its
         // exact layout. No aliases escaped the test.
         unsafe { allocator.release(existing, layout) };

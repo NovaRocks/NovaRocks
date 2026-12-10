@@ -2608,7 +2608,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             novarocks_types::identity::WorkerProcessId::new_v7(),
         );
         binding
-            .validate_task(task, state.execution_runtime().unwrap().memory_authority())
+            .validate_task_runtime(task, state.execution_runtime().unwrap())
             .unwrap();
         let state = state
             .as_ref()

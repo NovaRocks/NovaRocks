@@ -234,6 +234,14 @@ impl NodeMemory {
         Ok(pump)
     }
 
+    pub(crate) fn owns_pool(&self, pool: &MemoryPool) -> bool {
+        self.pool
+            .lock()
+            .expect("node memory pool lock")
+            .as_ref()
+            .is_some_and(|availability| availability.owns(pool))
+    }
+
     /// Registers the original holder before it checks capacity, so a
     /// decrease racing either admission or observer installation is visible.
     pub fn watch_pool_decrease(&self) -> Option<PoolMemoryWait> {

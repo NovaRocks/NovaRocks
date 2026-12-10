@@ -27,7 +27,7 @@ use crate::{
     static_plan::ServerStaticPlan,
 };
 use novarocks_execution_contract::membership::NodeVersion;
-use novarocks_memory::MemoryAuthority;
+use novarocks_memory::LocalMemoryManager;
 use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
 fn usage() {
@@ -84,9 +84,9 @@ fn memory_thread_roles() -> MemoryThreadRoles {
 
 fn start_backend_scan_io(
     config: &NovaRocksConfig,
-    authority: &MemoryAuthority,
+    memory: &LocalMemoryManager,
 ) -> anyhow::Result<ScanIoRuntime> {
-    let owner = authority.root().create_lane_shards();
+    let owner = memory.create_service_observation();
     ScanIoRuntime::start_observed(
         &config.runtime,
         novarocks_spi::connector::read_stack::ConnectorWorkObservation::new(move |step| {
@@ -197,11 +197,13 @@ fn run_backend(
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
-    let memory_authority = compose_backend_observation(&role.config)?;
+    let local_memory = composition::compose_worker_local_memory(
+        role.config.runtime.effective_worker_memory_layout()?,
+    )?;
     initialize_backend_file_caches(&role.config);
     let filesystem =
-        composition::compose_backend_file_resources(runtime.handle().clone(), &memory_authority)?;
-    let scan_io = start_backend_scan_io(&role.config, &memory_authority)?;
+        composition::compose_backend_file_resources(runtime.handle().clone(), &local_memory)?;
+    let scan_io = start_backend_scan_io(&role.config, &local_memory)?;
     let backend = match composition::compose_worker_server_config(
         &role.config,
         build,
@@ -216,7 +218,7 @@ fn run_backend(
         static_plan,
         function_set,
         provider_manifest,
-        memory_authority,
+        local_memory,
         runtime.handle().clone(),
         filesystem,
         &scan_io.services(),
@@ -237,7 +239,7 @@ fn run_backend(
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
-    .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
+    .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let primary = runtime
         .block_on(crate::roles::worker::run_until_shutdown(
             backend,
@@ -272,12 +274,14 @@ async fn run_all_in_one(
 ) -> anyhow::Result<()> {
     let fe_started_at = Instant::now();
     let be_started_at = Instant::now();
-    let memory_authority = compose_backend_observation(&be.config)?;
+    let local_memory = composition::compose_worker_local_memory(
+        be.config.runtime.effective_worker_memory_layout()?,
+    )?;
     initialize_backend_file_caches(&be.config);
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let be_filesystem =
-        composition::compose_backend_file_resources(runtime.clone(), &memory_authority)?;
+        composition::compose_backend_file_resources(runtime.clone(), &local_memory)?;
     let coordinator = composition::compose_coordinator_role_config(
         &fe.config,
         &fe.rpc_trust,
@@ -292,7 +296,7 @@ async fn run_all_in_one(
         #[cfg(novarocks_dev_controls)]
         fe.test_session.clone(),
     )?;
-    let scan_io = start_backend_scan_io(&be.config, &memory_authority)?;
+    let scan_io = start_backend_scan_io(&be.config, &local_memory)?;
     let backend = match composition::compose_worker_server_config(
         &be.config,
         build,
@@ -307,7 +311,7 @@ async fn run_all_in_one(
         static_plan,
         function_set,
         provider_manifest,
-        memory_authority,
+        local_memory,
         runtime.clone(),
         be_filesystem,
         &scan_io.services(),
@@ -326,7 +330,7 @@ async fn run_all_in_one(
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
-    .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
+    .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let backend_scan_io = scan_io.services();
     let (backend_stop_tx, backend_stop) = role_stop_channel();
     let mut coordinator_owner = match crate::roles::coordinator::CoordinatorRoleOwner::prepare(
@@ -393,16 +397,6 @@ fn initialize_backend_file_caches(config: &NovaRocksConfig) {
         metadata_ttl: std::time::Duration::from_secs(cache.parquet_meta_cache_ttl_seconds),
         enable_page: cache.parquet_page_cache_enable,
     });
-}
-
-fn compose_backend_observation(config: &NovaRocksConfig) -> anyhow::Result<Arc<MemoryAuthority>> {
-    let process_bound = config
-        .runtime
-        .effective_worker_memory_layout()?
-        .process_bound_bytes();
-    let authority = MemoryAuthority::observation_only(process_bound)
-        .map_err(|error| anyhow::anyhow!("compose Worker memory observation: {error}"))?;
-    Ok(Arc::new(authority))
 }
 
 fn run(
@@ -680,18 +674,17 @@ mod tests {
     }
 
     #[test]
-    fn worker_observation_owners_open_with_zero_legacy_funding_capacity() {
-        let observation = super::compose_backend_observation(&NovaRocksConfig::default()).unwrap();
-        let account = observation
-            .create_account(
-                novarocks_memory::AccountKind::Service,
-                novarocks_memory::ExternalRef::NONE,
-            )
-            .unwrap();
-        assert!(account.create_lane_shards().coverage().is_ok());
-        assert_eq!(observation.capacity_bytes(), 0);
-        assert_eq!(observation.root().committed_bytes(), 0);
-        assert!(account.create_domain(1).is_err());
+    fn worker_observation_owners_use_headroom() {
+        let config = NovaRocksConfig::default();
+        let layout = config.runtime.effective_worker_memory_layout().unwrap();
+        let worker = crate::composition::compose_worker_local_memory(layout).unwrap();
+        let observation = worker.create_service_observation();
+        assert!(observation.coverage().is_ok());
+        assert!(worker.observation_metadata_bytes() > 0);
+        assert_eq!(worker.pool().unwrap().accounted_bytes(), 0);
+        assert_eq!(worker.live_queries(), 0);
+        drop(observation);
+        assert_eq!(worker.observation_metadata_bytes(), 0);
     }
 
     #[test]

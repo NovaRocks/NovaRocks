@@ -36,6 +36,60 @@ fn identity(attempt: u64) -> TaskIdentity {
         WorkerProcessId::new_v7(),
     )
 }
+
+#[test]
+fn pooled_task_binding_keeps_the_original_query_attempt_and_pool() {
+    use crate::runtime::execution_runtime::test_execution_runtime;
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(1 << 26, 0, 1 << 25).unwrap();
+    let other = LocalMemoryManager::for_worker(1 << 26, 0, 1 << 25).unwrap();
+    let query = manager
+        .open_query(ExternalRef::new(97301, 97302), None)
+        .unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Named("RuntimeFilter"),
+        )
+        .unwrap();
+    assert!(matches!(
+        QueryMemoryBinding::for_worker_scope(execution(1), &other, scope.clone()),
+        Err(QueryMemoryBindingError::Authority(
+            CapacityError::Invalid { .. }
+        ))
+    ));
+    let binding = QueryMemoryBinding::for_worker_scope(execution(1), &manager, scope)
+        .unwrap()
+        .for_task(1)
+        .unwrap();
+    let runtime = test_execution_runtime();
+    let _pump = runtime
+        .node_memory()
+        .attach_pool(manager.pool_handle().unwrap())
+        .unwrap();
+    let other_runtime = test_execution_runtime();
+    let _other_pump = other_runtime
+        .node_memory()
+        .attach_pool(other.pool_handle().unwrap())
+        .unwrap();
+
+    assert_eq!(binding.validate_task_runtime(identity(1), &runtime), Ok(()));
+    assert_eq!(
+        binding.validate_task_runtime(identity(2), &runtime),
+        Err(QueryMemoryBindingError::TaskAttemptMismatch)
+    );
+    assert!(matches!(
+        binding.validate_task_runtime(identity(1), &other_runtime),
+        Err(QueryMemoryBindingError::Authority(
+            CapacityError::Invalid { .. }
+        ))
+    ));
+    assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+    runtime.shutdown_driver_execution().unwrap();
+    other_runtime.shutdown_driver_execution().unwrap();
+}
+
 #[test]
 fn mem_a1_task_binding_preserves_full_attempt_and_exact_authority_without_grant() {
     let authority = authority();

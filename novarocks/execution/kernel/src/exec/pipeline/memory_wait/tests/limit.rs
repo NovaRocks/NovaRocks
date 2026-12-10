@@ -78,7 +78,6 @@ impl SourceKernel for LimitSource {
 fn control_page_limit_failure_stops_before_the_next_data_action() {
     let limit = 64 * 1024;
     let runtime = test_execution_runtime();
-    let authority = runtime.memory_authority();
     let memory_id = ExternalRef::new(31, 2);
     let manager = LocalMemoryManager::for_worker(8 << 20, 0, limit).unwrap();
     let query = manager.open_query(memory_id, None).unwrap();
@@ -90,8 +89,7 @@ fn control_page_limit_failure_stops_before_the_next_data_action() {
         .unwrap();
     let query_id = QueryId::new(31, 2);
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-    let binding =
-        QueryMemoryBinding::for_worker_scope(execution, authority.clone(), scope.clone()).unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
     let state = RuntimeState::for_local_execution(
         None,
         None,

@@ -16,7 +16,7 @@ use novarocks_execution_contract::{
     WorkerProcessDescriptor,
 };
 use novarocks_functions::PureEngineFunctionCatalog;
-use novarocks_memory::{LocalMemoryManager, MemoryAuthority};
+use novarocks_memory::LocalMemoryManager;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
@@ -105,8 +105,6 @@ pub struct WorkerServerConfig {
     pub node_version: NodeVersion,
     /// Process-wide immutable engine function metadata and implementations.
     pub function_set: Arc<SealedExecutionFunctionSet>,
-    /// Process allocation observation used by service lanes.
-    pub memory_authority: Arc<MemoryAuthority>,
     /// The Worker pool and its QueryId registry.
     pub local_memory: Arc<LocalMemoryManager>,
     pub rpc_transport: WorkerRpcTransport,
@@ -432,7 +430,6 @@ struct BackendExecutionRuntimeInput {
     config: ExecutionRuntimeConfig,
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
-    memory_authority: Arc<MemoryAuthority>,
     local_memory: Arc<LocalMemoryManager>,
 }
 
@@ -440,14 +437,12 @@ impl BackendExecutionRuntimeInput {
     fn new(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
-        memory_authority: Arc<MemoryAuthority>,
         local_memory: Arc<LocalMemoryManager>,
     ) -> Self {
         Self {
             config,
             exchange_flow_limits: ExchangeFlowLimits::default(),
             function_set,
-            memory_authority,
             local_memory,
         }
     }
@@ -485,14 +480,13 @@ fn compose_worker_application_services(
         config: execution_runtime_config,
         exchange_flow_limits,
         function_set,
-        memory_authority,
         local_memory,
     } = execution;
     let execution_runtime = Arc::new(
-        ExecutionRuntime::new_with_exchange_flow_limits(
+        ExecutionRuntime::new_worker(
             execution_runtime_config,
             Arc::clone(&function_set),
-            Arc::clone(&memory_authority),
+            Arc::clone(&local_memory),
             exchange_flow_limits,
         )
         .map_err(|error| {
@@ -581,10 +575,7 @@ fn compose_worker_application_services(
     // One task protocol owner per process, on this process's own identity and
     // its monotonic clock, routed to the real execution owners.
     let runtime_filter_factory = WorkerRuntimeFilterParticipantFactory::new(data_runtime.clone());
-    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(
-        Arc::clone(&memory_authority),
-        local_memory,
-    );
+    let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(local_memory);
     #[cfg(novarocks_dev_controls)]
     let queries = match test_session {
         Some(session) => queries.with_test_controls(Some(session.rpc_controls.clone())),
@@ -986,7 +977,6 @@ impl WorkerApplicationHost {
             native_trust,
             node_version,
             function_set,
-            memory_authority,
             local_memory,
             rpc_transport,
             announce,
@@ -1159,18 +1149,13 @@ impl WorkerApplicationHost {
         let scan_stream_host = novarocks_worker::ScanStreamHost::new(
             scan_preparation_config,
             scan_stream_runtime,
-            memory_authority.root().create_lane_shards(),
+            local_memory.create_service_observation(),
         );
         let services = compose_worker_application_services(
             data_runtime,
             worker_process_id,
-            BackendExecutionRuntimeInput::new(
-                execution_runtime_config,
-                function_set,
-                memory_authority,
-                local_memory,
-            )
-            .with_exchange_flow_limits(exchange_flow_limits),
+            BackendExecutionRuntimeInput::new(execution_runtime_config, function_set, local_memory)
+                .with_exchange_flow_limits(exchange_flow_limits),
             result_retained_limits,
             result_retained_budget,
             root_producer_limits,
@@ -1835,8 +1820,6 @@ mod tests {
             started_at: std::time::Instant::now(),
             #[cfg(novarocks_dev_controls)]
             test_session: None,
-            memory_authority: novarocks_native_adapter::worker_test_support::test_memory_authority(
-            ),
             local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
             bind_host: "127.0.0.1".to_string(),
             grpc_port,
@@ -1971,16 +1954,14 @@ mod tests {
             .expect("unit bound"),
         )
         .expect("explicit exchange configuration is valid");
-        let memory_authority =
-            novarocks_native_adapter::worker_test_support::test_memory_authority();
+        let local_memory = novarocks_native_adapter::worker_test_support::test_local_memory();
         let services = compose_worker_application_services(
             test_data_runtime(),
             WorkerProcessId::new_v7(),
             BackendExecutionRuntimeInput::new(
                 execution_runtime_config(),
                 test_execution_function_set(),
-                Arc::clone(&memory_authority),
-                novarocks_native_adapter::worker_test_support::test_local_memory(),
+                Arc::clone(&local_memory),
             )
             .with_exchange_flow_limits(exchange_flow_limits),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
@@ -2001,7 +1982,7 @@ mod tests {
                 )
                 .expect("valid scan preparation configuration"),
                 novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                memory_authority.root().create_lane_shards(),
+                local_memory.create_service_observation(),
             ),
             CatalogManagerConfig::default(),
             None,
@@ -2636,16 +2617,14 @@ mod tests {
             Arc::new(providers),
         );
 
-        let memory_authority =
-            novarocks_native_adapter::worker_test_support::test_memory_authority();
+        let local_memory = novarocks_native_adapter::worker_test_support::test_local_memory();
         let services = compose_worker_application_services(
             test_data_runtime(),
             WorkerProcessId::new_v7(),
             BackendExecutionRuntimeInput::new(
                 execution_runtime_config(),
                 metadata,
-                Arc::clone(&memory_authority),
-                novarocks_native_adapter::worker_test_support::test_local_memory(),
+                Arc::clone(&local_memory),
             ),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
                 .expect("valid test result retained-byte limits"),
@@ -2665,7 +2644,7 @@ mod tests {
                 )
                 .expect("valid scan preparation configuration"),
                 novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                memory_authority.root().create_lane_shards(),
+                local_memory.create_service_observation(),
             ),
             CatalogManagerConfig::default(),
             None,

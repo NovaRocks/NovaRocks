@@ -136,6 +136,26 @@ impl Account {
     }
 }
 impl LaneShards {
+    #[cfg(not(loom))]
+    pub(crate) fn new_service(metadata_bytes: &Arc<crate::sync::AtomicU64>) -> Self {
+        let prepare = || -> Result<_, CoverageError> {
+            let mut lanes = Vec::with_capacity(LANE_SHARDS);
+            for _ in 0..LANE_SHARDS {
+                lanes.push(Lane::new_service(metadata_bytes)?);
+            }
+            Ok(ShardsState::Covered(
+                lanes.try_into().expect("complete service shard group"),
+            ))
+        };
+        let owner = prepare().or_else(|_| {
+            super::global_store().reclaim(OBSERVATION_CATCH_UP_BUDGET);
+            prepare()
+        });
+        Self(Arc::new(owner.unwrap_or(ShardsState::Uncovered(
+            CoverageGap::ObservationExhausted,
+        ))))
+    }
+
     pub fn coverage(&self) -> Result<(), CoverageGap> {
         match &*self.0 {
             ShardsState::Covered(_) => Ok(()),

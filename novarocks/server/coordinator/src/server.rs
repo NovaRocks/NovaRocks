@@ -89,8 +89,7 @@ pub struct CoordinatorManagementConfig {
     pub forwarded: ForwardedPolicy,
     pub management_read_enabled: bool,
     pub http_port: u16,
-    /// The configured bound for this process's memory observations.
-    pub process_bound_bytes: u64,
+    pub local_memory: Arc<novarocks_memory::LocalMemoryManager>,
     /// This process's allocator and physical memory readings for `/metrics`;
     /// `None` exports no process memory series.
     pub process_memory: Option<crate::metrics::CoordinatorProcessMemoryObservation>,
@@ -838,7 +837,7 @@ pub fn start_coordinator_management_server(
             identity.clone(),
             #[cfg(novarocks_dev_controls)]
             Some(convergence_reader.clone()),
-            config.process_bound_bytes,
+            config.local_memory.clone(),
             Some(host.catalog_activity_observer()),
             access,
             #[cfg(novarocks_dev_controls)]

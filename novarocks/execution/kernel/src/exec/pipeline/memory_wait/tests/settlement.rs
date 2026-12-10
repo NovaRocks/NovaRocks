@@ -156,9 +156,7 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
         )
         .unwrap();
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-    let binding =
-        QueryMemoryBinding::for_worker_scope(execution, runtime.memory_authority().clone(), scope)
-            .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
     let state = RuntimeState::for_local_execution(
         None,
         None,
@@ -326,9 +324,7 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
         )
         .unwrap();
     let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
-    let binding =
-        QueryMemoryBinding::for_worker_scope(execution, runtime.memory_authority().clone(), scope)
-            .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
     let state = RuntimeState::for_local_execution(
         None,
         None,

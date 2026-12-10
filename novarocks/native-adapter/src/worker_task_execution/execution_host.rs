@@ -1850,7 +1850,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
             .map_err(|error| memory_admission_failure_to_host(identity, error))?;
         let binding = memory.binding().clone();
         binding
-            .validate_task(identity, self.execution_runtime.memory_authority())
+            .validate_task_runtime(identity, &self.execution_runtime)
             .map_err(host_failure)?;
         // The targeted fixture uses the winning Create's original preparation
         // before compiler or pipeline allocations change the requested budget.
