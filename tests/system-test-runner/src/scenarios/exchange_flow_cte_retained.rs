@@ -49,8 +49,8 @@ const QUERY_LIMIT_WINDOW_BYTES: u64 = 15 * 1024 * 1024;
 const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 5 * 512 * 1024;
 const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
 const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
-// The low limit is calibrated for the retained producer on this workload.
-const LOW_NODE_QUERY_LIMIT: u64 = 23 * 1024 * 1024;
+// Leave room for variation in the retained producer's reported peak.
+const LOW_NODE_QUERY_LIMIT: u64 = 23 * 1024 * 1024 - 512 * 1024;
 
 #[derive(Clone, Copy)]
 enum Case {

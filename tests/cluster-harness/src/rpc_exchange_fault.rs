@@ -1783,7 +1783,7 @@ pub(super) async fn forward(
     let work = async {
         let (body, trailers) = match unary_body(&mut inbound, buffers.clone()).await {
             Err(error)
-                if path == DELIVER
+                if matches!(path.as_str(), DELIVER | GRANTS)
                     && inbound.stream_id() == response.stream_id()
                     && error.downcast_ref::<h2::Error>().is_some_and(|reset| {
                         reset.is_reset()
@@ -1793,11 +1793,14 @@ pub(super) async fn forward(
             {
                 // Authentication has already checked the live BE caller and
                 // listener. This actual ingress reset abandons only the
-                // unforwarded request. No verified Unit or custody exists.
+                // unforwarded request. No Unit or subscription has been selected.
                 return Ok(());
             }
             Err(error) if path == DELIVER => {
                 return Err(error).context("Exchange delivery stage=read-request scope=unverified");
+            }
+            Err(error) if path == GRANTS => {
+                return Err(error).context("Exchange grant stage=read-request scope=unverified");
             }
             result => result?,
         };
@@ -3539,7 +3542,7 @@ mod tests {
         Ok(())
     }
 
-    async fn delivery_ingress_reset_case(reason: h2::Reason) -> Result<()> {
+    async fn exchange_ingress_reset_case(path: &'static str, reason: h2::Reason) -> Result<()> {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let stream = stream();
@@ -3574,7 +3577,7 @@ mod tests {
                 let mut connection = server::handshake::<_>(down_server).await?;
                 let (request, response) = connection
                     .accept().await.context("delivery ingress request absent")??;
-                assert_eq!(request.uri().path(), DELIVER);
+                assert_eq!(request.uri().path(), path);
                 assert!(!request.body().is_end_stream());
                 assert!(downstream_ready.send(()).is_ok());
                 let outcome = tokio::select! {
@@ -3593,11 +3596,19 @@ mod tests {
             let (mut down_sender, down_driver) = client::handshake(down_client).await?;
             drivers.spawn(async move { down_driver.await.context("delivery ingress downstream driver") });
             down_sender = down_sender.ready().await?;
-            let request = signed_request(DELIVER, peers(stream)[0].1.clone(),
+            let request = signed_request(path, peers(stream)[0].1.clone(),
                 RpcProcessIdentity::Worker(stream.source().task().worker_process_id()))?;
             let (reply, mut send) = down_sender.send_request(request, false)?;
-            // Suppress EOF so the actor cannot decode, select or dispatch a Unit.
-            send.send_data(data(stream).slice(..5), false)?;
+            // Suppress EOF so the actor cannot decode, select or dispatch the request.
+            let body = if path == GRANTS {
+                encoded(codec::encode_grant_subscription(DecodedExchangeGrantSubscription {
+                    pair: ExchangeProcessPair::for_stream(stream),
+                    generation: NonZeroU64::MIN,
+                }))
+            } else {
+                data(stream)
+            };
+            send.send_data(body.slice(..5), false)?;
             ready.await?;
             send.send_reset(reason);
             let outcome = settled.await?;
@@ -3641,7 +3652,7 @@ mod tests {
             };
             cleanup = cleanup.and(result);
         }
-        result.context("delivery ingress reset test deadline")??;
+        result.context("Exchange ingress reset test deadline")??;
         cleanup?;
         assert_eq!(core.bytes.load(Ordering::Acquire), 0);
         Ok(())
@@ -3649,12 +3660,18 @@ mod tests {
 
     #[tokio::test]
     async fn remote_delivery_ingress_cancel_settles_before_any_upstream_send() -> Result<()> {
-        delivery_ingress_reset_case(h2::Reason::CANCEL).await
+        exchange_ingress_reset_case(DELIVER, h2::Reason::CANCEL).await
     }
 
     #[tokio::test]
     async fn other_delivery_ingress_resets_retain_original_typed_error() -> Result<()> {
-        delivery_ingress_reset_case(h2::Reason::REFUSED_STREAM).await
+        exchange_ingress_reset_case(DELIVER, h2::Reason::REFUSED_STREAM).await
+    }
+
+    #[tokio::test]
+    async fn grant_ingress_distinguishes_remote_cancel_from_other_resets() -> Result<()> {
+        exchange_ingress_reset_case(GRANTS, h2::Reason::CANCEL).await?;
+        exchange_ingress_reset_case(GRANTS, h2::Reason::REFUSED_STREAM).await
     }
 
     fn retirement_proxy(
