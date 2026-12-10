@@ -1031,8 +1031,6 @@ fn compose_task_execution_budgets(
         runtime.task_query_backend_max_queued_bytes,
         runtime.task_backend_max_queued_operations,
         runtime.task_backend_max_queued_bytes,
-        runtime.task_max_tasks_per_participation,
-        runtime.task_max_active_tasks_per_backend,
         Duration::from_millis(runtime.task_operation_queue_residence_ms),
     )
     .ok_or_else(|| {
@@ -1293,14 +1291,6 @@ mod tests {
         assert_eq!(
             budgets.transport.max_backend_queued_bytes(),
             config.runtime.task_backend_max_queued_bytes
-        );
-        assert_eq!(
-            budgets.transport.max_tasks_per_participation(),
-            frozen.max_tasks_per_participation()
-        );
-        assert_eq!(
-            budgets.transport.max_active_tasks_per_backend(),
-            frozen.max_active_tasks_per_backend()
         );
         assert_eq!(
             budgets.transport.coordinator_queue_residence(),
