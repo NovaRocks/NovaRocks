@@ -118,7 +118,7 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
         .checked_sub(novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::work_only())
         .unwrap();
     assert_eq!(resources.active.resources().unwrap(), retained_active);
-    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 8);
+    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 7);
     assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 8);
     assert_eq!(f.scope.snapshot().unwrap().unresolved, 0);
     assert!(f.ledger.unresolved_work().is_empty());
@@ -146,7 +146,7 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
             f.scope.snapshot().unwrap().storage,
             original.storage + 6 - index
         );
-        assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 6 - index);
+        assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 7 - index);
         assert!(!lifetime.is_retired());
     }
     let mut disposal_retired = false;
@@ -158,10 +158,10 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
     }
     assert!(disposal_retired && resources.disposal.is_retired());
     assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 4);
-    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 4);
+    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 5);
     finish_source_routes(&f, resources.port.ingress());
     assert_eq!(f.scope.snapshot().unwrap().storage, original.storage);
-    assert_eq!(f.scope.snapshot().unwrap().work, elected.work);
+    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 1);
     assert_eq!(resources.active.resources().unwrap(), retained_active);
     assert!(!lifetime.is_retired());
     drop(resources.port);

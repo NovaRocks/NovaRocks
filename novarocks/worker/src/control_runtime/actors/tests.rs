@@ -983,7 +983,7 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     let observer = resources.lifetime.retirement_observer();
     assert!(!resources.lifetime.actual_exit_ready().unwrap());
     assert!(!observer.is_retired());
-    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 8);
+    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 7);
     assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 8);
 
     // No host call, loader or source capture has been exposed. Revoke the
@@ -1002,7 +1002,7 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     assert!(disposal_retired && resources.disposal.is_retired());
     finish_source_routes(&f, resources.port.ingress());
     assert_eq!(f.scope.snapshot().unwrap().storage, original.storage);
-    assert_eq!(f.scope.snapshot().unwrap().work, elected.work);
+    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 1);
     assert_eq!(f.scope.snapshot().unwrap().unresolved, 0);
     assert!(f.ledger.unresolved_work().is_empty());
     assert!(!resources.lifetime.actual_exit_ready().unwrap());
@@ -2272,10 +2272,10 @@ fn exercise_fragment_roles_with_preparation(
     )
     .unwrap();
     let source4_headers = f.scope.snapshot().unwrap();
-    // Source4, two host calls and disposal retain their original seven roles
-    // and split fee rows from the same loading admission.
+    // Four source roles, two host calls and disposal hold report slots.
+    // The original Task lifetime owns the additional Work-only slot.
     assert_eq!(source4_headers.work, loading_headers.work + 8);
-    assert_eq!(source4_headers.storage, loading_headers.storage + 8);
+    assert_eq!(source4_headers.storage, loading_headers.storage + 7);
 
     f.runtime.effect_completed(ticket).unwrap();
     f.drain(create);
