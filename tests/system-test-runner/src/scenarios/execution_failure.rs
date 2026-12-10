@@ -457,6 +457,14 @@ fn run_rejection_body(
     drop(pending);
     write_artifact(context, "rejection-original-error.json", &observed)?;
     let error: TrinoError = serde_json::from_value(observed["error"].clone())?;
+    let terminal = context
+        .handle()
+        .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
+    write_artifact(
+        context,
+        "rejection-terminal.json",
+        &terminal_json(&terminal),
+    )?;
     match expected_class {
         FailureClass::Resource => assert_node_query_memory_error(&error)?,
         FailureClass::Representation => ensure!(
@@ -470,14 +478,6 @@ fn run_rejection_body(
         ),
         _ => anyhow::bail!("unsupported original rejection class"),
     }
-    let terminal = context
-        .handle()
-        .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
-    write_artifact(
-        context,
-        "rejection-terminal.json",
-        &terminal_json(&terminal),
-    )?;
     terminal_oracle(&terminal)?;
     ensure!(
         terminal
