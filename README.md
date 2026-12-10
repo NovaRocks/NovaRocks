@@ -115,6 +115,11 @@ SQL client / Trino CLI
 - **Connector-backed storage semantics.** DDL/DML routes through
   external catalog/provider and Iceberg write contracts instead of hard-coding storage
   behavior into the SQL server.
+- **Match the industry balance.** Prefer proven solutions from mature engines
+  such as Trino, Databend and RisingWave. Do not build guarantees, accounting
+  precision, tracking or limits stricter than theirs unless a concrete benefit
+  is argued and accepted, and give every hard limit a stated basis. Query
+  results, type metadata and failure semantics stay exact.
 
 ## Prerequisites
 
