@@ -3838,7 +3838,7 @@ mod tests {
         assert_eq!(scope.accounted_bytes(), (core) as i64);
         drop(channel);
         assert_eq!(budget.retained_bytes_for_test(), 0);
-        assert_eq!(scope.accounted_bytes(), (0) as i64);
+        assert_eq!(scope.accounted_bytes(), 0);
     }
 
     #[tokio::test]
