@@ -120,6 +120,13 @@ remove the generated runtime directory.
 
 ## In CI
 
+默认场景 `query-cancel/client-abandonment` 在无数据 fixture 的真实 1FE+3BE
+上为本次 FE 配置 `query.client.timeout=3500ms`。它分别验证 POST 后未取页的
+continuation 过期，以及同一执行中查询持续取页超过短时限、撤走后返回原
+`ABANDONED_QUERY` 错误和原 FE/三台 BE 的资源回到各自基线。场景按查询和 BE
+进程身份核对远端 Task 参与，时序和脱敏的 continuation 证据写入
+`abandonment-clock.json`。生产默认 300 秒由 Trino HTTP 的配置测试单独核对。
+
 两个按需期限场景为 `result-delivery/producer-wait-query-deadline-separation`
 与 `result-delivery/original-query-deadline-cancels-producer-wait`。分别用正常
 Trino 语句会话的 `query_timeout=120` 和 `2` 执行 `SLEEP(35)`，验证独立预期
@@ -212,13 +219,17 @@ actually exits. FE deployment positions remain occupied after Accepted or an
 unknown RPC outcome, and its window W must fit the exact backend's advertised
 per-context preparation capacity P. These are scenario and implementation
 contracts; a listed scenario does not establish a passing acceptance gate.
-The historical `normal-close-count-capacity` and
-`normal-close-byte-capacity` names now cover retained close facts rather than
-record capacity limits. They use fixed corpora of 2 and 32 receivers, retain
-the original close facts while admitting fresh work, and wait through the
-real 120-second retention horizon before checking that the forgotten stream
-is refused. Neither case configures a retained-record count or byte cap;
-terminal publication alone cannot stand in for physical exit or horizon expiry.
+默认场景 `task-creation/normal-close-retention` 在两个独立接收端核对实际
+wire bytes、帧序号、EOS 与 typed normal-close。释放原 Context 后，在同集群
+观察另一个 Context 的新 Task 达到 Accepted 和 Installed，再读回两条旧事实。
+真实 Worker Node 的手动时钟测试推进原退休横距，核对路由与请求账本回收。
+接收能力测试分别按原 sender、kernel、node 和序号核对两组流的选择性遗忘。
+
+显式场景 `execution-failure/participation-owner-panic-retained-isolation` 继续在
+真实集群中检查同一失败 Participation 与同 BE 上 sibling 的隔离以及原角色退出。
+原 Participation 在 owner 失败后的到期由真实 Worker Node 测试推进至原截止时刻，
+在 Node 关闭前读取可用目录并见证遗忘。
+
 `frozen-replay-and-membership` sends authenticated raw creates to one BE: a
 legal create, the identical request, and the same task identity with every
 body fact changed. Both replays must retain the winner's exact entity and

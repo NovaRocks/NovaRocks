@@ -395,6 +395,8 @@ Writer placement, partition routing, batching, and result delivery
 - `system-scenario:connector/distributed-writer-faults` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-wide-fragment` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-wide-fragment-refusal` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
 **System secondary**
 
@@ -1505,7 +1507,6 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:query-cancel/held-scan-producer` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 - `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
-- `system-scenario:trino-protocol/abandon-releases` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
@@ -2017,7 +2018,6 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/participation-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:execution-failure/participation-owner-panic-retained-expiry` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/participation-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:query-concurrency/late-participation-lease-expiry` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/remote-cleanup-retires` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
@@ -2026,8 +2026,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-creation/backend-cumulative-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/foreign-task-receipt` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-creation/frozen-replay-and-membership` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
-- `system-scenario:task-creation/normal-close-byte-capacity` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
-- `system-scenario:task-creation/normal-close-count-capacity` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/normal-close-retention` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/participation-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
@@ -2096,7 +2095,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 **System secondary**
 
-- `system-scenario:trino-protocol/abandon-releases` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
