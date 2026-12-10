@@ -176,7 +176,6 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
         failure: failure.clone(),
     });
     rig.drain(&[&first.phase]);
-    rig.sync_source(source);
     assert!(
         !close_pending(rig, n(1)),
         "the Core did not request early Close behind an unprocessed trace"
