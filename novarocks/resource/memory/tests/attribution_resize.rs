@@ -305,19 +305,28 @@ fn moving_resize_preserves_contents_owner_and_facts_in_every_route() {
     }
 }
 
+fn task_scope(limit: u64) -> novarocks_memory::MemoryScope {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(16 << 20, 0, limit).unwrap();
+    let query = manager
+        .open_query(novarocks_memory::ExternalRef::new(0, 1), None)
+        .unwrap();
+    query
+        .open_memory_scope(
+            &std::sync::Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap()
+}
+
 #[test]
-fn work_footer_preserves_original_amount_through_moving_and_in_place_resize() {
+fn task_footer_preserves_original_amount_through_moving_and_in_place_resize() {
     fn run<A: GlobalAlloc>(allocator: &AttributingAllocator<A>, moves: bool) {
-        let authority = common::authority(16 << 20);
-        let work = authority
-            .create_governed_work(
-                novarocks_memory::ExternalRef::NONE,
-                std::num::NonZeroU64::new(1 << 20).unwrap(),
-            )
-            .unwrap();
+        let task = task_scope(1 << 20);
         let mut size = 1024;
-        let mut pointer = work
-            .run_work_scope(|| unsafe { allocator.alloc_zeroed(layout(size)) })
+        let mut pointer = task
+            .run(|| unsafe { allocator.alloc_zeroed(layout(size)) })
             .unwrap();
         assert!(!pointer.is_null());
         assert!(
@@ -325,11 +334,11 @@ fn work_footer_preserves_original_amount_through_moving_and_in_place_resize() {
                 .iter()
                 .all(|&byte| byte == 0)
         );
-        assert_eq!(work.work_committed_bytes(), Some(1032));
+        assert_eq!(task.accounted_bytes(), 1032);
         unsafe { pointer.write_bytes(0xa8, size) };
         for next_size in [1500, 1020, 1300] {
-            let next = work
-                .run_work_scope(|| unsafe { allocator.realloc(pointer, layout(size), next_size) })
+            let next = task
+                .run(|| unsafe { allocator.realloc(pointer, layout(size), next_size) })
                 .unwrap();
             assert!(!next.is_null());
             assert_eq!(pointer != next, moves);
@@ -338,14 +347,14 @@ fn work_footer_preserves_original_amount_through_moving_and_in_place_resize() {
                     .iter()
                     .all(|&byte| byte == 0xa8)
             );
-            assert_eq!(work.work_committed_bytes(), Some((next_size + 8) as u64));
+            assert_eq!(task.accounted_bytes(), (next_size + 8) as i64);
             assert_eq!(allocator.snapshot().live_bytes, (next_size + 8) as u64);
             pointer = next;
             size = next_size;
         }
-        work.check_work_publication().unwrap();
+        task.check_limit().unwrap();
         unsafe { allocator.dealloc(pointer, layout(size)) };
-        assert_eq!(work.work_committed_bytes(), Some(0));
+        assert_eq!(task.accounted_bytes(), 0);
         assert_eq!(allocator.snapshot().live_bytes, 0);
     }
     let in_place = AttributingAllocator::new(AlwaysInPlace::new());
@@ -356,30 +365,24 @@ fn work_footer_preserves_original_amount_through_moving_and_in_place_resize() {
 }
 
 #[test]
-fn failed_work_resize_and_band_crossing_preserve_the_original_obligation() {
+fn failed_task_resize_and_band_crossing_preserve_the_original_obligation() {
     let allocator = AttributingAllocator::new(Failable {
         fail: AtomicBool::new(false),
     });
-    let authority = common::authority(16 << 20);
-    let work = authority
-        .create_governed_work(
-            novarocks_memory::ExternalRef::NONE,
-            std::num::NonZeroU64::new(1 << 20).unwrap(),
-        )
-        .unwrap();
+    let task = task_scope(1 << 20);
     let small = unsafe { allocator.alloc(layout(511)) };
     assert!(!small.is_null());
-    let tagged = work
-        .run_work_scope(|| unsafe { allocator.realloc(small, layout(511), 513) })
+    let tagged = task
+        .run(|| unsafe { allocator.realloc(small, layout(511), 513) })
         .unwrap();
     assert!(!tagged.is_null());
     unsafe { tagged.write_bytes(0xc7, 513) };
     allocator.inner().fail.store(true, Ordering::Relaxed);
-    let failed = work
-        .run_work_scope(|| unsafe { allocator.realloc(tagged, layout(513), 511) })
+    let failed = task
+        .run(|| unsafe { allocator.realloc(tagged, layout(513), 511) })
         .unwrap();
     assert!(failed.is_null());
-    assert_eq!(work.work_committed_bytes(), Some(521));
+    assert_eq!(task.accounted_bytes(), 521);
     assert_eq!(allocator.snapshot().live_bytes, 521);
     assert!(
         unsafe { std::slice::from_raw_parts(tagged, 513) }
@@ -389,7 +392,7 @@ fn failed_work_resize_and_band_crossing_preserve_the_original_obligation() {
     allocator.inner().fail.store(false, Ordering::Relaxed);
     let small = unsafe { allocator.realloc(tagged, layout(513), 511) };
     assert!(!small.is_null());
-    assert_eq!(work.work_committed_bytes(), Some(0));
+    assert_eq!(task.accounted_bytes(), 0);
     assert_eq!(allocator.band_snapshot().small.live_bytes, 511);
     assert_eq!(allocator.band_snapshot().tagged.live_bytes, 0);
     unsafe { allocator.dealloc(small, layout(511)) };
@@ -428,13 +431,7 @@ fn limit_reads_old_responsibility_until_the_successful_hook_records_it() {
         }
     }
 
-    let authority = common::authority(16 << 20);
-    let work = authority
-        .create_governed_work(
-            novarocks_memory::ExternalRef::NONE,
-            std::num::NonZeroU64::new(32768).unwrap(),
-        )
-        .unwrap();
+    let task = task_scope(32768);
     let allocator = AttributingAllocator::new(PausedAfterSystem {
         completed: Barrier::new(2),
         resume: Barrier::new(2),
@@ -442,16 +439,16 @@ fn limit_reads_old_responsibility_until_the_successful_hook_records_it() {
     let after_hook = Barrier::new(2);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let first = work
-                .run_work_scope(|| unsafe { allocator.alloc(layout(600)) })
+            let first = task
+                .run(|| unsafe { allocator.alloc(layout(600)) })
                 .unwrap();
             after_hook.wait();
-            let grown = work
-                .run_work_scope(|| unsafe { allocator.realloc(first, layout(600), 680) })
+            let grown = task
+                .run(|| unsafe { allocator.realloc(first, layout(600), 680) })
                 .unwrap();
             after_hook.wait();
-            let shrunk = work
-                .run_work_scope(|| unsafe { allocator.realloc(grown, layout(680), 640) })
+            let shrunk = task
+                .run(|| unsafe { allocator.realloc(grown, layout(680), 640) })
                 .unwrap();
             after_hook.wait();
             unsafe { allocator.dealloc(shrunk, layout(640)) };
@@ -459,11 +456,11 @@ fn limit_reads_old_responsibility_until_the_successful_hook_records_it() {
         });
         for (old, new) in [(0, 608), (608, 688), (688, 648), (648, 0)] {
             allocator.inner().completed.wait();
-            assert_eq!(work.work_committed_bytes(), Some(old));
-            work.check_work_publication().unwrap();
+            assert_eq!(task.accounted_bytes(), old);
+            task.check_limit().unwrap();
             allocator.inner().resume.wait();
             after_hook.wait();
-            assert_eq!(work.work_committed_bytes(), Some(new));
+            assert_eq!(task.accounted_bytes(), new);
         }
     });
     assert_eq!(allocator.snapshot().live_bytes, 0);

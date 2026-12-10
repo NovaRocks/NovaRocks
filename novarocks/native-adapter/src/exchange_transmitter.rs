@@ -256,15 +256,21 @@ fn spawn_exchange_call(
     future: impl Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
     let observation = activity.memory_observation().cloned();
-    let spawn = || {
-        runtime.handle().spawn(ExchangeCallFuture {
-            future: Some(Box::pin(future)),
-            activity: Some(activity),
-        })
+    let build = || ExchangeCallFuture {
+        future: Some(Box::pin(future)),
+        activity: Some(activity),
     };
-    match observation {
-        Some(observation) => observation.run(spawn),
-        None => spawn(),
+    let call = match &observation {
+        Some(observation) => observation.run(build),
+        None => build(),
+    };
+    // The original call retains its captures. Tokio's shared scheduling
+    // storage follows the process service that dispatches the call.
+    let spawn = || runtime.handle().spawn(call);
+    match (runtime.transport_memory_observation(), observation) {
+        (Some(owner), _) => owner.run_service(spawn),
+        (None, Some(owner)) => owner.run(spawn),
+        (None, None) => spawn(),
     }
 }
 
