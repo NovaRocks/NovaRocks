@@ -2265,6 +2265,7 @@ mod tests {
             )
             .await
             .unwrap();
+            drop(products);
             host.shutdown().await.unwrap();
             panic!("static test catalog did not become ready: {admission:?}");
         }
@@ -2333,9 +2334,9 @@ mod tests {
         let context = original.context(Instant::now() + Duration::from_secs(20));
         let reader = readiness.in_execution(&context);
         let mut held = Box::pin(reader.load_ready(&physical));
-        // With no other reader of this target, Pending means load_ready
-        // acquired its mutex and is waiting for the original SQLite read.
-        assert!(futures::poll!(held.as_mut()).is_pending());
+        // With no competing reader or cooperative yield at the mutex,
+        // Pending is the original SQLite read after acquiring the order.
+        assert!(futures::poll!(tokio::task::unconstrained(held.as_mut())).is_pending());
 
         for sql in ["DROP SCHEMA ice.sales", "DROP SCHEMA ice.sales RESTRICT"] {
             let (session, statement) = execute(sql).await;
@@ -2403,6 +2404,8 @@ mod tests {
         shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
             .await
             .unwrap();
+        // Release the role product's repository before SQLite closes the instance.
+        drop(products);
         host.shutdown().await.unwrap();
     }
 
