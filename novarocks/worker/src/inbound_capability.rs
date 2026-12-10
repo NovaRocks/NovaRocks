@@ -1628,7 +1628,7 @@ mod tests {
             // Observe the actual node and source lookups on the synchronous
             // delivery route. The retained route adds one indexed close read.
             let before = STREAM_LOOKUPS.with(Cell::get);
-            let open = capabilities.with_claimed_stream(exact, |admission| Ok::<_, ()>(admission));
+            let open = capabilities.with_claimed_stream(exact, Ok::<_, ()>);
             let admission = open.unwrap().unwrap();
             assert_eq!(admission.source(), exact_source);
             assert_eq!(admission.sender_count(), width);

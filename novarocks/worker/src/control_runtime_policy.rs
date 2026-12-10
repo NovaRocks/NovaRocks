@@ -614,8 +614,7 @@ mod tests {
             ));
             let (error, grant) = grant
                 .return_after_exit()
-                .err()
-                .expect("live permits keep their original grant");
+                .expect_err("live permits keep their original grant");
             assert_eq!(error, ActorTurnError::ActorNotRetired);
             members.push((grant, source, statistics, filters));
         }
