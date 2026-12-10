@@ -565,6 +565,26 @@ impl super::ParticipationHostRecord {
         let watched_status = matches!(&fact, CoveredObservationFact::Status(status)
             if self.resources.pending_host_jobs.hold_status_for_test
                 .is_some_and(|(task, _)| task == status.identity()));
+        #[cfg(test)]
+        if watched_status
+            && self
+                .resources
+                .pending_host_jobs
+                .hold_status_for_test
+                .is_some_and(|(_, hold)| hold)
+        {
+            // The original Task projection has already entered real custody.
+            // Delay only its source commit. The Task lane and the Core's
+            // internal input can still finish their original handoffs.
+            assert!(
+                self.resources
+                    .pending_host_jobs
+                    .deferred_status_fact_for_test
+                    .replace((fact, bytes))
+                    .is_none()
+            );
+            return Ok(());
+        }
         self.resources
             .observation
             .as_mut()
@@ -581,6 +601,31 @@ impl super::ParticipationHostRecord {
             })
             .map_err(|(error, _)| error)
     }
+    #[cfg(test)]
+    pub(super) fn release_status_fact_for_test(
+        &mut self,
+    ) -> Result<bool, ParticipationObservationError> {
+        if self.observation_publication_pending()
+            || self
+                .resources
+                .pending_host_jobs
+                .hold_status_for_test
+                .is_some_and(|(_, hold)| hold)
+        {
+            return Ok(false);
+        }
+        let Some((fact, bytes)) = self
+            .resources
+            .pending_host_jobs
+            .deferred_status_fact_for_test
+            .take()
+        else {
+            return Ok(false);
+        };
+        self.commit_observation_fact(fact, bytes)?;
+        Ok(true)
+    }
+
     pub(super) fn advance_observation_publication(
         &mut self,
         budget: usize,

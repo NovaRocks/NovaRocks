@@ -50,6 +50,11 @@ pub(super) struct PendingHostJobs {
     #[cfg(test)]
     pub(super) hold_status_for_test: Option<(novarocks_execution_contract::TaskIdentity, bool)>,
     #[cfg(test)]
+    pub(super) deferred_status_fact_for_test: Option<(
+        novarocks_worker_decisions::observation::CoveredObservationFact,
+        usize,
+    )>,
+    #[cfg(test)]
     pub(super) delayed_status_for_test: Option<EffectTicket<WorkerAction>>,
     #[cfg(test)]
     pub(super) first_status_revision_for_test: Option<u64>,

@@ -621,7 +621,7 @@ impl ParticipationHostRecord {
     pub(crate) fn status_and_fence_waiting_for_test(&self) -> (bool, bool, Option<u64>) {
         let pending = &self.resources.pending_host_jobs;
         (
-            pending.delayed_status_for_test.is_some(),
+            pending.deferred_status_fact_for_test.is_some(),
             pending.fence_wait.is_some(),
             pending.first_status_revision_for_test,
         )
@@ -782,16 +782,9 @@ impl ParticipationHostRecord {
                 let saved = self.resources.pending_host_jobs.actor_effect.take();
                 #[cfg(test)]
                 let saved = saved.or_else(|| {
-                    if self
-                        .resources
-                        .pending_host_jobs
-                        .hold_status_for_test
-                        .is_none()
-                    {
-                        self.resources
-                            .pending_host_jobs
-                            .delayed_status_for_test
-                            .take()
+                    let pending = &mut self.resources.pending_host_jobs;
+                    if pending.deferred_status_fact_for_test.is_none() {
+                        pending.delayed_status_for_test.take()
                     } else {
                         None
                     }
@@ -823,11 +816,17 @@ impl ParticipationHostRecord {
                     break;
                 };
                 #[cfg(test)]
-                if matches!(&original.effect, WorkerAction::Participation(ParticipationEffect::PublishTask { task, .. })
-                    if self.resources.pending_host_jobs.hold_status_for_test == Some((*task, true)))
+                if self
+                    .resources
+                    .pending_host_jobs
+                    .deferred_status_fact_for_test
+                    .is_some()
+                    && matches!(&original.effect, WorkerAction::Participation(
+                        ParticipationEffect::PublishTask { task, .. } | ParticipationEffect::PublishMetrics { task, .. }
+                    ) if self.resources.pending_host_jobs.hold_status_for_test.is_some_and(|(watched, _)| watched == *task))
                 {
-                    // Keep the original Published-lane head. Other effect
-                    // lanes still run before this Task's status reaches the source.
+                    // A later fact for this key still owns its original lane
+                    // head. Publish the deferred first fact before taking it.
                     assert!(
                         self.resources
                             .pending_host_jobs
@@ -886,6 +885,12 @@ impl ParticipationHostRecord {
         progress.runnable |= self
             .advance_observation_publication(budget)
             .map_err(ParticipationIoHandoffError::Observation)?;
+        #[cfg(test)]
+        if !failed {
+            progress.runnable |= self
+                .release_status_fact_for_test()
+                .map_err(ParticipationIoHandoffError::Observation)?;
+        }
         if !failed && let Some(ticket) = self.resources.pending_host_jobs.fence_wait.take() {
             let accepted_count = Self::quiesce_reply_count(&ticket)
                 .expect("fence wait retains the original Quiesce reply");
