@@ -19,8 +19,8 @@ use super::*;
 use futures::future::BoxFuture;
 use novarocks_state_store::{
     AttemptSupervisor, CommitOutcome, StateStoreBlockingOriginal, StateStoreBlockingSlot,
-    StateStoreExecutionFailure, StateStoreExecutionPort, StateStoreLimits, StoreIdentity, Value,
-    WriteAttempt,
+    StateStoreExecutionFailure, StateStoreExecutionPort, StateStoreLimits,
+    StateStoreOriginalUnsupported, StoreIdentity, Value, WriteAttempt,
 };
 use novarocks_state_store_testkit::testing::InMemoryStateStore;
 use std::sync::{
@@ -552,23 +552,12 @@ async fn original_committed_create_keeps_receipt_when_matching_read_fails() {
     assert_eq!(parts.committed_receipt, Some(receipt));
 }
 
-struct LegacyReader;
-impl CatalogReferenceReader for LegacyReader {
-    fn observe_references<'a>(
-        &'a self,
-        _: &'a dyn StateStore,
-        _: &'a ConnectorInstanceId,
-        _: usize,
-    ) -> BoxFuture<'a, Result<Option<&'static str>, String>> {
-        panic!("missing original capability must not fall back to legacy reader")
-    }
-}
 #[tokio::test]
-async fn original_capability_refusal_never_calls_legacy_reader_or_store() {
+async fn attachment_open_refuses_store_without_original_capability() {
     let (_port, execution) = context();
     let pure: Arc<dyn StateStore> = Arc::new(InMemoryStateStore::new("no-original-provider"));
     let error = match CatalogAttachmentRepository::open_in(
-        pure.clone(),
+        pure,
         StateStoreRunPolicy::default(),
         &execution,
     )
@@ -577,25 +566,6 @@ async fn original_capability_refusal_never_calls_legacy_reader_or_store() {
         Err(error) => error,
         Ok(_) => panic!("provider without original capability must refuse"),
     };
-    assert!(
-        error
-            .source_failure()
-            .unwrap()
-            .downcast_ref::<StateStoreOriginalUnsupported>()
-            .is_some()
-    );
-    let repository = CatalogAttachmentRepository::open(pure, StateStoreRunPolicy::default())
-        .await
-        .unwrap();
-    let error = repository
-        .observe_references_before_drop_in(
-            &LegacyReader,
-            &ConnectorInstanceId::parse("a").unwrap(),
-            1,
-            &execution,
-        )
-        .await
-        .unwrap_err();
     assert!(
         error
             .source_failure()

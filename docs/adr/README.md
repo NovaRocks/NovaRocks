@@ -566,7 +566,8 @@ admission 一律 fail closed，不存在内存 fallback 或 legacy 双写。跨 
 
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 生产角色本地文件与开发 FE 内存如何提供准确目录（active，替代 ADR-0115）
 - [ADR-0226](ADR-0226-engine-metadata-through-typed-system-relations.md) — 引擎元数据为何通过原语句的类型化批快照进入独立系统关系，名称、只读、Provider与真实退出为何各守原所有者（active；旧 SHOW 保留条款由 ADR-0232 部分替代，类型化系统关系与真实退出保留，验证范围独立核对）
-- ADR-0116 — `DROP CATALOG` 的 MV 引用检查为何降级为 best-effort 运维保护（active；裁决第 4 条点名的 `resolve_commit` 已由 ADR-0143 换成 attempt 观察，未知即三态的语义不变）
+- [ADR-0316](ADR-0316-drop-uses-catalog-facts.md) — DROP 使用原 catalog generation 的登记事实，MV 在使用时验证来源资格（active，替代 ADR-0116）
+- [ADR-0116](ADR-0116-drop-catalog-reference-check-is-best-effort.md) — `DROP CATALOG` 的历史 MV 引用预检（superseded by ADR-0316）
 
 历史：
 

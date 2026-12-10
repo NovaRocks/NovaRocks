@@ -2,9 +2,9 @@
 id: ADR-0116
 title: "DROP CATALOG materialized-view reference check is a best-effort operational guard"
 domain: [catalog-attachment]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0316
 date: 2026-08-26
 provenance:
   - "PR: https://github.com/NovaRocks/NovaRocks/pull/984"

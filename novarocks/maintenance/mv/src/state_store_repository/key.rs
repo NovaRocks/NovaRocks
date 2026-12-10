@@ -63,13 +63,6 @@ pub fn target_lookup_key(catalog: &str, namespace: &str, table: &str) -> Result<
     ))
 }
 
-pub(crate) fn target_lookup_catalog_prefix(catalog: &str) -> Result<Key, String> {
-    key_from_path(&format!(
-        "index/by-target/{}/",
-        encode_catalog_identifier(catalog)?
-    ))
-}
-
 pub fn dependency_by_downstream_key(
     downstream_mv_id: i64,
     upstream: &MvDependencyObjectRef,
@@ -108,16 +101,6 @@ pub(crate) fn dependency_by_upstream_prefix(
         "index/dependency/by-upstream/{}/",
         hex::encode(dependency_identity(upstream)?.as_bytes())
     ))
-}
-
-pub(crate) fn dependency_by_upstream_catalog_prefixes(catalog: &str) -> Result<Vec<Key>, String> {
-    let catalog = ConnectorInstanceId::parse(catalog)
-        .map_err(|error| format!("invalid catalog attachment instance ID: {error}"))?;
-    let identity_prefix = format!("{}|", catalog.as_str());
-    Ok(vec![key_from_path(&format!(
-        "index/dependency/by-upstream/{}",
-        hex::encode(identity_prefix.as_bytes())
-    ))?])
 }
 
 pub fn decode_key(key: &Key) -> Result<DecodedMvKey, String> {

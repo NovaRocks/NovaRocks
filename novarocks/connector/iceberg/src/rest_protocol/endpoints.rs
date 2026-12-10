@@ -484,22 +484,34 @@ impl RestEndpoints {
         page_size: usize,
         context: &RequestContext,
     ) -> Result<Vec<u8>, ConnectorError> {
-        const OPERATION: &str = "list views";
+        self.list_relation_page_bytes_in(false, namespace, page_token, page_size, context)
+            .await
+    }
+
+    pub(crate) async fn list_relation_page_bytes_in(
+        &self,
+        tables: bool,
+        namespace: &NamespaceIdent,
+        page_token: Option<&str>,
+        page_size: usize,
+        context: &RequestContext,
+    ) -> Result<Vec<u8>, ConnectorError> {
+        let operation = if tables { "list tables" } else { "list views" };
         let binding = self.binding_in(context).await?;
-        self.require_view_endpoint(&binding, LIST_VIEWS)?;
-        let url = page_url(
-            binding.views_url(namespace),
-            page_token,
-            page_size,
-            OPERATION,
-        )?;
+        let collection = if tables {
+            binding.tables_url(namespace)
+        } else {
+            self.require_view_endpoint(&binding, LIST_VIEWS)?;
+            binding.views_url(namespace)
+        };
+        let url = page_url(collection, page_token, page_size, operation)?;
         match self
-            .get_in(OPERATION, &binding, url, None, &[200], context)
+            .get_in(operation, &binding, url, None, &[200], context)
             .await?
         {
-            Answer::Success { body, .. } => read_document_bytes(OPERATION, body).await,
-            Answer::Status(404) => Err(not_found(OPERATION)),
-            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
+            Answer::Success { body, .. } => read_document_bytes(operation, body).await,
+            Answer::Status(404) => Err(not_found(operation)),
+            Answer::Status(code) => Err(view_status_error(operation, code)),
         }
     }
 
@@ -804,6 +816,42 @@ impl RestEndpoints {
             Answer::Success { .. } => Ok(true),
             Answer::Status(404) => Ok(false),
             Answer::Status(code) => Err(status_error(OPERATION, code)),
+        }
+    }
+
+    pub(crate) async fn namespace_exists_in(
+        &self,
+        namespace: &NamespaceIdent,
+        context: &RequestContext,
+    ) -> Result<bool, ConnectorError> {
+        const OPERATION: &str = "check namespace existence";
+        let binding = self.binding_in(context).await?;
+        let url = binding.namespace_url(namespace);
+        let head = binding.namespace_head_advertised();
+        let answer = if head {
+            self.send_in(
+                OPERATION,
+                &binding,
+                Method::HEAD,
+                url,
+                None,
+                &[200, 204],
+                context,
+            )
+            .await?
+        } else {
+            self.get_in(OPERATION, &binding, url, None, &[200], context)
+                .await?
+        };
+        match answer {
+            Answer::Success { body, .. } if !head => {
+                decode_document::<NamespaceResponse>(OPERATION, body, false).await?;
+                Ok(true)
+            }
+            Answer::Success { .. } | Answer::Status(200 | 204) if head => Ok(true),
+            Answer::Status(404) => Ok(false),
+            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
+            Answer::Success { .. } => unreachable!("namespace probe selected HEAD or GET"),
         }
     }
 

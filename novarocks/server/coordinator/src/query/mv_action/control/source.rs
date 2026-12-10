@@ -17,11 +17,13 @@
 
 //! Concrete control custody. Futures borrow the Body; receipts outlive every F.
 pub(super) mod call;
+#[cfg(novarocks_dev_controls)]
+mod document_expiry;
 mod prepare;
 mod public_ddl;
 mod public_drop;
 use super::{
-    CommandInput, MvControlRequest, MvWake, PublicMvDdl, requests::DropProjectionRequests,
+    CommandInput, MvControlRequest, MvWake, PublicMvDdl, requests::ControlProjectionRequests,
 };
 use crate::mv::domain::{
     application::MvAlterAction,
@@ -91,7 +93,7 @@ pub(super) struct ControlSource {
     runtime: tokio::runtime::Handle,
     wake: Arc<MvWake>,
     io: Arc<MetadataIoAdmission>,
-    requests: Arc<DropProjectionRequests>,
+    requests: Arc<ControlProjectionRequests>,
     current: CurrentProjectionCapture,
     call: CatalogCall,
     result_purge: CatalogCall,
@@ -117,6 +119,8 @@ struct Body {
     management_terminal: Option<Result<(), MvProviderFailure>>,
     operation: Option<ConnectorCatalogMutationOperation>,
     finalization_failure: Option<MvProviderFailure>,
+    #[cfg(novarocks_dev_controls)]
+    document_expiry_claim: Option<crate::mv::test_controls::DocumentExpiryClaim>,
 }
 struct BodyLoan<'a> {
     source: &'a ControlSource,
@@ -212,7 +216,7 @@ impl ControlSource {
         io: Arc<MetadataIoAdmission>,
         root: WorkScope,
         window: ResultWindowAlias,
-        requests: Arc<DropProjectionRequests>,
+        requests: Arc<ControlProjectionRequests>,
         cancel: QueryCancellationView,
         wake: Arc<MvWake>,
     ) -> Result<Arc<Self>, QueryServiceError> {
@@ -241,6 +245,8 @@ impl ControlSource {
                 management_terminal: None,
                 operation: None,
                 finalization_failure: None,
+                #[cfg(novarocks_dev_controls)]
+                document_expiry_claim: None,
             }))),
             response: Mutex::new(None),
             active: AtomicBool::new(false),
@@ -377,23 +383,47 @@ impl ControlSource {
                     .catalog_handle()
                     .map_err(connector)?
                     .clone();
+                let target = body.exact_management_target.as_ref().map_or_else(
+                    || self.target.clone(),
+                    |target| {
+                        let table = target.table();
+                        MvTarget::from_parts(
+                            Some(table.instance_id.as_str()),
+                            &table.namespace,
+                            &table.table,
+                        )
+                    },
+                );
+                #[cfg(novarocks_dev_controls)]
+                if matches!(self.request, MvControlRequest::DocumentExpiry { .. }) {
+                    let public = body.public_view.as_ref().ok_or_else(|| {
+                        necessary(invalid("MV document expiry lost its original public view"))
+                    })?;
+                    return crate::mv::domain::staged_create::install_published_current_projection_async_in(
+                        crate::mv::domain::staged_create::CurrentProjectionServices {
+                            entrance: &entrance,
+                            readiness: &view,
+                            connector_control: body.input.ports.connector_control(),
+                            metadata_cpu: &factory,
+                            registration: &self.current,
+                        },
+                        catalog,
+                        target,
+                        self.operation,
+                        None,
+                        context,
+                        public,
+                    )
+                    .await
+                    .map_err(|error| necessary(projection_failure(error)));
+                }
                 let result =
                     crate::mv::domain::staged_create::install_admitted_current_projection_async_in(
                         &entrance,
                         &view,
                         body.input.ports.connector_control(),
                         catalog,
-                        body.exact_management_target.as_ref().map_or_else(
-                            || self.target.clone(),
-                            |target| {
-                                let table = target.table();
-                                MvTarget::from_parts(
-                                    Some(table.instance_id.as_str()),
-                                    &table.namespace,
-                                    &table.table,
-                                )
-                            },
-                        ),
+                        target,
                         self.operation,
                         context,
                         &factory,
@@ -418,7 +448,15 @@ impl ControlSource {
         };
         let result = (|| {
             let mut body = self.loan();
-            self.mark_dispatched(&mut body)?;
+            #[cfg(novarocks_dev_controls)]
+            if let Some(claim) = &body.document_expiry_claim {
+                use novarocks_spi::connector::ConnectorOperationControl;
+                body.context
+                    .original_operation_control()
+                    .check_active()
+                    .map_err(connector)?;
+                claim.ensure_active(&body.context).map_err(invalid)?;
+            }
             let lease = body
                 .planning
                 .as_ref()
@@ -429,6 +467,7 @@ impl ControlSource {
                 .operation
                 .take()
                 .ok_or_else(|| invalid("MV control mutation was not prepared"))?;
+            self.mark_dispatched(&mut body)?;
             self.call.start(
                 lease,
                 ConnectorMutationOperationId::from_bytes(*self.operation.as_bytes()),
@@ -503,7 +542,14 @@ impl ControlSource {
                 }
                 Poll::Ready(Ok(()))
             }
-            Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })) => {
+            Some(Ok(ExternalMutationOutcome::KnownUncommitted {
+                failure,
+                cleanup: _cleanup,
+            })) => {
+                #[cfg(novarocks_dev_controls)]
+                if matches!(self.request, MvControlRequest::DocumentExpiry { .. }) {
+                    return Poll::Ready(Err(document_expiry::uncommitted(failure, &_cleanup)));
+                }
                 Poll::Ready(Err(rekind(
                     mutation(failure),
                     MvProviderFailureKind::KnownUncommitted,
@@ -566,7 +612,13 @@ impl ControlSource {
             "one original finite Context"
         );
         // Current requires management's committed frontier before observation.
-        if matches!(self.request, MvControlRequest::Alter { .. }) {
+        let enters_current = match self.request {
+            MvControlRequest::Alter { .. } => true,
+            #[cfg(novarocks_dev_controls)]
+            MvControlRequest::DocumentExpiry { .. } => true,
+            _ => false,
+        };
+        if enters_current {
             self.finish_management()?;
         }
         Ok(())

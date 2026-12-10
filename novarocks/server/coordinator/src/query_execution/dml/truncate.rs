@@ -591,6 +591,7 @@ fn project_mutation_failure(failure: ConnectorMutationFailure) -> TruncateFailur
             ConnectorMutationFailureKind::NotFound => TruncateFailureKind::NotFound,
             ConnectorMutationFailureKind::AlreadyExists => TruncateFailureKind::AlreadyExists,
             ConnectorMutationFailureKind::Conflict => TruncateFailureKind::Conflict,
+            ConnectorMutationFailureKind::NamespaceNotEmpty => TruncateFailureKind::Internal,
             ConnectorMutationFailureKind::Unauthenticated => TruncateFailureKind::Unauthenticated,
             ConnectorMutationFailureKind::PermissionDenied => TruncateFailureKind::PermissionDenied,
             ConnectorMutationFailureKind::Unsupported => TruncateFailureKind::Unsupported,

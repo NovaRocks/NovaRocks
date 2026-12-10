@@ -1486,7 +1486,7 @@ fn map_mutation_failure(
     let kind = match failure.kind() {
         Kind::Interrupted => ConnectorErrorKind::Interrupted,
         Kind::NotFound => ConnectorErrorKind::NotFound,
-        Kind::AlreadyExists | Kind::Conflict | Kind::InvalidRequest => {
+        Kind::AlreadyExists | Kind::Conflict | Kind::InvalidRequest | Kind::NamespaceNotEmpty => {
             ConnectorErrorKind::InvalidRequest
         }
         Kind::Unsupported => ConnectorErrorKind::Unsupported,
@@ -4681,7 +4681,7 @@ mod tests {
                             failure.kind(),
                             match code {
                                 409 if create => ConnectorMutationFailureKind::AlreadyExists,
-                                409 => ConnectorMutationFailureKind::Conflict,
+                                409 => ConnectorMutationFailureKind::NamespaceNotEmpty,
                                 401 | 419 => ConnectorMutationFailureKind::Unauthenticated,
                                 403 => ConnectorMutationFailureKind::PermissionDenied,
                                 _ => unreachable!(),
@@ -4709,6 +4709,117 @@ mod tests {
                 }
                 assert_eq!(server.requests_to(method, path).len(), 1);
             }
+        }
+    }
+
+    #[test]
+    fn async_namespace_drop_reconciles_only_its_original_journal() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
+
+        let path = "/v1/namespaces/db";
+        for status in [204, 409, 503] {
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on(
+                        "GET",
+                        path,
+                        Reply::json(
+                            200,
+                            &serde_json::json!({"namespace": ["db"], "properties": {}}),
+                        ),
+                    )
+                    .on("DELETE", path, Reply::status(status)),
+            );
+            let (executor, provider) = variant_definition_provider(&server.url());
+            let lease = document_control_planning_pin(&provider)
+                .derive_mutation_lease()
+                .unwrap();
+            let request = namespace_request(&provider, false, false);
+            let first = ConnectorCatalogMutationReceiving::new();
+            executor
+                .block_on(lease.execute_async_in(request.clone(), &first))
+                .unwrap();
+            let (original, evidence) = {
+                let observed = first.observation();
+                assert!(observed.provider_exited());
+                assert!(!first.foreign_exit_unproven());
+                let outcome = observed.validated_outcome().unwrap().unwrap().clone();
+                let evidence = match &outcome {
+                    ExternalMutationOutcome::KnownCommitted { effect, .. } => {
+                        assert_eq!(status, 204);
+                        assert_eq!(*effect, ExternalMutationEffect::Applied);
+                        observed
+                            .original_owner()
+                            .unwrap()
+                            .value::<async_existing::Original>(
+                                provider.descriptor().instance_id.as_str(),
+                            )
+                            .unwrap()
+                            .current_evidence()
+                            .unwrap()
+                    }
+                    ExternalMutationOutcome::KnownUncommitted { failure, .. } => {
+                        assert_eq!(status, 409);
+                        assert_eq!(
+                            failure.kind(),
+                            ConnectorMutationFailureKind::NamespaceNotEmpty
+                        );
+                        assert_eq!(server.count("DELETE", path), 1);
+                        continue;
+                    }
+                    ExternalMutationOutcome::CommitUnknown { evidence, .. } => {
+                        assert_eq!(status, 503);
+                        evidence.clone()
+                    }
+                };
+                (outcome, evidence)
+            };
+            let observed_reads = server.count("GET", path);
+            let receiving = ConnectorCatalogMutationReceiving::new();
+            executor
+                .block_on(lease.reconcile_async_in(
+                    &request,
+                    ConnectorCatalogMutationReconcileRequest {
+                        context: request.context.clone(),
+                        evidence: evidence.clone(),
+                    },
+                    &receiving,
+                ))
+                .unwrap();
+            let observed = receiving.observation();
+            assert!(observed.provider_exited());
+            assert!(!receiving.foreign_exit_unproven());
+            assert_eq!(observed.validated_outcome(), Some(Ok(&original)));
+
+            let mut wrong_namespace = request.clone();
+            let ConnectorCatalogMutationOperation::DropNamespace { namespace, .. } =
+                &mut wrong_namespace.operation
+            else {
+                unreachable!()
+            };
+            namespace.namespace = "other".into();
+            let mut wrong_operation_id = request.clone();
+            wrong_operation_id.operation_id = ConnectorMutationOperationId::new();
+            let mut wrong_generation = request.clone();
+            wrong_generation.target.incarnation = ProviderBindingEpoch::from_bytes([9; 16]);
+            for wrong in [wrong_namespace, wrong_operation_id, wrong_generation] {
+                let invalid = ConnectorCatalogMutationReceiving::new();
+                let error = executor
+                    .block_on(lease.reconcile_async_in(
+                        &wrong,
+                        ConnectorCatalogMutationReconcileRequest {
+                            context: request.context.clone(),
+                            evidence: evidence.clone(),
+                        },
+                        &invalid,
+                    ))
+                    .unwrap_err();
+                assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+            }
+            assert_eq!(server.count("GET", path), observed_reads);
+            assert_eq!(server.count("DELETE", path), 1);
         }
     }
 

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Read-only asynchronous reconciliation for the original ordinary CREATE.
+//! Read-only asynchronous reconciliation of original catalog mutations.
 
 use super::*;
 use novarocks_spi::connector::{
@@ -52,6 +52,21 @@ pub(super) fn reconcile_async<'a>(
         let request = &original.request;
         let evidence = &request.evidence;
         let target = validated_reconciliation_target(provider, evidence)?;
+        let drop_namespace = evidence.operation_kind() == "drop-namespace";
+        if drop_namespace {
+            let observed = receiving.observation();
+            if !matches!(
+                &target,
+                IcebergMutationEvidenceTarget::Namespace {
+                    namespace,
+                    should_exist: false,
+                } if observed.drop_namespace() == Some(namespace.as_str())
+            ) {
+                return Err(invalid(
+                    "DROP SCHEMA evidence differs from the original namespace",
+                ));
+            }
+        }
         if matches!(
             &target,
             IcebergMutationEvidenceTarget::Unattributable { .. }
@@ -92,9 +107,9 @@ pub(super) fn reconcile_async<'a>(
             );
         let table = evidence.operation_kind() == "create-table"
             && matches!(&target, IcebergMutationEvidenceTarget::Table { .. });
-        if !namespace && !table {
+        if !namespace && !table && !drop_namespace {
             return Err(unsupported(
-                "asynchronous reconciliation requires ordinary CREATE TABLE, CREATE SCHEMA or exact keyed mutation evidence",
+                "asynchronous reconciliation requires ordinary CREATE TABLE, CREATE SCHEMA, DROP SCHEMA or exact keyed mutation evidence",
             ));
         }
         let (journal, entry, descriptor) = match recover_reconciliation(evidence, &request.context)?
@@ -110,12 +125,12 @@ pub(super) fn reconcile_async<'a>(
             &descriptor.attribution,
             crate::commit::publication_descriptor::AttributionPlan::ObserveOnly
         ) {
-            // Namespace and ordinary REST table presence cannot attribute
-            // this publication. Keep the original journal verdict.
+            // Namespace and ordinary REST table state cannot attribute this
+            // publication. Keep the original journal verdict.
             return Ok(journal.catalog_entry_outcome(entry));
         }
         Err(internal(
-            "Ordinary catalog creation requires observe-only attribution",
+            "Ordinary catalog creation or namespace removal requires observe-only attribution",
         ))
     })
 }

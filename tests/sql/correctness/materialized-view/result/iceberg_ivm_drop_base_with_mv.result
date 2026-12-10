@@ -1,5 +1,38 @@
--- query 6
+-- query 2
 -- types	bigint	varchar	bigint
 id	region	amount
 1	east	10
 2	west	20
+
+-- query 10
+-- types	varchar	bigint
+region	s
+east	1800
+north	1800
+west	1800
+
+-- query 13
+-- types	varchar	bigint
+region	s
+east	41800
+north	41800
+west	41800
+
+-- query 15
+-- types	varchar	bigint
+region	s
+east	41800
+north	41800
+west	41800
+
+-- query 18
+-- types	bigint	varchar	bigint
+id	region	amount
+1	east	10
+2	west	20
+
+-- query 25
+-- types	bigint	bigint
+id	amount
+1	10
+2	20

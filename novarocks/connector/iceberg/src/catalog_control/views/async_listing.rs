@@ -21,7 +21,8 @@ use crate::catalog_control::statistics::scoped_cpu::{
     IcebergMetadataCpuOriginal, run_provider_metadata,
 };
 use novarocks_spi::connector::{
-    ConnectorListingCollector, ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorListingCollector, ConnectorNamespaceOccupancy, ConnectorRequestContext,
+    ProviderMetadataCpuPort, is_private_mv_table_name,
 };
 use std::collections::HashSet;
 
@@ -29,25 +30,45 @@ pub(crate) struct PageRequest {
     namespace: NamespaceIdent,
     token: Option<String>,
     size: usize,
+    tables: bool,
 }
 pub(crate) enum Next {
     Page(PageRequest),
-    Complete(Result<Vec<ConnectorViewIdentity>, ConnectorError>),
+    Complete(Result<Listed, ConnectorError>),
 }
+pub(crate) enum Listed {
+    Views(Vec<ConnectorViewIdentity>),
+    Occupancy(ConnectorNamespaceOccupancy),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Listing {
+    Views,
+    NamespaceOccupancy,
+}
+
 pub(crate) struct Work {
     provider: IcebergMetadata,
+    listing: Listing,
+    tables: bool,
     request: ConnectorListViewsRequest,
     namespace: Option<NamespaceIdent>,
     collector: Option<ConnectorListingCollector<String>>,
     seen: HashSet<String>,
     raw: Option<Result<Vec<u8>, ConnectorError>>,
     next: Option<PageRequest>,
-    result: Option<Result<Vec<ConnectorViewIdentity>, ConnectorError>>,
+    result: Option<Result<Listed, ConnectorError>>,
 }
 impl Work {
-    pub(crate) fn new(provider: IcebergMetadata, request: ConnectorListViewsRequest) -> Self {
+    pub(crate) fn new(
+        provider: IcebergMetadata,
+        request: ConnectorListViewsRequest,
+        listing: Listing,
+    ) -> Self {
         Self {
             provider,
+            listing,
+            tables: matches!(listing, Listing::NamespaceOccupancy),
             request,
             namespace: None,
             collector: None,
@@ -99,17 +120,20 @@ impl Work {
                 .map_err(|_| {
                     ConnectorError::new(
                         ConnectorErrorKind::Unavailable,
-                        "Iceberg REST list views returned a response that could not be decoded",
+                        match self.listing {
+                            Listing::Views => "Iceberg REST list views returned a response that could not be decoded",
+                            Listing::NamespaceOccupancy => "Iceberg REST namespace occupancy page could not be decoded",
+                        },
                     )
                 })?;
             if page
                 .identifiers
                 .iter()
-                .any(|view| view.namespace() != namespace)
+                .any(|entry| entry.namespace() != namespace || entry.name().is_empty())
             {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::CorruptData,
-                    "Iceberg REST catalog returned an out-of-scope view identifier",
+                    "Iceberg REST catalog returned an invalid or out-of-scope relation identifier",
                 ));
             }
             let collector = self.collector.as_mut().unwrap();
@@ -119,25 +143,53 @@ impl Work {
                 page.next_page_token.as_deref(),
                 &self.seen,
             )?;
-            crate::catalog::rest::accept_rest_page(
-                collector,
-                page.identifiers
-                    .iter()
-                    .map(|view| view.name.to_owned())
-                    .collect(),
-                page.next_page_token,
-                &mut self.seen,
-            )?;
-            if collector.continuation_token().is_none() {
-                let names = crate::catalog::delegate::sorted_unique(
-                    self.collector.take().unwrap().finish()?,
-                );
-                self.result = Some(listed_view_identities(
-                    &self.provider,
-                    &self.request,
-                    Ok(names),
-                ));
-                return Ok(());
+            match self.listing {
+                Listing::Views => {
+                    crate::catalog::rest::accept_rest_page(
+                        collector,
+                        page.identifiers.into_iter().map(|view| view.name).collect(),
+                        page.next_page_token,
+                        &mut self.seen,
+                    )?;
+                    if collector.continuation_token().is_none() {
+                        let names = crate::catalog::delegate::sorted_unique(
+                            self.collector.take().unwrap().finish()?,
+                        );
+                        self.result = Some(
+                            listed_view_identities(&self.provider, &self.request, Ok(names))
+                                .map(Listed::Views),
+                        );
+                        return Ok(());
+                    }
+                }
+                Listing::NamespaceOccupancy => {
+                    if let Some(first) = page.identifiers.first() {
+                        let occupancy = if self.tables && is_private_mv_table_name(first.name()) {
+                            ConnectorNamespaceOccupancy::PrivateMvStorage
+                        } else {
+                            ConnectorNamespaceOccupancy::PublicRelation
+                        };
+                        self.result = Some(Ok(Listed::Occupancy(occupancy)));
+                        return Ok(());
+                    }
+                    crate::catalog::rest::accept_rest_page(
+                        collector,
+                        Vec::new(),
+                        page.next_page_token,
+                        &mut self.seen,
+                    )?;
+                    if collector.continuation_token().is_none() {
+                        if !self.tables {
+                            self.result =
+                                Some(Ok(Listed::Occupancy(ConnectorNamespaceOccupancy::Empty)));
+                            return Ok(());
+                        }
+                        self.tables = false;
+                        self.seen.clear();
+                        self.collector =
+                            Some(ConnectorListingCollector::new(self.request.page_size)?);
+                    }
+                }
             }
         } else {
             self.namespace = Some(crate::catalog::delegate::namespace_ident(
@@ -156,16 +208,17 @@ impl Work {
                 .continuation_token()
                 .map(str::to_owned),
             size: self.request.page_size.get(),
+            tables: self.tables,
         });
         Ok(())
     }
 }
 
 pub(crate) async fn run(
-    endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
+    endpoints: &crate::rest_protocol::endpoints::RestEndpoints,
     source: Arc<IcebergMetadataCpuOriginal>,
     cpu: Arc<dyn ProviderMetadataCpuPort>,
-) -> Result<Vec<ConnectorViewIdentity>, ConnectorError> {
+) -> Result<Listed, ConnectorError> {
     let context = source.view_listing_context();
     let http = crate::rest_protocol::http::RequestContext::from_connector(&context);
     loop {
@@ -181,7 +234,8 @@ pub(crate) async fn run(
         match source.view_listing_next() {
             Next::Complete(result) => return result,
             Next::Page(page) => {
-                let mut child = Box::pin(endpoints.list_views_page_bytes_in(
+                let mut child = Box::pin(endpoints.list_relation_page_bytes_in(
+                    page.tables,
                     &page.namespace,
                     page.token.as_deref(),
                     page.size,

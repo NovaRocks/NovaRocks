@@ -27,6 +27,17 @@ use novarocks_spi::connector::{
 impl ControlSource {
     pub(super) async fn prepare(&self, body: &mut Body) -> Result<(), MvProviderFailure> {
         self.check_business_refusal()?;
+        #[cfg(novarocks_dev_controls)]
+        if let MvControlRequest::DocumentExpiry {
+            target,
+            keep_last,
+            token,
+        } = &self.request
+        {
+            return self
+                .prepare_document_expiry(body, target, *keep_last, token)
+                .await;
+        }
         let product = body.input.product.clone();
         let cancelled = body.cancel.clone();
         let mut waiting = Box::pin(product.acquire_foreground_async(
@@ -86,6 +97,8 @@ impl ControlSource {
                     .await
             }
             MvControlRequest::PublicView { .. } => unreachable!("public view DDL was prepared"),
+            #[cfg(novarocks_dev_controls)]
+            MvControlRequest::DocumentExpiry { .. } => unreachable!("document expiry was prepared"),
         }
     }
     pub(super) fn mark_dispatched(&self, body: &mut Body) -> Result<(), MvProviderFailure> {
