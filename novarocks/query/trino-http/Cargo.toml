@@ -8,8 +8,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-novarocks-cluster-types.workspace = true
-novarocks-sql.workspace = true
 novarocks-http-access.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -35,6 +33,7 @@ prometheus.workspace = true
 zstd-safe = "8.2"
 
 [dev-dependencies]
+novarocks-cluster-types.workspace = true
 async-trait.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-memory.workspace = true

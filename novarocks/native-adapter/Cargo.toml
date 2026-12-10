@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 novarocks-cluster-types.workspace = true
-novarocks-sql.workspace = true
 novarocks-http-access.workspace = true
 novarocks-control-runtime.workspace = true
 novarocks-value-arrays.workspace = true
