@@ -2948,7 +2948,7 @@ impl Scenario for AcceptedPreparationControlRaces {
             outcome(&replay)? == proto::TaskOperationOutcome::Idempotent,
             "a failed accepted identity was replaced: {replay:?}"
         );
-        context.action("an invalid initial domain was Accepted, then retained an explicit preparation failure; a later legal body replay was Idempotent for the spent identity");
+        context.action("an invalid initial domain was Accepted, then retained an explicit preparation failure; a later legal body replay was Idempotent for the retained identity");
 
         let receiver = |id| {
             let mut create = RawCreate::values(&session, id);

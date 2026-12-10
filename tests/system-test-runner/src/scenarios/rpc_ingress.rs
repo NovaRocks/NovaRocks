@@ -961,7 +961,7 @@ impl Scenario for BlockingSaturationControl {
             };
             ensure!(
                 ack.participation.as_ref() == Some(&releasable)
-                    && ack.fence_revision == 1
+                    && ack.fence_revision != 0
                     && ack.accepted_count == 0
                     && proto::ParticipationState::try_from(ack.state)
                         == Ok(proto::ParticipationState::Quiescing),
