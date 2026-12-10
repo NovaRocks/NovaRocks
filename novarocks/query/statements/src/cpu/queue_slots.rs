@@ -40,6 +40,15 @@ pub(super) enum CpuQueueClass {
 
 const CLASSES: usize = if cfg!(test) { 2 } else { 1 };
 
+fn wrapped_class(position: usize) -> usize {
+    // The current class plus an offset within one rotation can wrap at most once.
+    if position < CLASSES {
+        position
+    } else {
+        position - CLASSES
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct QueueWaitControl {
     pub cancellation: Option<QueryCancellationView>,
@@ -117,7 +126,7 @@ impl CpuQueueSlots {
     ) -> Result<CpuQueuePermit, QueueReserveRefusal> {
         let mut state = self.state.lock().unwrap();
         state.try_acquire()?;
-        state.next_class = 1 % CLASSES;
+        state.next_class = wrapped_class(1);
         Ok(CpuQueuePermit(self.clone()))
     }
 
@@ -193,7 +202,7 @@ impl State {
         let mut wakes = Vec::new();
         while !self.closed && self.available > 0 {
             let Some(class) = (0..CLASSES)
-                .map(|offset| (self.next_class + offset) % CLASSES)
+                .map(|offset| wrapped_class(self.next_class + offset))
                 .find(|&class| !self.queues[class].is_empty())
             else {
                 break;
@@ -204,7 +213,7 @@ impl State {
             if waiter.control.check().is_ok() {
                 waiter.assigned = true;
                 self.available -= 1;
-                self.next_class = (class + 1) % CLASSES;
+                self.next_class = wrapped_class(class + 1);
             }
         }
         wakes
@@ -252,7 +261,7 @@ impl Future for SlotWait<'_> {
         }
 
         if state.try_acquire().is_ok() {
-            state.next_class = (self.class as usize + 1) % CLASSES;
+            state.next_class = wrapped_class(self.class as usize + 1);
             return Poll::Ready(Ok(CpuQueuePermit(self.owner.clone())));
         }
         let id = state.next_id;
