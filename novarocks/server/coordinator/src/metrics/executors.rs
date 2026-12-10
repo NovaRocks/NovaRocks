@@ -91,7 +91,7 @@ impl ExecutorMetrics {
     }
 }
 
-fn sample<'a>(families: &'a mut [MetricFamily], kind: ExecutorKind) -> &'a mut Metric {
+fn sample(families: &mut [MetricFamily], kind: ExecutorKind) -> &mut Metric {
     families[0]
         .mut_metric()
         .iter_mut()

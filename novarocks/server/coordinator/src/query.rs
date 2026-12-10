@@ -134,14 +134,20 @@ fn dispatch_submission_error(error: ElasticPublishRefusal) -> CommandError {
 }
 
 enum SynchronousCommandFailure {
-    Command(CommandError),
+    Command(Box<CommandError>),
     Executor(novarocks_failure_types::SharedFailureCause),
+}
+
+impl From<CommandError> for SynchronousCommandFailure {
+    fn from(error: CommandError) -> Self {
+        Self::Command(Box::new(error))
+    }
 }
 
 impl SynchronousCommandFailure {
     fn into_command_error(self) -> CommandError {
         match self {
-            Self::Command(error) => error,
+            Self::Command(error) => *error,
             Self::Executor(cause) => CommandError::from_failure_cause(cause),
         }
     }
@@ -184,14 +190,14 @@ where
         })
     };
 
-    check_source().map_err(SynchronousCommandFailure::Command)?;
+    check_source()?;
     let submitter = executor.submitter();
     let claim = submitter.claim_worker().map_err(|error| {
         SynchronousCommandFailure::Executor(novarocks_failure_types::SharedFailureCause::new(
             ElasticPublishRefusal::Claim(error),
         ))
     })?;
-    check_source().map_err(SynchronousCommandFailure::Command)?;
+    check_source()?;
     let mut receipt = submitter
         .start_claimed_job(claim, move || {
             let window = command_context.result_window_alias();
@@ -212,7 +218,7 @@ where
                 error,
             ))
         })?;
-    result.map_err(SynchronousCommandFailure::Command)
+    result.map_err(SynchronousCommandFailure::from)
 }
 
 fn execute_product_command_edge<F, E>(

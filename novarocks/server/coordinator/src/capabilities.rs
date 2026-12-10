@@ -152,8 +152,7 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         ports.mv_readiness,
         ports.mv_candidate_reader,
         ports.mv_storage_observation,
-        ports.dispatch_executor,
-        ports.connector_blocking_io,
+        (ports.dispatch_executor, ports.connector_blocking_io),
         ports.constant_policy,
         ports.sealed_functions,
     )

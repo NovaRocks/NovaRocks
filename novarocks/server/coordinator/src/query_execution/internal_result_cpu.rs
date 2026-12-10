@@ -312,10 +312,6 @@ impl InternalResultCpuOwner {
     pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
         self.workers.shutdown_until(deadline).await
     }
-
-    pub(crate) fn request_shutdown_for_process_exit(&self) {
-        self.workers.request_shutdown_for_process_exit();
-    }
 }
 
 /// Private first-party domain state, followed by its complete physical guard.

@@ -189,11 +189,14 @@ impl CoordinatorQueryCompiler {
         mv_readiness: Arc<MvReadinessPort>,
         mv_candidate_reader: MvCandidateReader,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        dispatch_executor: DispatchExecutor,
-        connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+        executors: (
+            DispatchExecutor,
+            crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+        ),
         constant_policy: novarocks_functions::ConstantValidation,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
+        let (dispatch_executor, connector_blocking_io) = executors;
         Self {
             functions,
             sealed_functions,
