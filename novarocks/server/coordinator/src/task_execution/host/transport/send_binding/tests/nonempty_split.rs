@@ -36,7 +36,7 @@ use novarocks_attempt::{
     split_delivery::{self, SplitDeliverySettlement},
     start::{FrozenCreation, FrozenTask, FrozenTaskGraph},
 };
-use novarocks_cluster_types::UniqueId;
+use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
 use novarocks_control_runtime::transaction::RuntimeLedger;
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},

@@ -220,6 +220,7 @@ mod tests {
     use novarocks_spi::connector::{
         ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
     };
+    use novarocks_sql::column_value_type::ColumnValueType;
 
     use super::admitted_write_input_columns;
 
