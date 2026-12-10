@@ -829,17 +829,23 @@ mod tests {
             ConnectorMutationFailureKind::Unauthenticated,
             ConnectorMutationFailureKind::PermissionDenied,
         ] {
+            let failure = ConnectorMutationFailure::new(kind, "Original catalog rejection");
             let command = present_drop_namespace_result(
                 "db",
                 ResolvedCatalogMutation::KnownUncommitted {
-                    failure: ConnectorMutationFailure::new(kind, "Original catalog rejection"),
+                    failure: failure.clone(),
                     cleanup: ExternalMutationFinalization::Complete,
                 },
             )
             .unwrap_err();
             let cause = command.failure_cause().unwrap();
             assert_ne!(cause.failure_fact().reason(), DDL_SCHEMA_NOT_EMPTY);
-            assert_eq!(cause.detail(), "Original catalog rejection");
+            assert_eq!(cause.detail(), failure.to_string());
+            assert!(matches!(
+                &cause.downcast_ref::<CatalogMutationCommandFailure>().unwrap().outcome,
+                ResolvedCatalogMutation::KnownUncommitted { failure: observed, .. }
+                    if observed == &failure
+            ));
         }
     }
 

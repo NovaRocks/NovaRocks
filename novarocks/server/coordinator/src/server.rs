@@ -2172,10 +2172,8 @@ mod tests {
             run_policy: StateStoreRunPolicy::default(),
         };
         let rest = RestTestCatalog::start();
-        let catalog = CatalogHandle::new(
-            ConnectorInstanceId::parse("ice").unwrap(),
-            CatalogVersion::from_bytes([7; 32]),
-        );
+        let instance = ConnectorInstanceId::parse("ice").unwrap();
+        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
         let entry = CatalogDesiredStateEntry::from_static_deployment(
             catalog.clone(),
             ConnectorProviderId::parse("iceberg").unwrap(),
@@ -2245,6 +2243,31 @@ mod tests {
         )
         .await
         .unwrap();
+        // Static deployment schedules provider materialization in the background.
+        let catalog_ready = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    products.catalog_application.admit_catalog(&instance),
+                    CatalogAdmission::Ready(_)
+                ) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        if catalog_ready.is_err() {
+            let admission = products.catalog_application.admit_catalog(&instance);
+            drop(session_factory);
+            shutdown_coordinator_role_products_to_convergence(
+                &mut products,
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+            host.shutdown().await.unwrap();
+            panic!("static test catalog did not become ready: {admission:?}");
+        }
         let execute = async |sql: &str| {
             let session = session_factory
                 .open_statement_session(test_statement_request(&products.query_control, "drop-ddl"))
