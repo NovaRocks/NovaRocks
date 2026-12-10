@@ -19,10 +19,10 @@
 //! Layouts do not pay for backing, certify a task, or bound opaque pointees.
 
 use super::{
-    CpuWorkControl, ExecutionFailureInput, InternalCpuActionSource, InternalCpuRetired,
-    InternalCpuRetirement, InternalDomainFailure, InternalDomainSlot, InternalResultCpuJob,
-    InternalResultOperation, InternalResultValue, OperationResult, CoordinatorCpuExecutor,
-    ExecutorJobFailure, StatusIntakeWake, make_cpu_work, make_operation_forwarder, oneshot,
+    CoordinatorCpuExecutor, CpuWorkControl, ExecutionFailureInput, ExecutorJobFailure,
+    InternalCpuActionSource, InternalCpuRetired, InternalCpuRetirement, InternalDomainFailure,
+    InternalDomainSlot, InternalResultCpuJob, InternalResultOperation, InternalResultValue,
+    OperationResult, StatusIntakeWake, make_cpu_work, make_operation_forwarder, oneshot,
 };
 use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::{
@@ -285,9 +285,7 @@ mod tests {
             actual.opaque_carrier_layout(),
             ExecutorJobFailure::payload_holder_layout().unwrap()
         );
-        assert!(
-            actual.opaque_carrier_layout().size() >= std::mem::size_of::<ExecutorJobFailure>()
-        );
+        assert!(actual.opaque_carrier_layout().size() >= std::mem::size_of::<ExecutorJobFailure>());
         // Opaque Box payload extents are deliberately not inferred from the
         // small carrier, even though the carrier layout itself is known.
         assert_eq!(
