@@ -202,19 +202,7 @@ impl MemoryAuthority {
                 "no allocations retain live bytes"
             );
             let final_payload = state.committed;
-            let final_backing = state.authorized;
-            let protected = affiliation.0.control.load(Ordering::Acquire) != 0;
-            if protected {
-                states[0].as_mut().unwrap().slack += final_backing;
-                let _ = crate::settlement::adjust_commitment(
-                    &path,
-                    &mut states,
-                    final_payload,
-                    final_backing,
-                );
-            } else {
-                let _ = crate::settlement::adjust_commitment(&path, &mut states, final_payload, 0);
-            }
+            let _ = crate::settlement::adjust_commitment(&path, &mut states, final_payload, 0);
             state.authorized = 0;
             state.committed = 0;
             state.settled_live = 0;
@@ -247,24 +235,10 @@ impl MemoryAuthority {
             );
             // All affiliation lifecycle gates remain pinned and exclusive.
             // Real stable-record storage is freed before its charge is returned.
-            if protected {
-                states[0].as_mut().unwrap().slack += metadata;
-            } else {
-                let _ = crate::settlement::adjust_commitment(&path, &mut states, metadata, 0);
-            }
+            let _ = crate::settlement::adjust_commitment(&path, &mut states, metadata, 0);
             return;
         }
     }
-    /// Observe the generation of outer Work activity transitions.
-    #[doc(hidden)]
-    pub fn activity_epoch(&self) -> u64 {
-        self.shared.work_authority.activity_epoch()
-    }
-
-    pub fn activity_version(&self) -> u64 {
-        self.shared.work_authority.activity_version()
-    }
-
     /// Checks capability ownership only. This grants no funding domain.
     pub fn validate_account(&self, account: &crate::Account) -> Result<(), CapacityError> {
         if !Arc::ptr_eq(&self.shared, &account.0.shared) {
@@ -281,8 +255,7 @@ impl FundingDomain {
         self.trim_idle_to(0)
     }
     /// Revoke only inactive spare rights beyond the requested retention.
-    /// Floor-funded rights return to their protected pool. An active lane's
-    /// stock is never touched by this caller-owned control operation.
+    /// An active lane remains with its original owner.
     pub fn trim_idle_to(&self, retained_free: u64) -> u64 {
         self.trim_inactive_to(retained_free, false)
     }
@@ -305,8 +278,6 @@ impl FundingDomain {
             if s.active || s.awaiting_funded_scope != funded_continuation {
                 return 0;
             }
-            // Floor-backed lanes return idle to the protected account pool;
-            // all other genuinely revoked rights reduce ancestor commitment.
             let live = self.0.lane.live_bytes();
             let retained_free = if s.drain_requested { 0 } else { retained_free };
             let obligation = live.checked_add(s.external).expect("valid live and bound");
@@ -316,20 +287,7 @@ impl FundingDomain {
             let idle = s.authorized - retained_authorization;
             let desired = retained_authorization.max(obligation);
             let mut states = path.locks();
-            if account.0.control.load(Ordering::Acquire) != 0 {
-                states[0].as_mut().unwrap().slack += idle;
-                // Returning funded idle is a local reclassification. Released
-                // unbacked facts still lower total exposure; they never mint F.
-                let _ = crate::settlement::adjust_commitment(
-                    &path,
-                    &mut states,
-                    s.committed,
-                    desired.checked_add(idle).expect("valid protected exposure"),
-                );
-            } else {
-                let _ =
-                    crate::settlement::adjust_commitment(&path, &mut states, s.committed, desired);
-            }
+            let _ = crate::settlement::adjust_commitment(&path, &mut states, s.committed, desired);
             s.authorized = retained_authorization;
             s.committed = desired;
             s.settled_live = live;

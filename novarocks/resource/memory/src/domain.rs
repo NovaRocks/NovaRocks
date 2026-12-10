@@ -170,11 +170,7 @@ impl Account {
                     detail: "domain size overflow",
                 }))?
         };
-        let protected = {
-            let s = self.0.ledger.lock().unwrap();
-            self.0.control.load(Ordering::Acquire) != 0 && s.floor >= need && s.slack >= need
-        };
-        qualify(self, &path, authorized, !protected)?;
+        qualify(self, &path, authorized, true)?;
         let mut states = path.requirement_locks(need);
         let mut registry = shared.domains.lock().unwrap();
         if registry.active >= shared.max_active_owners || registry.free_slots.is_empty() {

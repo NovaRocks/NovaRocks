@@ -172,9 +172,7 @@ impl FundingDomain {
             let account = self.affiliation();
             let path = Path::new(&account);
             let _gates = path.shared_gates();
-            let protected = account.0.control.load(Ordering::Acquire) != 0
-                && account.local_free_bytes() >= bytes;
-            crate::account::qualify(&account, &path, bytes, !protected)?;
+            crate::account::qualify(&account, &path, bytes, true)?;
             let mut s = self.0.state.lock().unwrap();
             if self.affiliation().id() != account.id() {
                 continue;

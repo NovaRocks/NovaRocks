@@ -45,7 +45,6 @@ pub const ACCOUNT_METADATA_BYTES: u64 = (std::mem::size_of::<AccountState>()
 pub(crate) struct Ledger {
     pub committed: u64,
     pub slack: u64,
-    pub floor: u64,
     pub policy: Option<PolicyLimit>,
     pub closed: bool,
     pub retired: bool,
@@ -74,7 +73,6 @@ pub(crate) struct AccountState {
     pub committed: AtomicU64,
     pub limit: AtomicU64,
     pub closed: AtomicU64,
-    pub control: AtomicU64,
     pub slot: AtomicU64,
     pub storage_backed: AtomicU64,
 }
@@ -206,7 +204,7 @@ impl Path {
                 .node(i)
                 .0
                 .measured(3, || self.node(i).0.ledger.lock().unwrap());
-            demand = demand.saturating_sub(s.slack.saturating_sub(s.floor));
+            demand = demand.saturating_sub(s.slack);
             *lock = Some(s);
         }
         locks
@@ -287,7 +285,6 @@ impl Account {
             committed: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             closed: AtomicU64::new(0),
-            control: AtomicU64::new(0),
             slot: AtomicU64::new(u64::MAX),
             storage_backed: AtomicU64::new(0),
         }))
@@ -354,7 +351,6 @@ impl Account {
             committed: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
             closed: AtomicU64::new(0),
-            control: AtomicU64::new(0),
             slot: AtomicU64::new(u64::MAX),
             storage_backed: AtomicU64::new(0),
         }));
@@ -369,18 +365,15 @@ impl Account {
             }
         }
         let root = path.node(path.len - 1);
-        let charge_metadata = !self.0.shared.observation_only;
-        let mut root_state = charge_metadata.then(|| root.0.ledger.lock().unwrap());
-        if let Some(root_state) = root_state.as_ref() {
-            let target = self.0.shared.target.load(Ordering::Acquire);
-            if ACCOUNT_METADATA_BYTES > target.saturating_sub(root_state.committed) {
-                return Err(self.refusal(
-                    root,
-                    root_state,
-                    ACCOUNT_METADATA_BYTES,
-                    root_state.committed > target,
-                ));
-            }
+        let mut root_state = root.0.ledger.lock().unwrap();
+        let target = self.0.shared.target.load(Ordering::Acquire);
+        if ACCOUNT_METADATA_BYTES > target.saturating_sub(root_state.committed) {
+            return Err(self.refusal(
+                root,
+                &root_state,
+                ACCOUNT_METADATA_BYTES,
+                root_state.committed > target,
+            ));
         }
         let mut registry = self.0.shared.accounts.lock().unwrap();
         if registry.free_slots.is_empty() {
@@ -389,17 +382,15 @@ impl Account {
                 limit: self.0.shared.max_accounts as u64,
             });
         }
-        if let Some(root_state) = root_state.as_mut() {
-            root_state.committed += ACCOUNT_METADATA_BYTES;
-            root_state.peak = root_state.peak.max(root_state.committed);
-            root_state.revision += 1;
-            node_publish(root, root_state.committed);
-            self.0
-                .shared
-                .storage_bytes
-                .fetch_add(ACCOUNT_METADATA_BYTES, Ordering::Release);
-            child.0.storage_backed.store(1, Ordering::Release);
-        }
+        root_state.committed += ACCOUNT_METADATA_BYTES;
+        root_state.peak = root_state.peak.max(root_state.committed);
+        root_state.revision += 1;
+        node_publish(root, root_state.committed);
+        self.0
+            .shared
+            .storage_bytes
+            .fetch_add(ACCOUNT_METADATA_BYTES, Ordering::Release);
+        child.0.storage_backed.store(1, Ordering::Release);
         let slot = registry.free_slots.pop().unwrap();
         child.0.slot.store(slot as u64, Ordering::Relaxed);
         registry.records[slot] = Some(Arc::downgrade(&child.0));
@@ -564,16 +555,11 @@ impl Account {
             .map_err(FundingAdmissionError::into_cause)
     }
     pub fn return_slack(&self, bytes: u64) -> u64 {
-        // The control treasury contains only prepaid floor backing. Uncovered
-        // E may lift C above floor, but never makes that backing refundable.
-        if self.0.control.load(Ordering::Acquire) != 0 {
-            return 0;
-        }
         let path = Path::new(self);
         let _gates = path.exclusive_gates();
         let mut states = path.locks();
         let own = states[0].as_ref().unwrap();
-        let amount = bytes.min(own.slack.min(own.committed.saturating_sub(own.floor)));
+        let amount = bytes.min(own.slack);
         release_locked(&path, &mut states, amount);
         amount
     }
@@ -621,7 +607,7 @@ pub(crate) fn grow_locked(
         if i + 1 < path.len
             && let Some(parent) = states[i + 1].as_ref()
         {
-            let available = parent.slack.saturating_sub(parent.floor);
+            let available = parent.slack;
             consumed[i + 1] = demand.min(available);
             demand -= consumed[i + 1];
         }

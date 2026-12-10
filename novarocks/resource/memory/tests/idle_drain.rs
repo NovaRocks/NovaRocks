@@ -36,24 +36,20 @@ fn an_independent_maintenance_entry_consumes_free_after_a_completed_sweep() {
     assert_eq!(a.pressure_projection().residual_committed, 0);
 }
 #[test]
-fn three_drains_preserve_control_and_account_slack_is_reclaimed() {
+fn three_drains_reclaim_account_slack() {
     for reason in [
         MaintenanceReason::CapacityReduced,
         MaintenanceReason::ShortageCandidate,
         MaintenanceReason::ExplicitLocalReclaim,
     ] {
         let a = authority(32_768);
-        let control = a.install_control_branch(4_096).unwrap();
         let q = work(&a);
         q.prefund(8_192).unwrap();
-        let c = control.create_domain(1_024).unwrap();
         a.request_maintenance(reason);
         while !a.maintain(64).complete {}
         assert_eq!(q.local_free_bytes(), 0);
-        assert_eq!(control.committed_bytes(), 4_096);
         let mut w = a.take_capacity_writer().unwrap();
         w.set_capacity(0).unwrap();
-        c.refill(1_024).unwrap();
         assert!(a.root().create_domain(1).is_err());
     }
 }

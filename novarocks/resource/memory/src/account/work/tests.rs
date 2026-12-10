@@ -39,7 +39,6 @@ fn coverage_fault_refuses_nested_entry_through_the_original_decision() {
     let commitment = original.require_work_budget().unwrap().commitment.get();
     original
         .run_work_scope_with_boundaries(|scope| {
-            let active = authority.activity_version();
             assert!(
                 !commitment.seal_cleanup_entry(),
                 "live outer scope pins retirement"
@@ -61,77 +60,38 @@ fn coverage_fault_refuses_nested_entry_through_the_original_decision() {
                 })
             ));
             assert_eq!(scope.failure(), error);
-            assert_eq!(authority.activity_version(), active);
         })
         .unwrap();
 }
 
 #[test]
-fn same_work_reuses_activity_but_other_work_and_cleanup_enter() {
+fn nested_and_cleanup_scopes_restore_the_original_allocation_source() {
+    use crate::attribution::tls::effective_owner;
+
     let authority = authority();
     let original = work(&authority);
     let sibling = work(&authority);
     let cleanup = original.work_cleanup_binding().unwrap();
-    let before = authority.shared.work_authority.activity_epoch();
-
+    let outside = effective_owner();
     original
         .run_work_scope(|| {
-            let active = authority.shared.work_authority.activity_epoch();
-            assert_eq!(active, before + 1);
+            let original_source = effective_owner();
+            assert_ne!(original_source, outside);
             original
-                .run_work_scope(|| {
-                    assert_eq!(authority.shared.work_authority.activity_epoch(), active)
-                })
+                .run_work_scope(|| assert_eq!(effective_owner(), original_source))
                 .unwrap();
             sibling
                 .run_work_scope(|| {
-                    assert_eq!(authority.shared.work_authority.activity_epoch(), active + 1);
-                    original
-                        .run_work_scope(|| {
-                            assert_eq!(authority.shared.work_authority.activity_epoch(), active + 2)
-                        })
-                        .unwrap();
-                })
-                .unwrap();
-            assert_eq!(authority.shared.work_authority.activity_epoch(), active + 4);
-
-            let before_cleanup = authority.shared.work_authority.activity_epoch();
-            cleanup
-                .run(|| {
-                    assert_eq!(
-                        authority.shared.work_authority.activity_epoch(),
-                        before_cleanup + 1
-                    );
+                    let sibling_source = effective_owner();
+                    assert_ne!(sibling_source, original_source);
                     cleanup
-                        .run(|| {
-                            assert_eq!(
-                                authority.shared.work_authority.activity_epoch(),
-                                before_cleanup + 2
-                            )
-                        })
+                        .run(|| assert_eq!(effective_owner(), original_source))
                         .unwrap();
-                    assert_eq!(
-                        authority.shared.work_authority.activity_epoch(),
-                        before_cleanup + 3
-                    );
-                    original
-                        .run_work_scope(|| {
-                            assert_eq!(
-                                authority.shared.work_authority.activity_epoch(),
-                                before_cleanup + 4
-                            )
-                        })
-                        .unwrap();
+                    assert_eq!(effective_owner(), sibling_source);
                 })
                 .unwrap();
-            assert_eq!(
-                authority.shared.work_authority.activity_epoch(),
-                before_cleanup + 6
-            );
+            assert_eq!(effective_owner(), original_source);
         })
         .unwrap();
-    assert_eq!(
-        authority.shared.work_authority.activity_epoch(),
-        before + 12
-    );
+    assert_eq!(effective_owner(), outside);
 }

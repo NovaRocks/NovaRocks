@@ -21,10 +21,8 @@ use crate::{
     account::{Account, AccountState},
     error::{CapacityError, ConfigError, MetadataRegistryLabel},
     ids::{AccountKind, ConfigVersion, ExternalRef},
-    policy::LimitDimension,
     snapshot::AuthoritySnapshot,
 };
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthorityConfig {
@@ -93,9 +91,7 @@ impl AuthorityConfig {
 }
 #[derive(Debug)]
 pub(crate) struct Shared {
-    pub observation_only: bool,
     pub record_store: crate::lane::RecordStorePin,
-    pub work_authority: crate::lane::work::WorkAuthority,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
     pub target: AtomicU64,
@@ -121,34 +117,19 @@ pub struct MemoryAuthority {
     config: AuthorityConfig,
     pub(crate) shared: Arc<Shared>,
     root: Account,
-    control: OnceLock<Account>,
 }
 impl MemoryAuthority {
     pub fn new(config: AuthorityConfig) -> Result<Self, ConfigError> {
-        Self::prepare(config, false)
-    }
-
-    /// Preserve the record store and process observation owners after the
-    /// worker's funding authority moves to its query pool.
-    pub fn observation_only(process_bound_bytes: u64) -> Result<Self, ConfigError> {
-        Self::prepare(
-            AuthorityConfig::new(process_bound_bytes, 0, process_bound_bytes),
-            true,
-        )
-    }
-
-    fn prepare(config: AuthorityConfig, observation_only: bool) -> Result<Self, ConfigError> {
         #[cfg(not(loom))]
         let record_store = crate::lane::RecordStorePin::Global;
         #[cfg(loom)]
         let record_store = crate::lane::RecordStorePin::owned(256);
-        Self::with_record_store(config, record_store, observation_only)
+        Self::with_record_store(config, record_store)
     }
 
     fn with_record_store(
         config: AuthorityConfig,
         record_store: crate::lane::RecordStorePin,
-        observation_only: bool,
     ) -> Result<Self, ConfigError> {
         config.validate()?;
         let record_capacity = match &record_store {
@@ -157,9 +138,7 @@ impl MemoryAuthority {
             crate::lane::RecordStorePin::Owned(store) => store.capacity() as usize,
         };
         let shared = Arc::new(Shared {
-            observation_only,
             record_store,
-            work_authority: crate::lane::work::WorkAuthority::default(),
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
             )),
@@ -177,14 +156,10 @@ impl MemoryAuthority {
             writer_taken: Mutex::new(false),
             assembly: Mutex::new(()),
             domains: Mutex::new({
-                let slots = if observation_only {
-                    0
-                } else {
-                    (config.metadata_budget_bytes
-                        / (crate::domain::OWNER_METADATA_BYTES
-                            + (2 * std::mem::size_of::<usize>()) as u64))
-                        as usize
-                };
+                let slots = (config.metadata_budget_bytes
+                    / (crate::domain::OWNER_METADATA_BYTES
+                        + (2 * std::mem::size_of::<usize>()) as u64))
+                    as usize;
                 crate::domain::DomainRegistry {
                     records: (0..slots).map(|_| None).collect(),
                     free_slots: (0..slots).rev().collect(),
@@ -219,13 +194,13 @@ impl MemoryAuthority {
                     + registry.free_slots.capacity() * std::mem::size_of::<usize>())
                     as u64
             };
-        if !observation_only && storage > config.capacity_bytes {
+        if storage > config.capacity_bytes {
             return Err(ConfigError::CoreMetadataExceedsCapacity {
                 metadata_bytes: storage,
                 capacity_bytes: config.capacity_bytes,
             });
         }
-        if !observation_only {
+        {
             shared.storage_bytes.store(storage, Ordering::Relaxed);
             let mut s = root.0.ledger.lock().unwrap();
             s.committed = storage;
@@ -236,7 +211,6 @@ impl MemoryAuthority {
             config,
             shared,
             root,
-            control: OnceLock::new(),
         })
     }
     /// S1 observation storage is diagnostic metadata, independent of funding C.
@@ -319,36 +293,6 @@ impl MemoryAuthority {
         self.root.create_governed_work(external, limit)
     }
 
-    /// Precommit the floor before admitting work. Duplicate or late assembly
-    /// is an error; a policy number alone never backs control traffic.
-    pub fn install_control_branch(&self, bytes: u64) -> Result<&Account, CapacityError> {
-        let _assembly = self.shared.assembly.lock().unwrap();
-        if self.control.get().is_some() || self.live_accounts() != 1 {
-            return Err(CapacityError::Invalid {
-                detail: "control floor must be installed exactly once before work",
-            });
-        }
-        let branch = self
-            .root
-            .create_child_unlocked(AccountKind::Service, ExternalRef::NONE)?;
-        branch.prefund(bytes)?;
-        branch.install_policy(bytes, LimitDimension::Service);
-        {
-            let _gate = self.root.0.gate.write().unwrap();
-            branch.0.ledger.lock().unwrap().floor = bytes;
-            branch.0.control.store(1, Ordering::Release);
-            self.root.0.ledger.lock().unwrap().floor = bytes;
-        }
-        self.control
-            .set(branch)
-            .map_err(|_| CapacityError::Invalid {
-                detail: "control floor already installed",
-            })?;
-        Ok(self.control.get().unwrap())
-    }
-    pub fn control_branch(&self) -> Option<&Account> {
-        self.control.get()
-    }
     pub fn take_capacity_writer(&self) -> Result<CapacityWriter, CapacityError> {
         let mut taken = self.shared.writer_taken.lock().unwrap();
         if *taken {
@@ -611,7 +555,7 @@ mod funding_record_pressure_tests {
         config.max_active_owners = 2;
         config.metadata_budget_bytes = 16 * 1024;
         let store = crate::lane::RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
-        MemoryAuthority::with_record_store(config, store, false).unwrap()
+        MemoryAuthority::with_record_store(config, store).unwrap()
     }
 
     fn grant(authority: &MemoryAuthority, budget: usize) -> FundingDomain {

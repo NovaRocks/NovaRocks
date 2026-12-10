@@ -44,7 +44,6 @@ pub enum TeardownError {
     ActiveScope,
     ExternalResponsibility,
     CannotRetireRoot,
-    ProtectedControlOwner,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferReceipt {
@@ -99,9 +98,6 @@ impl Account {
     ) -> Result<TransferReceipt, TeardownError> {
         if self.0.parent.is_none() {
             return Err(TeardownError::CannotRetireRoot);
-        }
-        if self.0.control.load(crate::sync::Ordering::Acquire) != 0 {
-            return Err(TeardownError::ProtectedControlOwner);
         }
         validate_exit()?;
         let members = self.close_members();
@@ -288,18 +284,7 @@ impl FundingDomain {
             let mut states = path.locks();
             let live = self.0.lane.live_bytes();
             let retained_backing = s.authorized.min(live);
-            let idle = s.authorized - retained_backing;
-            if account.0.control.load(crate::sync::Ordering::Acquire) != 0 {
-                states[0].as_mut().unwrap().slack += idle;
-                let _ = crate::settlement::adjust_commitment(
-                    &path,
-                    &mut states,
-                    s.committed,
-                    live.checked_add(idle).expect("valid protected exposure"),
-                );
-            } else {
-                let _ = crate::settlement::adjust_commitment(&path, &mut states, s.committed, live);
-            }
+            let _ = crate::settlement::adjust_commitment(&path, &mut states, s.committed, live);
             s.committed = live;
             s.authorized = retained_backing;
             s.settled_live = live;

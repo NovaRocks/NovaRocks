@@ -41,21 +41,15 @@ fn capacity_writer_is_unique_and_target_does_not_follow_debt() {
     assert!(a.snapshot().root.growth_frozen);
 }
 #[test]
-fn zero_target_preserves_control_floor_and_existing_domain_rights() {
+fn zero_target_preserves_existing_domain_rights() {
     let a = authority(32_768);
-    let control = a.install_control_branch(4_096).unwrap();
     let q = work(&a);
     let d = q.create_domain(2_048).unwrap();
     let before = a.root().committed_bytes();
     let mut w = a.take_capacity_writer().unwrap();
     w.set_capacity(0).unwrap();
-    let c = control.create_domain(1_024).unwrap();
-    let mut scope = c.activate(1_024).unwrap();
-    let o = scope.record_allocation(1_024);
-    scope.finish();
-    assert_eq!(a.root().committed_bytes(), before);
     let old = d.activate(2_048).unwrap();
     old.finish();
     assert!(q.create_domain(1).is_err());
-    free(o, 1_024);
+    assert_eq!(a.root().committed_bytes(), before);
 }

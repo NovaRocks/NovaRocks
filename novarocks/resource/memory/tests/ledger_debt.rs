@@ -52,80 +52,33 @@ fn a_free_cannot_turn_stale_debt_into_new_rights_while_frozen() {
 }
 
 #[test]
-fn protected_trim_accepts_real_debt_release_without_minting_free_rights() {
+fn inactive_trim_refunds_released_debt_and_only_the_unneeded_rights() {
     let a = authority(32_768);
-    let control = a.install_control_branch(4_096).unwrap();
+    let q = work(&a);
     let baseline = a.root().committed_bytes();
-    let d = control.create_domain(5).unwrap();
+    let d = q.create_domain(5).unwrap();
     let mut scope = d.activate(5).unwrap();
     let released = scope.record_allocation(9);
     let retained = scope.record_allocation(1);
     assert_eq!(scope.finish().debt, 5);
-    assert_eq!(a.root().committed_bytes(), baseline + 5);
+    assert_eq!(
+        a.root().committed_bytes(),
+        baseline + OWNER_METADATA_BYTES + 10
+    );
     free(released, 9);
     assert_eq!(d.trim_idle_to(1), 3);
     let state = d.snapshot();
     assert_eq!((state.authorized, state.live, state.committed), (2, 1, 2));
     assert_eq!((state.free, state.debt), (1, 0));
-    assert_eq!(a.root().committed_bytes(), baseline);
-    assert_eq!(control.committed_bytes(), 4_096);
+    assert_eq!(
+        a.root().committed_bytes(),
+        baseline + OWNER_METADATA_BYTES + 2
+    );
     assert!(a.snapshot().root.is_internally_consistent());
     free(retained, 1);
     d.stop_producing().unwrap();
     drop(d);
     assert!(a.maintain(64).complete);
-    assert_eq!(control.local_free_bytes(), 4_096);
-    assert_eq!(a.root().committed_bytes(), baseline);
-}
-
-#[test]
-fn protected_retirement_keeps_unbacked_residual_until_real_free() {
-    let a = authority(32_768);
-    let control = a.install_control_branch(4_096).unwrap();
-    let baseline = a.root().committed_bytes();
-    let d = control.create_domain(1).unwrap();
-    let mut scope = d.activate(1).unwrap();
-    let origin = scope.record_allocation(2);
-    assert_eq!(scope.finish().debt, 1);
-    d.stop_producing().unwrap();
-    let residual = d.snapshot();
-    assert_eq!(
-        (residual.authorized, residual.committed, residual.debt),
-        (1, 2, 1)
-    );
-    assert_eq!(residual.free, 0);
-    assert_eq!(a.root().committed_bytes(), baseline + 1);
-    assert!(a.snapshot().root.is_internally_consistent());
-    drop(d);
-    free(origin, 2);
-    assert!(a.maintain(64).complete);
-    assert_eq!(control.local_free_bytes(), 4_096);
-    assert_eq!(a.root().committed_bytes(), baseline);
-    assert!(a.snapshot().root.is_internally_consistent());
-}
-
-#[test]
-fn unbacked_control_exposure_cannot_make_protected_treasury_refundable() {
-    let a = authority(32_768);
-    let floor = OWNER_METADATA_BYTES + 2;
-    let control = a.install_control_branch(floor).unwrap();
-    let baseline = a.root().committed_bytes();
-    let d = control.create_domain(1).unwrap();
-    let mut scope = d.activate(1).unwrap();
-    let origin = scope.record_allocation(2);
-    assert_eq!(scope.finish().debt, 1);
-    d.stop_producing().unwrap();
-    assert_eq!(control.local_free_bytes(), 1);
-    assert_eq!(control.return_slack(u64::MAX), 0);
-    assert_eq!(control.committed_bytes(), floor + 1);
-    assert_eq!(a.root().committed_bytes(), baseline + 1);
-    assert!(a.maintain(64).complete);
-    assert_eq!(control.local_free_bytes(), 1);
-    drop(d);
-    free(origin, 2);
-    assert!(a.maintain(64).complete);
-    assert_eq!(control.local_free_bytes(), floor);
-    assert_eq!(control.committed_bytes(), floor);
     assert_eq!(a.root().committed_bytes(), baseline);
 }
 

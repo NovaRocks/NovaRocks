@@ -71,35 +71,15 @@ fn the_original_work_scope_reports_signed_net_ordinary_bytes() {
 }
 
 #[test]
-fn nested_scopes_publish_quiescence_only_on_the_outer_exit() {
-    let authority = authority(32 * MIB);
-    let original = work(&authority, 16 * MIB);
-    let before = authority.activity_version();
-    original
-        .run_work_scope(|| {
-            original
-                .run_work_scope(|| {
-                    assert_eq!(authority.activity_version(), before);
-                })
-                .unwrap();
-            assert_eq!(authority.activity_version(), before);
-        })
-        .unwrap();
-    assert_eq!(authority.activity_version(), before + 1);
-}
-
-#[test]
-fn a_stopped_work_refuses_a_nested_entry_without_activity() {
+fn a_stopped_work_refuses_a_nested_entry() {
     let authority = authority(32 * MIB);
     let original = work(&authority, 16 * MIB);
     original.run_work_scope_with_boundaries(|scope| {
-        let active = authority.activity_version();
         original.close_to_growth();
         assert!(scope.boundary().closed);
         let error = original.run_work_scope(|| panic!("stopped Work must not run")).unwrap_err();
         assert_eq!(error, scope.failure());
         assert!(matches!(error, WorkPublicationError::Capacity(CapacityError::Closed { account }) if account == original.id()));
-        assert_eq!(authority.activity_version(), active);
     }).unwrap();
 }
 
@@ -113,7 +93,6 @@ fn step_boundaries_read_only_growth_deltas_of_the_exact_active_work() {
 
     let (_, outer) = original
         .run_work_scope_with_boundaries(|scope| {
-            let active = authority.activity_version();
             let initial = scope.boundary();
             assert!(!initial.closed);
             assert_eq!(initial.segment_growth.net_bytes(), 0);
@@ -126,7 +105,6 @@ fn step_boundaries_read_only_growth_deltas_of_the_exact_active_work() {
             assert_eq!(scope.boundary().segment_growth.net_bytes(), 0);
             unsafe { allocator.dealloc(pointer, layout) };
             assert_eq!(scope.boundary().segment_growth.net_bytes(), -bytes);
-            assert_eq!(authority.activity_version(), active);
         })
         .unwrap();
     assert_eq!(outer.net_bytes(), 0);

@@ -39,7 +39,6 @@ pub struct AccountSnapshot {
     /// Authoritative ledger C, independent of live sampling quality.
     pub committed_bytes: u64,
     /// Protected part of existing C, never an additional charge.
-    pub floor_bytes: u64,
     pub policy_limit_bytes: Option<u64>,
     pub excess_bytes: u64,
     /// Ordinary growth is closed by this account or an ancestor constraint.
@@ -150,11 +149,6 @@ pub struct PressureProjection {
     pub root_revision: u64,
     pub capacity_target: u64,
     pub capacity_revision: u64,
-    pub control_floor: u64,
-    pub elastic_capacity: u64,
-    pub elastic_committed: u64,
-    pub elastic_excess: u64,
-    pub floor_target_gap: u64,
 }
 impl PressureProjection {
     pub fn query_pressure(&self) -> u64 {
@@ -275,11 +269,6 @@ fn capture_locked(
         root_revision: 0,
         capacity_target: 0,
         capacity_revision: 0,
-        control_floor: 0,
-        elastic_capacity: 0,
-        elastic_committed: 0,
-        elastic_excess: 0,
-        floor_target_gap: 0,
     };
     let scoped_storage = if account.id() == root.id() {
         storage
@@ -377,22 +366,9 @@ fn capture_locked(
         let state = root.0.ledger.lock().unwrap();
         pressure.root_committed = state.committed;
         pressure.root_revision = state.revision;
-        pressure.control_floor = state.floor;
     }
     pressure.capacity_target = shared.target.load(Ordering::Acquire);
     pressure.capacity_revision = shared.capacity_revision.load(Ordering::Acquire);
-    pressure.elastic_capacity = pressure
-        .capacity_target
-        .saturating_sub(pressure.control_floor);
-    pressure.elastic_committed = pressure
-        .root_committed
-        .saturating_sub(pressure.control_floor);
-    pressure.elastic_excess = pressure
-        .elastic_committed
-        .saturating_sub(pressure.elastic_capacity);
-    pressure.floor_target_gap = pressure
-        .control_floor
-        .saturating_sub(pressure.capacity_target);
     pressure.unclassified_committed = pressure
         .root_committed
         .saturating_sub(pressure.classified_committed);
@@ -420,7 +396,6 @@ fn capture_locked(
         granted_bytes: free,
         bounded_bytes: external,
         committed_bytes: state.committed,
-        floor_bytes: state.floor,
         policy_limit_bytes: state.policy.map(|p| p.limit_bytes()),
         excess_bytes: state.committed.saturating_sub(limit),
         growth_frozen,
@@ -596,9 +571,8 @@ mod tests {
     }
 
     #[test]
-    fn target_revision_floor_and_elastic_pressure_come_from_the_same_capture() {
+    fn target_revision_and_committed_pressure_come_from_the_same_capture() {
         let a = authority();
-        a.install_control_branch(4_096).unwrap();
         let query = a
             .create_account(AccountKind::Work, ExternalRef::NONE)
             .unwrap();
@@ -610,11 +584,6 @@ mod tests {
         assert_eq!(authority.root.capacity_revision, revision);
         assert_eq!(pressure.capacity_revision, revision);
         assert_eq!(authority.root.ledger_revision, pressure.root_revision);
-        assert_eq!(pressure.control_floor, 4_096);
-        assert_eq!(pressure.floor_target_gap, 4_096);
-        assert_eq!(pressure.elastic_capacity, 0);
-        assert_eq!(pressure.elastic_committed, pressure.root_committed - 4_096);
-        assert_eq!(pressure.elastic_excess, pressure.elastic_committed);
         assert_eq!(authority.root.excess_bytes, pressure.root_committed);
         assert!(pressure.classification_complete);
         assert!(

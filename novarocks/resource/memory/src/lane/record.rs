@@ -196,7 +196,6 @@ impl LaneRecord {
         let Some(work) = (unsafe { self.work_commitment() }) else {
             return;
         };
-        work.begin_direct_event();
         if bytes < 0 {
             work.refund(bytes.unsigned_abs());
         } else {
@@ -204,7 +203,6 @@ impl LaneRecord {
         }
         self.tagged.fetch_add(bytes, Ordering::AcqRel);
         self.sequence.fetch_add(1, Ordering::Release);
-        work.finish_direct_event();
         // Last use of the record. Its final backing may have just exited.
         self.state
             .fetch_add(LifetimeState::delta(count, 0), Ordering::Release);

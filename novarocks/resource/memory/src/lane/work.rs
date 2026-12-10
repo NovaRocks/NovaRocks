@@ -36,48 +36,6 @@ pub(crate) enum RecordAccounting {
 #[derive(Clone, Debug)]
 pub(crate) struct WorkCommitmentRef(Arc<WorkCommitment>);
 
-/// Shared identity only. Surviving backing cannot retain the authority,
-/// membership graph, or query execution state.
-#[derive(Clone, Debug)]
-pub(crate) struct WorkAuthority(Arc<ObservationVersions>);
-
-#[derive(Debug, Default)]
-struct ObservationVersions {
-    activity: AtomicU64,
-    activity_epoch: AtomicU64,
-    // One count covers synchronous scopes as well as cross-thread updates.
-    // A completed empty turn cannot wake itself while its blocker remains.
-    in_flight: AtomicU64,
-}
-
-impl Default for WorkAuthority {
-    fn default() -> Self {
-        Self(Arc::new(ObservationVersions::default()))
-    }
-}
-
-impl WorkAuthority {
-    pub(crate) fn activity_version(&self) -> u64 {
-        self.0.activity.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn activity_epoch(&self) -> u64 {
-        self.0.activity_epoch.load(Ordering::Acquire)
-    }
-
-    fn begin_activity(&self) {
-        self.0.in_flight.fetch_add(1, Ordering::AcqRel);
-        self.0.activity_epoch.fetch_add(1, Ordering::Release);
-    }
-
-    fn finish_activity(&self) {
-        self.0.activity_epoch.fetch_add(1, Ordering::Release);
-        if self.0.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.0.activity.fetch_add(1, Ordering::Release);
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct WorkCommitment {
     // Compact mode stores the amount next to the closed flag.
@@ -86,9 +44,7 @@ pub(crate) struct WorkCommitment {
     bytes: AtomicU64,
     wide_delta: AtomicU64,
     peak: AtomicU64,
-    refund_revision: AtomicU64,
     coverage_faults: AtomicU64,
-    authority: Option<WorkAuthority>,
     scopes: AtomicU64,
     pub(crate) decision: Mutex<WorkDecision>,
 }
@@ -100,11 +56,8 @@ pub(crate) struct WorkDecision {
 }
 
 impl WorkCommitmentRef {
-    pub(crate) fn governed(authority: &WorkAuthority) -> Self {
-        Self(Arc::new(WorkCommitment {
-            authority: Some(authority.clone()),
-            ..WorkCommitment::default()
-        }))
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(WorkCommitment::default()))
     }
 
     pub(crate) fn get(&self) -> &WorkCommitment {
@@ -129,18 +82,6 @@ impl WorkCommitment {
 
     pub(crate) fn peak(&self) -> u64 {
         self.peak.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn begin_direct_event(&self) {
-        if let Some(authority) = &self.authority {
-            authority.begin_activity();
-        }
-    }
-
-    pub(crate) fn finish_direct_event(&self) {
-        if let Some(authority) = &self.authority {
-            authority.finish_activity();
-        }
     }
 
     pub(crate) fn charge(&self, bytes: u64, limit: u64) -> Result<u64, u64> {
@@ -227,13 +168,6 @@ impl WorkCommitment {
                 Err(current) => state = current,
             }
         }
-        // Hook paths publish a passive fact only. Waiting and rechecking the
-        // original request belong to the consumer of this generation.
-        self.refund_revision.fetch_add(1, Ordering::Release);
-    }
-
-    pub(crate) fn refund_revision(&self) -> u64 {
-        self.refund_revision.load(Ordering::Acquire)
     }
 
     pub(crate) fn close_scopes(&self) {
@@ -264,12 +198,7 @@ impl WorkCommitment {
                     .then(|| state + 1)
             })
             .ok()
-            .map(|_| {
-                if let Some(authority) = &self.authority {
-                    authority.begin_activity();
-                }
-                WorkScope(self)
-            })?;
+            .map(|_| WorkScope(self))?;
         (cleanup || !self.is_closed()).then_some(entered)
     }
 
@@ -302,9 +231,6 @@ pub(crate) struct WorkScope<'a>(&'a WorkCommitment);
 impl Drop for WorkScope<'_> {
     fn drop(&mut self) {
         self.0.scopes.fetch_sub(1, Ordering::Release);
-        if let Some(authority) = &self.0.authority {
-            authority.finish_activity();
-        }
     }
 }
 
@@ -314,7 +240,7 @@ mod tests {
 
     #[test]
     fn wide_amount_keeps_the_full_original_funding_width() {
-        let owner = WorkCommitmentRef::governed(&WorkAuthority::default());
+        let owner = WorkCommitmentRef::new();
         let work = owner.get();
         assert_eq!(work.charge(COMPACT_BYTES, u64::MAX), Ok(COMPACT_BYTES));
         assert_eq!(
