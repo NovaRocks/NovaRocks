@@ -18,7 +18,6 @@
 //! Stateful materialized-view analysis adapter.
 
 use novarocks_spi::connector::{IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType};
-use novarocks_sql::column_value_type::ColumnValueType;
 
 use crate::mv::domain::analysis::{MvAnalysis, prepare_mv_select_for_catalog_provider};
 /// Lightweight projection of the iceberg base table that
@@ -236,6 +235,7 @@ mod compile_control_tests {
 #[cfg(test)]
 mod captured_create_analysis_tests {
     use super::*;
+    use novarocks_sql::column_value_type::ColumnValueType;
     #[test]
     fn create_aggregate_analysis_consumes_exact_captured_facts_without_live_lookup() {
         use novarocks_sql::compiler::{

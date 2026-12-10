@@ -22,7 +22,7 @@ mod completed_router_placement_fixture {
     use std::num::NonZeroU32;
     use std::sync::Arc;
 
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
     use novarocks_query::api::WorkerTopologySnapshot;

@@ -70,7 +70,6 @@ use novarocks_spi::connector::{
     ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
     LakePublicationId, MV_RESULT_DOCUMENT_OWNER,
 };
-use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_state_store::StateStoreExecutionRequests;
 use std::{
     future::{Future, poll_fn},
@@ -2069,6 +2068,7 @@ mod original_stage_tests {
     use bytes::Bytes;
     use novarocks_mv::management::{DeploymentOwner, MvManagementPhase, ProcessIncarnation};
     use novarocks_spi::connector::*;
+    use novarocks_sql::column_value_type::ColumnValueType;
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,
     };

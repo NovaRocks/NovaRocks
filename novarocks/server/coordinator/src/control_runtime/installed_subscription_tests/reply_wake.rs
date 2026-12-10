@@ -27,6 +27,7 @@ use crate::fixtures::recipe::{
 use crate::query_execution::internal_consumer::profile::{
     ProfileComputationOutput, profile_computation_consumer,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor_turn::ActorTurnError;
 use novarocks_control_runtime_core::history::HistoryFact;
 use novarocks_coordination_types::SelectedTaskTermination;

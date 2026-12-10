@@ -22,7 +22,6 @@
 mod count_handoff_tests {
     use super::*;
     use futures::FutureExt;
-    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_execution_types::QueryProcessNamespace;
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_query::{

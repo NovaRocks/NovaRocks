@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::{
@@ -456,6 +455,7 @@ fn metric_request(
 
 #[cfg(test)]
 mod unified_tests {
+    use novarocks_sql::column_value_type::ColumnValueType;
     mod held_port_tests;
 
     use std::num::NonZeroU64;

@@ -22,7 +22,6 @@
 //! preparation.  SQL sees the resulting neutral table facts solely through
 //! `PlannerTableProvider`.
 
-use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -1501,6 +1500,7 @@ pub(crate) fn metadata_table_alias_suffix(
 
 #[cfg(test)]
 mod tests {
+    use novarocks_sql::column_value_type::ColumnValueType;
     use std::num::{NonZeroU32, NonZeroU64};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
