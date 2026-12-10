@@ -491,7 +491,7 @@ fn task_update_inspection_wakes_pending_future_before_its_original_raw_drop() {
     address
         .lock()
         .unwrap()
-        .publish_request_reply(reply(&f, token), None)
+        .publish_fixture_reply(reply(&f, token), None)
         .unwrap();
 
     // Only the real notification job can wake this already-Pending Future.

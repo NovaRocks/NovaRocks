@@ -138,6 +138,23 @@ fn reply(f: &Harness, input: InputId) -> EffectTicket<WorkerAction> {
     }
     reply.expect("one complete Core-authored reply")
 }
+impl ParticipationHostRecord {
+    fn publish_fixture_reply(
+        &mut self,
+        ticket: EffectTicket<WorkerAction>,
+        fence: Option<std::num::NonZeroU64>,
+    ) -> Result<(), ParticipationRequestPublishRefusal> {
+        // These fixtures take the ticket directly from the actor runtime and
+        // advance its dependencies themselves. There is no indexed lane
+        // waiting for the completion receipt.
+        assert!(
+            self.dispatch.is_empty(),
+            "direct reply fixture has no ordering owner"
+        );
+        self.publish_request_reply(ticket, fence).map(drop)
+    }
+}
+
 fn advance(f: &mut Harness, work: ScopedWorkRef) -> bool {
     // The original reaper is bounded and may retire a sibling ready header
     // first. Do not alter protocol time or manufacture any exit observation.
@@ -220,7 +237,7 @@ fn original_delivery_keeps_shared_r_until_its_actual_drop_and_core_receipt_survi
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket, None)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivery = handle.try_take().unwrap();
     let same_body = delivery.body() == decided.as_ref() && delivery.request() == request;
@@ -310,7 +327,7 @@ fn canceled_external_wait_does_not_revoke_the_already_owned_core_command() {
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket, None)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let retired = advance(&mut f, work);
     finish(f);
@@ -373,14 +390,14 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(at, None)
+        .publish_fixture_reply(at, None)
         .unwrap();
     b.service
         .participation(b.identity)
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(bt, None)
+        .publish_fixture_reply(bt, None)
         .unwrap();
     let ad = ah.try_take().unwrap();
     let bd = bh.try_take().unwrap();
@@ -590,7 +607,7 @@ fn exhausted_original_report_parcel_does_not_borrow_the_independent_request_posi
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket, None)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivered = handle
         .try_take()
@@ -691,7 +708,7 @@ fn delayed_quiesce_reply_uses_its_original_token_after_the_initial_input_retires
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket, Some(std::num::NonZeroU64::MIN))
+        .publish_fixture_reply(ticket, Some(std::num::NonZeroU64::MIN))
         .unwrap();
     f.runtime
         .retire_input(participation_actor(), continuation)
@@ -1083,7 +1100,7 @@ fn complete_model_effects_with_preparation(
                     .unwrap()
                     .lock()
                     .unwrap()
-                    .publish_request_reply(ticket, None)
+                    .publish_fixture_reply(ticket, None)
                     .unwrap();
             } else {
                 // Neutral component publications only. Never use this helper
@@ -1429,7 +1446,7 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
             .unwrap()
             .lock()
             .unwrap()
-            .publish_request_reply(ticket, None)
+            .publish_fixture_reply(ticket, None)
             .unwrap();
         let delivered = handle.try_take().unwrap();
         assert!(matches!(
@@ -1631,7 +1648,7 @@ fn accepted_task_request_retires_its_own_r_without_refunding_the_still_queued_pr
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket, None)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivered = handle.try_take().unwrap();
     assert!(matches!(

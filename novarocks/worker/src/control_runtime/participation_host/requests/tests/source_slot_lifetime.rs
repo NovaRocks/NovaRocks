@@ -242,7 +242,7 @@ fn a_later_source_keeps_its_original_slot_fees_after_the_r_that_supplied_them_ha
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket, None)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivered = handle.try_take().unwrap();
     assert!(matches!(
@@ -515,7 +515,7 @@ fn an_original_prefix_source_blocks_its_own_r_until_real_alias_exit_and_source_r
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket, None)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivered = handle.try_take().unwrap();
     drop((handle, delivered));
