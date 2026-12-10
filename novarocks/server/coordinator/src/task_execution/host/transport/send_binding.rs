@@ -932,7 +932,9 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(batches.len(), 1);
-                let actual = match batches.pop().unwrap().request {
+                let request = batches.pop().unwrap().request;
+                let limit = NonZeroU64::new(request.response_max_bytes()).unwrap();
+                let actual = match request {
                     crate::rpc::task_transport::wire::EncodedMethodRequest::Ordinary(request) => {
                         assert!(!passive.requires_control_progress());
                         prost::Message::encoded_len(&request)
@@ -942,7 +944,12 @@ mod tests {
                         prost::Message::encoded_len(&request)
                     }
                 };
-                assert_eq!(requests.encoded_protobuf_bytes(&passive).unwrap(), actual);
+                let response_field =
+                    novarocks_task_codec::operation::wire_size::apply_response_limit_size(limit);
+                assert_eq!(
+                    requests.encoded_protobuf_bytes(&passive).unwrap() + response_field,
+                    actual
+                );
             }
         }
     }

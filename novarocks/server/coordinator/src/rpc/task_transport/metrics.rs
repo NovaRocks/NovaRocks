@@ -246,6 +246,7 @@ pub(super) fn observe_dispatch_result(
             }
         },
         OperationDispatchResult::NonWorkerRejected => "non_worker_rejected",
+        OperationDispatchResult::ApplyReplyContractViolation => "apply_reply_contract_violation",
         OperationDispatchResult::TransportUnknown => "transport_unknown",
     };
     TASK_OPERATION_RECEIPTS

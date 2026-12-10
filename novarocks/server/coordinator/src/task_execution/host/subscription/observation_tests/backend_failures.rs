@@ -41,7 +41,6 @@ use novarocks_attempt::{
     },
 };
 use novarocks_control_runtime::history::HistoryCapture;
-use novarocks_execution_contract::TaskStatusCursor;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{error::Error, future::poll_fn, time::Duration};
 use tokio::runtime::Handle;
@@ -96,11 +95,7 @@ async fn original_backend_failure(case: Case) {
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation,
-        status_cursors: Box::new([TaskStatusCursor::unobserved(task)]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([task]),
+        resume: 0,
     });
     let mut policy = CoveredSubscription::new(
         participation,

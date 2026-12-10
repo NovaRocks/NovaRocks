@@ -203,6 +203,34 @@ fn original_queue_bound_is_required_even_when_wire_length_alone_would_fit() {
     assert!(RequestWindows::for_transport(understated).is_err());
 }
 
+#[test]
+fn apply_methods_advertise_their_own_response_limits() {
+    let limits = TransportMessageLimits {
+        ordinary_response_max_bytes: 131_072,
+        control_response_max_bytes: 8192,
+        ..TransportMessageLimits::DEFAULT
+    };
+    let transport = budget(limits, 48 * 1024 * 1024);
+    let worker = WorkerProcessId::new_v7();
+    let batches = encode_method_batches(
+        vec![
+            (false, encode_operation(&create(worker, 32)).unwrap()),
+            (true, encode_operation(&cancel_intent(2, worker)).unwrap()),
+        ],
+        transport,
+    )
+    .unwrap();
+    assert_eq!(batches.len(), 2);
+    assert!(
+        matches!(&batches[0].request, EncodedMethodRequest::Ordinary(request)
+        if request.response_max_bytes == limits.ordinary_response_max_bytes as u64)
+    );
+    assert!(
+        matches!(&batches[1].request, EncodedMethodRequest::Control(request)
+        if request.response_max_bytes == limits.control_response_max_bytes as u64)
+    );
+}
+
 pub(super) async fn close(fixture: SinkFixture) {
     let SinkFixture {
         mut loopback,
@@ -265,7 +293,17 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
             Some(OperationOutcome::Accepted)
         );
         let request = fixture.loopback.peer.applied().pop().unwrap();
-        assert_eq!(request.encoded_len(), bytes);
+        assert_eq!(
+            request.response_max_bytes,
+            limits.ordinary_response_max_bytes as u64
+        );
+        assert_eq!(
+            request.encoded_len(),
+            bytes
+                + novarocks_task_codec::operation::wire_size::apply_response_limit_size(
+                    NonZeroU64::new(request.response_max_bytes).unwrap(),
+                ),
+        );
         let encoded = request.encode_to_vec();
         novarocks_task_codec::resource_preflight::check_operation_batch(&encoded).unwrap();
         let decoded = novarocks_task_codec::operation::decode_operation_batch(
@@ -284,7 +322,11 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
 async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
     let backend = WorkerProcessId::new_v7();
     let intent = create(backend, 1024);
-    let exact = intent.encoded_protobuf_bytes().unwrap();
+    let exact = intent.encoded_protobuf_bytes().unwrap()
+        + novarocks_task_codec::operation::wire_size::apply_response_limit_size(
+            NonZeroU64::new(TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64)
+                .unwrap(),
+        );
     assert!(intent.queued_bytes() > exact);
     let limits = TransportMessageLimits {
         ordinary_request_max_bytes: exact,
@@ -378,5 +420,73 @@ async fn an_impossible_queued_carrier_is_rejected_without_reserving_the_original
     );
     assert!(fixture.loopback.peer.applied().is_empty());
     drop(preparation);
+    close(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failure() {
+    use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult, SendGeneration};
+    use novarocks_coordination_types::AttemptActionId;
+
+    let backend = WorkerProcessId::new_v7();
+    let limits = TransportMessageLimits {
+        ordinary_response_max_bytes: 32,
+        control_response_max_bytes: 32,
+        ..TransportMessageLimits::DEFAULT
+    };
+    let transport = budget(limits, 48 * 1024 * 1024);
+    let fixture = sink_fixture_with_budget(Loopback::start().await, backend, transport);
+    let original = create(backend, 32);
+    let operation_id = original.operation_id();
+    let receipt = codec::encode_create_task_ack(&CreateTaskReceipt::new(
+        identity(1, backend),
+        Vec::new(),
+        TaskStatus::created(identity(1, backend)),
+    ))
+    .unwrap();
+    assert!(receipt.encoded_len() > limits.ordinary_response_max_bytes);
+    fixture
+        .loopback
+        .peer
+        .expect_apply(ApplyAnswer::WithAck(vec![(
+            OperationOutcome::Accepted,
+            Some(proto::task_operation_verdict::Ack::CreateTask(receipt)),
+        )]));
+    submit_batch(&fixture, released_batch(backend, vec![original]));
+    let acknowledgements = settled(&fixture.acks, 1).await;
+    let ack = &acknowledgements[0];
+    assert_eq!(ack.operation_id(), operation_id);
+    assert_eq!(
+        ack.dispatch_result(),
+        OperationDispatchResult::ApplyReplyContractViolation
+    );
+    assert_eq!(ack.worker_outcome(), None);
+    let observation = ack
+        .attempt_observation(
+            operation_id,
+            SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
+            None,
+            None,
+        )
+        .unwrap();
+    let OperationReplyResult::Local {
+        result: LocalDispatchResult::NonWorkerRejected,
+        protocol_failure: Some(failure),
+        ..
+    } = observation.reply.result
+    else {
+        panic!("an oversized Apply frame must carry its typed protocol failure");
+    };
+    assert_eq!(failure.fact.class(), FailureClass::Invariant);
+    assert_eq!(
+        failure.detail.as_str(),
+        "Apply response violated the negotiated reply limit"
+    );
+    let sent = fixture.loopback.peer.applied().pop().unwrap();
+    assert_eq!(
+        sent.response_max_bytes,
+        limits.ordinary_response_max_bytes as u64
+    );
+    drop(acknowledgements);
     close(fixture).await;
 }

@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 struct TaskSlot {
     descriptor: Option<three_task_recipe::ScriptedExchangeUpdates>,
     status: Option<TaskStatus>,
+    status_revision: Option<u64>,
     stopped_revision: Option<u64>,
     final_info: Option<SingleRootFinalInfo>,
 }
@@ -36,6 +37,7 @@ pub(super) struct ParticipationOnly {
     participation: ParticipationRef,
     tasks: BTreeMap<TaskIdentity, TaskSlot>,
     revision: u64,
+    generation: Option<NonZeroU64>,
     ticket: Option<ParticipationAdmissionTicketReceipt>,
     established: bool,
     lease: Option<LeaseReceipt>,
@@ -70,6 +72,7 @@ impl ParticipationOnly {
             participation,
             tasks,
             revision: 0,
+            generation: None,
             ticket: None,
             established: false,
             lease: None,
@@ -100,7 +103,7 @@ impl ParticipationOnly {
         fact: CoveredStatusStreamFact,
         revision: Option<u64>,
     ) -> proto::TaskStatusStreamEvent {
-        encode_covered_status_event(&CoveredStatusStreamEvent {
+        encode_revision_status_event(&CoveredStatusStreamEvent {
             fact,
             source_revision: revision,
         })
@@ -266,6 +269,7 @@ impl ParticipationOnly {
             descriptor.clone(),
         ));
         slot.status = Some(finished.clone());
+        slot.status_revision = Some(finished_revision);
         slot.stopped_revision = Some(stopped_revision);
         Ok((
             TaskStatus::created(task).with_installed(),
@@ -441,20 +445,21 @@ impl ParticipationOnly {
                     if self.quiesce.is_none() {
                         let tasks = self
                             .tasks
-                            .iter()
-                            .filter_map(|(task, slot)| slot.status.as_ref().map(|_| *task))
-                            .collect();
-                        self.quiesce = Some(QuiesceParticipationReceipt::new(
+                            .values()
+                            .filter(|slot| slot.status.is_some())
+                            .count();
+                        let revision = self.next_revision();
+                        self.quiesce_revision = Some(revision);
+                        self.quiesce = Some(QuiesceParticipationReceipt::new_with_fence(
                             self.participation,
-                            1,
-                            tasks,
+                            NonZeroU64::new(revision).unwrap(),
+                            tasks as u64,
                             if self.abort_cause.is_some() {
                                 ParticipationState::Aborting
                             } else {
                                 ParticipationState::Quiescing
                             },
                         ));
-                        self.quiesce_revision = Some(self.next_revision());
                         frames.push(self.frame(
                             CoveredStatusStreamFact::Quiesce(
                                 self.quiesce.as_ref().unwrap().clone(),
@@ -465,7 +470,7 @@ impl ParticipationOnly {
                         outcome = OperationOutcome::Idempotent;
                     }
                     Some(proto::task_operation_verdict::Ack::QuiesceParticipation(
-                        codec::encode_quiesce_ack(self.quiesce.as_ref().unwrap()).unwrap(),
+                        codec::encode_revision_quiesce_ack(self.quiesce.as_ref().unwrap()).unwrap(),
                     ))
                 }
                 D::ReleaseParticipation(release) => {
@@ -544,8 +549,16 @@ impl ParticipationOnly {
                     ));
                 }
             };
-            for frame in frames {
-                TaskWirePeer::queue_single_root_frame(held, frame)?;
+            if !frames.is_empty() {
+                for frame in frames {
+                    TaskWirePeer::queue_single_root_frame(held, frame)?;
+                }
+                if let Some(generation) = self.generation {
+                    TaskWirePeer::queue_single_root_frame(
+                        held,
+                        revision_bookmark(generation, self.revision),
+                    )?;
+                }
             }
             receipts.push(proto::TaskOperationReceipt {
                 operation_id: wire
@@ -567,131 +580,71 @@ impl ParticipationOnly {
         }))
     }
     fn subscribe(
-        &self,
+        &mut self,
         request: &proto::SubscribeTaskStatusRequest,
         held: &mut Vec<tokio::sync::mpsc::Sender<Result<proto::TaskStatusStreamEvent, Status>>>,
     ) -> Result<Response<StatusStream>, Status> {
-        let decoded = decode_covered_subscribe_task_status(
+        let decoded = decode_revision_status_subscription(
             request,
             FieldPath::root("participation_only_subscription"),
         )
         .map_err(|_| Status::invalid_argument("participation-only subscription did not decode"))?;
         self.require_participation(decoded.participation)?;
-        if held.iter().any(|sender| !sender.is_closed())
-            || decoded
-                .required_identities
-                .iter()
-                .any(|task| !self.tasks.contains_key(task))
-            || decoded
-                .status_cursors
-                .iter()
-                .any(|cursor| !self.tasks.contains_key(&cursor.identity()))
-            || decoded
-                .task_convergence_cursors
-                .iter()
-                .any(|cursor| !self.tasks.contains_key(&cursor.identity()))
-        {
+        let resume = decoded.resume_revision;
+        if resume > self.revision || held.iter().any(|sender| !sender.is_closed()) {
             return Err(Status::failed_precondition(
-                "subscription has foreign Tasks or a live predecessor",
-            ));
-        }
-        for cursor in &decoded.status_cursors {
-            if cursor.current_version().is_some_and(|version| {
-                self.tasks[&cursor.identity()]
-                    .status
-                    .as_ref()
-                    .is_none_or(|status| version > status.version())
-            }) {
-                return Err(Status::failed_precondition(
-                    "status cursor exceeds its original fact",
-                ));
-            }
-        }
-        for cursor in &decoded.task_convergence_cursors {
-            if cursor.current_version().is_some_and(|version| {
-                self.tasks[&cursor.identity()].stopped_revision.is_none()
-                    || version > TaskConvergenceVersion::FIRST
-            }) {
-                return Err(Status::failed_precondition(
-                    "Task convergence cursor exceeds its original fact",
-                ));
-            }
-        }
-        if decoded
-            .participation_cursor
-            .and_then(|cursor| cursor.current_version())
-            .is_some_and(|version| {
-                !self.released || version > ParticipationConvergenceVersion::FIRST
-            })
-            || decoded
-                .quiesce_cursor
-                .and_then(|cursor| cursor.fence_version)
-                .is_some_and(|version| self.quiesce.is_none() || version.get() > 1)
-        {
-            return Err(Status::failed_precondition(
-                "participation cursor exceeds its original fact",
+                "subscription has a future revision or live predecessor",
             ));
         }
         held.clear();
+        self.generation = Some(decoded.generation);
         let (sender, receiver) = tokio::sync::mpsc::channel(16);
         for (task, slot) in &self.tasks {
-            if let Some(status) = &slot.status {
-                let fact = if decoded.status_cursors.iter().any(|cursor| {
-                    cursor.identity() == *task && cursor.current_version() == Some(status.version())
-                }) {
-                    CoveredStatusStreamFact::StatusUnchanged(*task)
-                } else {
-                    CoveredStatusStreamFact::Status(status.clone())
-                };
-                sender.try_send(Ok(self.frame(fact, None))).map_err(|_| {
-                    Status::resource_exhausted("finite participation snapshot did not fit")
-                })?;
-                if slot.stopped_revision.is_some() {
-                    let fact = if decoded.task_convergence_cursors.iter().any(|cursor| {
-                        cursor.identity() == *task
-                            && cursor.current_version() == Some(TaskConvergenceVersion::FIRST)
-                    }) {
-                        CoveredStatusStreamFact::TaskConvergenceUnchanged(*task)
-                    } else {
-                        CoveredStatusStreamFact::TaskConvergence(
-                            TaskConvergenceReceipt::actual_stopped(
-                                *task,
-                                TaskConvergenceVersion::FIRST,
-                                novarocks_execution_contract::TaskExecutionCounters::default(),
-                            ),
-                        )
-                    };
-                    sender.try_send(Ok(self.frame(fact, None))).map_err(|_| {
-                        Status::resource_exhausted("finite participation snapshot did not fit")
-                    })?;
-                }
-            } else if decoded.required_identities.contains(task)
-                || decoded
-                    .status_cursors
-                    .iter()
-                    .any(|cursor| cursor.identity() == *task)
+            if slot
+                .status_revision
+                .is_some_and(|revision| revision > resume)
             {
+                let status = slot
+                    .status
+                    .clone()
+                    .expect("recorded status revision names a Task");
                 sender
-                    .try_send(Ok(self.frame(CoveredStatusStreamFact::Unknown(*task), None)))
-                    .map_err(|_| {
-                        Status::resource_exhausted("finite participation snapshot did not fit")
-                    })?;
+                    .try_send(Ok(self.frame(CoveredStatusStreamFact::Status(status), None)))
+                    .expect("finite participation status fits");
+            }
+            if slot
+                .stopped_revision
+                .is_some_and(|revision| revision > resume)
+            {
+                let fact = CoveredStatusStreamFact::TaskConvergence(
+                    TaskConvergenceReceipt::actual_stopped(
+                        *task,
+                        TaskConvergenceVersion::FIRST,
+                        novarocks_execution_contract::TaskExecutionCounters::default(),
+                    ),
+                );
+                sender
+                    .try_send(Ok(self.frame(fact, None)))
+                    .expect("finite Task convergence fits");
             }
         }
-        if let Some(receipt) = &self.quiesce {
+        if self
+            .quiesce_revision
+            .is_some_and(|revision| revision > resume)
+        {
+            let receipt = self
+                .quiesce
+                .as_ref()
+                .expect("recorded fence revision names a fence");
             sender
                 .try_send(Ok(
                     self.frame(CoveredStatusStreamFact::Quiesce(receipt.clone()), None)
                 ))
-                .map_err(|_| {
-                    Status::resource_exhausted("finite participation fence snapshot did not fit")
-                })?;
+                .expect("finite fence snapshot fits");
         }
-        if self.released
-            && decoded
-                .participation_cursor
-                .and_then(|cursor| cursor.current_version())
-                != Some(ParticipationConvergenceVersion::FIRST)
+        if self
+            .release_revision
+            .is_some_and(|revision| revision > resume)
         {
             sender
                 .try_send(Ok(self.frame(
@@ -700,9 +653,7 @@ impl ParticipationOnly {
                     )),
                     None,
                 )))
-                .map_err(|_| {
-                    Status::resource_exhausted("finite participation closure snapshot did not fit")
-                })?;
+                .expect("finite release snapshot fits");
         }
         sender
             .try_send(Ok(self.frame(
@@ -713,6 +664,9 @@ impl ParticipationOnly {
                 None,
             )))
             .map_err(|_| Status::resource_exhausted("finite participation catch-up did not fit"))?;
+        sender
+            .try_send(Ok(revision_bookmark(decoded.generation, self.revision)))
+            .expect("finite participation Bookmark fits");
         if !self.released {
             held.push(sender);
         }
@@ -801,7 +755,7 @@ impl TaskWirePeer {
             ..
         } = &mut *state;
         participation_only
-            .as_ref()
+            .as_mut()
             .expect("exact original participation recipe")
             .subscribe(&request, held)
     }

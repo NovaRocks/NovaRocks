@@ -2379,16 +2379,14 @@ fn observation_charge(event: &ObservationEvent, encoded: usize) -> usize {
             _ => 0,
         },
         ObservationEvent::Fact {
-            fact: ObservationFact::Quiesce(receipt),
+            fact: ObservationFact::Quiesce(_),
             ..
         } => {
             let receipt_layout = novarocks_type_contract::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<novarocks_execution_contract::QuiesceParticipationReceipt>(
                 ),
             );
-            receipt_layout
-                .map_or(usize::MAX, |layout| layout.size())
-                .saturating_add(std::mem::size_of_val(receipt.accepted_tasks()))
+            receipt_layout.map_or(usize::MAX, |layout| layout.size())
         }
         _ => 0,
     };

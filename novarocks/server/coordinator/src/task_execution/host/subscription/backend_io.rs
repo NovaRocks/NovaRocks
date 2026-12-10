@@ -34,9 +34,8 @@ use novarocks_attempt::{
 };
 use novarocks_control_runtime::actor::Actor;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
-use novarocks_proto_codec::ProtocolError;
 use novarocks_task_codec::operation::{
-    DecodedCoveredSubscription, encode_covered_subscribe_task_status,
+    RevisionStatusSubscription, encode_revision_status_subscription,
 };
 use novarocks_types::WorkerProcessId;
 use std::{alloc::Layout, future::Future, sync::Arc};
@@ -52,7 +51,6 @@ pub(crate) enum BackendSubscriptionFailure {
         expected: WorkerProcessId,
         actual: WorkerProcessId,
     },
-    Encode(ProtocolError),
     Channel(ChannelAcquisitionError),
     Open(tonic::Status),
     Read(tonic::Status),
@@ -61,7 +59,7 @@ pub(crate) enum BackendSubscriptionFailure {
 impl BackendSubscriptionFailure {
     pub(super) fn kind(&self) -> ObservationFailureKind {
         match self {
-            Self::WrongClient { .. } | Self::Encode(_) => ObservationFailureKind::ProtocolViolation,
+            Self::WrongClient { .. } => ObservationFailureKind::ProtocolViolation,
             Self::Channel(error) => ObservationFailureKind::RecoverableTransport {
                 observed_connection_loss: error.observed_connection_loss(),
             },
@@ -96,7 +94,7 @@ struct BackendCoveredSubscriptionIo {
 impl BackendCoveredSubscriptionIo {
     async fn open_original(
         &self,
-        request: DecodedCoveredSubscription,
+        request: RevisionStatusSubscription,
     ) -> Result<Box<dyn CoveredSubscriptionStream>, ObservationFailure> {
         assert_eq!(
             (request.participation, request.generation),
@@ -112,13 +110,7 @@ impl BackendCoveredSubscriptionIo {
                 BackendSubscriptionFailure::WrongClient { expected, actual },
             ));
         }
-        let wire = encode_covered_subscribe_task_status(&request).map_err(|error| {
-            retain(
-                self.failures.as_ref(),
-                self.key,
-                BackendSubscriptionFailure::Encode(error),
-            )
-        })?;
+        let wire = encode_revision_status_subscription(request);
         let mut grpc = self
             .client
             .grpc_for_covered_subscription()
@@ -152,7 +144,7 @@ impl BackendCoveredSubscriptionIo {
 impl CoveredSubscriptionIo for BackendCoveredSubscriptionIo {
     fn open(
         &self,
-        request: DecodedCoveredSubscription,
+        request: RevisionStatusSubscription,
     ) -> SubscriptionIoFuture<'_, Result<Box<dyn CoveredSubscriptionStream>, ObservationFailure>>
     {
         Box::pin(self.open_original(request))
@@ -225,7 +217,7 @@ impl<A: Actor> SubscriptionGeneration<A> {
 pub(in crate::task_execution::host) fn backend_subscription_io_backing_bytes()
 -> Result<usize, ObservationError> {
     fn open_layout<F: Future>(
-        _: fn(&'static BackendCoveredSubscriptionIo, DecodedCoveredSubscription) -> F,
+        _: fn(&'static BackendCoveredSubscriptionIo, RevisionStatusSubscription) -> F,
     ) -> Layout {
         Layout::new::<F>()
     }

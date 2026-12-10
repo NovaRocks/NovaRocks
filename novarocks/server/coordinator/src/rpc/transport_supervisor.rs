@@ -42,46 +42,26 @@ use novarocks_types::WorkerProcessId;
 /// Refusal to install one attempt's process transport readiness registration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RpcTransportRegistrationError {
-    Capacity { limit: usize },
     IdentityExhausted,
 }
 
 impl novarocks_execution_contract::failure::FailureProjection for RpcTransportRegistrationError {
     fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
         use novarocks_execution_contract::failure::{
-            FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts,
-            ResourceScope, domain,
+            FailureClass, FailureFact, FailureReason, domain,
         };
-        let code = match self {
-            Self::Capacity { .. } => 104,
-            Self::IdentityExhausted => 105,
-        };
-        let fact = FailureFact::new(
+        FailureFact::new(
             FailureClass::Resource,
-            FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(code).unwrap()),
-        );
-        match self {
-            Self::Capacity { limit } => fact.with_resource(ResourceFacts {
-                request_scope: Some(ResourceScope::Request),
-                constraint_scope: Some(ResourceScope::Process),
-                dimension: ResourceDimension::Positions,
-                requested: Some(1),
-                required_growth: Some(1),
-                limit: u64::try_from(*limit).ok(),
-                live: None,
-                committed: None,
-            }),
-            Self::IdentityExhausted => fact,
-        }
+            FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(105).unwrap()),
+        )
     }
 }
 
 impl RpcTransportRegistrationError {
     pub(crate) fn safe_detail(&self) -> novarocks_execution_contract::SafeDetail {
-        novarocks_execution_contract::SafeDetail::truncating(match self {
-            Self::Capacity { .. } => "task transport waiter capacity is exhausted",
-            Self::IdentityExhausted => "task transport waiter identity space is exhausted",
-        })
+        novarocks_execution_contract::SafeDetail::truncating(
+            "task transport waiter identity space is exhausted",
+        )
     }
 }
 impl fmt::Display for RpcTransportRegistrationError {
@@ -107,7 +87,7 @@ pub(crate) struct RpcTransportSupervisorBudget {
     ordinary_request_max_bytes: usize,
     control_request_max_bytes: usize,
     ordinary_queued_max_bytes: usize,
-    max_waiters: usize,
+    quoted_waiter_records: usize,
 }
 
 /// Limits read from the original legacy fixture supervisor.
@@ -143,7 +123,7 @@ impl RpcTransportSupervisorBudget {
             ordinary_request_max_bytes: windows.ordinary_request_max_bytes,
             control_request_max_bytes: windows.control_request_max_bytes,
             ordinary_queued_max_bytes: windows.ordinary_queued_max_bytes,
-            max_waiters: transport.max_backend_queued_operations(),
+            quoted_waiter_records: transport.max_backend_queued_operations(),
         };
         budget.validate()?;
         Ok(budget)
@@ -180,7 +160,7 @@ impl RpcTransportSupervisorBudget {
         max_encoded_bytes: usize,
         reserved_control_items: usize,
         reserved_control_bytes: usize,
-        max_waiters: usize,
+        quoted_waiter_records: usize,
     ) -> Option<Self> {
         let budget = Self {
             max_items,
@@ -193,13 +173,13 @@ impl RpcTransportSupervisorBudget {
             ordinary_request_max_bytes: reserved_control_bytes / 2,
             control_request_max_bytes: reserved_control_bytes / 2,
             ordinary_queued_max_bytes: reserved_control_bytes / 2,
-            max_waiters,
+            quoted_waiter_records,
         };
         if max_items == 0
             || max_encoded_bytes == 0
             || reserved_control_items == 0
             || reserved_control_bytes == 0
-            || max_waiters == 0
+            || quoted_waiter_records == 0
             || budget.validate().is_err()
         {
             return None;
@@ -272,12 +252,11 @@ pub(crate) struct RpcTransportSupervisor {
 }
 
 impl RpcTransportSupervisor {
-    /// The same preexisting registration lease bounds live operation sinks.
-    /// No queue/action permit or extra waiter inventory is introduced here.
+    /// Test fixtures quote proposal waits against the process queue window.
     pub(crate) fn source_waiter_records_for_transport(
         transport: TransportBudget,
     ) -> Result<usize, String> {
-        Ok(RpcTransportSupervisorBudget::from_transport(transport)?.max_waiters)
+        Ok(RpcTransportSupervisorBudget::from_transport(transport)?.quoted_waiter_records)
     }
 
     #[cfg(test)]
@@ -293,7 +272,7 @@ impl RpcTransportSupervisor {
             batch_target_encoded_bytes: budget.batch_target_encoded_bytes,
             ordinary_request_max_bytes: budget.ordinary_request_max_bytes,
             control_request_max_bytes: budget.control_request_max_bytes,
-            waiter_records: budget.max_waiters,
+            waiter_records: budget.quoted_waiter_records,
         }
     }
 
@@ -331,12 +310,6 @@ impl RpcTransportSupervisor {
         wake: Arc<dyn RpcTransportReadyWake>,
     ) -> Result<RpcTransportWaiter, RpcTransportRegistrationError> {
         let mut state = self.inner.state.lock().expect("RPC transport supervisor");
-        state.waiters.retain(|_, wake| wake.strong_count() > 0);
-        if state.waiters.len() >= self.inner.budget.max_waiters {
-            return Err(RpcTransportRegistrationError::Capacity {
-                limit: self.inner.budget.max_waiters,
-            });
-        }
         let id = state
             .next_waiter_id
             .checked_add(1)
@@ -1151,35 +1124,19 @@ mod tests {
     }
 
     #[test]
-    fn waiter_registry_has_a_hard_bound() {
+    fn waiter_registration_is_independent_of_the_process_queue_window() {
         let supervisor = RpcTransportSupervisor::new(
             RpcTransportSupervisorBudget::new(4, 100, 1, 20, 1).expect("valid test budget"),
         );
-        let first_wake = Arc::new(CountingWake::default());
         let first = supervisor
-            .register_waiter(first_wake.clone())
-            .expect("first waiter");
-        let error = supervisor
             .register_waiter(Arc::new(CountingWake::default()))
-            .unwrap_err();
-        assert_eq!(error, RpcTransportRegistrationError::Capacity { limit: 1 });
-        use novarocks_execution_contract::failure::{
-            FailureClass, FailureProjection, ResourceDimension, ResourceScope,
-        };
-        let fact = error.failure_fact();
-        assert_eq!(fact.class(), FailureClass::Resource);
-        let resource = fact.resource().unwrap();
-        assert_eq!(resource.constraint_scope, Some(ResourceScope::Process));
-        assert_eq!(resource.dimension, ResourceDimension::Positions);
-        assert_eq!(resource.requested, Some(1));
-        assert_eq!(resource.limit, Some(1));
-        assert_eq!(resource.live, None);
-        drop(first);
-        assert!(
-            supervisor
-                .register_waiter(Arc::new(CountingWake::default()))
-                .is_ok()
-        );
+            .unwrap();
+        let second = supervisor
+            .register_waiter(Arc::new(CountingWake::default()))
+            .unwrap();
+        assert_eq!(supervisor.inner.state.lock().unwrap().waiters.len(), 2);
+        drop((first, second));
+        assert!(supervisor.inner.state.lock().unwrap().waiters.is_empty());
     }
 
     #[test]

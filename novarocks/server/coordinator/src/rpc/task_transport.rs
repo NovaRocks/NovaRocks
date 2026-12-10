@@ -19,6 +19,7 @@
 //!
 //! Original sink/send wire capabilities and their current host tests.
 
+#[cfg(test)]
 use std::collections::BTreeSet;
 #[cfg(test)]
 use std::collections::{BTreeMap, VecDeque};
@@ -47,8 +48,6 @@ use crate::task_execution::operation::OperationDispatchResult;
 use novarocks_attempt::config::DispatchLane;
 #[cfg(test)]
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-#[cfg(test)]
-use novarocks_execution::task_execution::TaskStatusCursor;
 use novarocks_execution::task_execution::{
     AcquireParticipationAdmissionTicket, OperationKind, OperationOutcome, ParticipationRef,
     TaskIdentity, TaskOperationId, UpdateParticipation,
@@ -59,17 +58,16 @@ use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
 #[cfg(test)]
 use novarocks_proto_codec::rpc::RpcEndpointDomain;
-#[cfg(test)]
 use novarocks_proto_codec::rpc::RpcMethod;
 use novarocks_task_codec::domain::{stored_credential, stored_message};
 use novarocks_task_codec::operation as codec;
 use novarocks_task_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, DecodedCoveredSubscription, ReceiptHeader,
+    CoveredStatusStreamEvent, CoveredStatusStreamFact, ReceiptHeader, RevisionStatusSubscription,
     decode_receipt_batch, encode_abort_participation,
     encode_acquire_participation_admission_ticket, encode_advance_participation_domain,
-    encode_cancel_task, encode_control_operation_batch, encode_create_task,
-    encode_establish_participation, encode_operation_batch, encode_release_participation,
-    encode_renew_lease, encode_update_task,
+    encode_cancel_task, encode_control_operation_batch_with_response_limit, encode_create_task,
+    encode_establish_participation, encode_operation_batch_with_response_limit,
+    encode_release_participation, encode_renew_lease, encode_update_task,
 };
 use novarocks_task_codec::{TransportBudget, domain as codec_domain};
 #[cfg(test)]

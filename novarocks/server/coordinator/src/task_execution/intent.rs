@@ -801,7 +801,7 @@ impl OperationAcknowledgement {
         )
     }
 
-    pub const fn from_dispatch_result(
+    pub fn from_dispatch_result(
         operation_id: TaskOperationId,
         kind: OperationKind,
         dispatch_result: OperationDispatchResult,
@@ -821,7 +821,12 @@ impl OperationAcknowledgement {
                 dispatch,
                 payload,
                 detail: None,
-                local_failure: None,
+                local_failure: (dispatch == OperationDispatchResult::ApplyReplyContractViolation)
+                    .then(|| {
+                        LocalAcknowledgementFailure::Protocol(
+                            super::protocol_facts::apply_reply_contract_violation(),
+                        )
+                    }),
             },
         };
         Self {

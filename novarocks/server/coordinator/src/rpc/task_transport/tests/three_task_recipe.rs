@@ -25,6 +25,7 @@ pub(super) struct OtherTaskSlot {
     created: Option<OtherTaskRevisions>,
 }
 struct OtherTaskRevisions {
+    running: u64,
     terminal: Option<OtherTaskTerminal>,
 }
 struct OtherTaskTerminal {
@@ -155,8 +156,10 @@ impl SingleRootLifecycle {
         }
         let deferred = row.deferred;
         let revision = self.next_revision();
-        self.other_tasks.get_mut(&task).unwrap().created =
-            Some(OtherTaskRevisions { terminal: None });
+        self.other_tasks.get_mut(&task).unwrap().created = Some(OtherTaskRevisions {
+            running: revision,
+            terminal: None,
+        });
         let mut frames = vec![self.frame(
             CoveredStatusStreamFact::Status(running(task)),
             Some(revision),
@@ -206,6 +209,33 @@ impl SingleRootLifecycle {
                         .map(|terminal| terminal.status.clone())
                         .unwrap_or_else(|| running(task))
                 })
+        }
+    }
+    fn static_status_revision(&self, task: TaskIdentity) -> Option<u64> {
+        if task == self.root {
+            self.status_revision.or(self.running_revision)
+        } else {
+            let row = self.other_tasks.get(&task)?.created.as_ref()?;
+            Some(
+                row.terminal
+                    .as_ref()
+                    .map_or(row.running, |terminal| terminal.status_revision),
+            )
+        }
+    }
+    fn static_stopped_revision(&self, task: TaskIdentity) -> Option<u64> {
+        if task == self.root {
+            self.task_revision
+        } else {
+            Some(
+                self.other_tasks
+                    .get(&task)?
+                    .created
+                    .as_ref()?
+                    .terminal
+                    .as_ref()?
+                    .stopped,
+            )
         }
     }
     pub(super) fn static_stopped(&self, task: TaskIdentity) -> bool {
@@ -371,6 +401,12 @@ impl Loopback {
         for frame in script.set_other_terminal(task, status, preceding)? {
             TaskWirePeer::queue_single_root_frame(held, frame)?;
         }
+        if let Some(generation) = script.generation {
+            TaskWirePeer::queue_single_root_frame(
+                held,
+                revision_bookmark(generation, script.revision),
+            )?;
+        }
         Ok(())
     }
     /// Two existing RPC futures are gated independently; release itself offers
@@ -469,7 +505,7 @@ impl TaskWirePeer {
         request: proto::SubscribeTaskStatusRequest,
         close_after_initial: bool,
     ) -> Result<Response<StatusStream>, Status> {
-        let decoded = decode_covered_subscribe_task_status(
+        let decoded = decode_revision_status_subscription(
             &request,
             FieldPath::root("three_task_subscription"),
         )
@@ -481,126 +517,55 @@ impl TaskWirePeer {
         } = &mut *state;
         let script = single_root.as_mut().expect("same declared three-task root");
         script.bind_participation(decoded.participation)?;
-        // The supplied original roster may contain Root plus one or two
-        // declared peers. Larger rosters have no capacity in this finite peer.
+        let resume = decoded.resume_revision;
         if !matches!(script.other_tasks.len(), 1 | 2)
+            || resume > script.revision
             || held.iter().any(|sender| !sender.is_closed())
-            || decoded
-                .required_identities
-                .iter()
-                .any(|task| !script.declares_task(*task))
-            || decoded
-                .status_cursors
-                .iter()
-                .any(|cursor| !script.declares_task(cursor.identity()))
-            || decoded
-                .task_convergence_cursors
-                .iter()
-                .any(|cursor| !script.declares_task(cursor.identity()))
         {
             return Err(Status::failed_precondition(
-                "three-task subscription has a foreign member or live predecessor",
+                "three-task subscription has a future revision or live predecessor",
             ));
         }
-        for cursor in &decoded.status_cursors {
-            if cursor.current_version().is_some_and(|version| {
-                script
-                    .static_status(cursor.identity())
-                    .is_none_or(|current| version > current.version())
-            }) {
-                return Err(Status::failed_precondition(
-                    "three-task status cursor is ahead of its retained fact",
-                ));
-            }
-        }
-        for cursor in &decoded.task_convergence_cursors {
-            if cursor.current_version().is_some_and(|version| {
-                !script.static_stopped(cursor.identity()) || version > TaskConvergenceVersion::FIRST
-            }) {
-                return Err(Status::failed_precondition(
-                    "three-task convergence cursor is ahead of its retained fact",
-                ));
-            }
-        }
-        let participation_version = decoded
-            .participation_cursor
-            .and_then(|cursor| cursor.current_version());
-        if participation_version.is_some_and(|version| {
-            !script.released || version > ParticipationConvergenceVersion::FIRST
-        }) || decoded
-            .quiesce_cursor
-            .and_then(|cursor| cursor.fence_version)
-            .is_some_and(|version| script.quiesce.is_none() || version.get() > 1)
-        {
-            return Err(Status::failed_precondition(
-                "three-task owner cursor is ahead of its retained fact",
-            ));
-        }
-        // Worst deferred prefix: 3 Unknown + CatchUp, original Root's 3
-        // frames, two legal Running/Canceling/Canceled/Stopped prefixes,
-        // then exact Quiesce and Release. This is a finite peer fixture
-        // envelope, not a new FE input/source/work capacity.
-        let capacity = if script.other_tasks.values().any(|row| row.deferred) {
-            4 + 3 + 2 * 4 + 2
-        } else {
-            16
-        };
-        let (sender, receiver) = tokio::sync::mpsc::channel(capacity);
+        let (sender, receiver) = tokio::sync::mpsc::channel(32);
         held.clear();
+        script.generation = Some(decoded.generation);
         let mut tasks = script.other_tasks.keys().copied().collect::<Vec<_>>();
         tasks.push(script.root);
         tasks.sort_unstable();
         for task in tasks {
-            let status_version = decoded
-                .status_cursors
-                .iter()
-                .find(|cursor| cursor.identity() == task)
-                .and_then(|cursor| cursor.current_version());
-            if let Some(status) = script.static_status(task) {
-                let fact = if status_version == Some(status.version()) {
-                    CoveredStatusStreamFact::StatusUnchanged(task)
-                } else {
-                    CoveredStatusStreamFact::Status(status)
-                };
-                sender
-                    .try_send(Ok(script.frame(fact, None)))
-                    .expect("finite status snapshot fits");
-                if script.static_stopped(task) {
-                    let unchanged = decoded
-                        .task_convergence_cursors
-                        .iter()
-                        .find(|cursor| cursor.identity() == task)
-                        .and_then(|cursor| cursor.current_version())
-                        == Some(TaskConvergenceVersion::FIRST);
-                    let fact = if unchanged {
-                        CoveredStatusStreamFact::TaskConvergenceUnchanged(task)
-                    } else {
-                        CoveredStatusStreamFact::TaskConvergence(
-                            TaskConvergenceReceipt::actual_stopped(
-                                task,
-                                TaskConvergenceVersion::FIRST,
-                                novarocks_execution_contract::TaskExecutionCounters::default(),
-                            ),
-                        )
-                    };
-                    sender
-                        .try_send(Ok(script.frame(fact, None)))
-                        .expect("finite stop snapshot fits");
-                }
-            } else if decoded.required_identities.contains(&task)
-                || decoded
-                    .status_cursors
-                    .iter()
-                    .any(|cursor| cursor.identity() == task)
+            if script
+                .static_status_revision(task)
+                .is_some_and(|revision| revision > resume)
             {
+                let status = script
+                    .static_status(task)
+                    .expect("recorded revision names a status");
                 sender
                     .try_send(Ok(
-                        script.frame(CoveredStatusStreamFact::Unknown(task), None)
+                        script.frame(CoveredStatusStreamFact::Status(status), None)
                     ))
-                    .expect("finite absence snapshot fits");
+                    .expect("finite status snapshot fits");
+            }
+            if script
+                .static_stopped_revision(task)
+                .is_some_and(|revision| revision > resume)
+            {
+                let fact = CoveredStatusStreamFact::TaskConvergence(
+                    TaskConvergenceReceipt::actual_stopped(
+                        task,
+                        TaskConvergenceVersion::FIRST,
+                        novarocks_execution_contract::TaskExecutionCounters::default(),
+                    ),
+                );
+                sender
+                    .try_send(Ok(script.frame(fact, None)))
+                    .expect("finite Task convergence fits");
             }
         }
-        if script.quiesce.is_some() {
+        if script
+            .quiesce_revision
+            .is_some_and(|revision| revision > resume)
+        {
             sender
                 .try_send(Ok(script.frame(
                     CoveredStatusStreamFact::Quiesce(script.quiesce_receipt().clone()),
@@ -608,7 +573,9 @@ impl TaskWirePeer {
                 )))
                 .expect("finite fence snapshot fits");
         }
-        if script.released && participation_version != Some(ParticipationConvergenceVersion::FIRST)
+        if script
+            .participation_revision
+            .is_some_and(|revision| revision > resume)
         {
             sender
                 .try_send(Ok(script.frame(
@@ -628,6 +595,9 @@ impl TaskWirePeer {
                 None,
             )))
             .expect("finite catch-up snapshot fits");
+        sender
+            .try_send(Ok(revision_bookmark(decoded.generation, script.revision)))
+            .expect("finite Bookmark snapshot fits");
         if !script.released && !close_after_initial {
             held.push(sender);
         }

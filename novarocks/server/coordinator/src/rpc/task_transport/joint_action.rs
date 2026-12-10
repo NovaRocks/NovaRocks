@@ -307,6 +307,13 @@ pub(crate) fn original_run_encoding(
     {
         return Err(WorkError::Conflict);
     }
+    let response_max = crate::rpc::transport::apply_response_limit(
+        budget.message_limits(),
+        super::wire::apply_method(control),
+    );
+    bytes = bytes
+        .checked_add(size::apply_response_limit_size(response_max))
+        .ok_or(WorkError::ArithmeticOverflow)?;
     if bytes > budget.message_limits().request_max_bytes(control) {
         return Err(WorkError::Capacity("Original method message length"));
     }

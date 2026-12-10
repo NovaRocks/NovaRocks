@@ -1317,11 +1317,7 @@ fn one_wc_source_child_survives_generation_exit_until_original_jobs_and_frames_r
     let request = |generation| SubscriptionRequest {
         participation: f.key.participation,
         generation: NonZeroU64::new(generation).unwrap(),
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([]),
+        resume: 0,
     };
     for generation in [2, 3] {
         let job = source
@@ -1405,7 +1401,7 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
     use novarocks_proto_codec::ProtocolError;
     use novarocks_task_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-        DecodedCoveredSubscription, encode_covered_status_event,
+        RevisionStatusSubscription, encode_revision_status_event,
     };
     use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1419,7 +1415,7 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
     impl CoveredSubscriptionIo for Io {
         fn open(
             &self,
-            _: DecodedCoveredSubscription,
+            _: RevisionStatusSubscription,
         ) -> SubscriptionIoFuture<'_, Result<Box<dyn CoveredSubscriptionStream>, ObservationFailure>>
         {
             self.opens.fetch_add(1, Ordering::SeqCst);
@@ -1503,18 +1499,14 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
         let request = SubscriptionRequest {
             participation: f.key.participation,
             generation: NonZeroU64::new(2).unwrap(),
-            status_cursors: Box::new([]),
-            task_convergence_cursors: Box::new([]),
-            participation_cursor: None,
-            quiesce_cursor: None,
-            required_identities: Box::new([]),
+            resume: 0,
         };
         let phase = f.phase(2);
         let job = source.prepare(Arc::new(request), &phase).unwrap();
         let wire = if malformed {
             TaskStatusStreamEvent::default()
         } else {
-            encode_covered_status_event(&CoveredStatusStreamEvent {
+            encode_revision_status_event(&CoveredStatusStreamEvent {
                 source_revision: None,
                 fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
                     generation: 2,
@@ -2722,7 +2714,7 @@ impl crate::control_runtime::actor::TestActor for ProtocolOrder {
                         AttemptToLogicalBody::AttemptTerminal(_) => return None,
                         other => panic!("unexpected ordered fixture port effect: {other:?}"),
                     },
-                    EffectBody::AdjustReadWindow(_) | EffectBody::ReleaseCreationPayload { .. } => {
+                    EffectBody::ReleaseCreationPayload { .. } => {
                         return None;
                     }
                     other => panic!("unexpected ordered fixture effect: {other:?}"),

@@ -33,7 +33,7 @@ use novarocks_control_runtime::{
     reported_work::ReportedWork,
 };
 use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
-use novarocks_task_codec::operation::DecodedCoveredSubscription;
+use novarocks_task_codec::operation::RevisionStatusSubscription;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{
     future::poll_fn,
@@ -130,7 +130,7 @@ struct Io {
 impl CoveredSubscriptionIo for Io {
     fn open(
         &self,
-        _: DecodedCoveredSubscription,
+        _: RevisionStatusSubscription,
     ) -> SubscriptionIoFuture<'_, Result<Box<dyn CoveredSubscriptionStream>, ObservationFailure>>
     {
         self.opens.fetch_add(1, Ordering::SeqCst);
@@ -188,11 +188,7 @@ async fn original_stop(hold_drop: bool, cancelled_borrow: bool, publisher_full: 
     let request = Arc::new(SubscriptionRequest {
         participation: key.participation,
         generation: key.generation,
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([]),
+        resume: 0,
     });
     let generation = source.prepare(request.clone(), &phase).unwrap();
     let other = StreamKey {

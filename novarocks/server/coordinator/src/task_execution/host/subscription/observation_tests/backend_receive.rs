@@ -32,7 +32,7 @@ use novarocks_attempt::{input::ReceivedObservation, observation::SubscriptionReq
 use novarocks_control_runtime::history::HistoryCapture;
 use novarocks_execution_contract::{TaskIdentity, TaskStatus};
 use novarocks_task_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, encode_covered_status_event,
+    CoveredStatusStreamEvent, CoveredStatusStreamFact, encode_revision_status_event,
 };
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{future::poll_fn, time::Duration};
@@ -67,7 +67,7 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
             .iter()
             .enumerate()
             .map(|(index, status)| {
-                encode_covered_status_event(&CoveredStatusStreamEvent {
+                encode_revision_status_event(&CoveredStatusStreamEvent {
                     fact: CoveredStatusStreamFact::Status(status.clone()),
                     source_revision: Some(index as u64 + 1),
                 })
@@ -96,11 +96,7 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation,
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([first, second]),
+        resume: 0,
     });
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(

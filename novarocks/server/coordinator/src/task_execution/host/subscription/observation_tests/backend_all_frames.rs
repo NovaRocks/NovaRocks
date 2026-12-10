@@ -41,15 +41,15 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_contract::{
-    ParticipationConvergenceCursor, ParticipationConvergenceReceipt, ParticipationConvergenceState,
+    ParticipationConvergenceReceipt, ParticipationConvergenceState,
     ParticipationConvergenceVersion, ParticipationState, QuiesceParticipationReceipt,
-    TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion, TaskOutputFacts,
-    TaskState, TaskStatus, TaskStatusCursor, TaskStatusVersion,
+    TaskConvergenceReceipt, TaskConvergenceVersion, TaskOutputFacts, TaskState, TaskStatus,
+    TaskStatusVersion,
 };
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
     CoveredCatchUpComplete, CoveredObservationBookmark, CoveredStatusStreamEvent,
-    CoveredStatusStreamFact, decode_covered_subscribe_task_status, encode_covered_status_event,
+    CoveredStatusStreamFact, decode_revision_status_subscription, encode_revision_status_event,
 };
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{future::poll_fn, time::Duration};
@@ -263,7 +263,7 @@ pub(super) fn retire_actual_work(f: &Fixture, generation: &OriginalGeneration) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursors() {
+async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume() {
     let capture: BatchCapture = Arc::new(Mutex::new(Vec::with_capacity(8)));
     let original_key = key();
     let history = HistoryCapture::new(4096);
@@ -299,10 +299,10 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
         TaskConvergenceVersion::FIRST,
         novarocks_execution_contract::TaskExecutionCounters::default(),
     );
-    let quiesce = QuiesceParticipationReceipt::new(
+    let quiesce = QuiesceParticipationReceipt::new_with_fence(
         participation,
+        NonZeroU64::new(4).unwrap(),
         1,
-        vec![task],
         ParticipationState::Quiescing,
     );
     let frames = vec![
@@ -321,22 +321,6 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Quiesce(quiesce.clone()),
             source_revision: Some(4),
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::StatusUnchanged(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::TaskConvergenceUnchanged(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Unknown(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Gone(task),
-            source_revision: Some(5),
         },
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
@@ -373,22 +357,6 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
             source_revision: Some(4),
         },
         ObservationEvent::Fact {
-            fact: ObservationFact::StatusUnchanged(task),
-            source_revision: None,
-        },
-        ObservationEvent::Fact {
-            fact: ObservationFact::TaskConvergenceUnchanged(task),
-            source_revision: None,
-        },
-        ObservationEvent::Fact {
-            fact: ObservationFact::Unknown(task),
-            source_revision: None,
-        },
-        ObservationEvent::Fact {
-            fact: ObservationFact::Gone(task),
-            source_revision: Some(5),
-        },
-        ObservationEvent::Fact {
             fact: ObservationFact::CatchUpComplete {
                 generation: 7,
                 initial_cut: 4,
@@ -408,7 +376,7 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
     peer.expect_covered_frames_then_close(
         frames
             .iter()
-            .map(|frame| encode_covered_status_event(frame).unwrap())
+            .map(|frame| encode_revision_status_event(frame).unwrap())
             .collect(),
     );
     peer.expect_covered_frames_then_hold(Vec::new());
@@ -434,17 +402,7 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
     let first_request = Arc::new(SubscriptionRequest {
         participation,
         generation: NonZeroU64::new(7).unwrap(),
-        status_cursors: Box::new([TaskStatusCursor::at(task, TaskStatusVersion::FIRST)]),
-        task_convergence_cursors: Box::new([TaskConvergenceCursor::at(
-            task,
-            TaskConvergenceVersion::FIRST,
-        )]),
-        participation_cursor: Some(ParticipationConvergenceCursor::unobserved(participation)),
-        quiesce_cursor: Some(novarocks_attempt::observation::QuiesceCursor {
-            participation,
-            fence_version: None,
-        }),
-        required_identities: Box::new([task]),
+        resume: 0,
     });
     let mut first = start_generation(&f, &source, first_request.clone(), client.clone());
     let first_join = original_transport_join_id(&first.role).unwrap();
@@ -467,17 +425,17 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
     );
     assert!(
         source.reap_generation(first_request.generation).is_err(),
-        "actual RPC/Join cannot retire ten held original frames/phase"
+        "actual RPC/Join cannot retire held original frames/phase"
     );
     assert_eq!(
         peer.subscription_requests().len(),
         1,
         "backend Source has no automatic retry policy"
     );
-    let applied = source.applied_request(first_request.generation).unwrap();
+    let applied = source.opening_request(first_request.generation).unwrap();
     assert!(Arc::ptr_eq(&applied, &first_request));
     // The caller supplies the next explicit AP generation from its original
-    // applied snapshot. Receiving ten frames cannot mutate those cursors.
+    // applied snapshot. Receiving the Bookmark cannot mutate that revision.
     let second_request = Arc::new(SubscriptionRequest {
         generation: NonZeroU64::new(8).unwrap(),
         ..(*applied).clone()
@@ -493,36 +451,23 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
     .await
     .unwrap();
     let physical = peer.subscription_requests();
-    let first_wire = decode_covered_subscribe_task_status(
+    let first_wire = decode_revision_status_subscription(
         &physical[0],
         FieldPath::root("first_original_request"),
     )
     .unwrap();
-    let second_wire = decode_covered_subscribe_task_status(
+    let second_wire = decode_revision_status_subscription(
         &physical[1],
         FieldPath::root("second_original_request"),
     )
     .unwrap();
     assert_eq!(first_wire.generation.get(), 7);
     assert_eq!(second_wire.generation.get(), 8);
-    assert_eq!(first_wire.required_identities, vec![task]);
-    assert_eq!(second_wire.status_cursors, applied.status_cursors.to_vec());
-    assert_eq!(
-        second_wire.task_convergence_cursors,
-        applied.task_convergence_cursors.to_vec()
-    );
-    assert_eq!(
-        second_wire.status_cursors[0].current_version(),
-        Some(TaskStatusVersion::FIRST)
-    );
-    assert_eq!(
-        second_wire.task_convergence_cursors[0].current_version(),
-        Some(TaskConvergenceVersion::FIRST)
-    );
-    assert_eq!(second_wire.quiesce_cursor.unwrap().fence_version, None);
+    assert_eq!(first_wire.resume_revision, 0);
+    assert_eq!(second_wire.resume_revision, 0);
     assert!(
         capture.lock().unwrap().is_empty(),
-        "all ten original frames still precede actual receiver consumption"
+        "all original frames still precede actual receiver consumption"
     );
     assert!(source.reap_generation(first_request.generation).is_err());
     let mut observed = Vec::new();
@@ -533,16 +478,16 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
         .collect::<Vec<_>>();
     assert_eq!(
         actual.len(),
-        11,
-        "ten original frames and their original EOF"
+        expected.len() + 1,
+        "all original frames and their original EOF"
     );
-    for (row, expected) in actual[..10].iter().zip(&expected) {
+    for (row, expected) in actual[..expected.len()].iter().zip(&expected) {
         assert_eq!(row.participation, participation);
         assert_eq!(row.generation.get(), 7);
         assert!(row.opening.opened_at.is_some());
         assert_eq!(&row.event, expected);
     }
-    assert_eq!(actual[10].event, ObservationEvent::Closed);
+    assert_eq!(actual[expected.len()].event, ObservationEvent::Closed);
     f.drain_progress();
     retire_actual_work(&f, &first);
     let same = source.reap_generation(first_request.generation).unwrap();

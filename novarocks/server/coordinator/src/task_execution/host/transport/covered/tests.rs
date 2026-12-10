@@ -327,11 +327,7 @@ async fn failed_subscription_generation_waits_for_its_original_result_position()
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation: NonZeroU64::MIN,
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([]),
+        resume: 0,
     });
     let key = stream_key(&request);
     let effect = AttemptEffectEnvelope::new(AttemptEffect {
@@ -686,23 +682,15 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation: NonZeroU64::MIN,
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([]),
+        resume: 0,
     });
-    let adjusted = Arc::new((*request).clone());
     let id = |n| AttemptActionId::new(NonZeroU64::new(n).unwrap());
     let mut effects = vec![EffectBody::OpenSubscription(request.clone())];
     if !saturate_ordinary {
-        effects.extend([
-            EffectBody::AdjustReadWindow(adjusted.clone()),
-            EffectBody::CloseSubscription {
-                participation,
-                generation: request.generation,
-            },
-        ]);
+        effects.extend([EffectBody::CloseSubscription {
+            participation,
+            generation: request.generation,
+        }]);
     }
     let sources = saturate_ordinary.then(|| {
         AttemptHostGeometry::derive(
@@ -1039,7 +1027,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         .await
         .unwrap();
     assert!(Arc::ptr_eq(
-        &original.applied_request(request.generation).unwrap(),
+        &original.opening_request(request.generation).unwrap(),
         &request
     ));
 
@@ -1203,8 +1191,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             .unwrap();
         tokio::time::timeout(wait, async {
             while !Arc::ptr_eq(
-                &original.applied_request(request.generation).unwrap(),
-                &adjusted,
+                &original.opening_request(request.generation).unwrap(),
+                &request,
             ) {
                 drive();
                 tokio::task::yield_now().await;
@@ -1279,7 +1267,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 && ordinary_inventory()
                     .iter()
                     .all(|row| row.in_flight.is_none())
-                && original.applied_request(request.generation).is_err()
+                && original.opening_request(request.generation).is_err()
                 && eof_observed.get()
             {
                 return;
@@ -1296,7 +1284,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             .unwrap()
             .map(|custody| custody.phase)),
         ordinary_inventory(),
-        original.applied_request(request.generation).is_ok(),
+        original.opening_request(request.generation).is_ok(),
         eof_observed.get(),
     );
     if let Some(rows) = &ordinary_cut {
@@ -1334,7 +1322,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     .await
     .unwrap();
     assert!(original.scope().is_err());
-    assert!(original.applied_request(request.generation).is_err());
+    assert!(original.opening_request(request.generation).is_err());
     drop((ingress, original));
     let observation_capacity = || {
         ledger

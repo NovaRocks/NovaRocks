@@ -192,7 +192,6 @@ impl Driver {
                         {
                             PublicationApplied::RootStatus
                         }
-                        EffectBody::AdjustReadWindow(_) => return None,
                         effect => {
                             effects.push(effect);
                             return None;
