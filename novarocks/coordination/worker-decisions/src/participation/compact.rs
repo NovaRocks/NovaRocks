@@ -163,12 +163,6 @@ impl ParticipationCore {
             CoreState::Retained(core) => core.tasks.values(),
         }
     }
-    pub fn spent_identities(&self) -> usize {
-        match self.state_ref() {
-            CoreState::Live(core) => core.spent,
-            CoreState::Retained(core) => core.spent,
-        }
-    }
     pub fn next_deadline(&self) -> Option<MonotonicInstant> {
         match self.state_ref() {
             CoreState::Live(core) => core.next_deadline(),
@@ -247,7 +241,6 @@ struct RetainedParticipation {
     participation_domains: ParticipationDomains,
     quiesce_decision: Option<QuiesceDecision>,
     tasks: BTreeMap<TaskIdentity, DecidedTask>,
-    spent: usize,
     replies: requests::RequestState,
     origin: RetentionOrigin,
     expired: bool,
@@ -277,7 +270,6 @@ impl RetainedParticipation {
             participation_domains: core.participation_domains,
             quiesce_decision: core.quiesce_decision,
             tasks: core.decided_tasks,
-            spent: core.spent,
             replies: core.replies,
             origin: core
                 .retirement_origin
@@ -294,7 +286,6 @@ impl RetainedParticipation {
             cause: self.cause,
             domains: &self.participation_domains,
             quiesce: self.quiesce_decision.as_ref(),
-            max_tasks: self.config.max_tasks,
             live_tasks: None,
             decided_tasks: &self.tasks,
             final_info: None,
@@ -550,22 +541,16 @@ impl RetainedParticipation {
 }
 
 impl LiveParticipationCore {
-    pub(super) fn next_task_identity(&self, after: Option<TaskIdentity>) -> Option<TaskIdentity> {
+    pub(super) fn next_live_accepted(&self, after: Option<TaskIdentity>) -> Option<TaskIdentity> {
         use std::ops::Bound::{Excluded, Unbounded};
-        let live = match after {
-            Some(cursor) => self.tasks.range((Excluded(cursor), Unbounded)).next(),
-            None => self.tasks.first_key_value(),
-        }
-        .map(|(&identity, _)| identity);
-        let decided = match after {
+        match after {
             Some(cursor) => self
-                .decided_tasks
+                .live_accepted
                 .range((Excluded(cursor), Unbounded))
-                .next(),
-            None => self.decided_tasks.first_key_value(),
+                .next()
+                .copied(),
+            None => self.live_accepted.first().copied(),
         }
-        .map(|(&identity, _)| identity);
-        live.into_iter().chain(decided).min()
     }
     pub(super) fn note_task_custody_retired(
         &mut self,

@@ -28,7 +28,7 @@ use novarocks_execution_contract::{
     LeaseSequence, LeaseValidFor, OperationOutcome, ParticipationConvergenceReceipt,
     ParticipationConvergenceState, ParticipationConvergenceVersion, ParticipationRef,
     ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState,
-    TaskStatus, TaskStatusCursor, TaskStatusVersion, TerminationDetail,
+    TaskStatus, TaskStatusVersion, TerminationDetail,
 };
 use novarocks_types::identity::{
     AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
@@ -94,11 +94,10 @@ fn task(n: u32) -> TaskIdentity {
         c.worker_process_id(),
     )
 }
-fn core(max_tasks: usize, max_preparing: usize) -> ParticipationCore {
-    core_with_initial_lease(max_tasks, max_preparing, at(0))
+fn core(max_preparing: usize) -> ParticipationCore {
+    core_with_initial_lease(max_preparing, at(0))
 }
 fn core_with_initial_lease(
-    max_tasks: usize,
     max_preparing: usize,
     elected_at: MonotonicInstant,
 ) -> ParticipationCore {
@@ -110,20 +109,18 @@ fn core_with_initial_lease(
             semantics: semantics(),
             elected_at,
         },
-        max_tasks,
         max_preparing,
     )
 }
 fn core_with_establishment(
     establishment: ParticipationEstablishment,
-    max_tasks: usize,
+
     max_preparing: usize,
 ) -> ParticipationCore {
     core_from_original_establishment(
         participation(),
         Generation::new(1).unwrap(),
         establishment,
-        max_tasks,
         max_preparing,
     )
 }
@@ -131,7 +128,7 @@ fn core_from_original_establishment(
     identity: ParticipationRef,
     generation: Generation,
     establishment: ParticipationEstablishment,
-    max_tasks: usize,
+
     max_preparing: usize,
 ) -> ParticipationCore {
     ParticipationCore::new(
@@ -139,7 +136,6 @@ fn core_from_original_establishment(
         generation,
         establishment,
         ParticipationConfig {
-            max_tasks,
             max_creation_waiters: 8,
             max_pending_requests: 64,
             max_preparing,
@@ -404,7 +400,7 @@ fn proposal(conclusion: TaskConclusion) -> Proposal {
 
 #[test]
 fn settlement_flushes_its_predecessors_without_freezing_later_conclusions_or_claiming_exit() {
-    let mut core = core(4, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -484,7 +480,7 @@ fn settlement_flushes_its_predecessors_without_freezing_later_conclusions_or_cla
 
 #[test]
 fn exact_create_replays_share_one_loader_and_reserve_the_complete_preparation_cost() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -500,10 +496,10 @@ fn exact_create_replays_share_one_loader_and_reserve_the_complete_preparation_co
         &mut port,
     )
     .unwrap();
-    assert_eq!(port.calls.len(), 1);
+    assert!(port.calls.is_empty());
     let effects = loaded(&mut core, &mut port, 1);
     assert!(matches!(
-        port.calls[1],
+        port.calls[0],
         AdmissionNeed::Preparation { bytes: 14, .. }
     ));
     assert_eq!(
@@ -554,11 +550,152 @@ fn exact_create_replays_share_one_loader_and_reserve_the_complete_preparation_co
             port.request_token(operation(2))
         ]
     );
-    assert_eq!(core.spent_identities(), 1);
+    assert_eq!(core.tasks().count(), 1);
 }
 #[test]
+fn quiesce_counts_retired_tasks_without_scanning_them() {
+    fn visits_with_history(retired: u32) -> usize {
+        let mut model = core(1);
+        let mut port = Port::default();
+        activate(&mut model, &mut port);
+
+        for n in 1..=retired + 1 {
+            let identity = task(n);
+            model
+                .apply_fixture(
+                    at(0),
+                    rpc(
+                        operation(1),
+                        ParticipationCommand::Create {
+                            task: identity,
+                            payload: PayloadId(u64::from(n)),
+                        },
+                    ),
+                    &mut port,
+                )
+                .unwrap();
+            let accepted = model
+                .handle(
+                    at(0),
+                    ParticipationInput::Loaded {
+                        task: identity,
+                        result: Ok(cost()),
+                    },
+                    &mut port,
+                )
+                .unwrap();
+            assert_eq!(
+                accepted.requests[0].result,
+                RequestResult::Outcome(OperationOutcome::Accepted)
+            );
+            if n == retired + 1 {
+                break;
+            }
+            let conclusion = TaskConclusion::Terminated(TerminationDetail::Canceled(
+                CancelReason::UpstreamNoLongerNeeded,
+            ));
+            for input in [
+                ParticipationInput::Proposal {
+                    task: identity,
+                    proposal: proposal(conclusion),
+                },
+                ParticipationInput::Adjudicate { task: identity },
+            ] {
+                model.handle(at(0), input, &mut port).unwrap();
+            }
+            for fact in [
+                PhysicalFact::LoaderExited,
+                PhysicalFact::PreparationExited,
+                PhysicalFact::ActualStopped,
+                PhysicalFact::OutputReleased,
+                PhysicalFact::RootIdle,
+                PhysicalFact::ResourcesConverged,
+            ] {
+                model
+                    .handle(
+                        at(0),
+                        ParticipationInput::Physical {
+                            task: identity,
+                            fact,
+                        },
+                        &mut port,
+                    )
+                    .unwrap();
+            }
+            model
+                .handle(
+                    at(0),
+                    ParticipationInput::Finish { task: identity },
+                    &mut port,
+                )
+                .unwrap();
+            let record = model.task(identity).unwrap();
+            let custody = ParticipationInput::TaskExecutionCustodyRetired {
+                task: identity,
+                payload: record.payload,
+                close_epoch: record.applied_close_generation,
+            };
+            model.handle(at(0), custody, &mut port).unwrap();
+            for _ in 0..16 {
+                if model.decided_task(identity).is_some() {
+                    break;
+                }
+                model
+                    .handle(at(0), ParticipationInput::NextInternal, &mut port)
+                    .unwrap();
+            }
+            assert!(model.task(identity).is_none());
+            assert!(model.decided_task(identity).is_some());
+        }
+        assert_eq!(model.decided_tasks().count(), retired as usize);
+        assert_eq!(model.tasks().count(), 1);
+
+        let begin = model
+            .apply_fixture(
+                at(0),
+                rpc(operation(2), ParticipationCommand::Quiesce),
+                &mut port,
+            )
+            .unwrap();
+        let complete = model
+            .handle(at(0), ParticipationInput::ContinueQuiesce, &mut port)
+            .unwrap();
+        assert!(complete.effects.iter().any(|effect| matches!(
+            effect,
+            ParticipationEffect::ApplyTaskClose { task: identity, .. } if *identity == task(retired + 1)
+        )));
+        let ParticipationReplyBody::Quiesce { receipt, .. } = complete.requests[0].body.as_ref()
+        else {
+            panic!("missing Quiesce receipt");
+        };
+        assert_eq!(receipt.accepted_count(), u64::from(retired) + 1);
+        assert_eq!(receipt.fence_revision(), None);
+
+        let replay = model
+            .apply_fixture(
+                at(0),
+                rpc(operation(2), ParticipationCommand::Quiesce),
+                &mut port,
+            )
+            .unwrap();
+        let ParticipationReplyBody::Quiesce {
+            receipt: replayed, ..
+        } = replay.requests[0].body.as_ref()
+        else {
+            panic!("missing replayed Quiesce receipt");
+        };
+        assert_eq!(receipt, replayed);
+        begin.records_visited + complete.records_visited
+    }
+
+    let without_history = visits_with_history(0);
+    assert_eq!(visits_with_history(4_097), without_history);
+    assert_eq!(visits_with_history(8_194), without_history);
+}
+
+#[test]
 fn abort_predecessor_is_applied_before_a_late_loader_result() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -576,7 +713,7 @@ fn abort_predecessor_is_applied_before_a_late_loader_result() {
     let effects = loaded(&mut core, &mut port, 1);
     assert_eq!(
         port.calls.len(),
-        1,
+        0,
         "late loader cannot reserve preparation after closure"
     );
     assert!(
@@ -628,7 +765,7 @@ fn abort_predecessor_is_applied_before_a_late_loader_result() {
 }
 #[test]
 fn installed_and_body_exit_do_not_return_the_preparation_position() {
-    let mut core = core(8, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -672,7 +809,7 @@ fn installed_and_body_exit_do_not_return_the_preparation_position() {
 }
 #[test]
 fn task_update_inspection_reads_only_the_original_refusal_before_and_after_task_custody_exit() {
-    let mut core = core(8, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let mut ordinal = 9_100_000;
@@ -833,7 +970,7 @@ fn task_update_inspection_reads_only_the_original_refusal_before_and_after_task_
 
 #[test]
 fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
-    let mut core = core(8, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -1339,8 +1476,7 @@ fn terminal_participation_commands() -> Vec<ParticipationCommand> {
         },
         ParticipationCommand::Subscribe {
             generation: 7,
-            position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest::default(
-            ),
+            resume_revision: 0,
         },
         ParticipationCommand::Renew {
             sequence: LeaseSequence::INITIAL,
@@ -1357,7 +1493,7 @@ fn terminal_participation_commands() -> Vec<ParticipationCommand> {
 
 #[test]
 fn current_input_time_expires_a_lease_before_a_delayed_timer_arrives() {
-    let mut core = core(8, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let step = core
@@ -1398,7 +1534,7 @@ fn current_input_time_expires_a_lease_before_a_delayed_timer_arrives() {
 }
 #[test]
 fn a_timely_renewal_suppresses_the_old_deadline_and_only_the_new_deadline_closes() {
-    let mut core = core(8, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let generation = core.generation();
@@ -1750,14 +1886,12 @@ fn status(version: u64) -> TaskStatus {
 }
 #[test]
 fn covered_selection_is_not_delivery_and_a_newer_selected_key_remains_owed() {
-    let mut source = ObservationSource::new(participation(), 8, 2, 1024, 8192);
+    let mut source = ObservationSource::new(participation(), 2, 1024);
     let id = SubscriptionId(1);
     source
         .publish(CoveredObservationFact::Status(status(1)), 100)
         .unwrap();
-    source
-        .begin_subscribe(id, 9, vec![TaskStatusCursor::unobserved(task(1))])
-        .unwrap();
+    source.begin_covered_subscription(id, 9, 0).unwrap();
     assert!(source.continue_publication(1).complete);
     while !source.continue_subscribe(id, 1).unwrap().complete {}
     let initial = source.select_next(id).unwrap().unwrap();
@@ -1812,34 +1946,40 @@ fn covered_selection_is_not_delivery_and_a_newer_selected_key_remains_owed() {
 }
 
 #[test]
-fn catchup_freezes_initial_cut_before_incremental_validation_and_publication_fanout() {
-    let mut source = ObservationSource::new(participation(), 8, 2, 1024, 8192);
+fn catchup_preserves_the_moving_initial_key_before_fanout_visits_it() {
+    let mut source = ObservationSource::new(participation(), 2, 1024);
     source
         .publish(CoveredObservationFact::Status(status(1)), 100)
         .unwrap();
     assert!(source.continue_publication(1).complete);
     let id = SubscriptionId(7);
-    assert_eq!(
-        source
-            .begin_subscribe(id, 1, vec![TaskStatusCursor::unobserved(task(1))])
-            .unwrap(),
-        1
-    );
+    assert_eq!(source.begin_covered_subscription(id, 1, 0).unwrap(), 1);
+
     source
         .publish(CoveredObservationFact::Status(status(2)), 100)
         .unwrap();
     assert_eq!(source.bookmark(id).unwrap().source_cut, 1);
-    // Snapshot reads version 1 even before the pending update has visited this
-    // subscriber; its pending old value is part of the frozen-cut lookup.
-    assert_eq!(source.continue_subscribe(id, 1).unwrap().work, 1);
+    let paused = source.continue_subscribe(id, 1).unwrap();
+    assert_eq!(paused.work, 0);
+    assert!(!paused.complete);
+    assert_eq!(
+        source.select_next(id),
+        Err(CoveredSubscriptionError::SubscriptionInitializing)
+    );
     assert!(source.continue_publication(1).complete);
-    while !source.continue_subscribe(id, 1).unwrap().complete {}
+    assert!(source.continue_subscribe(id, 1).unwrap().complete);
     let first = source.select_next(id).unwrap().unwrap();
     assert_eq!(
         first.frame,
-        CoveredObservationFrame::CatchUp(CoveredObservationFact::Status(status(1)))
+        CoveredObservationFrame::CatchUp(CoveredObservationFact::Status(status(2)))
     );
-    source.note_delivered(id, first.delivery_id).unwrap();
+    assert_eq!(
+        source
+            .note_delivered(id, first.delivery_id)
+            .unwrap()
+            .covered_prefix,
+        0
+    );
     let complete = source.select_next(id).unwrap().unwrap();
     assert_eq!(
         complete.frame,
@@ -1850,31 +1990,132 @@ fn catchup_freezes_initial_cut_before_incremental_validation_and_publication_fan
             .note_delivered(id, complete.delivery_id)
             .unwrap()
             .covered_prefix,
-        1
-    );
-    let live = source.select_next(id).unwrap().unwrap();
-    assert_eq!(
-        live.frame,
-        CoveredObservationFrame::Live {
-            revision: 2,
-            fact: CoveredObservationFact::Status(status(2))
-        }
-    );
-    assert_eq!(
-        source
-            .note_delivered(id, live.delivery_id)
-            .unwrap()
-            .covered_prefix,
         2
     );
+    assert!(source.select_next(id).unwrap().is_none());
 }
+
+#[test]
+fn reconnect_recovers_selected_fact_and_later_keys_wait_for_live_delivery() {
+    let mut source = ObservationSource::new(participation(), 2, 1024);
+    let first = SubscriptionId(1);
+    source.begin_covered_subscription(first, 1, 0).unwrap();
+    let complete = source.select_next(first).unwrap().unwrap();
+    source.note_delivered(first, complete.delivery_id).unwrap();
+    source
+        .publish(CoveredObservationFact::Status(status(1)), 100)
+        .unwrap();
+    assert!(source.continue_publication(1).complete);
+    let selected = source.select_next(first).unwrap().unwrap();
+    assert!(matches!(
+        selected.frame,
+        CoveredObservationFrame::Live { revision: 1, .. }
+    ));
+    let resume = source.bookmark(first).unwrap().covered_prefix;
+    assert_eq!(resume, 0);
+    assert!(source.unsubscribe(first));
+    assert!(source.continue_unsubscribe(first, 2).unwrap().complete);
+
+    let second = SubscriptionId(2);
+    assert_eq!(
+        source
+            .begin_covered_subscription(second, 2, resume)
+            .unwrap(),
+        1
+    );
+    for n in 2..=4 {
+        let fact = TaskStatus::try_new(
+            task(n),
+            TaskStatusVersion::new(1).unwrap(),
+            TaskState::Planned,
+            None,
+            TaskOutputFacts::new(false),
+        )
+        .unwrap();
+        source
+            .publish(CoveredObservationFact::Status(fact), 100)
+            .unwrap();
+        assert!(source.continue_publication(1).complete);
+    }
+    assert!(source.continue_subscribe(second, 1).unwrap().complete);
+    let retry = source.select_next(second).unwrap().unwrap();
+    assert_eq!(
+        retry.frame,
+        CoveredObservationFrame::CatchUp(CoveredObservationFact::Status(status(1)))
+    );
+    source.note_delivered(second, retry.delivery_id).unwrap();
+    let boundary = source.select_next(second).unwrap().unwrap();
+    assert_eq!(
+        boundary.frame,
+        CoveredObservationFrame::CatchUpComplete { initial_cut: 1 }
+    );
+    let bookmark = source.note_delivered(second, boundary.delivery_id).unwrap();
+    assert_eq!(
+        (
+            bookmark.generation,
+            bookmark.covered_prefix,
+            bookmark.source_cut
+        ),
+        (2, 1, 4)
+    );
+    assert!(matches!(
+        source.select_next(second).unwrap().unwrap().frame,
+        CoveredObservationFrame::Live { revision: 2, .. }
+    ));
+}
+
+#[test]
+fn source_fence_follows_first_status_and_survives_replay() {
+    use novarocks_execution_contract::QuiesceParticipationReceipt;
+    use std::sync::Arc;
+
+    let mut source = ObservationSource::new(participation(), 1, 1024);
+    let quiesce =
+        |count, state| {
+            CoveredObservationFact::Quiesce(Arc::new(
+                QuiesceParticipationReceipt::new_pending_fence(participation(), count, state),
+            ))
+        };
+    let first = source
+        .publish(CoveredObservationFact::Status(status(1)), 100)
+        .unwrap();
+    assert!(source.continue_publication(1).complete);
+    let state = ParticipationState::Quiescing;
+    assert_eq!(
+        source.publish(quiesce(2, state), 100),
+        Err(CoveredSubscriptionError::SourceRegression)
+    );
+    let fence = source.publish(quiesce(1, state), 100).unwrap();
+    assert!(first < fence);
+    assert!(source.continue_publication(1).complete);
+    assert_eq!(source.publish(quiesce(1, state), 100).unwrap(), fence);
+    let updated = source
+        .publish(quiesce(1, ParticipationState::Releasing), 100)
+        .unwrap();
+    assert!(updated > fence);
+    assert!(source.continue_publication(1).complete);
+    assert_eq!(source.status_tasks(), 1);
+    assert_eq!(source.quiesce_fence().unwrap().get(), fence);
+    let id = SubscriptionId(1);
+    source.begin_covered_subscription(id, 1, fence).unwrap();
+    assert!(source.continue_subscribe(id, 1).unwrap().complete);
+    let selected = source.select_next(id).unwrap().unwrap();
+    let CoveredObservationFrame::CatchUp(CoveredObservationFact::Quiesce(receipt)) = selected.frame
+    else {
+        panic!("missing Quiesce fact");
+    };
+    assert_eq!(receipt.state(), ParticipationState::Releasing);
+    assert_eq!(receipt.accepted_count(), 1);
+    assert_eq!(receipt.fence_revision().unwrap().get(), fence);
+}
+
 #[test]
 fn publication_does_not_advance_a_subscriber_cut_before_bounded_fanout_visits_it() {
-    let mut source = ObservationSource::new(participation(), 8, 2, 1024, 8192);
+    let mut source = ObservationSource::new(participation(), 2, 1024);
     let a = SubscriptionId(1);
     let b = SubscriptionId(2);
     for id in [a, b] {
-        source.begin_subscribe(id, 1, vec![]).unwrap();
+        source.begin_covered_subscription(id, 1, 0).unwrap();
         while !source.continue_subscribe(id, 1).unwrap().complete {}
         let complete = source.select_next(id).unwrap().unwrap();
         source.note_delivered(id, complete.delivery_id).unwrap();
@@ -1901,7 +2142,7 @@ fn publication_does_not_advance_a_subscriber_cut_before_bounded_fanout_visits_it
 
 #[test]
 fn absolute_request_deadline_settles_only_reply_and_keeps_accepted_loader_owned() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let request = RequestReplyTag {
@@ -1923,7 +2164,7 @@ fn absolute_request_deadline_settles_only_reply_and_keeps_accepted_loader_owned(
         .unwrap();
     assert!(start.requests.is_empty());
     assert_eq!(core.next_deadline(), Some(at(2)));
-    assert_eq!(port.calls.len(), 1);
+    assert!(port.calls.is_empty());
     let timeout = core
         .handle(at(2), ParticipationInput::Tick, &mut port)
         .unwrap();
@@ -1952,7 +2193,7 @@ fn absolute_request_deadline_settles_only_reply_and_keeps_accepted_loader_owned(
         )
         .unwrap();
     assert!(loaded.requests.is_empty());
-    assert_eq!(port.calls.len(), 2);
+    assert_eq!(port.calls.len(), 1);
     assert!(
         core.task(task(1))
             .unwrap()
@@ -1962,7 +2203,7 @@ fn absolute_request_deadline_settles_only_reply_and_keeps_accepted_loader_owned(
 }
 #[test]
 fn a_late_request_never_starts_work_and_same_operation_tokens_share_only_the_created_entity() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let command = || ParticipationCommand::Create {
@@ -2001,7 +2242,7 @@ fn a_late_request_never_starts_work_and_same_operation_tokens_share_only_the_cre
         )
         .unwrap();
     }
-    assert_eq!(port.calls.len(), 1);
+    assert!(port.calls.is_empty());
     let ready = core
         .handle(
             at(2),
@@ -2040,13 +2281,13 @@ fn a_late_request_never_starts_work_and_same_operation_tokens_share_only_the_cre
             .iter()
             .all(|reply| reply.result == RequestResult::Outcome(OperationOutcome::Accepted))
     );
-    assert_eq!(port.calls.len(), 2);
+    assert_eq!(port.calls.len(), 1);
 }
 
 #[test]
 fn preparation_publication_hold_defers_runtime_exit_without_requiring_the_normal_tail_to_exit() {
     use novarocks_worker_decisions::participation::PreparationExitOwner;
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2120,7 +2361,7 @@ fn preparation_failure_phase_is_chosen_at_the_installed_cut_by_the_core() {
         diagnostic: None,
     };
     for installed in [false, true] {
-        let mut core = core(8, 2);
+        let mut core = core(2);
         let mut port = Port::default();
         activate(&mut core, &mut port);
         create(&mut core, &mut port, 1);
@@ -2160,7 +2401,7 @@ fn preparation_failure_phase_is_chosen_at_the_installed_cut_by_the_core() {
 }
 #[test]
 fn resources_converged_cannot_precede_the_actual_runtime_stop_receipt() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2188,7 +2429,7 @@ fn a_losing_summary_releases_its_source_without_republishing_the_accepted_genera
     };
     use novarocks_worker_decisions::proposal_summary::SourceId;
     use std::num::NonZeroU16;
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2254,7 +2495,7 @@ fn source_disposal_is_addressed_to_the_exact_task_when_occurrence_ordinals_match
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
     use novarocks_worker_decisions::proposal_summary::{ProposalSummary, SourceId};
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let proposal = |source| Proposal {
@@ -2309,7 +2550,7 @@ fn source_disposal_is_addressed_to_the_exact_task_when_occurrence_ordinals_match
 
 #[test]
 fn expired_create_replay_checks_the_entity_before_claiming_nothing_was_created() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2346,13 +2587,13 @@ fn expired_create_replay_checks_the_entity_before_claiming_nothing_was_created()
         accepted.requests[0].result,
         RequestResult::Outcome(OperationOutcome::Idempotent)
     );
-    assert_eq!(port.calls.len(), 2);
+    assert_eq!(port.calls.len(), 1);
 }
 
 #[test]
 fn pending_task_close_cuts_do_not_keep_an_unhandled_metric_timer_due() {
     use novarocks_execution_contract::TaskResourceFacts;
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2448,7 +2689,7 @@ fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
     use novarocks_execution_contract::{
         OperatorStatistics, SafeDetail, TaskResourceFacts, TaskWriterFacts,
     };
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -3328,7 +3569,7 @@ fn assert_establishment_contract<T: EstablishmentContract>(actual: T, expected: 
 }
 
 fn active_establishment_decision() -> ParticipationEstablishmentDecision {
-    let mut original = core(1, 1);
+    let mut original = core(1);
     let step = original
         .handle(
             at(0),
@@ -3361,7 +3602,7 @@ fn active_decision_from_original_materialization(
         original.next().is_none(),
         "one Participation per original handoff"
     );
-    let mut core = core_from_original_establishment(identity, generation, establishment, 1, 1);
+    let mut core = core_from_original_establishment(identity, generation, establishment, 1);
     let completed = core
         .handle(
             at(0),
@@ -3457,7 +3698,7 @@ fn materialize_preserves_the_complete_original_establishment_for_the_participati
         vec![(participation(), original, Generation::new(1).unwrap())]
     );
     let (identity, establishment, generation) = materializations[0];
-    let mut participation_core = core_with_establishment(establishment, 1, 1);
+    let mut participation_core = core_with_establishment(establishment, 1);
     assert_eq!(participation_core.identity(), identity);
     assert_eq!(participation_core.generation(), generation);
     assert_eq!(participation_core.establishment(), original);
@@ -3494,7 +3735,7 @@ fn matching_participation_and_generation_do_not_replace_the_original_establish_h
         semantics: semantics(),
         elected_at: at(0),
     };
-    let original_core = core_with_establishment(original, 1, 1);
+    let original_core = core_with_establishment(original, 1);
     // Each original header field remains independently meaningful, even when
     // the routing identity and protocol generation happen to be identical.
     for changed in 0..10 {
@@ -3516,7 +3757,7 @@ fn matching_participation_and_generation_do_not_replace_the_original_establish_h
             _ => unreachable!(),
         }
         assert_ne!(candidate, original);
-        let candidate_core = core_with_establishment(candidate, 1, 1);
+        let candidate_core = core_with_establishment(candidate, 1);
         assert_eq!(candidate_core.identity(), original_core.identity());
         assert_eq!(candidate_core.generation(), original_core.generation());
         assert_eq!(candidate_core.establishment(), candidate);
@@ -3560,7 +3801,7 @@ fn materialize_carries_the_winning_step_time_without_resetting_the_initial_lease
     assert_eq!(establishment.elected_at, at(2));
     // The first observed driver input can be delayed; construction has no
     // independent clock or lease argument that could move the origin.
-    let mut participation_core = core_with_establishment(establishment, 1, 1);
+    let mut participation_core = core_with_establishment(establishment, 1);
     let delayed = participation_core
         .handle(at(19), ParticipationInput::Tick, &mut port)
         .unwrap();
@@ -3640,7 +3881,7 @@ fn materialize_carries_the_winning_step_time_without_resetting_the_initial_lease
 
 #[test]
 fn a_late_first_establishment_reports_expiry_and_cannot_reopen_on_repetition() {
-    let mut participation_core = core_with_initial_lease(1, 1, at(2));
+    let mut participation_core = core_with_initial_lease(1, at(2));
     let mut port = Port::default();
     for now in [at(32), at(33)] {
         let closed = participation_core
@@ -3671,7 +3912,7 @@ fn a_late_first_establishment_reports_expiry_and_cannot_reopen_on_repetition() {
 
 #[test]
 fn an_abort_before_establishment_keeps_its_original_closed_outcome() {
-    let mut participation_core = core(1, 1);
+    let mut participation_core = core(1);
     let mut port = Port::default();
     let aborted = participation_core
         .apply_fixture(
@@ -3714,7 +3955,7 @@ fn an_abort_before_establishment_keeps_its_original_closed_outcome() {
 
 #[test]
 fn quiesce_during_materialization_fences_late_establishment_and_settles_each_actual_token() {
-    let mut participation_core = core(1, 1);
+    let mut participation_core = core(1);
     let mut port = Port::default();
     let quiesce = participation_core
         .apply_fixture(
@@ -3848,7 +4089,7 @@ fn a_same_time_coordinator_fence_defeats_either_participation_establishment_deli
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     for close_first in [false, true] {
         let mut control = control();
-        let mut participation_core = core(1, 1);
+        let mut participation_core = core(1);
         let mut port = Port::default();
         let ticket = grant(&mut control, &mut port);
         control
@@ -4066,14 +4307,12 @@ fn coordinator_fence_blocks_late_materialization_and_new_entity_routing() {
     assert_eq!(f.port.calls.len(), 1);
 }
 #[test]
-fn covered_reconnect_positions_validate_convergence_and_skip_known_participation_receipt() {
+fn covered_reconnect_replays_only_keys_changed_after_the_applied_prefix() {
     use novarocks_execution_contract::{
-        ParticipationConvergenceCursor, ParticipationConvergenceReceipt,
-        ParticipationConvergenceState, ParticipationConvergenceVersion, TaskConvergenceCursor,
-        TaskConvergenceReceipt, TaskConvergenceVersion,
+        ParticipationConvergenceReceipt, ParticipationConvergenceState,
+        ParticipationConvergenceVersion, TaskConvergenceReceipt, TaskConvergenceVersion,
     };
-    use novarocks_worker_decisions::observation::CoveredSubscriptionRequest;
-    let mut source = ObservationSource::new(participation(), 8, 2, 1024, 8192);
+    let mut source = ObservationSource::new(participation(), 2, 1024);
     let convergence = TaskConvergenceReceipt::actual_stopped(
         task(1),
         TaskConvergenceVersion::FIRST,
@@ -4088,93 +4327,68 @@ fn covered_reconnect_positions_validate_convergence_and_skip_known_participation
         CoveredObservationFact::Status(status(1)),
         CoveredObservationFact::TaskConvergence(convergence),
         CoveredObservationFact::ParticipationConvergence(participation_convergence),
+        CoveredObservationFact::Status(status(2)),
+        CoveredObservationFact::Status(status(3)),
     ] {
         source.publish(fact, 100).unwrap();
         assert!(source.continue_publication(1).complete);
     }
     let id = SubscriptionId(1);
-    source
-        .begin_covered_subscription(
-            id,
-            1,
-            CoveredSubscriptionRequest {
-                status: vec![TaskStatusCursor::at(task(1), status(1).version())],
-                convergence: vec![TaskConvergenceCursor::at(
-                    task(1),
-                    TaskConvergenceVersion::FIRST,
-                )],
-                participation: Some(ParticipationConvergenceCursor::at(
-                    participation(),
-                    ParticipationConvergenceVersion::FIRST,
-                )),
-                ..CoveredSubscriptionRequest::default()
-            },
-        )
-        .unwrap();
-    while !source.continue_subscribe(id, 1).unwrap().complete {}
-    let mut facts = Vec::new();
-    loop {
-        let next = source.select_next(id).unwrap().unwrap();
-        let complete = matches!(next.frame, CoveredObservationFrame::CatchUpComplete { .. });
-        if let CoveredObservationFrame::CatchUp(fact) = &next.frame {
-            facts.push(fact.clone());
-        }
-        source.note_delivered(id, next.delivery_id).unwrap();
-        if complete {
-            break;
-        }
-    }
-    assert_eq!(
-        facts,
-        vec![
-            CoveredObservationFact::StatusUnchanged(task(1)),
-            CoveredObservationFact::TaskConvergenceUnchanged(task(1))
-        ]
-    );
+    assert_eq!(source.begin_covered_subscription(id, 2, 3).unwrap(), 5);
     assert_eq!(source.bookmark(id).unwrap().covered_prefix, 3);
-    let future = SubscriptionId(2);
-    source
-        .begin_covered_subscription(
-            future,
-            1,
-            CoveredSubscriptionRequest {
-                convergence: vec![TaskConvergenceCursor::at(
-                    task(1),
-                    TaskConvergenceVersion::new(2).unwrap(),
-                )],
-                ..CoveredSubscriptionRequest::default()
-            },
-        )
-        .unwrap();
+    while !source.continue_subscribe(id, 1).unwrap().complete {}
+    let next = source.select_next(id).unwrap().unwrap();
     assert_eq!(
-        source.continue_subscribe(future, 1),
-        Err(CoveredSubscriptionError::FutureTaskConvergenceCursor(task(
-            1
-        )))
+        next.frame,
+        CoveredObservationFrame::CatchUp(CoveredObservationFact::Status(status(3)))
+    );
+    assert_eq!(
+        source
+            .note_delivered(id, next.delivery_id)
+            .unwrap()
+            .covered_prefix,
+        3
+    );
+    let complete = source.select_next(id).unwrap().unwrap();
+    assert_eq!(
+        complete.frame,
+        CoveredObservationFrame::CatchUpComplete { initial_cut: 5 }
+    );
+    assert_eq!(
+        source
+            .note_delivered(id, complete.delivery_id)
+            .unwrap()
+            .covered_prefix,
+        5
+    );
+    assert!(source.select_next(id).unwrap().is_none());
+
+    let future = SubscriptionId(2);
+    assert_eq!(
+        source.begin_covered_subscription(future, 3, 6),
+        Err(CoveredSubscriptionError::FutureResumeRevision)
     );
     assert!(
         source.bookmark(future).is_none(),
-        "failed initialization cannot expose a partial snapshot"
+        "future resume must not add a subscriber"
     );
 }
 
 #[test]
 fn retiring_subscriber_keeps_its_bounded_storage_slot_until_incremental_cleanup_exits() {
-    let mut source = ObservationSource::new(participation(), 8, 1, 1024, 8192);
+    let mut source = ObservationSource::new(participation(), 1, 1024);
     source
         .publish(CoveredObservationFact::Status(status(1)), 100)
         .unwrap();
     assert!(source.continue_publication(1).complete);
     let id = SubscriptionId(1);
-    source
-        .begin_subscribe(id, 1, vec![TaskStatusCursor::unobserved(task(1))])
-        .unwrap();
-    assert!(!source.continue_subscribe(id, 1).unwrap().complete);
+    source.begin_covered_subscription(id, 1, 0).unwrap();
+    assert!(source.continue_subscribe(id, 1).unwrap().complete);
     assert!(source.unsubscribe(id));
     assert!(source.bookmark(id).is_none());
     assert_eq!(
-        source.begin_subscribe(SubscriptionId(2), 2, vec![]),
-        Err(CoveredSubscriptionError::TargetLimitExceeded)
+        source.begin_covered_subscription(SubscriptionId(2), 2, 0),
+        Err(CoveredSubscriptionError::SubscriberLimitExceeded)
     );
     loop {
         let progress = source.continue_unsubscribe(id, 1).unwrap();
@@ -4184,7 +4398,7 @@ fn retiring_subscriber_keeps_its_bounded_storage_slot_until_incremental_cleanup_
         }
     }
     source
-        .begin_subscribe(SubscriptionId(2), 2, vec![])
+        .begin_covered_subscription(SubscriptionId(2), 2, 0)
         .unwrap();
 }
 
@@ -4197,7 +4411,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
     use novarocks_worker_decisions::proposal_summary::{ProposalSummary, SourceId};
     use std::num::NonZeroU16;
     for refine_peer in [false, true] {
-        let mut core = core(8, 2);
+        let mut core = core(2);
         let mut port = Port::default();
         activate(&mut core, &mut port);
         for n in [1, 2] {
@@ -4403,7 +4617,7 @@ fn a_preparation_failure_before_its_ordered_close_is_not_preempted_by_participat
     };
     use novarocks_worker_decisions::proposal_summary::SourceId;
     use std::num::NonZeroU16;
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -4471,7 +4685,7 @@ fn an_applied_close_waits_for_core_consumption_but_not_the_failure_sources_actua
     };
     use novarocks_worker_decisions::proposal_summary::{ProposalSummary, SourceId};
     use std::num::NonZeroU16;
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -4551,7 +4765,7 @@ fn an_applied_close_waits_for_core_consumption_but_not_the_failure_sources_actua
 }
 #[test]
 fn expired_repeated_abort_reply_roles_do_not_leave_ghost_waiters_behind_a_slow_task_cut() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -4664,7 +4878,7 @@ fn expired_repeated_abort_reply_roles_do_not_leave_ghost_waiters_behind_a_slow_t
 }
 #[test]
 fn expired_creation_reply_positions_do_not_fill_the_waiter_bound_or_cancel_the_loader() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     core.handle_request(
@@ -4744,8 +4958,8 @@ fn expired_creation_reply_positions_do_not_fill_the_waiter_bound_or_cancel_the_l
     assert!(!core.task(task(1)).unwrap().loader_exited);
     assert_eq!(
         port.calls.len(),
-        2,
-        "one original loader and one real preparation reservation"
+        1,
+        "one original loader reaches the original preparation reservation"
     );
 }
 #[test]
@@ -4836,7 +5050,7 @@ fn expired_establish_routes_do_not_fill_the_request_bound_or_revoke_materializat
 }
 #[test]
 fn a_creation_wait_position_survives_until_its_last_real_reply_token_exits() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     for (token, deadline) in [(1, 1), (2, 10)] {
@@ -4883,7 +5097,7 @@ fn a_creation_wait_position_survives_until_its_last_real_reply_token_exits() {
         RequestResult::Outcome(OperationOutcome::Accepted)
     );
     assert!(core.task(task(1)).unwrap().waiting_replies.is_empty());
-    assert_eq!(port.calls.len(), 2);
+    assert_eq!(port.calls.len(), 1);
 }
 fn typed_resource_refusal() -> AdmissionRefusal {
     use novarocks_execution_contract::{
@@ -4924,7 +5138,7 @@ fn typed_admission_refusal_survives_loader_exit_and_exact_entity_replay() {
         unreachable!();
     };
     let expected = DomainRefusal { outcome, failure };
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     core.handle_request(
@@ -5035,36 +5249,16 @@ fn typed_admission_refusal_survives_loader_exit_and_exact_entity_replay() {
     }
     assert_eq!(
         port.calls.len(),
-        2,
+        1,
         "a retained refusal never starts preparation or re-reserves capacity on replay"
     );
 }
 #[test]
-fn typed_loader_failure_and_active_task_capacity_failure_preserve_their_domain_body() {
+fn typed_loader_failure_preserves_its_domain_body() {
     let refusal = typed_resource_refusal();
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
-    port.typed_reject = Some(refusal.clone());
-    let first = core
-        .apply_fixture(
-            at(0),
-            rpc(
-                operation(1),
-                ParticipationCommand::Create {
-                    task: task(1),
-                    payload: PayloadId(1),
-                },
-            ),
-            &mut port,
-        )
-        .unwrap();
-    assert_domain_reply(&first.requests, port.request_token(operation(1)), &refusal);
-    assert!(
-        core.task(task(1)).is_none(),
-        "a failed active reservation cannot create an uncharged entity record"
-    );
-    port.typed_reject = None;
     create(&mut core, &mut port, 1);
     let loaded = core
         .handle(
@@ -5078,9 +5272,8 @@ fn typed_loader_failure_and_active_task_capacity_failure_preserve_their_domain_b
         .unwrap();
     assert_domain_reply(&loaded.requests, port.request_token(operation(1)), &refusal);
     assert_eq!(core.task(task(1)).unwrap().creation_refusal, Some(refusal));
-    assert_eq!(
-        port.calls.len(),
-        2,
+    assert!(
+        port.calls.is_empty(),
         "loader failure never attempts a preparation reservation"
     );
 }
@@ -5160,7 +5353,7 @@ fn every_control_reply_carries_its_original_body_when_a_later_decision_reuses_th
 }
 #[test]
 fn a_single_task_byte_refusal_keeps_precedence_over_a_full_preparation_position() {
-    let mut core = core(8, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -5234,7 +5427,7 @@ fn typed_participation_materialization_capacity_refusal_keeps_its_failure_projec
 }
 #[test]
 fn aggregate_preparation_capacity_refusal_remains_preparation_busy() {
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -5261,12 +5454,12 @@ fn aggregate_preparation_capacity_refusal_remains_preparation_busy() {
             .any(|effect| matches!(effect, ParticipationEffect::EnqueuePreparation { .. }))
     );
     assert!(!core.task(task(1)).unwrap().loader_exited);
-    assert_eq!(port.calls.len(), 2);
+    assert_eq!(port.calls.len(), 1);
 }
 #[test]
 fn independent_creation_reply_tokens_follow_runtime_consumption_order_not_numeric_order() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(8, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     // The earlier issued role 10 belongs to another source. Runtime fairness
@@ -5325,11 +5518,7 @@ fn independent_creation_reply_tokens_follow_runtime_consumption_order_not_numeri
         .unwrap();
     assert!(independent.requests.is_empty());
     assert!(core.task(task(3)).is_some());
-    assert_eq!(
-        port.calls.len(),
-        3,
-        "a new actual token may create another entity; only the duplicate was refused"
-    );
+    assert!(port.calls.is_empty());
     let mut replies = Vec::new();
     for number in [1, 2, 3] {
         replies.extend(
@@ -5728,7 +5917,7 @@ fn actual_execution_retirement_releases_bootstrap_work_and_keeps_ticket_metadata
 #[test]
 fn succeeded_proposal_requires_actual_stop_and_complete_output_before_handoff() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(4, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -5793,7 +5982,7 @@ fn succeeded_proposal_requires_actual_stop_and_complete_output_before_handoff() 
 }
 
 fn completion_fixture() -> (ParticipationCore, Port) {
-    let mut core = core(4, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -6760,7 +6949,7 @@ fn finishing_a_prior_termination_clears_the_waiting_intent_and_late_success_neve
 #[test]
 fn completion_intent_rejects_unowned_uninstalled_or_incomplete_positive_output_facts() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(4, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -7770,7 +7959,7 @@ fn typed_materialization_failure_is_original_and_does_not_decide_a_routed_reques
     let expected = DomainRefusal { outcome, failure };
     let mut f = ActiveControlFixture::new(4, 1);
     let route = f.request(2, 1, active_establish_input(f.ticket, 2));
-    let mut participation_core = core(1, 1);
+    let mut participation_core = core(1);
     let finished = participation_core
         .handle(
             at(0),
@@ -7835,7 +8024,7 @@ fn materialization_quiesce_completion_keeps_its_won_fence_until_a_tick_upgrades_
     for failed in [false, true] {
         for now in [2, 30] {
             for tick_first in [false, true] {
-                let mut participation_core = core(1, 1);
+                let mut participation_core = core(1);
                 let mut port = Port::default();
                 participation_core
                     .apply_fixture(
@@ -7924,7 +8113,7 @@ fn materialization_quiesce_completion_keeps_its_won_fence_until_a_tick_upgrades_
 #[test]
 fn materialization_host_error_preserves_domain_facts_without_replacing_the_first_close_cause() {
     for expired in [false, true] {
-        let mut participation_core = core(1, 1);
+        let mut participation_core = core(1);
         let mut port = Port::default();
         let now = if expired { 30 } else { 1 };
         if !expired {
@@ -8002,7 +8191,7 @@ fn root_fence_blocks_late_active_without_erasing_typed_failure_or_lease_expiry()
                 .handle(at(0), ControlInput::ContinueFence, &mut f.port)
                 .unwrap();
         }
-        let mut participation_core = core(1, 1);
+        let mut participation_core = core(1);
         let now = if branch == 2 { 30 } else { 0 };
         let finished = participation_core
             .handle(
@@ -8088,7 +8277,7 @@ fn late_materialization_error_reports_actual_releasing_or_terminal_state_without
     use novarocks_worker_decisions::control::{ControlInput, ControlReplyBody};
     for host_released in [false, true] {
         let mut f = ActiveControlFixture::new(4, 100);
-        let mut participation_core = core(1, 1);
+        let mut participation_core = core(1);
         release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
         if host_released {
             // Logical host release is an environment fact. It does not assert
@@ -8164,7 +8353,7 @@ fn original_participation_materialization_failure_keeps_its_reply_and_a_pending_
     let mut f = ActiveControlFixture::new(4, 100);
     let route = f.request(2, 100, active_establish_input(f.ticket, 2));
     let calls = f.port.calls.len();
-    let mut participation_core = core(1, 1);
+    let mut participation_core = core(1);
     let original_m = participation_core
         .handle(
             at(0),
@@ -8268,7 +8457,7 @@ fn original_participation_expiry_and_execution_retirement_keep_one_horizon_in_ei
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     for execution_first in [false, true] {
         let mut f = ActiveControlFixture::new(4, 200);
-        let mut participation_core = core(1, 1);
+        let mut participation_core = core(1);
         release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
         participation_core
             .handle(at(0), ParticipationInput::HostReleased, &mut f.port)
@@ -8485,7 +8674,7 @@ fn materialization_decisions_reject_impossible_shapes_and_unknown_participations
 fn a_quiesced_participation_does_not_accept_a_success_disguised_as_host_refusal() {
     use novarocks_worker_decisions::participation::CoreError;
     for outcome in [OperationOutcome::Accepted, OperationOutcome::Idempotent] {
-        let mut participation_core = core(1, 1);
+        let mut participation_core = core(1);
         let mut port = Port::default();
         participation_core
             .apply_fixture(
@@ -8515,7 +8704,7 @@ fn a_quiesced_participation_does_not_accept_a_success_disguised_as_host_refusal(
 fn original_execution_retirement_does_not_backdate_a_delayed_materialization_reply() {
     use novarocks_worker_decisions::control::ControlInput;
     let mut f = ActiveControlFixture::new(4, 1);
-    let mut participation_core = core(1, 1);
+    let mut participation_core = core(1);
     release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
     participation_core
         .handle(at(0), ParticipationInput::HostReleased, &mut f.port)
@@ -9310,7 +9499,7 @@ fn an_ingress_failure_requires_a_valid_unique_rpc_token_and_monotonic_time() {
 #[test]
 fn an_rpc_transport_wrapper_cannot_bypass_the_actual_request_envelope() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(4, 1);
+    let mut core = core(1);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let command = || ParticipationCommand::Create {
@@ -9331,7 +9520,7 @@ fn an_rpc_transport_wrapper_cannot_bypass_the_actual_request_envelope() {
         .handle_request(at(0), request, command(), &mut port)
         .unwrap();
     assert!(admitted.requests.is_empty());
-    assert_eq!(port.calls.len(), 1);
+    assert!(port.calls.is_empty());
     let loaded = core
         .handle(
             at(0),
@@ -9350,7 +9539,7 @@ fn an_rpc_transport_wrapper_cannot_bypass_the_actual_request_envelope() {
 
 #[test]
 fn the_same_wire_operation_does_not_join_distinct_tasks_or_replace_a_settled_body() {
-    let mut core = core(4, 2);
+    let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let requests = [
@@ -9380,11 +9569,9 @@ fn the_same_wire_operation_does_not_join_distinct_tasks_or_replace_a_settled_bod
         )
         .unwrap();
     }
-    assert_eq!(
-        port.calls.len(),
-        2,
-        "each distinct entity owns its original loader"
-    );
+    assert!(port.calls.is_empty());
+    assert!(core.task(task(1)).is_some());
+    assert!(core.task(task(2)).is_some());
     let first = core
         .handle(
             at(0),

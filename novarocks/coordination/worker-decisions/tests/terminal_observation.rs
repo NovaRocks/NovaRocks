@@ -125,7 +125,6 @@ impl Model {
                 elected_at: at(0),
             },
             ParticipationConfig {
-                max_tasks: 4,
                 max_creation_waiters: 4,
                 max_pending_requests: 16,
                 max_preparing: 1,

@@ -103,7 +103,6 @@ impl Model {
                     },
                 },
                 ParticipationConfig {
-                    max_tasks: 4,
                     max_creation_waiters: 8,
                     max_pending_requests: 32,
                     max_preparing: 4,
