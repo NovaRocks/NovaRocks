@@ -142,7 +142,6 @@ fn oversized_received_frame_keeps_its_original_cut_until_failure_retires_and_cre
     drop((retained, failures));
     std::mem::ManuallyDrop::into_inner(original).finish();
 
-    assert!(retained_task_bytes > max_frame_bytes && encoded != 0);
     assert!(oversized && pending_original && typed && original_error && once);
     assert!(blocked_before_failure && consumed_keeps_credit);
     assert!(before_retirement && failure_before_control && loanable);

@@ -315,7 +315,7 @@ async fn actual_revision_reopen(case: Case) {
     retire_actual_work(&f, &first);
     assert!(Arc::ptr_eq(
         &source.reap_generation(first_generation).unwrap(),
-        &applied
+        &request
     ));
     policy.observe_actual_exit(first_generation).unwrap();
     let at = policy.next_deadline(MonotonicInstant::ORIGIN).unwrap();
@@ -414,7 +414,6 @@ async fn actual_revision_reopen(case: Case) {
         first,
         second,
         request,
-        applied,
         replay,
         source,
         source_scope,

@@ -20,8 +20,6 @@
 //! Original sink/send wire capabilities and their current host tests.
 
 #[cfg(test)]
-use std::collections::BTreeSet;
-#[cfg(test)]
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 #[cfg(test)]

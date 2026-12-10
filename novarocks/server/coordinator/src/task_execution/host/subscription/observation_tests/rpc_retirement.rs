@@ -36,7 +36,6 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::TaskStatusVersion;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::decode_revision_status_subscription;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
