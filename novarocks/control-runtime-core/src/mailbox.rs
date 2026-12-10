@@ -79,6 +79,16 @@ impl MailboxState {
     pub fn available(&self, class: InputClass) -> usize {
         self.limits[class.index()] - self.count(class)
     }
+    /// Update capacity without dropping any queued input or changing FIFO order.
+    pub fn replace_limits(&mut self, limits: [usize; 4]) -> Result<(), MailboxError> {
+        for class in InputClass::ALL {
+            if self.count(class) > limits[class.index()] {
+                return Err(MailboxError::Full(class));
+            }
+        }
+        self.limits = limits;
+        Ok(())
+    }
     /// The current FIFO tail of this one source, across all input classes.
     /// This is a read-only identity sample, not an ordering sequence, a grant,
     /// or proof that an empty source/producer has exited.

@@ -174,6 +174,43 @@ impl Fixture {
 }
 
 #[test]
+fn live_members_extend_input_and_batch_capacity_until_their_permits_exit() {
+    let (fixture, ticket) = Fixture::independent();
+    let first = ActorId::new(3).unwrap();
+    let second = ActorId::new(4).unwrap();
+    let grant = |source| {
+        fixture
+            .runtime
+            .grant_member_inputs(&fixture.registration, source, [2, 0, 1, 0])
+            .unwrap()
+    };
+    let limits = || {
+        let node = fixture.runtime.node(actor()).unwrap();
+        let inbox = node.inbox.lock().unwrap();
+        (inbox.input_limits, inbox.max_batches)
+    };
+    let baseline = limits();
+    let first_grant = grant(first);
+    let second_grant = grant(second);
+    assert_eq!(limits(), ([5, 1, 3, 1], baseline.1 + 6));
+
+    let first_permit = fixture
+        .runtime
+        .reserve_input(actor(), first, InputClass::Lifecycle)
+        .unwrap();
+    let mut standing = first_permit.into_standing_input().unwrap();
+    let (why, first_grant) = first_grant.return_after_exit().unwrap_err();
+    assert_eq!(why, ActorTurnError::ActorNotRetired);
+    second_grant.return_after_exit().ok().unwrap();
+    assert_eq!(limits(), ([3, 1, 2, 1], baseline.1 + 3));
+    standing.close_after_exit().unwrap();
+    first_grant.return_after_exit().ok().unwrap();
+    assert_eq!(limits(), baseline);
+
+    fixture.finish(ticket);
+}
+
+#[test]
 fn retired_registration_cannot_complete_reused_actor_in_the_same_runtime() {
     let ledger = RuntimeLedger::new(paid());
     let runtime = ActorRuntime::new();
