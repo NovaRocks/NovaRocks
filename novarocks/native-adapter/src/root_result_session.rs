@@ -588,13 +588,24 @@ impl ProducerState {
 // A notification snapshot can outlive the session subscription. Its guard
 // follows the real callback and its Weak control tails through that exit.
 struct WakeBridge {
+    channel: std::sync::Weak<RootResultChannel>,
     wake: RootProducerWake,
     input_readiness: novarocks_execution::runtime::task::io::RootInputReadinessNotifier,
     _metadata: Arc<RootMetadataReservation>,
 }
 impl WakeBridge {
     fn notify(&self) {
-        let _ = self.wake.wake_active();
+        if self
+            .channel
+            .upgrade()
+            .is_some_and(|channel| channel.is_closed())
+        {
+            // An installed producer can still be idle before its first input.
+            // Sealing must schedule its cleanup independently of Task Stop.
+            let _ = self.wake.request_cancel();
+        } else {
+            let _ = self.wake.wake_active();
+        }
         self.input_readiness.notify();
     }
 }
@@ -914,6 +925,7 @@ impl RpcRootResultSession {
                 _metadata: metadata,
             });
             let bridge = WakeBridge {
+                channel: Arc::downgrade(&shared.channel),
                 wake,
                 input_readiness: shared.authority.readiness_notifier(),
                 _metadata: Arc::clone(&shared._metadata),
@@ -2784,6 +2796,36 @@ pub(crate) mod terminal_observation_tests {
                 "a stop request is not actual cold Root cleanup exit (rollback={rollback})"
             );
         }
+    }
+
+    #[test]
+    fn sealing_an_installed_root_retires_its_dormant_producer() {
+        let (fixture, task, _) = actual_task_fixture_with_gate(true);
+        assert!(fixture.session.state().producer.is_none());
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending
+        );
+        fixture
+            .session
+            .channel()
+            .close(RootRetentionClose::ParticipationAborted);
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending
+        );
+
+        fixture.release();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let progress = fixture.session.producer_exit_progress();
+            if progress != RootWorkExitProgress::Pending || Instant::now() >= deadline {
+                assert_eq!(progress, RootWorkExitProgress::Exited);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(task.status().accepted().is_none());
     }
 
     // Runtime-origin reentry is covered by the actual adopted scalar
