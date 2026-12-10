@@ -210,10 +210,10 @@ struct Facts {
     root_backend: Option<usize>,
     late_work_completion: Option<work_witness::Completion>,
     work_retirement_at_scope_exit: Option<work_witness::Retirement>,
-    memory_baseline: Vec<work_witness::ProcessMemory>,
-    memory_held_open: Option<work_witness::ProcessMemory>,
-    memory_sealed_held: Option<work_witness::ProcessMemory>,
-    memory_after_exit: Option<work_witness::ProcessMemory>,
+    memory_baseline: Vec<super::result_delivery_support::ProcessMemory>,
+    memory_held_open: Option<super::result_delivery_support::ProcessMemory>,
+    memory_sealed_held: Option<super::result_delivery_support::ProcessMemory>,
+    memory_after_exit: Option<super::result_delivery_support::ProcessMemory>,
     closed_acks: Vec<Value>,
     original_prelaunch: Option<Instant>,
     health_before_tasks_created: Option<[u64; 3]>,
@@ -577,7 +577,9 @@ fn run_owned(
         for index in 0..3 {
             facts
                 .memory_baseline
-                .push(work_witness::observe_process_memory(context, index)?);
+                .push(super::result_delivery_support::observe_process_memory(
+                    context, index,
+                )?);
         }
         let coordinator = context
             .handle()
@@ -735,7 +737,7 @@ fn run_owned(
             "held_open",
         )?;
         facts.actor = Some(runtime.block_on(actor.as_mut().unwrap().observe_held())?);
-        facts.memory_held_open = Some(work_witness::observe_process_memory(
+        facts.memory_held_open = Some(super::result_delivery_support::observe_process_memory(
             context,
             target.root_backend_index,
         )?);
@@ -770,7 +772,7 @@ fn run_owned(
             true,
             "sealed_held",
         )?;
-        facts.memory_sealed_held = Some(work_witness::observe_process_memory(
+        facts.memory_sealed_held = Some(super::result_delivery_support::observe_process_memory(
             context,
             target.root_backend_index,
         )?);
@@ -937,7 +939,7 @@ fn run_owned(
     if let Err(error) = runtime.block_on(await_idle(context, deadline, "held-after")) {
         retain_secondary(&mut errors[5], error);
     } else if let Some(index) = facts.root_backend {
-        match work_witness::observe_process_memory(context, index) {
+        match super::result_delivery_support::observe_process_memory(context, index) {
             Ok(memory) => facts.memory_after_exit = Some(memory),
             Err(error) => retain_secondary(&mut errors[5], error),
         }

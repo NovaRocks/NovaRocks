@@ -392,7 +392,7 @@ impl Scenario for CumulativeTaskCreation {
         let count = if self.explicit { 32_769 } else { 4_096 };
         let memory_before = self
             .explicit
-            .then(|| super::result_delivery_work_witness::observe_process_memory(context, 0))
+            .then(|| super::result_delivery_support::observe_process_memory(context, 0))
             .transpose()?;
         let result = (|| {
             let mut connection =
@@ -478,7 +478,7 @@ impl Scenario for CumulativeTaskCreation {
             ));
             let memory = self
                 .explicit
-                .then(|| super::result_delivery_work_witness::observe_process_memory(context, 0))
+                .then(|| super::result_delivery_support::observe_process_memory(context, 0))
                 .transpose()?;
             Ok((fence.fence_revision, covered, memory))
         })();
@@ -492,7 +492,7 @@ impl Scenario for CumulativeTaskCreation {
         let (fence, covered, memory_before_release) = combine_raw_cleanup(result, cleanup)?;
         if self.explicit {
             let memory_after_release =
-                super::result_delivery_work_witness::observe_process_memory(context, 0)?;
+                super::result_delivery_support::observe_process_memory(context, 0)?;
             std::fs::write(
                 context
                     .scenario_root()
@@ -3292,7 +3292,6 @@ fn observe_terminal_stop_and_fence_with_failure(
     let expected = identities.to_vec();
     let fence = fence.cloned();
     let request = proto::SubscribeTaskStatusRequest {
-        resume_revision: 0,
         participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
         resume_revision: 0,

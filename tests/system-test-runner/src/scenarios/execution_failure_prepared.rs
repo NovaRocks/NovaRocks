@@ -1833,7 +1833,7 @@ mod participation_owner_panic {
             "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
             &session.authorization,
             proto::ApplyTaskControlOperationsRequest {
-                response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
+                response_max_bytes: crate::scenarios::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(envelope),
                     control: Some(proto::task_control_operation::Control::RenewLease(
