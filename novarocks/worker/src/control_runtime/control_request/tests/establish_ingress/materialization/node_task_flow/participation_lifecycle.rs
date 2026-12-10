@@ -24,11 +24,10 @@ use crate::{
 };
 use novarocks_control_runtime::transaction::RuntimeError;
 use novarocks_execution_contract::{
-    ParticipationConvergenceCursor, ParticipationConvergenceReceipt, ParticipationConvergenceState,
-    ParticipationConvergenceVersion, TaskStatusCursor,
+    ParticipationConvergenceReceipt, ParticipationConvergenceState, ParticipationConvergenceVersion,
 };
 use novarocks_worker_decisions::{
-    observation::{CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest},
+    observation::{CoveredObservationFact, CoveredObservationFrame},
     participation::{ParticipationAbortOrigin, TaskCloseIntent},
 };
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
@@ -138,12 +137,7 @@ fn hold_output_across_local_expiry(
             operation_number(54),
             MonotonicInstant::from_origin(Duration::from_secs(100)),
             1,
-            CoveredSubscriptionRequest {
-                status: vec![TaskStatusCursor::unobserved(task)],
-                participation: Some(ParticipationConvergenceCursor::unobserved(participation)),
-                required: vec![task],
-                ..Default::default()
-            },
+            0,
         )
         .map_err(|error| Box::new(error) as Failure)?;
     let deadline = Instant::now() + Duration::from_secs(5);

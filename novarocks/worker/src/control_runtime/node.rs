@@ -1478,7 +1478,7 @@ impl WorkerNodeHost {
         operation: TaskOperationId,
         deadline: MonotonicInstant,
         generation: u64,
-        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
+        resume_revision: u64,
     ) -> Result<
         super::participation_host::requests::observation::ParticipationObservationStream,
         NodeHostRefusal,
@@ -1486,13 +1486,13 @@ impl WorkerNodeHost {
         let Some(address) = self.directory.participation(participation) else {
             return Err(NodeHostRefusal::new(
                 "status subscription Participation address",
-                position,
+                resume_revision,
             ));
         };
         let Some(mut host) = address.lock() else {
             return Err(NodeHostRefusal::new(
                 "status subscription Participation owner",
-                position,
+                resume_revision,
             ));
         };
         let (work, handle) = host
@@ -1502,7 +1502,7 @@ impl WorkerNodeHost {
                 operation,
                 deadline,
                 generation,
-                position,
+                resume_revision,
             )
             .map_err(|original| {
                 NodeHostRefusal::new("status subscription original R handoff", original)

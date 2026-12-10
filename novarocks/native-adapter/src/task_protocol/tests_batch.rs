@@ -36,8 +36,8 @@ use novarocks_task_codec::identity::{
     encode_participation_ref, encode_task_identity, encode_task_operation_id,
 };
 use novarocks_task_codec::operation::{
-    DecodedOperation, DecodedUpdateParticipation, encode_participation_ack, encode_quiesce_ack,
-    encode_receipt, encode_release_ack,
+    DecodedOperation, DecodedUpdateParticipation, encode_participation_ack, encode_receipt,
+    encode_release_ack, encode_revision_quiesce_ack,
 };
 use novarocks_types::{
     AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
@@ -168,6 +168,11 @@ impl TaskOperationBatchApplier for RecordingAuthor {
         self.active_apply.store(false, Ordering::SeqCst);
         Ok(*reply)
     }
+    fn release_reply_bound(&self, participation: ParticipationRef) -> super::wire_size::SizeResult {
+        use super::wire_size::{release_ack_body_bound, release_operation_reply_bound};
+        release_operation_reply_bound(release_ack_body_bound(participation, Some(2048))?)
+    }
+
     async fn observe_admission_ticket(
         &self,
         operation: TaskOperationId,
@@ -298,13 +303,13 @@ fn preflight(
 }
 fn ordinary(operations: Vec<proto::TaskOperation>) -> proto::ApplyTaskOperationsRequest {
     proto::ApplyTaskOperationsRequest {
-        response_max_bytes: 0,
+        response_max_bytes: 64 * 1024 * 1024,
         operations,
     }
 }
 fn control(operations: Vec<proto::TaskOperation>) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
-        response_max_bytes: 0,
+        response_max_bytes: 64 * 1024 * 1024,
         operations: operations.into_iter().map(to_control_operation).collect(),
     }
 }
@@ -510,10 +515,10 @@ async fn ordinary_then_control_methods_preserve_receipt_order() {
             ids[2],
             OperationOutcome::Accepted,
             Some(Ack::QuiesceParticipation(
-                encode_quiesce_ack(&QuiesceParticipationReceipt::new(
+                encode_revision_quiesce_ack(&QuiesceParticipationReceipt::new_with_fence(
                     c,
-                    1,
-                    Vec::new(),
+                    std::num::NonZeroU64::MIN,
+                    0,
                     ParticipationState::Quiescing,
                 ))
                 .unwrap(),
@@ -603,6 +608,60 @@ async fn one_refused_control_item_leaves_renewal_receipt_untouched() {
     .await
     .unwrap();
     assert_eq!(result.receipts, vec![refusal, renewal]);
+    author.assert_drained();
+}
+
+#[tokio::test]
+async fn reply_capacity_refuses_release_without_applying_it_and_preserves_later_renewal() {
+    use prost::Message;
+
+    let context = participation();
+    let release_id = TaskOperationId::new_v7();
+    let renew_id = TaskOperationId::new_v7();
+    let clock = timing();
+    let renewal = reply(
+        renew_id,
+        OperationOutcome::Accepted,
+        Some(active_ack(context)),
+    );
+    let author = RecordingAuthor::new(vec![apply(
+        renew_id,
+        Input::Renew(context),
+        limit(clock),
+        renewal.clone(),
+    )]);
+    let mut request = control(vec![
+        release(context, release_id),
+        renew_lease(context, renew_id, 1),
+    ]);
+    request.response_max_bytes = 1024;
+    let result = apply_task_control_operations_at(&author, request, clock)
+        .await
+        .unwrap();
+    assert_eq!(
+        result.receipts,
+        vec![super::encode_reply_capacity_refusal(release_id), renewal]
+    );
+    assert!(result.encode_to_vec().len() <= 1024);
+    author.assert_drained();
+}
+
+#[tokio::test]
+async fn reply_capacity_reserves_every_refusal_before_visiting_an_ordinary_item() {
+    let c = participation();
+    let author = RecordingAuthor::new(Vec::new());
+    let mut request = ordinary(vec![establish(c, TaskOperationId::new_v7(), ticket(1))]);
+    request.response_max_bytes =
+        (super::wire_size::minimum_reply_capacity_refusal().unwrap() - 1) as u64;
+    let error = apply_task_operations_at(&author, request, timing())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(
+        error
+            .message()
+            .contains("one minimum refusal per operation")
+    );
     author.assert_drained();
 }
 

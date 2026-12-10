@@ -780,6 +780,14 @@ impl RuntimeFilterObservationStore {
     }
 }
 
+/// Terminal profile cardinalities established by the frozen participant install.
+pub struct RuntimeFilterTerminalSectionBounds {
+    pub channels: usize,
+    pub producer_streams: usize,
+    pub routes: usize,
+    pub consumers: usize,
+}
+
 pub struct RuntimeFilterObservationEmitter {
     store: Arc<RuntimeFilterObservationStore>,
     observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
@@ -794,6 +802,23 @@ impl RuntimeFilterObservationEmitter {
             store: Arc::new(RuntimeFilterObservationStore::from_install(install)),
             observer,
         })
+    }
+
+    pub fn terminal_section_bounds(&self) -> RuntimeFilterTerminalSectionBounds {
+        let state = self.store.lock();
+        // Each admitted stream is a declared producer instance and a
+        // checked partition. Other keys are materialized from the install.
+        let max_partitions =
+            super::domain::MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE as usize;
+        RuntimeFilterTerminalSectionBounds {
+            channels: state.channels.len(),
+            producer_streams: state
+                .producer_instances
+                .len()
+                .saturating_mul(max_partitions),
+            routes: state.transport_routes.len(),
+            consumers: state.consumers.len(),
+        }
     }
 
     pub fn register_producer_instance(

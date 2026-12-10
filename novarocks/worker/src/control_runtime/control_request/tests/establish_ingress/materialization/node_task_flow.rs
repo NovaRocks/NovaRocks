@@ -1116,33 +1116,27 @@ fn observation_projection() -> crate::ObservationProjection {
     crate::ObservationProjection {
         fact_bytes: observation_fact_bytes,
         max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES).unwrap(),
-        // The component uses the same explicit catch-up profile as the RPC path.
-        max_initial_bytes: NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
     }
 }
 fn observation_fact_bytes(
     fact: &novarocks_worker_decisions::observation::CoveredObservationFact,
 ) -> Result<usize, crate::ObservationProjectionError> {
+    use novarocks_task_codec::operation::wire_size::revision_quiesce_fact_size_bound;
     use novarocks_task_codec::operation::{
-        CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact,
-        covered_quiesce_fact_size_bound, encode_covered_status_event,
+        CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact, encode_revision_status_event,
     };
     use novarocks_worker_decisions::observation::CoveredObservationFact as Fact;
     use prost::Message;
     let value = match fact {
         Fact::Status(value) => WireFact::Status(value.clone()),
-        Fact::StatusUnchanged(value) => WireFact::StatusUnchanged(*value),
-        Fact::Unknown(value) => WireFact::Unknown(*value),
-        Fact::Gone(value) => WireFact::Gone(*value),
         Fact::TaskConvergence(value) => WireFact::TaskConvergence(*value),
-        Fact::TaskConvergenceUnchanged(value) => WireFact::TaskConvergenceUnchanged(*value),
         Fact::ParticipationConvergence(value) => WireFact::ParticipationConvergence(*value),
         Fact::Quiesce(receipt) => {
-            return covered_quiesce_fact_size_bound(receipt)
+            return revision_quiesce_fact_size_bound(receipt)
                 .ok_or(crate::ObservationProjectionError::InvalidFact);
         }
     };
-    encode_covered_status_event(&CoveredStatusStreamEvent {
+    encode_revision_status_event(&CoveredStatusStreamEvent {
         fact: value,
         source_revision: Some(u64::MAX),
     })

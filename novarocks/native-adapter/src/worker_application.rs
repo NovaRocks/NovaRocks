@@ -2704,7 +2704,9 @@ mod tests {
         // and its original arrival deadline, as the production handler does.
         use tower::ServiceExt;
         let raw = protocol::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
+            response_max_bytes: novarocks_task_codec::TransportBudget::DEFAULT
+                .message_limits()
+                .ordinary_response_max_bytes as u64,
             operations: vec![protocol::TaskOperation {
                 envelope: Some(protocol::TaskOperationEnvelope {
                     operation_id: Some(encode_task_operation_id(TaskOperationId::new_v7())),

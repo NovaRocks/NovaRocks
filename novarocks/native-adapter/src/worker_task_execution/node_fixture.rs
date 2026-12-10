@@ -248,13 +248,7 @@ impl RpcNodeFixture {
                 TaskOperationId::new_v7(),
                 self.deadline(),
                 1,
-                novarocks_worker::NodeCoveredSubscriptionRequest {
-                    status: vec![novarocks_execution_contract::TaskStatusCursor::unobserved(
-                        task,
-                    )],
-                    required: vec![task],
-                    ..Default::default()
-                },
+                0,
             )
             .expect("the original covered subscription");
         loop {
@@ -275,9 +269,8 @@ impl RpcNodeFixture {
                 drop(original);
                 panic!("the actual selected frame was not accepted")
             });
-            // `required` names mandatory coverage, not an exclusive feed:
-            // CatchUp may include other Tasks in this same Participation. Deliver
-            // every selected frame, but match this exact requested identity.
+            // The source covers the whole Participation. Deliver every
+            // selected frame while waiting for this exact Task.
             if let Some(status) = status
                 && status.identity() == task
                 && accepted(&status)

@@ -31,14 +31,13 @@ use novarocks_execution_contract::{
 use novarocks_worker_decisions::{
     observation::{
         CoveredObservationBookmark, CoveredObservationFact, CoveredSubscriptionError,
-        CoveredSubscriptionRequest, ObservationProgress, ObservationSource,
-        SelectedCoveredObservation, SubscriptionId,
+        ObservationProgress, ObservationSource, SelectedCoveredObservation, SubscriptionId,
     },
     participation::{ParticipationEffect, ParticipationReplyBody},
 };
 use std::{
     collections::BTreeMap,
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     ops::Bound::{Excluded, Included, Unbounded},
     sync::Arc,
 };
@@ -49,75 +48,10 @@ use std::{
 pub struct ObservationProjection {
     pub fact_bytes: fn(&CoveredObservationFact) -> Result<usize, ObservationProjectionError>,
     pub max_frame_bytes: NonZeroUsize,
-    pub max_initial_bytes: NonZeroUsize,
 }
-/// Finite storage profile attached to the same admitted R geometry. These
-/// bounds describe original storage, never a second quota or admission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ObservationStorageManifest {
-    pub source_fact_positions: usize,
-    pub publication_fact_positions: usize,
-    pub request_positions: usize,
-    pub cursor_members_per_request: usize,
-    pub fact_positions_per_request: usize,
-    pub initial_wire_bytes_per_request: usize,
-    pub selected_wire_bytes_per_request: usize,
-    pub retained_wire_bytes_total: usize,
-}
-impl ObservationProjection {
-    pub fn storage_manifest(
-        self,
-        max_tasks: NonZeroUsize,
-        request_positions: NonZeroUsize,
-    ) -> Result<ObservationStorageManifest, ObservationProjectionError> {
-        let overflow = ObservationProjectionError::SizeOverflow;
-        // One Status-or-Gone and one convergence per Task; Participation
-        // convergence and Quiesce add exactly two independent keys.
-        let keys = max_tasks
-            .get()
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(2))
-            .ok_or(overflow)?;
-        let cursor_members = max_tasks.get().checked_mul(3).ok_or(overflow)?;
-        let pending_bytes = keys
-            .checked_mul(self.max_frame_bytes.get())
-            .ok_or(overflow)?;
-        // Initial-cut overrides and live pending facts can coexist. The
-        // source-selected frame and its one external delivery also coexist;
-        // the initial front remains covered by max_initial_bytes until ACK.
-        let selected_bytes = self.max_frame_bytes.get().checked_mul(2).ok_or(overflow)?;
-        let per_request = pending_bytes
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(self.max_initial_bytes.get()))
-            .and_then(|n| n.checked_add(selected_bytes))
-            .ok_or(overflow)?;
-        // One current publication and up to three previous key images.
-        let publication_bytes = self.max_frame_bytes.get().checked_mul(4).ok_or(overflow)?;
-        let retained_wire_bytes_total = per_request
-            .checked_mul(request_positions.get())
-            .and_then(|n| n.checked_add(pending_bytes))
-            .and_then(|n| n.checked_add(publication_bytes))
-            .ok_or(overflow)?;
-        Ok(ObservationStorageManifest {
-            source_fact_positions: keys,
-            publication_fact_positions: 4,
-            request_positions: request_positions.get(),
-            cursor_members_per_request: cursor_members,
-            fact_positions_per_request: keys
-                .checked_mul(2)
-                .and_then(|n| n.checked_add(2))
-                .ok_or(overflow)?,
-            initial_wire_bytes_per_request: self.max_initial_bytes.get(),
-            selected_wire_bytes_per_request: selected_bytes,
-            retained_wire_bytes_total,
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObservationProjectionError {
     InvalidFact,
-    SizeOverflow,
 }
 
 #[derive(Debug)]
@@ -135,7 +69,6 @@ impl std::fmt::Display for ObservationProjectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::InvalidFact => "Observation projection fact is invalid",
-            Self::SizeOverflow => "Observation projection size overflowed",
         })
     }
 }
@@ -220,16 +153,13 @@ pub(crate) struct ParticipationObservation {
     fanout_complete: bool,
 }
 impl ParticipationObservation {
-    /// Limits come from the same paid Participation/task geometry, shared global R
-    /// positions and wire projection bounds. No capacity is reserved here.
+    /// The source uses the original request positions and individual frame limit.
     pub(crate) fn new(
         participation: ParticipationRef,
         runtime: &ActorRuntime<WorkerActor>,
         registration: &ActorRegistration,
-        max_tasks: NonZeroUsize,
         shared_request_positions: NonZeroUsize,
         max_frame_bytes: NonZeroUsize,
-        max_initial_bytes: NonZeroUsize,
     ) -> Result<Self, ParticipationObservationError> {
         runtime
             .validate_registration(registration)
@@ -237,10 +167,8 @@ impl ParticipationObservation {
         Ok(Self {
             source: ObservationSource::new(
                 participation,
-                max_tasks.get(),
                 shared_request_positions.get(),
                 max_frame_bytes.get(),
-                max_initial_bytes.get(),
             ),
             owner: Arc::new(()),
             runtime: runtime.clone(),
@@ -265,7 +193,7 @@ impl ParticipationObservation {
         ticket: &EffectTicket<crate::control_runtime::actors::WorkerAction>,
         work: ScopedWorkRef,
         generation: u64,
-        position: Arc<CoveredSubscriptionRequest>,
+        resume_revision: u64,
     ) -> Result<ObservationSubscription, ParticipationObservationError> {
         self.runtime
             .validate_registration(&self.registration)
@@ -279,8 +207,8 @@ impl ParticipationObservation {
             || ticket.descriptor.work != work
             || !matches!(&ticket.effect,
                 crate::control_runtime::actors::WorkerAction::Participation(ParticipationEffect::Subscribe {
-                    generation: original_generation, position: original_position, ..
-                }) if *original_generation == generation && Arc::ptr_eq(original_position, &position))
+                    generation: original_generation, resume_revision: original_resume, ..
+                }) if *original_generation == generation && *original_resume == resume_revision)
         {
             return Err(ParticipationObservationError::WrongRequest);
         }
@@ -288,11 +216,9 @@ impl ParticipationObservation {
             ParticipationObservationError::ActorTurn(ActorTurnError::IdentityExhausted),
         )?;
         let id = SubscriptionId(next);
-        let initial = self
-            .source
-            .begin_shared_covered_subscription(id, generation, position)
+        self.source
+            .begin_covered_subscription(id, generation, resume_revision)
             .map_err(ParticipationObservationError::Source)?;
-        let _initial_cut = initial;
         self.last_subscription = next;
         let key = work;
         assert!(
@@ -343,10 +269,14 @@ impl ParticipationObservation {
                 fact,
             ));
         }
+        let previous = self.source.revision();
         let revision = match self.source.publish(fact.clone(), bytes) {
             Ok(revision) => revision,
             Err(error) => return Err((ParticipationObservationError::Source(error), fact)),
         };
+        if revision <= previous {
+            return Ok(revision);
+        }
         self.publication = Some(WakeSweep {
             after: None,
             last: self.requests.last_key_value().map(|(id, _)| *id),
@@ -544,35 +474,53 @@ impl super::ParticipationHostRecord {
         let projection = projection.ok_or(ParticipationObservationError::MissingProjection)?;
         if let Some(original) = self.resources.observation_projection {
             if original.max_frame_bytes != projection.max_frame_bytes
-                || original.max_initial_bytes != projection.max_initial_bytes
                 || !std::ptr::fn_addr_eq(original.fact_bytes, projection.fact_bytes)
             {
                 return Err(ParticipationObservationError::WrongRequest);
             }
             return Ok(());
         }
-        projection
-            .storage_manifest(
-                NonZeroUsize::new(self.max_live_tasks)
-                    .expect("admitted Participation Task geometry"),
-                NonZeroUsize::new(self.resources.observation_positions)
-                    .expect("admitted original R geometry"),
-            )
-            .map_err(ParticipationObservationError::Projection)?;
         let source = ParticipationObservation::new(
             self.identity,
             &self.control_runtime,
             self.registration(),
-            NonZeroUsize::new(self.max_live_tasks).expect("admitted Participation Task geometry"),
             NonZeroUsize::new(self.resources.observation_positions)
                 .expect("admitted original R geometry"),
             projection.max_frame_bytes,
-            projection.max_initial_bytes,
         )?;
         self.resources.observation = Some(source);
         self.resources.observation_projection = Some(projection);
         Ok(())
     }
+    pub(super) fn observation_status_tasks(&self) -> Result<u64, ParticipationObservationError> {
+        self.resources
+            .observation
+            .as_ref()
+            .map(|observation| observation.source.status_tasks())
+            .ok_or(ParticipationObservationError::MissingProjection)
+    }
+
+    pub(super) fn commit_quiesce_fence(
+        &mut self,
+        fact: CoveredObservationFact,
+        bytes: usize,
+    ) -> Result<NonZeroU64, ParticipationObservationError> {
+        let observation = self
+            .resources
+            .observation
+            .as_mut()
+            .ok_or(ParticipationObservationError::MissingProjection)?;
+        observation
+            .publish(fact, bytes)
+            .map_err(|(error, _)| error)?;
+        observation
+            .source
+            .quiesce_fence()
+            .ok_or(ParticipationObservationError::Source(
+                CoveredSubscriptionError::SourceRegression,
+            ))
+    }
+
     pub(super) fn observation_effect_fact(
         &self,
         effect: &crate::control_runtime::actors::WorkerAction,

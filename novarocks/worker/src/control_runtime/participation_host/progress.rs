@@ -45,6 +45,9 @@ pub(super) struct PendingHostJobs {
     // The same original claimed ticket stays in its owner across refusal.
     // This is not a copy of runtime obligations or a second work queue.
     pub(super) actor_effect: Option<EffectTicket<WorkerAction>>,
+    /// The single source fence awaiting all already accepted Task statuses.
+    pub(super) fence_wait: Option<EffectTicket<WorkerAction>>,
+
     // Exactly the two original close actions can await their real host jobs
     // without blocking unrelated stop/release effects in the same batch.
     pub(super) close_fanouts:

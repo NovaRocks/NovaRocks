@@ -331,7 +331,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket)
+        .publish_request_reply(ticket, None)
         .unwrap();
     let published_delivery = published_handle.try_take().unwrap();
     let original_body = published_delivery.body() == decided.as_ref()

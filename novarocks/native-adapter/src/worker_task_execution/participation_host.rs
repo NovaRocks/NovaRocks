@@ -526,6 +526,52 @@ impl RpcParticipationHost {
         self.participant_for_execution(execution)
     }
 
+    /// Quote an in-flight Release against the exact installed RF authority.
+    /// Before materialization has frozen its declaration, budget the largest
+    /// legal terminal profile since the installation can still win.
+    pub(crate) fn release_telemetry_bound(
+        &self,
+        participation: ParticipationRef,
+    ) -> novarocks_task_codec::operation::wire_size::SizeResult {
+        use novarocks_task_codec::operation::wire_size::terminal_runtime_filter_reply_bound;
+        let snapshot = {
+            let participations = self
+                .participations
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            participations.get(participation).and_then(|installed| {
+                installed
+                    .facts
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .participant
+                    .clone()
+            })
+        };
+        let section_max =
+            novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
+        let (channels, producer_streams, routes, consumers) = snapshot.map_or(
+            (section_max, section_max, section_max, section_max),
+            |participant| {
+                let bounds = participant.terminal_section_bounds();
+                (
+                    bounds.channels,
+                    bounds.producer_streams,
+                    bounds.routes,
+                    bounds.consumers,
+                )
+            },
+        );
+        terminal_runtime_filter_reply_bound(
+            channels,
+            producer_streams,
+            routes,
+            consumers,
+            RUNTIME_FILTER_TERMINAL_CAPTURE_STAGE.len(),
+            "OBSERVATION_CORRECTNESS_FAILURE".len(),
+        )
+    }
+
     /// Which task carries this participation's dynamic filter feedback.
     ///
     /// This is the supply observable of the backend half of that loop: a sink

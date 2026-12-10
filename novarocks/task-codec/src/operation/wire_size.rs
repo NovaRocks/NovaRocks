@@ -314,6 +314,64 @@ pub fn revision_quiesce_fact_size_bound(value: &QuiesceParticipationReceipt) -> 
     add(message(5, body).ok()?, max_u64(11)).ok()
 }
 
+/// Prices the four retained runtime filter sections from the original install.
+pub fn terminal_runtime_filter_reply_bound(
+    channels: usize,
+    producer_streams: usize,
+    routes: usize,
+    consumers: usize,
+    unavailable_stage_bytes: usize,
+    unavailable_code_bytes: usize,
+) -> SizeResult {
+    use novarocks_proto_codec::lifecycle::terminal::{
+        QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1, QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES,
+    };
+    let id = message(3, max_u64(1) + max_u64(2))?;
+    let channel = max_u32(1)
+        + max_u32(2)
+        + max_small_enum(3)
+        + max_small_enum(4)
+        + sum((5..=9).map(max_u64))?;
+    let producer = max_u32(1) + max_u32(2) + id + max_u32(4) + sum((5..=10).map(max_u64))?;
+    let route = max_u32(1) + max_u32(2) + sum((3..=11).map(max_u64))?;
+    let consumer = max_u32(1)
+        + max_u32(2)
+        + max_u32(3)
+        + message(4, max_u64(1) + max_u64(2))?
+        + max_small_enum(7)
+        + sum([5, 6, 8, 9, 10].into_iter().map(max_u64))?;
+    let mut profile = uint(1, QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1 as u64);
+    for (tag, count, bytes) in [
+        (2, channels, channel),
+        (3, producer_streams, producer),
+        (4, routes, route),
+        (5, consumers, consumer),
+    ] {
+        // The terminal author reports unavailable when any section exceeds
+        // the wire section limit. No successful profile can exceed this.
+        let contribution = count
+            .min(QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES)
+            .checked_mul(message(tag, bytes)?)
+            .ok_or(WireSizeError::Overflow)?;
+        profile = add(profile, contribution)?;
+    }
+    let unavailable = add(
+        bytes(1, unavailable_stage_bytes)?,
+        bytes(2, unavailable_code_bytes)?,
+    )?;
+    Ok(message(1, profile)?.max(message(2, unavailable)?))
+}
+
+pub fn release_ack_body_bound(identity: ParticipationRef, telemetry: Option<usize>) -> SizeResult {
+    sum([
+        message(1, participation(identity)?)?,
+        max_small_enum(2),
+        max_small_enum(3),
+        max_small_enum(4),
+        telemetry.map_or(Ok(0), |bytes| message(5, bytes))?,
+    ])
+}
+
 /// Wraps the Release acknowledgement bound proved by the Participation owner.
 pub fn release_operation_reply_bound(ack_bytes: usize) -> SizeResult {
     operation_reply_bound(8, ack_bytes)

@@ -7542,9 +7542,8 @@ pub(crate) mod tests {
             task: TaskIdentity,
         ) -> Arc<novarocks_execution_contract::FinalTaskInfo> {
             use super::super::tests::node_fixture::await_original;
-            use novarocks_execution_contract::TaskConvergenceCursor;
             use novarocks_worker_decisions::observation::{
-                CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest,
+                CoveredObservationFact, CoveredObservationFrame,
             };
 
             let mut stream = self
@@ -7555,11 +7554,7 @@ pub(crate) mod tests {
                     TaskOperationId::new_v7(),
                     self.node.deadline(),
                     1,
-                    CoveredSubscriptionRequest {
-                        convergence: vec![TaskConvergenceCursor::unobserved(task)],
-                        required: vec![task],
-                        ..Default::default()
-                    },
+                    0,
                 )
                 .expect("original Task convergence stream");
             let key = loop {
@@ -7571,7 +7566,7 @@ pub(crate) mod tests {
                     | CoveredObservationFrame::Live {
                         fact: CoveredObservationFact::TaskConvergence(receipt),
                         ..
-                    } => Some(receipt.final_info_key()),
+                    } if receipt.identity() == task => Some(receipt.final_info_key()),
                     _ => None,
                 };
                 frame

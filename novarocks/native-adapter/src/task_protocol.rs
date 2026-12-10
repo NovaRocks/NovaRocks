@@ -40,8 +40,9 @@ use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::TransportBudget;
 use novarocks_task_codec::identity::{decode_admission_ticket_id, decode_participation_ref};
 use novarocks_task_codec::operation::{
-    DecodedOperation, decode_control_operation_batch, decode_envelope,
+    DecodedOperation, decode_apply_response_limit, decode_control_operation_batch, decode_envelope,
     decode_ordinary_operation_batch, decode_ordinary_operation_batch_with_skip, encode_receipt,
+    encode_reply_capacity_refusal, wire_size,
 };
 use novarocks_task_codec::{
     domain::encode_task_dynamic_filter_domain, identity::encode_task_identity,
@@ -110,6 +111,9 @@ pub trait TaskOperationBatchApplier: Send + Sync {
         deadline: Instant,
         ownership: Option<Arc<RpcIngressOwnership>>,
     ) -> Result<proto::TaskOperationReceipt, tonic::Status>;
+
+    /// A response bound from the exact Participation's terminal profile.
+    fn release_reply_bound(&self, participation: ParticipationRef) -> wire_size::SizeResult;
 
     /// The Worker owner's participation-bound, read-only ticket observation.
     async fn observe_admission_ticket(
@@ -181,6 +185,13 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
             Ok(_) => unreachable!("the batch or envelope precondition was false"),
         };
     }
+    let response = ApplyResponseBudget::new(
+        request.response_max_bytes,
+        request.operations.len(),
+        false,
+        ownership.as_deref(),
+        root,
+    )?;
     let mut envelopes = Vec::with_capacity(request.operations.len());
     for (index, item) in request.operations.iter().enumerate() {
         // `decode_envelope` validates identity and wait independently of the
@@ -292,26 +303,19 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
     }
     // The neutral operation constructors currently carry their default wait.
     // The validated wire envelopes retain each caller's actual max_wait.
-    let waits = request
-        .operations
+    let placements = envelopes
         .iter()
-        .map(|item| {
-            Duration::from_millis(
-                item.envelope
-                    .as_ref()
-                    .expect("decoded envelope")
-                    .max_wait_millis,
-            )
-        })
+        .map(|item| (item.operation_id(), item.max_wait().get()))
         .collect::<Vec<_>>();
     apply_decoded_operations(
         applier,
         operations,
         &early_receipts,
-        &waits,
+        &placements,
         &ticket_preflight,
         timing,
         ownership,
+        response,
     )
     .await
 }
@@ -346,15 +350,25 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
         FieldPath::root("apply_task_control_operations"),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-    let waits = request
-        .operations
+    let response = ApplyResponseBudget::new(
+        request.response_max_bytes,
+        operations.len(),
+        true,
+        ownership.as_deref(),
+        FieldPath::root("apply_task_control_operations"),
+    )?;
+    let placements = operations
         .iter()
-        .map(|item| {
-            Duration::from_millis(
-                item.envelope
-                    .as_ref()
-                    .expect("decoded envelope")
-                    .max_wait_millis,
+        .zip(&request.operations)
+        .map(|(decoded, wire)| {
+            (
+                decoded.envelope().operation_id(),
+                Duration::from_millis(
+                    wire.envelope
+                        .as_ref()
+                        .expect("decoded envelope")
+                        .max_wait_millis,
+                ),
             )
         })
         .collect::<Vec<_>>();
@@ -364,12 +378,96 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
         applier,
         operations,
         &early_receipts,
-        &waits,
+        &placements,
         &[],
         timing,
         ownership,
+        response,
     )
     .await
+}
+
+struct ApplyResponseBudget {
+    method: &'static str,
+    declared: usize,
+    limit: usize,
+    refusal_bytes: usize,
+    remaining_refusal_bytes: usize,
+    used: usize,
+}
+
+impl ApplyResponseBudget {
+    fn new(
+        declared: u64,
+        count: usize,
+        control: bool,
+        owner: Option<&RpcIngressOwnership>,
+        path: FieldPath,
+    ) -> Result<Self, tonic::Status> {
+        let declared = decode_apply_response_limit(declared, path)
+            .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?
+            .get() as usize;
+        let server_limit = owner.map_or(
+            TransportBudget::DEFAULT
+                .message_limits()
+                .response_max_bytes(control),
+            RpcIngressOwnership::response_max_bytes,
+        );
+        let limit = declared.min(server_limit);
+        let refusal_bytes =
+            wire_size::minimum_reply_capacity_refusal().map_err(receipt_size_error)?;
+        let remaining_refusal_bytes = count
+            .checked_mul(refusal_bytes)
+            .ok_or_else(|| tonic::Status::internal("Apply refusal reservation overflowed"))?;
+        if remaining_refusal_bytes > limit {
+            return Err(tonic::Status::invalid_argument(
+                "Apply reply limit cannot hold one minimum refusal per operation",
+            ));
+        }
+        Ok(Self {
+            method: if control {
+                "ApplyTaskControlOperations"
+            } else {
+                "ApplyTaskOperations"
+            },
+            declared,
+            limit,
+            refusal_bytes,
+            remaining_refusal_bytes,
+            used: 0,
+        })
+    }
+
+    fn take_item(&mut self, index: usize, id: TaskOperationId, bound: usize) -> bool {
+        self.remaining_refusal_bytes -= self.refusal_bytes;
+        let fits = bound <= self.limit - self.used - self.remaining_refusal_bytes;
+        if !fits {
+            tracing::debug!(method = self.method, outcome = "reply_capacity_exceeded",
+                operation = ?id, item_index = index, declared_response_max_bytes = self.declared,
+                response_max_bytes = self.limit, used_bytes = self.used, receipt_bound_bytes = bound,
+                "Apply item refused before operation execution");
+        }
+        fits
+    }
+
+    fn note_receipt(
+        &mut self,
+        receipt: &proto::TaskOperationReceipt,
+        bound: usize,
+    ) -> Result<(), tonic::Status> {
+        let bytes = wire_size::batch_item(receipt.encoded_len()).map_err(receipt_size_error)?;
+        if bytes > bound {
+            return Err(tonic::Status::internal(
+                "Apply receipt exceeded its preflight size bound",
+            ));
+        }
+        self.used += bytes;
+        Ok(())
+    }
+}
+
+fn receipt_size_error(error: wire_size::WireSizeError) -> tonic::Status {
+    tonic::Status::internal(format!("Apply receipt size estimation failed: {error:?}"))
 }
 
 /// Applies each decoded item in request order.
@@ -378,41 +476,64 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
 /// value. An item that is refused here, before the applier, drops whatever it
 /// carried unread -- including a create's input -- exactly as an item the
 /// Worker answers from an existing identity does.
+#[allow(clippy::too_many_arguments)]
 async fn apply_decoded_operations(
     applier: &dyn TaskOperationBatchApplier,
     operations: Vec<Option<DecodedOperation>>,
     early_receipts: &[Option<proto::TaskOperationReceipt>],
-    waits: &[Duration],
+    placements: &[(TaskOperationId, Duration)],
     ticket_preflight: &[Option<(AdmissionTicketId, ParticipationRef, Instant)>],
     timing: TaskIngressTiming,
     ownership: Option<Arc<RpcIngressOwnership>>,
+    mut response: ApplyResponseBudget,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     let mut receipts = Vec::with_capacity(operations.len());
-    for (index, (operation, max_wait)) in operations
+    for (index, (operation, (id, max_wait))) in operations
         .into_iter()
-        .zip(waits.iter().copied())
+        .zip(placements.iter().copied())
         .enumerate()
     {
-        if let Some(receipt) = early_receipts[index].as_ref() {
-            receipts.push(receipt.clone());
+        let now = Instant::now();
+        let operation_deadline = timing.operation_deadline(max_wait);
+        let immediate = early_receipts[index].clone().or_else(|| {
+            (now >= operation_deadline).then(|| {
+                encode_receipt(
+                    id,
+                    novarocks_execution_contract::operation::OperationResult::Verdict {
+                        outcome: OperationOutcome::OperationTimedOut,
+                        detail: Some(SafeDetail::truncating(
+                            "operation exceeded its original ingress deadline",
+                        )),
+                        acknowledgement: None,
+                    },
+                )
+            })
+        });
+        let bound = if let Some(receipt) = &immediate {
+            wire_size::batch_item(receipt.encoded_len())
+        } else {
+            let operation = operation.as_ref().expect("unskipped item was decoded");
+            match operation {
+                DecodedOperation::ReleaseParticipation(release) => {
+                    applier.release_reply_bound(release.participation())
+                }
+                operation => wire_size::scalar_operation_reply_bound(operation)
+                    .map(|bound| bound.expect("scalar operation quote")),
+            }
+        }
+        .map_err(receipt_size_error)?;
+        if !response.take_item(index, id, bound) {
+            let receipt = encode_reply_capacity_refusal(id);
+            response.note_receipt(&receipt, response.refusal_bytes)?;
+            receipts.push(receipt);
+            continue;
+        }
+        if let Some(receipt) = immediate {
+            response.note_receipt(&receipt, bound)?;
+            receipts.push(receipt);
             continue;
         }
         let operation = operation.expect("unskipped item was decoded");
-        let now = Instant::now();
-        let operation_deadline = timing.operation_deadline(max_wait);
-        if now >= operation_deadline {
-            receipts.push(encode_receipt(
-                operation.envelope().operation_id(),
-                novarocks_execution_contract::operation::OperationResult::Verdict {
-                    outcome: OperationOutcome::OperationTimedOut,
-                    detail: Some(SafeDetail::truncating(
-                        "operation exceeded its original ingress deadline",
-                    )),
-                    acknowledgement: None,
-                },
-            ));
-            continue;
-        }
         let mut deadline = operation_deadline;
         if let Some((ticket_id, participation, first_deadline)) =
             ticket_preflight.get(index).copied().flatten()
@@ -433,11 +554,11 @@ async fn apply_decoded_operations(
         }
         // Every item shares the batch's actual permit. The wrapper handed
         // to a rich Worker operation cannot mint another admission position.
-        receipts.push(
-            applier
-                .apply_task_operation(operation, deadline, ownership.clone())
-                .await?,
-        );
+        let receipt = applier
+            .apply_task_operation(operation, deadline, ownership.clone())
+            .await?;
+        response.note_receipt(&receipt, bound)?;
+        receipts.push(receipt);
     }
     Ok(proto::ApplyTaskOperationsResponse { receipts })
 }
@@ -594,25 +715,22 @@ mod tests {
     use crate::worker_node_projection::{encode_frame, observation_projection};
     use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
     use novarocks_execution_contract::task_execution::operation::QuiesceParticipationReceipt;
-    use novarocks_execution_contract::task_execution::status::{
-        TaskStatus, TaskStatusCursor, TaskStatusVersion,
-    };
+    use novarocks_execution_contract::task_execution::status::TaskStatus;
     use novarocks_execution_contract::task_execution::transition::ParticipationState;
     use novarocks_proto_codec::FieldPath;
     use novarocks_task_codec::operation::{
         CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-        DecodedCoveredSubscription, MAX_ROOT_RESULT_PAYLOAD_BYTES,
-        RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_status_event,
-        decode_covered_subscribe_task_status, encode_covered_status_event,
-        encode_covered_subscribe_task_status,
+        MAX_ROOT_RESULT_PAYLOAD_BYTES, RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+        RevisionStatusSubscription, decode_revision_status_event,
+        decode_revision_status_subscription, encode_revision_status_event,
+        encode_revision_status_subscription,
     };
     use novarocks_types::{
         AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
         WorkerProcessId,
     };
     use novarocks_worker_decisions::observation::{
-        CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest,
-        ObservationSource, QuiesceObservationCursor, SubscriptionId,
+        CoveredObservationFact, CoveredObservationFrame, ObservationSource, SubscriptionId,
     };
     use prost::Message;
 
@@ -681,27 +799,15 @@ mod tests {
             &mut self,
             request: proto::SubscribeTaskStatusRequest,
         ) -> Result<SubscriptionId, tonic::Status> {
-            let decoded = decode_covered_subscribe_task_status(
+            let decoded = decode_revision_status_subscription(
                 &request,
                 FieldPath::root("subscribe_task_status"),
             )
             .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
             let id = SubscriptionId(self.next_subscription);
             self.next_subscription += 1;
-            let position = CoveredSubscriptionRequest {
-                status: decoded.status_cursors,
-                convergence: decoded.task_convergence_cursors,
-                participation: decoded.participation_cursor,
-                quiesce: decoded
-                    .quiesce_cursor
-                    .map(|cursor| QuiesceObservationCursor {
-                        participation: cursor.participation,
-                        fence_version: cursor.fence_version,
-                    }),
-                required: decoded.required_identities,
-            };
             self.source
-                .begin_covered_subscription(id, decoded.generation.get(), position)
+                .begin_covered_subscription(id, decoded.generation.get(), decoded.resume_revision)
                 .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
             loop {
                 let progress = self
@@ -723,7 +829,7 @@ mod tests {
                 .expect("owed frame");
             let wire = encode_frame(&selected.frame, 7).expect("actual projection");
             assert!(wire.encoded_len() <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
-            let event = decode_covered_status_event(&wire, FieldPath::root("covered_stream"))
+            let event = decode_revision_status_event(&wire, FieldPath::root("covered_stream"))
                 .expect("the RPC stream emits a valid covered frame");
             // Selection alone does not advance the source's delivered prefix.
             self.source
@@ -754,13 +860,7 @@ mod tests {
         (
             CoveredFixture {
                 participation,
-                source: ObservationSource::new(
-                    participation,
-                    4096,
-                    8,
-                    projection.max_frame_bytes.get(),
-                    projection.max_initial_bytes.get(),
-                ),
+                source: ObservationSource::new(participation, 8, projection.max_frame_bytes.get()),
                 next_subscription: 1,
             },
             identity(1),
@@ -768,32 +868,26 @@ mod tests {
         )
     }
 
-    fn covered_request(
+    fn revision_request(
         participation: ParticipationRef,
-        required: Vec<TaskIdentity>,
+        resume_revision: u64,
     ) -> proto::SubscribeTaskStatusRequest {
-        encode_covered_subscribe_task_status(&DecodedCoveredSubscription {
+        encode_revision_status_subscription(RevisionStatusSubscription {
             participation,
-            generation: NonZeroU64::new(7).expect("nonzero generation"),
-            status_cursors: Vec::new(),
-            task_convergence_cursors: Vec::new(),
-            participation_cursor: None,
-            quiesce_cursor: None,
-            required_identities: required,
+            generation: NonZeroU64::new(7).unwrap(),
+            resume_revision,
         })
-        .expect("exact covered request")
     }
 
     #[test]
-    fn covered_stream_has_finite_catch_up_live_revision_and_honest_bookmark() {
+    fn revision_stream_catches_up_and_reconnects_from_the_applied_bookmark() {
         let (mut fixture, a, b) = covered_fixture();
         fixture.publish(TaskStatus::created(a));
         let id = fixture
-            .subscribe(covered_request(fixture.participation, vec![a, b]))
+            .subscribe(revision_request(fixture.participation, 0))
             .expect("covered subscription opens");
         let mut saw_status = false;
-        let mut saw_unknown = false;
-        for _ in 0..3 {
+        for _ in 0..2 {
             let frame = fixture.next(id);
             match frame.fact {
                 CoveredStatusStreamFact::Status(status) => {
@@ -801,15 +895,10 @@ mod tests {
                     assert_eq!(frame.source_revision, None);
                     saw_status = true;
                 }
-                CoveredStatusStreamFact::Unknown(identity) => {
-                    assert_eq!(identity, b);
-                    assert_eq!(frame.source_revision, None);
-                    saw_unknown = true;
-                }
                 CoveredStatusStreamFact::CatchUpComplete(complete) => {
                     assert_eq!(complete.generation, 7);
                     assert_eq!(complete.initial_cut, 1);
-                    assert!(saw_status && saw_unknown);
+                    assert!(saw_status);
                 }
                 other => panic!("unexpected catch-up fact: {other:?}"),
             }
@@ -831,7 +920,7 @@ mod tests {
             .source
             .bookmark(id)
             .expect("same-source quiet bookmark");
-        let wire = encode_covered_status_event(&CoveredStatusStreamEvent {
+        let wire = encode_revision_status_event(&CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
                 generation: bookmark.generation,
                 sequence: bookmark.sequence,
@@ -841,7 +930,7 @@ mod tests {
             source_revision: None,
         })
         .expect("RPC bookmark projection");
-        let frame = decode_covered_status_event(&wire, FieldPath::root("covered_stream"))
+        let frame = decode_revision_status_event(&wire, FieldPath::root("covered_stream"))
             .expect("valid bookmark wire");
         let CoveredStatusStreamFact::Bookmark(bookmark) = frame.fact else {
             panic!("expected same-source bookmark");
@@ -850,133 +939,61 @@ mod tests {
         assert!(bookmark.sequence > 0);
         assert_eq!(bookmark.covered_prefix, 2);
         assert_eq!(bookmark.source_cut, 2);
+        let next = fixture
+            .subscribe(revision_request(
+                fixture.participation,
+                bookmark.covered_prefix,
+            ))
+            .unwrap();
+        assert!(
+            matches!(fixture.next(next).fact, CoveredStatusStreamFact::CatchUpComplete(complete)
+            if complete.initial_cut == 2)
+        );
+        assert!(fixture.source.select_next(next).unwrap().is_none());
     }
 
     #[test]
-    fn covered_subscription_rejects_future_status_and_quiesce_cursors() {
+    fn revision_subscription_refuses_future_cut_and_invalid_generation() {
         let (mut fixture, a, _) = covered_fixture();
         fixture.publish(TaskStatus::created(a));
-        let mut status_future = covered_request(fixture.participation, vec![a]);
-        status_future
-            .cursors
-            .push(novarocks_task_codec::status::encode_task_status_cursor(
-                TaskStatusCursor::at(a, TaskStatusVersion::new(2).unwrap()),
-            ));
-        let error = fixture
-            .subscribe(status_future)
-            .expect_err("future status cursor must fail closed");
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        let mut quiesce_future = covered_request(fixture.participation, vec![a]);
-        quiesce_future.quiesce_cursor = Some(proto::QuiesceParticipationCursor {
-            participation: Some(novarocks_task_codec::identity::encode_participation_ref(
-                fixture.participation,
-            )),
-            fence_version: 1,
-        });
-        let error = fixture
-            .subscribe(quiesce_future)
-            .expect_err("future quiesce cursor must fail closed");
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    }
-
-    #[test]
-    fn covered_rpc_rejects_legacy_mode_future_convergence_and_foreign_participation() {
-        let (mut fixture, task, _) = covered_fixture();
-        let mut missing = covered_request(fixture.participation, vec![task]);
+        let future = revision_request(fixture.participation, 2);
+        let mut missing = revision_request(fixture.participation, 0);
         missing.generation = 0;
-        let legacy = proto::SubscribeTaskStatusRequest {
-            resume_revision: 0,
-            participation: missing.participation.clone(),
-            ..Default::default()
-        };
-        let mut future_task = covered_request(fixture.participation, vec![task]);
-        future_task.task_convergence_cursors = vec![proto::TaskConvergenceCursor {
-            identity: Some(novarocks_task_codec::identity::encode_task_identity(task)),
-            current_version: 1,
-        }];
-        let mut future_participation = covered_request(fixture.participation, vec![task]);
-        future_participation.participation_convergence_cursor =
-            Some(proto::ParticipationConvergenceCursor {
-                participation: missing.participation.clone(),
-                current_version: 1,
-            });
-        let mut foreign_participation = covered_request(fixture.participation, vec![task]);
-        let foreign = ParticipationRef::new(
-            fixture.participation.query_execution_id(),
-            CoordinatorProcessId::new_v7(),
-            fixture.participation.worker_process_id(),
-        );
-        foreign_participation.participation_convergence_cursor =
-            Some(proto::ParticipationConvergenceCursor {
-                participation: Some(novarocks_task_codec::identity::encode_participation_ref(
-                    foreign,
-                )),
-                current_version: 0,
-            });
-        for (name, request) in [
-            ("missing generation", missing),
-            ("legacy cursor-only", legacy),
-            ("future Task convergence", future_task),
-            ("future Participation convergence", future_participation),
-            ("foreign Participation", foreign_participation),
-        ] {
-            match fixture.subscribe(request) {
-                Ok(_) => panic!("{name} must not start a subscription"),
-                Err(error) => assert_eq!(
-                    error.code(),
-                    tonic::Code::InvalidArgument,
-                    "{name}: {error}"
-                ),
-            }
+        let mut legacy = revision_request(fixture.participation, 0);
+        legacy.required_identities = vec![novarocks_task_codec::identity::encode_task_identity(a)];
+        for request in [future, missing, legacy] {
+            assert_eq!(
+                fixture.subscribe(request).unwrap_err().code(),
+                tonic::Code::InvalidArgument
+            );
         }
     }
 
     #[test]
-    fn covered_frame_respects_rpc_bound_and_rejects_oversized_membership() {
-        let (fixture, a, _) = covered_fixture();
-        let members: Vec<_> = (1..=4096)
-            .map(|task| {
-                TaskIdentity::new(
-                    a.query_execution_id(),
-                    a.stage_id(),
-                    TaskId::new(task).unwrap(),
-                    a.worker_process_id(),
-                )
-            })
-            .collect();
-        let receipt = QuiesceParticipationReceipt::new(
+    fn revision_quiesce_count_stays_within_one_frame_at_maximum_width() {
+        let (fixture, _, _) = covered_fixture();
+        let receipt = QuiesceParticipationReceipt::new_with_fence(
             fixture.participation,
-            1,
-            members.clone(),
+            NonZeroU64::MAX,
+            u64::MAX,
             ParticipationState::Quiescing,
         );
+        let expected = (observation_projection().fact_bytes)(&CoveredObservationFact::Quiesce(
+            Arc::new(receipt.clone()),
+        ))
+        .unwrap();
         let wire = encode_frame(
-            &CoveredObservationFrame::CatchUp(CoveredObservationFact::Quiesce(Arc::new(receipt))),
+            &CoveredObservationFrame::Live {
+                revision: u64::MAX,
+                fact: CoveredObservationFact::Quiesce(Arc::new(receipt.clone())),
+            },
             7,
         )
-        .expect("legal maximum membership encodes");
-        assert!(wire.encoded_len() <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
-        let mut too_many = members;
-        too_many.push(TaskIdentity::new(
-            a.query_execution_id(),
-            a.stage_id(),
-            TaskId::new(4097).unwrap(),
-            a.worker_process_id(),
-        ));
-        let rejected = encode_frame(
-            &CoveredObservationFrame::CatchUp(CoveredObservationFact::Quiesce(Arc::new(
-                QuiesceParticipationReceipt::new(
-                    fixture.participation,
-                    1,
-                    too_many,
-                    ParticipationState::Quiescing,
-                ),
-            ))),
-            7,
-        );
+        .unwrap();
+        assert!(wire.encoded_len() <= expected && expected <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
+        let decoded = decode_revision_status_event(&wire, FieldPath::root("revision")).unwrap();
         assert!(
-            rejected.is_err(),
-            "an oversized fact must not be silently skipped"
+            matches!(decoded.fact, CoveredStatusStreamFact::Quiesce(actual) if actual == receipt)
         );
     }
 }
