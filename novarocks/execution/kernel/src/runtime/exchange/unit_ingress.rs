@@ -81,13 +81,11 @@ impl UnitReceiverOwner {
 
     fn ingress_rejection(&self, failure: ExecutionFailure) -> ExchangeFailure {
         if failure.failure_fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
-            && self
-                .control
-                .task_conclusion()
-                .is_some_and(|accepted| accepted.originating_failure().is_some())
+            && self.control.task_identity().is_some()
         {
-            // The receiving Task owns the originating memory failure. The
-            // sender observes the stop of its exact route through this reply.
+            // The receiving Task already has the proposal or published failure.
+            // Its publication can lag this reply. Keep the originating failure
+            // with that Task while the sender waits for its own Task stop.
             return super::failure::failed_route();
         }
         ExchangeFailure::Execution(failure)

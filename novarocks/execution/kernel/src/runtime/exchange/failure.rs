@@ -125,7 +125,7 @@ impl fmt::Display for ExchangeCause {
         match self {
             Self::Contract(detail) | Self::Payload(detail) => detail.fmt(f),
             Self::Stopped => f.write_str("exchange receiver was stopped"),
-            Self::FailedRoute => f.write_str("exchange receiver stopped after its Task failed"),
+            Self::FailedRoute => f.write_str("exchange receiver stopped for its Task failure"),
             Self::Poisoned(lock) => write!(f, "exchange {lock} lock is poisoned"),
             Self::Arrow { operation, source } => write!(f, "exchange {operation:?}: {source}"),
             #[cfg(test)]
