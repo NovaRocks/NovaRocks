@@ -4676,6 +4676,7 @@ mod tests {
         let status_participation =
             ParticipationRef::new(task.query_execution_id(), caller, task.worker_process_id());
         let wire = wire::SubscribeTaskStatusRequest {
+            resume_revision: 0,
             participation: Some(encode_participation_ref(status_participation)),
             generation: 1,
             required_identities: vec![novarocks_task_codec::identity::encode_task_identity(task)],

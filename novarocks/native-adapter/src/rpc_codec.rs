@@ -281,6 +281,7 @@ mod tests {
         use hyper::body::Body;
         use tonic::codec::EncodeBody;
         let request = proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskOperation {
                 envelope: Some(proto::TaskOperationEnvelope {
                     operation_id: Some(proto::TaskOperationId {
@@ -359,6 +360,7 @@ mod tests {
             proto::ApplyTaskOperationsResponse,
         >::with_original_operation_plans(reply, plan);
         let request = proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskOperation::default(); 32],
         };
         let mut body = Box::pin(EncodeBody::new_client(
@@ -380,6 +382,7 @@ mod tests {
     #[test]
     fn decoder_dispatches_resource_checks_by_message_type() {
         let raw = proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskOperation::default(); 33],
         }
         .encode_to_vec();
@@ -392,6 +395,7 @@ mod tests {
         assert!(check_resource_shape::<proto::HeartbeatRequest>(&raw).is_ok());
 
         let control = proto::ApplyTaskControlOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![proto::TaskControlOperation::default(); 33],
         }
         .encode_to_vec();

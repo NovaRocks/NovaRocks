@@ -1638,6 +1638,7 @@ impl NovaRocksGrpc for TaskWirePeer {
             })
             .collect();
         self.apply_operations(Request::new(proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations,
         }))
         .await
@@ -3020,6 +3021,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
     .unwrap();
     let error = data
         .apply_task_control_operations(proto::ApplyTaskControlOperationsRequest {
+            response_max_bytes: 0,
             operations: Vec::new(),
         })
         .await
@@ -3036,6 +3038,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
     .unwrap();
     let error = control
         .apply_task_operations(proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: Vec::new(),
         })
         .await
@@ -4092,6 +4095,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
     // old cancellation fixture would exercise the separate Control lane.
     let intent = update_intent(1, backend, 1);
     let wire = proto::ApplyTaskOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![encode_operation(&intent).map_err(anyhow::Error::msg)?],
     };
     let encoded = prost::Message::encode_to_vec(&wire);
@@ -4211,6 +4215,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
             "h2 protocol error: http2 error",
         ));
     let request = proto::ApplyTaskOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![
             encode_operation(&update_intent(1, backend, 1)).map_err(anyhow::Error::msg)?,
         ],

@@ -189,6 +189,7 @@ impl Scenario for OuterPreflightRejection {
             ORDINARY_PATH,
             &authorization,
             proto::ApplyTaskOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![proto::TaskOperation::default(); 33],
             },
             context.deadline(),
@@ -734,6 +735,7 @@ impl Scenario for BlockingSaturationControl {
                 "original ordinary saturation ended before the independent timer observation"
             );
             let probe = proto::ApplyTaskControlOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(raw_operation_envelope(15_000)),
                     control: Some(proto::task_control_operation::Control::RenewLease(
@@ -1665,6 +1667,7 @@ fn establish_declared_participation(
         ORDINARY_PATH,
         authorization,
         proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![acquisition],
         },
         deadline,
@@ -1759,6 +1762,7 @@ fn establish_declared_participation(
         ORDINARY_PATH,
         authorization,
         proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![operation],
         },
         deadline,
@@ -1865,6 +1869,7 @@ fn wait_execution_custody(context: &mut ScenarioContext, expected: f64) -> Resul
 
 fn control_cancel(backend: WorkerProcessId) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             control: Some(proto::task_control_operation::Control::CancelTask(
@@ -1916,6 +1921,7 @@ fn control_quiesce(
     target_participation: proto::ParticipationRef,
 ) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             control: Some(
@@ -1933,6 +1939,7 @@ fn control_release(
     target_participation: proto::ParticipationRef,
 ) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             control: Some(
@@ -1993,6 +2000,7 @@ impl HeldOrdinary {
                     ORDINARY_PATH,
                     &authorization,
                     proto::ApplyTaskOperationsRequest {
+                        response_max_bytes: 0,
                         operations: vec![operation],
                     },
                     Some(&token_for_request),
@@ -2020,6 +2028,7 @@ impl HeldOrdinary {
                 ORDINARY_PATH,
                 &authorization,
                 proto::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![operation],
                 },
                 None,

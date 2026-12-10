@@ -435,6 +435,7 @@ fn observe_prepared_status(
         FieldPath::root("prepared_expected"),
     )?;
     let request = proto::SubscribeTaskStatusRequest {
+        resume_revision: 0,
         participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
         required_identities: vec![expected_wire],
@@ -1837,6 +1838,7 @@ mod participation_owner_panic {
             "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
             &session.authorization,
             proto::ApplyTaskControlOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(envelope),
                     control: Some(proto::task_control_operation::Control::RenewLease(

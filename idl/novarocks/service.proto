@@ -1223,6 +1223,7 @@ message TaskOperation {
 // its own receipt reports.
 message ApplyTaskOperationsRequest {
   repeated TaskOperation operations = 1;  // 1..=32; bytes follow the configured RPC method limit
+  uint64 response_max_bytes = 2;  // coordinator's decoded-message limit for this method
 }
 
 // Only bounded control mutations may use the small RPC method.
@@ -1247,6 +1248,7 @@ message TaskControlOperation {
 
 message ApplyTaskControlOperationsRequest {
   repeated TaskControlOperation operations = 1;  // 1..=32; method has its own frame limit
+  uint64 response_max_bytes = 2;  // coordinator's decoded-message limit for this method
 }
 
 // The machine-readable outcome categories of one operation. Retry, failure,
@@ -1286,6 +1288,8 @@ enum TaskOperationOutcome {
   // The local protocol owner failed. This fails the attempt without proving
   // Task termination or physical resource convergence; prior receipts stand.
   TASK_OPERATION_OUTCOME_OWNER_FAILED = 21;
+  // The reply would not fit the negotiated limit. This item was not applied.
+  TASK_OPERATION_OUTCOME_REPLY_CAPACITY_EXCEEDED = 22;
 }
 
 // Per plan node, the highest sequence this task has accepted and whether that
@@ -1407,6 +1411,8 @@ message QuiesceParticipationAck {
   uint64 fence_version = 2;
   repeated TaskIdentity accepted_tasks = 3;
   ParticipationState state = 4;
+  uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
+  uint64 accepted_count = 6;  // count at that cut, including retired Tasks
 }
 
 message ParticipationAck {
@@ -1695,6 +1701,7 @@ message SubscribeTaskStatusRequest {
   repeated TaskConvergenceCursor task_convergence_cursors = 5;  // <= 4096
   repeated TaskIdentity required_identities = 6;               // <= 4096
   QuiesceParticipationCursor quiesce_cursor = 7;
+  uint64 resume_revision = 8;  // applied source prefix, zero for the first subscription
 }
 
 message TaskConvergenceCursor {
@@ -1724,6 +1731,8 @@ message QuiesceParticipationObservation {
   uint64 fence_version = 2;  // nonzero admission cut
   repeated TaskIdentity accepted_tasks = 3;  // <= 4096, sorted and unique
   ParticipationState state = 4;
+  uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
+  uint64 accepted_count = 6;  // count at that cut, including retired Tasks
 }
 
 message TaskStatusUnchanged {

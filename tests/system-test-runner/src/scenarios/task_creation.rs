@@ -705,6 +705,7 @@ impl RawBackendSession {
             CONTROL_PATH,
             &self.authorization,
             proto::ApplyTaskControlOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(raw_operation_envelope(999)),
                     control: Some(
@@ -739,6 +740,7 @@ impl RawBackendSession {
                     CONTROL_PATH,
                     &self.authorization,
                     proto::ApplyTaskControlOperationsRequest {
+                        response_max_bytes: 0,
                         operations: vec![proto::TaskControlOperation {
                             envelope: Some(raw_operation_envelope(1_000)),
                             control: Some(
@@ -2687,6 +2689,7 @@ pub(super) fn session_control(
             CONTROL_PATH,
             &session.authorization,
             proto::ApplyTaskControlOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(raw_operation_envelope(1_000)),
                     control: Some(control),
@@ -2728,6 +2731,7 @@ fn reject_invalid_covered_subscriptions(
     use prost::Message;
     let target_participation = session.participation_under(session.coordinator, 1);
     let base = proto::SubscribeTaskStatusRequest {
+        resume_revision: 0,
         participation: Some(target_participation.clone()),
         generation: 1,
         required_identities: identities.to_vec(),
@@ -2736,6 +2740,7 @@ fn reject_invalid_covered_subscriptions(
     let mut missing_generation = base.clone();
     missing_generation.generation = 0;
     let cursor_only = proto::SubscribeTaskStatusRequest {
+        resume_revision: 0,
         participation: Some(target_participation.clone()),
         ..Default::default()
     };
@@ -2904,6 +2909,7 @@ fn observe_terminal_stop_and_fence_with_failure(
     let expected = identities.to_vec();
     let fence = fence.cloned();
     let request = proto::SubscribeTaskStatusRequest {
+        resume_revision: 0,
         participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
         required_identities: expected.clone(),

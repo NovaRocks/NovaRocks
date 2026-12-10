@@ -2709,6 +2709,7 @@ mod tests {
         // and its original arrival deadline, as the production handler does.
         use tower::ServiceExt;
         let raw = protocol::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![protocol::TaskOperation {
                 envelope: Some(protocol::TaskOperationEnvelope {
                     operation_id: Some(encode_task_operation_id(TaskOperationId::new_v7())),

@@ -900,6 +900,13 @@ fn decode_update_participation(
     }
 }
 
+/// Maximum number of operations carried by one Apply RPC.
+pub const MAX_APPLY_BATCH_ITEMS: usize = 32;
+
+fn apply_batch_fits(budget: TransportBudget, items: usize, encoded_len: usize) -> bool {
+    items <= MAX_APPLY_BATCH_ITEMS && budget.batch_fits(items, encoded_len)
+}
+
 /// Decodes a per-backend operation batch.
 pub fn decode_operation_batch(
     src: &novarocks::ApplyTaskOperationsRequest,
@@ -907,7 +914,7 @@ pub fn decode_operation_batch(
     path: FieldPath,
 ) -> Result<Vec<DecodedOperation>, ProtocolError> {
     let encoded_len = src.encoded_len();
-    if !budget.batch_fits(src.operations.len(), encoded_len) {
+    if !apply_batch_fits(budget, src.operations.len(), encoded_len) {
         return Err(out_of_range(
             path.clone().field("operations"),
             "operation batch exceeds its item bound",
@@ -959,7 +966,7 @@ pub fn decode_ordinary_operation_batch_with_skip(
             "skip count does not match batch",
         ));
     }
-    if !budget.batch_fits(src.operations.len(), src.encoded_len()) {
+    if !apply_batch_fits(budget, src.operations.len(), src.encoded_len()) {
         return Err(out_of_range(
             path.field("operations"),
             "operation batch exceeds its item bound",
@@ -1078,7 +1085,7 @@ pub fn decode_control_operation_batch(
     budget: TransportBudget,
     path: FieldPath,
 ) -> Result<Vec<DecodedOperation>, ProtocolError> {
-    if !budget.batch_fits(src.operations.len(), src.encoded_len()) {
+    if !apply_batch_fits(budget, src.operations.len(), src.encoded_len()) {
         return Err(out_of_range(
             path.clone().field("operations"),
             "control batch exceeds its item or byte budget",
@@ -1189,6 +1196,9 @@ fn decode_outcome(value: i32, path: FieldPath) -> Result<OperationOutcome, Proto
         Ok(novarocks::TaskOperationOutcome::ResourceExhausted) => {
             Ok(OperationOutcome::ResourceExhausted)
         }
+        Ok(novarocks::TaskOperationOutcome::ReplyCapacityExceeded) => {
+            Ok(OperationOutcome::ReplyCapacityExceeded)
+        }
         Ok(novarocks::TaskOperationOutcome::NotReady) => Ok(OperationOutcome::NotReady),
         Ok(novarocks::TaskOperationOutcome::PreparationBusy) => {
             Ok(OperationOutcome::PreparationBusy)
@@ -1232,6 +1242,9 @@ fn encode_outcome(value: OperationOutcome) -> i32 {
         OperationOutcome::TerminalRejected => novarocks::TaskOperationOutcome::TerminalRejected,
         OperationOutcome::Gone => novarocks::TaskOperationOutcome::Gone,
         OperationOutcome::ResourceExhausted => novarocks::TaskOperationOutcome::ResourceExhausted,
+        OperationOutcome::ReplyCapacityExceeded => {
+            novarocks::TaskOperationOutcome::ReplyCapacityExceeded
+        }
         OperationOutcome::NotReady => novarocks::TaskOperationOutcome::NotReady,
         OperationOutcome::PreparationBusy => novarocks::TaskOperationOutcome::PreparationBusy,
         OperationOutcome::AdmissionTicketStillActive => {
@@ -1371,6 +1384,16 @@ pub fn decode_receipt_header(
         novarocks::task_operation_receipt::Result::Verdict(verdict) => {
             let p = path.field("verdict");
             let outcome = decode_outcome(verdict.outcome, p.clone().field("outcome"))?;
+            if outcome == OperationOutcome::ReplyCapacityExceeded
+                && (verdict.ack.is_some()
+                    || !verdict.safe_detail.is_empty()
+                    || verdict.safe_field_path.is_some())
+            {
+                return Err(invalid(
+                    p,
+                    "reply capacity refusal must carry only the outcome",
+                ));
+            }
             let detail = crate::status::decode_safe_detail(
                 &verdict.safe_detail,
                 p.clone().field("safe_detail"),
@@ -1540,6 +1563,8 @@ fn encode_quiesce_scalar(
     value: &QuiesceParticipationReceipt,
 ) -> Option<novarocks::QuiesceParticipationAck> {
     Some(novarocks::QuiesceParticipationAck {
+        fence_revision: 0,
+        accepted_count: 0,
         participation: Some(encode_participation_ref(value.participation())),
         fence_version: value.fence_version(),
         accepted_tasks: Vec::new(),
@@ -1550,6 +1575,9 @@ fn encode_quiesce_scalar(
 pub fn encode_quiesce_ack(
     value: &QuiesceParticipationReceipt,
 ) -> Option<novarocks::QuiesceParticipationAck> {
+    if value.fence_revision().is_some() || value.fence_version() == 0 {
+        return None;
+    }
     let mut wire = encode_quiesce_scalar(value)?;
     wire.accepted_tasks = value
         .accepted_tasks()
@@ -1619,6 +1647,12 @@ pub fn decode_quiesce_ack(
     src: &novarocks::QuiesceParticipationAck,
     path: FieldPath,
 ) -> Result<QuiesceParticipationReceipt, ProtocolError> {
+    if src.fence_revision != 0 || src.accepted_count != 0 {
+        return Err(invalid(
+            path,
+            "revision Quiesce requires the revision decoder",
+        ));
+    }
     let participation = src.participation.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("participation"),
@@ -1662,25 +1696,126 @@ pub fn decode_quiesce_ack(
             "quiesce membership must be sorted and unique",
         ));
     }
-    let state = decode_participation_state(src.state, path.clone().field("state"))?;
-    if !matches!(
-        state,
-        ParticipationState::Quiescing
-            | ParticipationState::Releasing
-            | ParticipationState::Aborting
-            | ParticipationState::TerminalRetained
-    ) {
-        return Err(invalid(
-            path.field("state"),
-            "quiesce acknowledgement requires a closing state",
-        ));
-    }
+    let state = decode_quiesce_state(src.state, path.field("state"))?;
     Ok(QuiesceParticipationReceipt::new(
         participation,
         src.fence_version,
         tasks,
         state,
     ))
+}
+
+fn closing_quiesce_state(state: ParticipationState) -> bool {
+    matches!(
+        state,
+        ParticipationState::Quiescing
+            | ParticipationState::Releasing
+            | ParticipationState::Aborting
+            | ParticipationState::TerminalRetained
+    )
+}
+
+fn decode_quiesce_state(raw: i32, path: FieldPath) -> Result<ParticipationState, ProtocolError> {
+    let state = decode_participation_state(raw, path.clone())?;
+    if !closing_quiesce_state(state) {
+        return Err(invalid(path, "Quiesce requires a closing state"));
+    }
+    Ok(state)
+}
+
+fn decode_revision_quiesce(
+    participation: Option<&novarocks::ParticipationRef>,
+    fence_version: u64,
+    has_members: bool,
+    fence_revision: u64,
+    accepted_count: u64,
+    state: i32,
+    path: FieldPath,
+) -> Result<QuiesceParticipationReceipt, ProtocolError> {
+    if fence_version != 0 || has_members {
+        return Err(invalid(
+            path,
+            "revision Quiesce cannot carry legacy membership",
+        ));
+    }
+    let participation_path = path.clone().field("participation");
+    let participation = participation.ok_or_else(|| {
+        missing(
+            participation_path.clone(),
+            "Quiesce requires a participation reference",
+        )
+    })?;
+    let participation = decode_participation_ref(participation, participation_path)?;
+    let fence_revision = NonZeroU64::new(fence_revision).ok_or_else(|| {
+        out_of_range(
+            path.clone().field("fence_revision"),
+            "Quiesce fence revision must be positive",
+        )
+    })?;
+    let state = decode_quiesce_state(state, path.field("state"))?;
+    Ok(QuiesceParticipationReceipt::new_with_fence(
+        participation,
+        fence_revision,
+        accepted_count,
+        state,
+    ))
+}
+
+/// Projects the sealed fence revision and accepted count to an Apply acknowledgement.
+pub fn encode_revision_quiesce_ack(
+    value: &QuiesceParticipationReceipt,
+) -> Option<novarocks::QuiesceParticipationAck> {
+    if !closing_quiesce_state(value.state()) {
+        return None;
+    }
+    let mut wire = encode_quiesce_scalar(value)?;
+    wire.fence_revision = value.fence_revision()?.get();
+    wire.accepted_count = value.accepted_count();
+    Some(wire)
+}
+
+pub fn decode_revision_quiesce_ack(
+    src: &novarocks::QuiesceParticipationAck,
+    path: FieldPath,
+) -> Result<QuiesceParticipationReceipt, ProtocolError> {
+    decode_revision_quiesce(
+        src.participation.as_ref(),
+        src.fence_version,
+        !src.accepted_tasks.is_empty(),
+        src.fence_revision,
+        src.accepted_count,
+        src.state,
+        path,
+    )
+}
+
+pub fn encode_revision_quiesce_observation(
+    value: &QuiesceParticipationReceipt,
+) -> Option<novarocks::QuiesceParticipationObservation> {
+    let wire = encode_revision_quiesce_ack(value)?;
+    Some(novarocks::QuiesceParticipationObservation {
+        participation: wire.participation,
+        fence_version: 0,
+        accepted_tasks: Vec::new(),
+        state: wire.state,
+        fence_revision: wire.fence_revision,
+        accepted_count: wire.accepted_count,
+    })
+}
+
+pub fn decode_revision_quiesce_observation(
+    src: &novarocks::QuiesceParticipationObservation,
+    path: FieldPath,
+) -> Result<QuiesceParticipationReceipt, ProtocolError> {
+    decode_revision_quiesce(
+        src.participation.as_ref(),
+        src.fence_version,
+        !src.accepted_tasks.is_empty(),
+        src.fence_revision,
+        src.accepted_count,
+        src.state,
+        path,
+    )
 }
 
 pub fn encode_release_ack(
@@ -2014,11 +2149,35 @@ pub fn encode_operation_batch(
     operations: Vec<novarocks::TaskOperation>,
     budget: TransportBudget,
 ) -> Result<novarocks::ApplyTaskOperationsRequest, ProtocolError> {
-    let request = novarocks::ApplyTaskOperationsRequest { operations };
+    encode_operation_batch_request(operations, budget, None)
+}
+
+/// Encodes an Apply request with the coordinator's decoded response limit.
+pub fn encode_operation_batch_with_response_limit(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: NonZeroU64,
+) -> Result<novarocks::ApplyTaskOperationsRequest, ProtocolError> {
+    encode_operation_batch_request(operations, budget, Some(response_max_bytes))
+}
+
+fn encode_operation_batch_request(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: Option<NonZeroU64>,
+) -> Result<novarocks::ApplyTaskOperationsRequest, ProtocolError> {
+    let path = FieldPath::root("apply_task_operations");
+    let response_max_bytes = response_max_bytes
+        .map(|limit| decode_apply_response_limit(limit.get(), path.clone()))
+        .transpose()?;
+    let request = novarocks::ApplyTaskOperationsRequest {
+        response_max_bytes: response_max_bytes.map_or(0, NonZeroU64::get),
+        operations,
+    };
     let encoded_len = request.encoded_len();
-    if !budget.batch_fits(request.operations.len(), encoded_len) {
+    if !apply_batch_fits(budget, request.operations.len(), encoded_len) {
         return Err(out_of_range(
-            FieldPath::root("apply_task_operations").field("operations"),
+            path.field("operations"),
             "operation batch exceeds its item bound",
         ));
     }
@@ -2031,7 +2190,31 @@ pub fn encode_control_operation_batch(
     operations: Vec<novarocks::TaskOperation>,
     budget: TransportBudget,
 ) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
-    let path = FieldPath::root("apply_task_control_operations").field("operations");
+    encode_control_operation_batch_request(operations, budget, None)
+}
+
+/// Encodes a control Apply request with the coordinator's decoded response limit.
+pub fn encode_control_operation_batch_with_response_limit(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: NonZeroU64,
+) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
+    encode_control_operation_batch_request(operations, budget, Some(response_max_bytes))
+}
+
+fn encode_control_operation_batch_request(
+    operations: Vec<novarocks::TaskOperation>,
+    budget: TransportBudget,
+    response_max_bytes: Option<NonZeroU64>,
+) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
+    let path = FieldPath::root("apply_task_control_operations");
+    let response_max_bytes = response_max_bytes
+        .map(|limit| decode_apply_response_limit(limit.get(), path.clone()))
+        .transpose()?;
+    let path = path.field("operations");
+    if !apply_batch_fits(budget, operations.len(), 0) {
+        return Err(out_of_range(path, "control batch exceeds its item bound"));
+    }
     let mut controls = Vec::with_capacity(operations.len());
     for (index, operation) in operations.into_iter().enumerate() {
         let control = match operation.operation {
@@ -2103,16 +2286,24 @@ pub fn encode_control_operation_batch(
             control: Some(control),
         });
     }
-    let request = novarocks::ApplyTaskControlOperationsRequest {
+    Ok(novarocks::ApplyTaskControlOperationsRequest {
+        response_max_bytes: response_max_bytes.map_or(0, NonZeroU64::get),
         operations: controls,
-    };
-    if !budget.batch_fits(request.operations.len(), request.encoded_len()) {
+    })
+}
+
+/// Validates the advertised decoded-message limit on either Apply method.
+pub fn decode_apply_response_limit(raw: u64, path: FieldPath) -> Result<NonZeroU64, ProtocolError> {
+    let path = path.field("response_max_bytes");
+    let limit = NonZeroU64::new(raw)
+        .ok_or_else(|| missing(path.clone(), "Apply requires a nonzero response limit"))?;
+    if u32::try_from(raw).is_err() {
         return Err(out_of_range(
             path,
-            "control batch exceeds its item or byte budget",
+            "response limit exceeds the gRPC frame representation",
         ));
     }
-    Ok(request)
+    Ok(limit)
 }
 
 /// Encodes the progression of one *accepted* domain.
@@ -2666,6 +2857,20 @@ pub fn encode_receipt(
     }
 }
 
+/// Encodes the minimum refusal for an operation left unapplied by the reply budget.
+pub fn encode_reply_capacity_refusal(
+    operation_id: TaskOperationId,
+) -> novarocks::TaskOperationReceipt {
+    encode_receipt(
+        operation_id,
+        OperationResult::Verdict {
+            outcome: OperationOutcome::ReplyCapacityExceeded,
+            detail: None,
+            acknowledgement: None,
+        },
+    )
+}
+
 /// Encodes one status stream event.
 pub fn encode_status_event(
     value: &novarocks_execution_contract::task_execution::status::TaskStatus,
@@ -2815,6 +3020,61 @@ pub fn decode_participation_aware_status_event(
     }
 }
 
+/// Resume a single participation from the last applied revision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RevisionStatusSubscription {
+    pub participation: ParticipationRef,
+    pub generation: NonZeroU64,
+    pub resume_revision: u64,
+}
+
+pub fn encode_revision_status_subscription(
+    request: RevisionStatusSubscription,
+) -> novarocks::SubscribeTaskStatusRequest {
+    novarocks::SubscribeTaskStatusRequest {
+        participation: Some(encode_participation_ref(request.participation)),
+        generation: request.generation.get(),
+        resume_revision: request.resume_revision,
+        ..Default::default()
+    }
+}
+
+pub fn decode_revision_status_subscription(
+    src: &novarocks::SubscribeTaskStatusRequest,
+    path: FieldPath,
+) -> Result<RevisionStatusSubscription, ProtocolError> {
+    if !src.cursors.is_empty()
+        || src.participation_convergence_cursor.is_some()
+        || !src.task_convergence_cursors.is_empty()
+        || !src.required_identities.is_empty()
+        || src.quiesce_cursor.is_some()
+    {
+        return Err(invalid(
+            path,
+            "revision subscription cannot carry legacy cursors or targets",
+        ));
+    }
+    let participation_path = path.clone().field("participation");
+    let participation = src.participation.as_ref().ok_or_else(|| {
+        missing(
+            participation_path.clone(),
+            "subscription requires a participation",
+        )
+    })?;
+    let participation = decode_participation_ref(participation, participation_path)?;
+    let generation = NonZeroU64::new(src.generation).ok_or_else(|| {
+        invalid(
+            path.field("generation"),
+            "subscription generation must be nonzero",
+        )
+    })?;
+    Ok(RevisionStatusSubscription {
+        participation,
+        generation,
+        resume_revision: src.resume_revision,
+    })
+}
+
 /// Encodes a status subscription request.
 pub fn encode_subscribe_task_status(
     participation: ParticipationRef,
@@ -2827,6 +3087,7 @@ pub fn encode_subscribe_task_status(
         ));
     }
     Ok(novarocks::SubscribeTaskStatusRequest {
+        resume_revision: 0,
         participation: Some(encode_participation_ref(participation)),
         cursors: cursors
             .iter()
@@ -2891,6 +3152,7 @@ pub fn decode_participation_aware_subscribe_task_status(
     ProtocolError,
 >{
     if src.generation != 0
+        || src.resume_revision != 0
         || !src.task_convergence_cursors.is_empty()
         || !src.required_identities.is_empty()
         || src.quiesce_cursor.is_some()
@@ -2969,6 +3231,12 @@ pub fn decode_covered_subscribe_task_status(
     src: &novarocks::SubscribeTaskStatusRequest,
     path: FieldPath,
 ) -> Result<DecodedCoveredSubscription, ProtocolError> {
+    if src.resume_revision != 0 {
+        return Err(invalid(
+            path.field("resume_revision"),
+            "resume revision requires the revision decoder",
+        ));
+    }
     let participation = src.participation.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("participation"),
@@ -3112,6 +3380,7 @@ pub fn encode_covered_subscribe_task_status(
     request: &DecodedCoveredSubscription,
 ) -> Result<novarocks::SubscribeTaskStatusRequest, ProtocolError> {
     let wire = novarocks::SubscribeTaskStatusRequest {
+        resume_revision: 0,
         participation: Some(encode_participation_ref(request.participation)),
         cursors: request
             .status_cursors
@@ -3203,10 +3472,41 @@ pub fn decode_covered_status_event(
     src: &novarocks::TaskStatusStreamEvent,
     path: FieldPath,
 ) -> Result<CoveredStatusStreamEvent, ProtocolError> {
+    decode_status_event_in_mode(src, path, false)
+}
+
+/// Decodes a source fact or marker of a revision subscription.
+pub fn decode_revision_status_event(
+    src: &novarocks::TaskStatusStreamEvent,
+    path: FieldPath,
+) -> Result<CoveredStatusStreamEvent, ProtocolError> {
+    decode_status_event_in_mode(src, path, true)
+}
+
+fn decode_status_event_in_mode(
+    src: &novarocks::TaskStatusStreamEvent,
+    path: FieldPath,
+    revision: bool,
+) -> Result<CoveredStatusStreamEvent, ProtocolError> {
     let event = src
         .event
         .as_ref()
         .ok_or_else(|| missing(path.clone(), "covered observation requires a body"))?;
+    use novarocks::task_status_stream_event::Event;
+    if revision
+        && matches!(
+            event,
+            Event::TaskGone(_)
+                | Event::TaskStatusUnchanged(_)
+                | Event::TaskConvergenceUnchanged(_)
+                | Event::TaskUnknown(_)
+        )
+    {
+        return Err(invalid(
+            path,
+            "revision observation cannot carry a legacy event",
+        ));
+    }
     if src.source_revision == Some(0) {
         return Err(invalid(
             path.clone().field("source_revision"),
@@ -3255,16 +3555,29 @@ pub fn decode_covered_status_event(
             ))
         }
         novarocks::task_status_stream_event::Event::Quiesce(value) => {
-            let ack = novarocks::QuiesceParticipationAck {
-                participation: value.participation.clone(),
-                fence_version: value.fence_version,
-                accepted_tasks: value.accepted_tasks.clone(),
-                state: value.state,
+            let item_path = path.clone().field("quiesce");
+            let receipt = if revision {
+                decode_revision_quiesce_observation(value, item_path)?
+            } else {
+                let ack = novarocks::QuiesceParticipationAck {
+                    fence_revision: value.fence_revision,
+                    accepted_count: value.accepted_count,
+                    participation: value.participation.clone(),
+                    fence_version: value.fence_version,
+                    accepted_tasks: value.accepted_tasks.clone(),
+                    state: value.state,
+                };
+                decode_quiesce_ack(&ack, item_path)?
             };
-            CoveredStatusStreamFact::Quiesce(decode_quiesce_ack(
-                &ack,
-                path.clone().field("quiesce"),
-            )?)
+            if let (Some(revision), Some(fence)) = (src.source_revision, receipt.fence_revision())
+                && revision < fence.get()
+            {
+                return Err(invalid(
+                    path.clone().field("source_revision"),
+                    "live Quiesce revision cannot precede its fence",
+                ));
+            }
+            CoveredStatusStreamFact::Quiesce(receipt)
         }
         novarocks::task_status_stream_event::Event::TaskStatusUnchanged(value) => {
             CoveredStatusStreamFact::StatusUnchanged(decode_covered_identity(
@@ -3342,6 +3655,20 @@ pub fn decode_covered_status_event(
 pub fn encode_covered_status_event(
     value: &CoveredStatusStreamEvent,
 ) -> Result<novarocks::TaskStatusStreamEvent, ProtocolError> {
+    encode_status_event_in_mode(value, false)
+}
+
+/// Encodes a source fact or marker of a revision subscription.
+pub fn encode_revision_status_event(
+    value: &CoveredStatusStreamEvent,
+) -> Result<novarocks::TaskStatusStreamEvent, ProtocolError> {
+    encode_status_event_in_mode(value, true)
+}
+
+fn encode_status_event_in_mode(
+    value: &CoveredStatusStreamEvent,
+    revision: bool,
+) -> Result<novarocks::TaskStatusStreamEvent, ProtocolError> {
     use novarocks::task_status_stream_event::Event;
     let event = match &value.fact {
         CoveredStatusStreamFact::Status(status) => {
@@ -3367,18 +3694,24 @@ pub fn encode_covered_status_event(
             })
         }
         CoveredStatusStreamFact::Quiesce(receipt) => {
-            let ack = encode_quiesce_ack(receipt).ok_or_else(|| {
+            let observation = if revision {
+                encode_revision_quiesce_observation(receipt)
+            } else {
+                encode_quiesce_ack(receipt).map(|ack| novarocks::QuiesceParticipationObservation {
+                    fence_revision: 0,
+                    accepted_count: 0,
+                    participation: ack.participation,
+                    fence_version: ack.fence_version,
+                    accepted_tasks: ack.accepted_tasks,
+                    state: ack.state,
+                })
+            };
+            Event::Quiesce(observation.ok_or_else(|| {
                 invalid(
                     FieldPath::root("covered_status_event").field("quiesce"),
-                    "quiesce requires a closing state",
+                    "Quiesce requires a closing state and the selected fence representation",
                 )
-            })?;
-            Event::Quiesce(novarocks::QuiesceParticipationObservation {
-                participation: ack.participation,
-                fence_version: ack.fence_version,
-                accepted_tasks: ack.accepted_tasks,
-                state: ack.state,
-            })
+            })?)
         }
         CoveredStatusStreamFact::StatusUnchanged(identity) => {
             Event::TaskStatusUnchanged(novarocks::TaskStatusUnchanged {
@@ -3412,7 +3745,7 @@ pub fn encode_covered_status_event(
         event: Some(event),
         source_revision: value.source_revision,
     };
-    decode_covered_status_event(&wire, FieldPath::root("covered_status_event"))?;
+    decode_status_event_in_mode(&wire, FieldPath::root("covered_status_event"), revision)?;
     Ok(wire)
 }
 

@@ -1488,7 +1488,9 @@ impl QuiesceParticipationReceipt {
     pub fn with_fence_revision(mut self, revision: NonZeroU64) -> Option<Self> {
         if self.fence_version != 0
             || !self.accepted_tasks.is_empty()
-            || self.fence_revision.is_some_and(|original| original != revision)
+            || self
+                .fence_revision
+                .is_some_and(|original| original != revision)
         {
             return None;
         }

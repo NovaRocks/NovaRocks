@@ -1009,6 +1009,7 @@ mod tests {
     #[test]
     fn batch_rejects_33_operations_before_decode() {
         let raw = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskOperation::default(); 33],
         }
         .encode_to_vec();
@@ -1019,6 +1020,7 @@ mod tests {
         assert!(
             check_operation_batch(
                 &novarocks::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![novarocks::TaskOperation::default(); 32]
                 }
                 .encode_to_vec()
@@ -1217,11 +1219,13 @@ mod tests {
     #[test]
     fn control_batch_and_subscription_bound_repeated_objects() {
         let control = novarocks::ApplyTaskControlOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskControlOperation::default(); 33],
         }
         .encode_to_vec();
         assert!(check_control_operation_batch(&control).is_err());
         let subscription = novarocks::SubscribeTaskStatusRequest {
+            resume_revision: 0,
             cursors: vec![novarocks::TaskStatusCursor::default(); MAX_STATUS_CURSORS + 1],
             ..Default::default()
         }

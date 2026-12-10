@@ -802,6 +802,7 @@ fn assert_credential_domain_task_ingress(
     mode: RpcTrustFixtureMode,
 ) -> Result<()> {
     let request = proto::ApplyTaskOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![proto::TaskOperation {
             envelope: None,
             operation: Some(proto::task_operation::Operation::UpdateParticipation(

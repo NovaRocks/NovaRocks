@@ -906,6 +906,7 @@ mod tests {
         let wake = Arc::new(CountingWake::default());
         let waiter = supervisor.register_waiter(wake.clone()).unwrap();
         let actual = wire::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![wire::TaskOperation {
                 envelope: Some(wire::TaskOperationEnvelope {
                     operation_id: Some(wire::TaskOperationId {

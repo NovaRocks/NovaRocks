@@ -377,7 +377,11 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let backing = prost::bytes::Bytes::from(
-            novarocks::ApplyTaskOperationsRequest { operations }.encode_to_vec(),
+            novarocks::ApplyTaskOperationsRequest {
+                response_max_bytes: 0,
+                operations,
+            }
+            .encode_to_vec(),
         );
         let start = backing.as_ptr() as usize;
         let end = start + backing.len();
@@ -1215,6 +1219,7 @@ mod tests {
             OperationOutcome::TerminalRejected,
             OperationOutcome::Gone,
             OperationOutcome::ResourceExhausted,
+            OperationOutcome::ReplyCapacityExceeded,
             OperationOutcome::AdmissionTicketStillActive,
             OperationOutcome::NotReady,
             OperationOutcome::PreparationBusy,
@@ -1301,6 +1306,7 @@ mod tests {
         let wire = encode_acquire_participation_admission_ticket(request);
         let decoded = decode_operation_batch(
             &novarocks::ApplyTaskOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![wire.clone()],
             },
             TransportBudget::DEFAULT,
@@ -1329,6 +1335,7 @@ mod tests {
         assert_eq!(
             decode_operation_batch(
                 &novarocks::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![missing_epoch],
                 },
                 TransportBudget::DEFAULT,
@@ -1351,6 +1358,7 @@ mod tests {
         assert_eq!(
             decode_operation_batch(
                 &novarocks::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![zero_epoch],
                 },
                 TransportBudget::DEFAULT,
@@ -1429,6 +1437,7 @@ mod tests {
         let (create_id, create_envelope) = envelope(OperationKind::CreateTask);
         let (cancel_id, cancel_envelope) = envelope(OperationKind::CancelTask);
         let request = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![
                 novarocks::TaskOperation {
                     envelope: Some(create_envelope),
@@ -1491,6 +1500,7 @@ mod tests {
             )),
         };
         let too_many = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![one.clone(); TransportBudget::DEFAULT.max_batch_items() + 1],
         };
         assert_eq!(
@@ -1505,6 +1515,7 @@ mod tests {
         );
 
         let empty = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: Vec::new(),
         };
         assert!(
@@ -1575,6 +1586,7 @@ mod tests {
                          descriptors: usize|
          -> novarocks::ApplyTaskOperationsRequest {
             novarocks::ApplyTaskOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![novarocks::TaskOperation {
                     envelope: Some(envelope_value.clone()),
                     operation: Some(novarocks::task_operation::Operation::UpdateParticipation(
@@ -1707,6 +1719,7 @@ mod tests {
         let process = backend();
         let (_, envelope_value) = envelope(OperationKind::UpdateParticipation);
         let request = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskOperation {
                 envelope: Some(envelope_value),
                 operation: Some(novarocks::task_operation::Operation::UpdateParticipation(
@@ -1771,6 +1784,7 @@ mod tests {
         let process = backend();
         let (_, envelope_value) = envelope(OperationKind::UpdateTask);
         let update = |domain: novarocks::TaskDomainUpdate| novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskOperation {
                 envelope: Some(envelope_value.clone()),
                 operation: Some(novarocks::task_operation::Operation::UpdateTask(
@@ -1871,6 +1885,7 @@ mod tests {
         );
 
         let no_domain = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskOperation {
                 envelope: Some(envelope(OperationKind::UpdateTask).1),
                 operation: Some(novarocks::task_operation::Operation::UpdateTask(
@@ -1902,6 +1917,7 @@ mod tests {
             no_more_splits: true,
         };
         let request = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskOperation {
                 envelope: Some(envelope_value),
                 operation: Some(novarocks::task_operation::Operation::UpdateTask(
@@ -1954,6 +1970,7 @@ mod tests {
         let process = backend();
         let cancel = |envelope: Option<novarocks::TaskOperationEnvelope>| {
             novarocks::ApplyTaskOperationsRequest {
+                response_max_bytes: 0,
                 operations: vec![novarocks::TaskOperation {
                     envelope,
                     operation: Some(novarocks::task_operation::Operation::CancelTask(
@@ -2014,6 +2031,7 @@ mod tests {
         let process = backend();
         let (_, envelope_value) = envelope(OperationKind::CreateTask);
         let request = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskOperation {
                 envelope: Some(envelope_value),
                 operation: Some(novarocks::task_operation::Operation::CreateTask(
@@ -2061,6 +2079,7 @@ mod tests {
         assert!(
             decode_ordinary_operation_batch(
                 &novarocks::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![update.clone()]
                 },
                 TransportBudget::DEFAULT,
@@ -2109,6 +2128,7 @@ mod tests {
         assert!(
             decode_ordinary_operation_batch(
                 &novarocks::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![mixed]
                 },
                 TransportBudget::DEFAULT,
@@ -2138,6 +2158,7 @@ mod tests {
         assert!(
             decode_ordinary_operation_batch(
                 &novarocks::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![cancel.clone()],
                 },
                 TransportBudget::DEFAULT,
@@ -2689,6 +2710,48 @@ mod tests {
             decode_quiesce_ack(&wire, FieldPath::root("ack")).expect("receipt decodes"),
             receipt
         );
+    }
+
+    #[test]
+    fn revision_quiesce_ack_round_trips_without_accepted_identities() {
+        use crate::operation::{
+            decode_quiesce_ack, decode_revision_quiesce_ack, encode_revision_quiesce_ack,
+        };
+        use novarocks_execution_contract::QuiesceParticipationReceipt;
+        use std::num::NonZeroU64;
+
+        let participation = participation(backend());
+        let path = FieldPath::root("quiesce");
+        for accepted_count in [0, 4_097, u64::MAX] {
+            let pending = QuiesceParticipationReceipt::new_pending_fence(
+                participation,
+                accepted_count,
+                ParticipationState::Quiescing,
+            );
+            assert!(encode_revision_quiesce_ack(&pending).is_none());
+            let fence = NonZeroU64::new(u64::MAX).unwrap();
+            let sealed = pending.with_fence_revision(fence).unwrap();
+            assert_eq!(sealed.clone().with_fence_revision(fence).unwrap(), sealed);
+            assert!(
+                sealed
+                    .clone()
+                    .with_fence_revision(NonZeroU64::MIN)
+                    .is_none()
+            );
+            let wire = encode_revision_quiesce_ack(&sealed).unwrap();
+            let bytes = wire.encode_to_vec();
+            let mut decoded = novarocks::QuiesceParticipationAck::decode(bytes.as_slice()).unwrap();
+            assert_eq!(
+                decode_revision_quiesce_ack(&decoded, path.clone()).unwrap(),
+                sealed
+            );
+            assert!(decode_quiesce_ack(&decoded, path.clone()).is_err());
+            decoded.fence_version = 1;
+            assert!(decode_revision_quiesce_ack(&decoded, path.clone()).is_err());
+            decoded.fence_version = 0;
+            decoded.fence_revision = 0;
+            assert!(decode_revision_quiesce_ack(&decoded, path.clone()).is_err());
+        }
     }
 
     #[test]

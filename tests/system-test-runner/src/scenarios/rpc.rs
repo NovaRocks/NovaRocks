@@ -194,7 +194,10 @@ pub(super) fn raw_apply_task_operations_until(
         connector,
         "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
         authorization,
-        proto::ApplyTaskOperationsRequest { operations },
+        proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
+            operations,
+        },
         deadline,
     )
 }

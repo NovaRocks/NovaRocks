@@ -885,6 +885,7 @@ mod tests {
         let mut missing = covered_request(fixture.participation, vec![task]);
         missing.generation = 0;
         let legacy = proto::SubscribeTaskStatusRequest {
+            resume_revision: 0,
             participation: missing.participation.clone(),
             ..Default::default()
         };
