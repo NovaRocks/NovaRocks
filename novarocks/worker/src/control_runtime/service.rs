@@ -212,6 +212,7 @@ impl WorkerService {
             }));
         }
         assert_eq!(host.identity(), participation);
+        host.bind_live_task_counter(self.directory.live_task_counter());
         assert!(
             directory
                 .executions

@@ -194,6 +194,7 @@ impl EffectDispatch {
             control: true,
         }
     }
+    #[cfg(test)]
     pub(crate) fn participation(
         runtime: ActorRuntime<WorkerActor>,
         actor: ActorId,
@@ -204,6 +205,20 @@ impl EffectDispatch {
                 runtime,
                 actor,
                 limit,
+                WorkerLanePolicy { control: false },
+            ),
+            control: false,
+        }
+    }
+
+    pub(crate) fn runtime_owned_participation(
+        runtime: ActorRuntime<WorkerActor>,
+        actor: ActorId,
+    ) -> Self {
+        Self {
+            shared: effect_dispatch::EffectDispatch::with_runtime_owned_index(
+                runtime,
+                actor,
                 WorkerLanePolicy { control: false },
             ),
             control: false,

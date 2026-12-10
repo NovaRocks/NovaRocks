@@ -4049,8 +4049,7 @@ pub(crate) mod tests {
         .expect("finite test producer pool");
         let data_runtime =
             novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
-        let completion_supervisor =
-            TaskCompletionSupervisor::start(data_runtime.handle().clone(), 64);
+        let completion_supervisor = TaskCompletionSupervisor::start(data_runtime.handle().clone());
 
         let inbound_capabilities = TaskInboundCapabilities::new();
         RpcTaskExecutionHost::new(
@@ -10701,7 +10700,7 @@ pub(crate) mod tests {
             let data_runtime =
                 novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
             let completion_supervisor =
-                TaskCompletionSupervisor::start(data_runtime.handle().clone(), 64);
+                TaskCompletionSupervisor::start(data_runtime.handle().clone());
             let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
                 256 * 1024 * 1024,
                 4 * 1024 * 1024 * 1024,
@@ -11247,7 +11246,7 @@ pub(crate) mod tests {
             let data_runtime =
                 novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
             let completion_supervisor =
-                TaskCompletionSupervisor::start(data_runtime.handle().clone(), 64);
+                TaskCompletionSupervisor::start(data_runtime.handle().clone());
             let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
                 256 * 1024 * 1024,
                 4 * 1024 * 1024 * 1024,

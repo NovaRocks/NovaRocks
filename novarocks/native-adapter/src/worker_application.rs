@@ -634,12 +634,8 @@ fn compose_worker_application_services(
             format!("compose bounded root producer pool: {error}"),
         )
     })?;
-    let completion_capacity =
-        novarocks_task_codec::TransportBudget::DEFAULT.max_active_tasks_per_backend();
-    let task_completion_supervisor = novarocks_worker::TaskCompletionSupervisor::start(
-        data_runtime.handle().clone(),
-        completion_capacity,
-    );
+    let task_completion_supervisor =
+        novarocks_worker::TaskCompletionSupervisor::start(data_runtime.handle().clone());
     tracing::info!(
         static_plan_interpreter = "compiled_package",
         "composed the backend static plan interpreter"

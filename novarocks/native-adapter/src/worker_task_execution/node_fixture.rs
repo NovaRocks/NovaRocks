@@ -131,8 +131,6 @@ impl RpcNodeFixture {
         )
         .unwrap();
         let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-            tasks_per_participation: nz(tasks),
-            active_tasks: nz(tasks),
             preparing_tasks: nz(preparing),
             preparing_bytes: nz(64 << 20),
 
@@ -162,7 +160,6 @@ impl RpcNodeFixture {
             },
             participation: NodeParticipationCoreConfig {
                 request_horizon: RequestHorizon::DEFAULT,
-                max_tasks: tasks,
                 max_creation_waiters: requests,
                 max_pending_requests: requests,
                 max_preparing: preparing,

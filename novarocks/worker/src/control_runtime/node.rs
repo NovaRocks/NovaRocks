@@ -80,8 +80,6 @@ pub(crate) struct NodeParticipationConfig {
     pub core: ParticipationConfig,
     pub policy: ControlRuntimePolicy,
     pub storage: AdmissionStorage,
-    pub max_live_tasks: usize,
-    pub max_live_roots: usize,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ParticipationRoute {
@@ -1299,8 +1297,7 @@ impl WorkerNodeHost {
         clock: Arc<dyn Clock>,
         initial_serving: WorkerServingState,
     ) -> Result<Self, NodeHostRefusal> {
-        if config.max_live_tasks != config.core.max_tasks
-            || config.core.step_budget != ParticipationCore::MAX_STEP_WORK
+        if config.core.step_budget != ParticipationCore::MAX_STEP_WORK
             || tasks.lifecycle.is_none()
             || tasks.capacity.is_none()
             || tasks.observation.is_none()
@@ -2247,8 +2244,6 @@ impl WorkerNodeHost {
                         core,
                         policy: self.config.policy,
                         storage: self.config.storage.clone(),
-                        max_live_tasks: self.config.max_live_tasks,
-                        max_live_roots: self.config.max_live_roots,
                     },
                 ) {
                     return Err(NodeHostRefusal::new(
@@ -2773,6 +2768,7 @@ impl WorkerNodeHost {
         super::node_metrics::WorkerNodeMetricsSnapshot::sample(
             &self.metrics_ledger,
             self.directory.len(),
+            self.directory.live_tasks(),
         )
     }
 }
@@ -2858,6 +2854,7 @@ impl WorkerNodeHost {
             &self.metrics_ledger,
             active_participations,
             addresses.len(),
+            self.directory.live_tasks(),
             roots,
         )?;
         self.directory

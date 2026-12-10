@@ -115,18 +115,17 @@ struct RootSlot {
     cut_notified_again: bool,
 }
 pub(in crate::control_runtime) struct RootReadState {
-    max_roots: usize,
     per_root: usize,
     roots: BTreeMap<TaskIdentity, RootSlot>,
     cut_ready: novarocks_control_runtime_core::fair_queue::FairWorkQueue<TaskIdentity, ()>,
 }
 impl RootReadState {
-    pub(in crate::control_runtime) fn new(max_roots: usize, per_root: usize) -> Self {
+    pub(in crate::control_runtime) fn new(per_root: usize) -> Self {
         Self {
-            max_roots,
             per_root,
             roots: BTreeMap::new(),
-            cut_ready: novarocks_control_runtime_core::fair_queue::FairWorkQueue::new(max_roots, 1),
+            cut_ready:
+                novarocks_control_runtime_core::fair_queue::FairWorkQueue::with_per_group_limit(1),
         }
     }
     pub(super) fn reserve(
@@ -135,13 +134,6 @@ impl RootReadState {
         work: ScopedWorkRef,
     ) -> Result<(), RootReadError> {
         if !self.roots.contains_key(&task) {
-            if self.roots.len() >= self.max_roots {
-                return Err(root_position_capacity(
-                    self.max_roots,
-                    self.roots.len(),
-                    novarocks_execution_contract::failure::ResourceScope::Query,
-                ));
-            }
             self.roots.insert(
                 task,
                 RootSlot {
@@ -295,16 +287,6 @@ impl RootReadState {
             return Err((RootReadError::WrongOwner, root));
         }
         if !self.roots.contains_key(&task) {
-            if self.roots.len() >= self.max_roots {
-                return Err((
-                    root_position_capacity(
-                        self.max_roots,
-                        self.roots.len(),
-                        novarocks_execution_contract::failure::ResourceScope::Query,
-                    ),
-                    root,
-                ));
-            }
             self.roots.insert(
                 task,
                 RootSlot {

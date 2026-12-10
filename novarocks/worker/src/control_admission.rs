@@ -38,9 +38,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u64)]
 pub(crate) enum Dimension {
-    ActiveTasks = 1,
-    PreparingTasks,
-    PreparingBytes,
+    PreparingTasks = 2,
+    PreparingBytes = 3,
     /// One actually admitted external request, independent of reply cells.
     Requests = 16,
 }
@@ -85,9 +84,6 @@ pub(crate) struct AdmissionStorage {
 impl AdmissionStorage {
     fn request(&self, need: AdmissionNeed) -> ReservationResources {
         let (storage, resources) = match need {
-            AdmissionNeed::ActiveTask { .. } => {
-                (&self.loading, vec![(Dimension::ActiveTasks.id(), 1)])
-            }
             AdmissionNeed::Preparation { bytes, .. } => (
                 &self.accepted,
                 vec![
@@ -156,8 +152,7 @@ impl ScopeAdmissionPort {
 impl AdmissionPort for ScopeAdmissionPort {
     fn try_reserve(&mut self, need: AdmissionNeed) -> Result<ReservationId, AdmissionRefusal> {
         let participation = match need {
-            AdmissionNeed::ActiveTask { participation, .. }
-            | AdmissionNeed::Preparation { participation, .. }
+            AdmissionNeed::Preparation { participation, .. }
             | AdmissionNeed::Participation { participation, .. } => participation,
         };
         if let Some(bound) = self.participation {
@@ -167,20 +162,12 @@ impl AdmissionPort for ScopeAdmissionPort {
             );
         }
         let resources = self.storage.request(need);
-        let reserved = match need {
-            AdmissionNeed::Preparation { active, .. } => self.scope.reserve_child_next(
-                self.generation,
-                active,
-                resources,
-                WorkKind::Business,
-            ),
-            _ => self.scope.reserve_next(
-                self.generation,
-                resources,
-                WorkKind::Business,
-                self.admission,
-            ),
-        };
+        let reserved = self.scope.reserve_next(
+            self.generation,
+            resources,
+            WorkKind::Business,
+            self.admission,
+        );
         let guard = match reserved {
             Ok(guard) => guard,
             Err(RuntimeError::CapacityDenied(_)) => return Err(Self::refusal(need)),
@@ -233,7 +220,6 @@ mod tests {
     fn limits(preparing: u64) -> ResourceVector {
         ResourceVector::new(
             [
-                Dimension::ActiveTasks,
                 Dimension::PreparingTasks,
                 Dimension::PreparingBytes,
                 Dimension::Requests,
@@ -266,49 +252,14 @@ mod tests {
             storage(),
         )
     }
-    fn preparing(participation: ParticipationRef, active: ReservationId) -> AdmissionNeed {
+    fn preparing(participation: ParticipationRef) -> AdmissionNeed {
         AdmissionNeed::Preparation {
             participation,
             task: task(participation),
-            active,
             generation: generation(),
             preparing_in_participation: 0,
             bytes: 14,
         }
-    }
-
-    fn active_task(
-        port: &mut ScopeAdmissionPort,
-        participation: ParticipationRef,
-    ) -> (
-        ReservationId,
-        novarocks_control_runtime::obligation::WorkObligation,
-        novarocks_control_runtime::obligation::ReservationObligation,
-    ) {
-        let id = port
-            .try_reserve(AdmissionNeed::ActiveTask {
-                participation,
-                task: task(participation),
-                generation: generation(),
-            })
-            .unwrap();
-        let mut guards = port.take_guards();
-        assert_eq!(guards.len(), 1);
-        let (mut work, capacity) = guards.pop().unwrap().bind(WorkKind::Business).unwrap();
-        work.start().unwrap();
-        (id, work, capacity)
-    }
-    fn finish_parent(
-        ledger: &RuntimeLedger,
-        mut work: novarocks_control_runtime::obligation::WorkObligation,
-        mut capacity: novarocks_control_runtime::obligation::ReservationObligation,
-    ) {
-        work.body_exited().unwrap();
-        work.captures_exited().unwrap();
-        ledger.reap_scope_ready(work.scope().id(), 16).unwrap();
-        let resources = capacity.resources().unwrap();
-        capacity.release_quota(&resources.quota).unwrap();
-        capacity.finish().unwrap();
     }
 
     #[test]
@@ -316,9 +267,8 @@ mod tests {
         let ledger = RuntimeLedger::new(limits(2));
         let participation = participation();
         let mut port = port(&ledger, participation);
-        let (active, parent, parent_capacity) = active_task(&mut port, participation);
-        port.try_reserve(preparing(participation, active)).unwrap();
-        assert_eq!(port.scope.snapshot().unwrap().work, 2);
+        port.try_reserve(preparing(participation)).unwrap();
+        assert_eq!(port.scope.snapshot().unwrap().work, 1);
         let mut guards = port.take_guards();
         let (mut work, mut bundle) = guards.pop().unwrap().bind(WorkKind::Business).unwrap();
         let resources = bundle.resources().unwrap();
@@ -328,12 +278,11 @@ mod tests {
         assert!(!port.scope.snapshot().unwrap().join_ready);
         work.captures_exited().unwrap();
         ledger.reap_ready(1).unwrap();
-        assert!(!port.scope.snapshot().unwrap().join_ready);
+        assert!(port.scope.snapshot().unwrap().join_ready);
         assert!(!port.scope.snapshot().unwrap().retirement_ready);
         assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 1);
         bundle.release_quota(&resources.quota).unwrap();
         bundle.finish().unwrap();
-        finish_parent(&ledger, parent, parent_capacity);
         assert!(port.scope.snapshot().unwrap().retirement_ready);
         ledger.remove_scope(port.scope.id()).unwrap();
     }
@@ -349,19 +298,17 @@ mod tests {
         );
         let mut a = port(&ledger, first);
         let mut b = port(&ledger, second);
-        let (aid, aw, ac) = active_task(&mut a, first);
-        let (bid, bw, bc) = active_task(&mut b, second);
         let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
         let ga = gate.clone();
         let gb = gate.clone();
         let a = std::thread::spawn(move || {
             ga.wait();
-            let result = a.try_reserve(preparing(first, aid));
+            let result = a.try_reserve(preparing(first));
             (a, result)
         });
         let b = std::thread::spawn(move || {
             gb.wait();
-            let result = b.try_reserve(preparing(second, bid));
+            let result = b.try_reserve(preparing(second));
             (b, result)
         });
         gate.wait();
@@ -377,8 +324,6 @@ mod tests {
         drop(a.take_guards());
         drop(b.take_guards());
         assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 0);
-        finish_parent(&ledger, aw, ac);
-        finish_parent(&ledger, bw, bc);
         for port in [a, b] {
             port.scope.close_external().unwrap();
             ledger.remove_scope(port.scope.id()).unwrap();

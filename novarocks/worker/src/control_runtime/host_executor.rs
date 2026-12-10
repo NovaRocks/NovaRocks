@@ -49,29 +49,29 @@ pub(crate) struct HostExecutorLimits {
     pub workers: NonZeroUsize,
 }
 impl HostExecutorLimits {
-    /// Cover admitted loaders plus at most N physical running tails whose
-    /// business holders may already have exited. Per-Participation Task identities
-    /// are cumulative, so their original T bound still covers historical tails.
-    /// This pure check can run before capturing the original runner.
+    /// The physical loading window follows preparation and actual workers.
+    /// A full loader queue leaves the same pending job in its Task host.
     pub(crate) fn for_loading(
-        tasks_per_participation: usize,
-        active_tasks: usize,
+        preparing: usize,
+        per_participation: usize,
         workers: usize,
     ) -> Result<Self, super::node_geometry::NodeGeometryError> {
         use super::node_geometry::NodeGeometryError;
         let positive =
             |value| NonZeroUsize::new(value).ok_or(NodeGeometryError::InvalidBootstrapManifest);
-        let per_group = positive(tasks_per_participation)?;
-        let active_tasks = positive(active_tasks)?;
+        let preparing = positive(preparing)?.get();
+        let per_participation = positive(per_participation)?.get();
         let workers = positive(workers)?;
-        Ok(Self {
-            jobs: positive(
-                active_tasks
-                    .get()
+        let window = |positions: usize| {
+            positive(
+                positions
                     .checked_add(workers.get())
                     .ok_or(NodeGeometryError::Overflow)?,
-            )?,
-            per_group,
+            )
+        };
+        Ok(Self {
+            jobs: window(preparing)?,
+            per_group: window(preparing.min(per_participation))?,
             workers,
         })
     }
@@ -556,11 +556,11 @@ mod tests {
     }
 
     #[test]
-    fn loading_geometry_covers_active_inventory_independently_of_preparation_p() {
+    fn loading_geometry_follows_preparation_and_worker_tails() {
         let limits =
             HostExecutorLimits::for_loading(17, 9, 4).expect("valid original loading geometry");
-        assert_eq!(limits.jobs.get(), 13);
-        assert_eq!(limits.per_group.get(), 17);
+        assert_eq!(limits.jobs.get(), 21);
+        assert_eq!(limits.per_group.get(), 13);
         assert_eq!(limits.workers.get(), 4);
     }
 
@@ -575,15 +575,14 @@ mod tests {
     }
 
     #[test]
-    fn loading_geometry_checks_physical_tail_overflow_without_incrementing_cumulative_t() {
+    fn loading_geometry_checks_physical_tail_overflow() {
         use super::super::node_geometry::NodeGeometryError;
         assert_eq!(
-            HostExecutorLimits::for_loading(1, usize::MAX, 1).unwrap_err(),
+            HostExecutorLimits::for_loading(usize::MAX, 1, 1).unwrap_err(),
             NodeGeometryError::Overflow
         );
-        let limits = HostExecutorLimits::for_loading(usize::MAX, 1, 1)
-            .expect("cumulative Task identities require no T plus one arithmetic");
-        assert_eq!(limits.per_group.get(), usize::MAX);
+        let limits = HostExecutorLimits::for_loading(1, usize::MAX, 1).unwrap();
+        assert_eq!(limits.per_group.get(), 2);
     }
 
     #[test]

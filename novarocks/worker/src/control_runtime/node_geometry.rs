@@ -30,12 +30,9 @@ use crate::{
 use novarocks_control_runtime_core::capacity::ResourceVector;
 use std::num::NonZeroUsize;
 
-/// T remains the wire bound on cumulative Task identities. A/P/bytes and the
-/// original ingress R describe actual resources; Participation records have no cap.
+/// Preparation and ingress supply the checked limits for physical work.
 #[derive(Clone, Copy, Debug)]
 pub struct NodeGeometryInputs {
-    pub tasks_per_participation: NonZeroUsize,
-    pub active_tasks: NonZeroUsize,
     pub preparing_tasks: NonZeroUsize,
     pub preparing_bytes: NonZeroUsize,
     pub policy: ControlRuntimePolicy,
@@ -133,10 +130,6 @@ impl NodeGeometry {
         .reduce(envelope)
         .expect("nonempty actual request manifest");
         let limits = ResourceVector::new([
-            (
-                Dimension::ActiveTasks.id(),
-                units(inputs.active_tasks.get())?,
-            ),
             (
                 Dimension::PreparingTasks.id(),
                 units(inputs.preparing_tasks.get())?,

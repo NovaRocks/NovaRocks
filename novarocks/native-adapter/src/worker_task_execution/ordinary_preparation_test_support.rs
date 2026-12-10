@@ -231,7 +231,7 @@ pub fn observe_original_native_preparation(
     )
     .unwrap();
     let data = crate::worker_test_support::test_worker_data_runtime();
-    let completion = TaskCompletionSupervisor::start(data.handle().clone(), 64);
+    let completion = TaskCompletionSupervisor::start(data.handle().clone());
     let capabilities = TaskInboundCapabilities::new();
     let mut host = RpcTaskExecutionHost::new(
         compiler,

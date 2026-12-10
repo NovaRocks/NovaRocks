@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded work scheduling, with at most one running item per group.
+//! Fair work scheduling, with at most one running item per group.
 //! Fairness keys are independent of the original owner-qualified job keys.
 
 use crate::identity::{ScopeId, WorkId};
@@ -64,7 +64,7 @@ enum Discipline {
     RoundRobin,
     EligibleFifo,
 }
-/// A finite FIFO per complete fairness group, independent of job ownership.
+/// A FIFO per complete fairness group, independent of job ownership.
 /// Membership is unique by `(G, W)`, preserving scope-local WorkIds in the
 /// default API. When a group covers multiple scopes, W retains the original
 /// owner-qualified job identity. Keys are neutral deterministic values.
@@ -72,8 +72,8 @@ enum Discipline {
 /// `eligible_fifo` constructor instead preserves each head's enqueue priority.
 #[derive(Debug)]
 pub struct FairWorkQueue<G = ScopeId, W = WorkId> {
-    max_work: usize,
-    per_group: usize,
+    max_work: Option<usize>,
+    per_group: Option<usize>,
     groups: BTreeMap<G, GroupQueue<W>>,
     ready: BTreeSet<(u64, G)>,
     // Default WorkIds are local to their ScopeId queue. Callers with another
@@ -84,14 +84,29 @@ pub struct FairWorkQueue<G = ScopeId, W = WorkId> {
 }
 impl<G: Copy + Ord + Debug, W: Copy + Ord + Debug> FairWorkQueue<G, W> {
     pub fn new(max_work: usize, per_group: usize) -> Self {
-        Self::with_discipline(max_work, per_group, Discipline::RoundRobin)
+        Self::with_discipline(Some(max_work), Some(per_group), Discipline::RoundRobin)
+    }
+
+    /// Each actual job can enter the queue while eligibility remains one
+    /// running job per owner group.
+    pub fn unbounded() -> Self {
+        Self::with_discipline(None, None, Discipline::RoundRobin)
+    }
+
+    /// Admit new groups as they arrive, with a limit inside each group.
+    pub fn with_per_group_limit(per_group: usize) -> Self {
+        Self::with_discipline(None, Some(per_group), Discipline::RoundRobin)
     }
     /// Select the oldest enqueued head among groups without a running item.
     /// Finishing a body restores its queued head's original priority.
     pub fn eligible_fifo(max_work: usize, per_group: usize) -> Self {
-        Self::with_discipline(max_work, per_group, Discipline::EligibleFifo)
+        Self::with_discipline(Some(max_work), Some(per_group), Discipline::EligibleFifo)
     }
-    fn with_discipline(max_work: usize, per_group: usize, discipline: Discipline) -> Self {
+    fn with_discipline(
+        max_work: Option<usize>,
+        per_group: Option<usize>,
+        discipline: Discipline,
+    ) -> Self {
         Self {
             max_work,
             per_group,
@@ -116,15 +131,16 @@ impl<G: Copy + Ord + Debug, W: Copy + Ord + Debug> FairWorkQueue<G, W> {
         if self.work.contains_key(&(group, work)) {
             return Err(FairQueueError::DuplicateWork);
         }
-        if self.work.len() >= self.max_work {
+        if self.max_work.is_some_and(|limit| self.work.len() >= limit) {
             return Err(FairQueueError::Full);
         }
-        if let Some(queue) = self.groups.get(&group) {
-            if queue.queued + usize::from(queue.running.is_some()) >= self.per_group {
+        if let Some(limit) = self.per_group {
+            let present = self.groups.get(&group).map_or(0, |queue| {
+                queue.queued + usize::from(queue.running.is_some())
+            });
+            if present >= limit {
                 return Err(FairQueueError::GroupFull);
             }
-        } else if self.per_group == 0 {
-            return Err(FairQueueError::GroupFull);
         }
         let ready = self
             .groups
@@ -284,5 +300,33 @@ impl<G: Copy + Ord + Debug, W: Copy + Ord + Debug> FairWorkQueue<G, W> {
     }
     pub fn running(&self, group: G) -> Option<W> {
         self.groups.get(&group).and_then(|c| c.running)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FairQueueError, FairWorkQueue};
+
+    #[test]
+    fn group_limit_does_not_bound_the_number_of_actual_groups() {
+        let mut queue = FairWorkQueue::with_per_group_limit(1);
+        for group in 0..9 {
+            queue.enqueue(group, 0).unwrap();
+            assert_eq!(queue.enqueue(group, 1), Err(FairQueueError::GroupFull));
+        }
+        let mut dynamic = FairWorkQueue::unbounded();
+        for work in 0..9 {
+            dynamic.enqueue(1, work).unwrap();
+        }
+        assert_eq!(dynamic.pop(), Some((1, 0)));
+        assert_eq!(
+            dynamic.pop(),
+            None,
+            "a group keeps its original running body"
+        );
+        dynamic.enqueue(2, 0).unwrap();
+        assert_eq!(dynamic.pop(), Some((2, 0)));
+        dynamic.finish(1, 0).unwrap();
+        assert_eq!(dynamic.pop(), Some((1, 1)));
     }
 }

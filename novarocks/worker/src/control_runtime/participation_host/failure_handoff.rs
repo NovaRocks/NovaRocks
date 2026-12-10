@@ -524,8 +524,8 @@ impl ParticipationHostRecord {
                 self.notify_task_io_progress(task);
                 return Ok(());
             }
-            // A real Reserved or Bound custodian must own the original.
-            // Missing Task/guard or a Ready owner is never an exit witness.
+            // The constructor retains its exact unpublished loading origin.
+            // Its local storage may have failed to bind before any port existed.
             let Some(TaskHostOwner::Unpublished(owner)) = self.tasks.get(&task) else {
                 self.resources.pending_host_jobs.actor_effect = Some(ticket);
                 return Ok(());

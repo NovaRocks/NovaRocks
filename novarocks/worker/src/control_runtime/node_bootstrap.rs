@@ -213,8 +213,6 @@ fn nz(value: usize) -> Result<NonZeroUsize, NodeGeometryError> {
 impl NodeExecutorGeometry {
     fn checked(config: &NodeBootstrapConfig) -> Result<Self, NodeGeometryError> {
         let g = &config.geometry;
-        let t = g.inputs.tasks_per_participation.get();
-        let a = g.inputs.active_tasks.get();
         let p = g.inputs.preparing_tasks.get();
         let r = g.request_positions.get();
         // Participation queues share the configured ingress window, not a limit on
@@ -230,63 +228,23 @@ impl NodeExecutorGeometry {
         let participation_materialization =
             participation_limits(config.workers.participation_materialization, 1)?;
         let participation_cleanup = participation_limits(config.workers.participation_cleanup, 2)?;
-        let loading = HostExecutorLimits::for_loading(t, a, config.workers.loading.get())?;
-        let per_preparing = p.min(config.participation.max_preparing).min(t);
+        let per_preparing = p.min(config.participation.max_preparing);
+        let loading =
+            HostExecutorLimits::for_loading(p, per_preparing, config.workers.loading.get())?;
         let preparation = HostExecutorLimits {
             jobs: nz(add(p, config.workers.preparation.get())?)?,
             // Preparation membership includes the actual running body tail.
             // Its later activation uses the paid lifecycle continuation slot.
-            per_group: nz(t.min(add(per_preparing, config.workers.preparation.get())?))?,
+            per_group: nz(add(per_preparing, config.workers.preparation.get())?)?,
             workers: config.workers.preparation,
         };
-        // One projection-disposal job per actual paid effect ticket. This is
-        // an output-storage bound, not CPU work multiplied by a guess. Fixed
-        // cleanup holders may also run without a normal Core effect in S8:
-        // Stop/Retire(2), Settlement(1), Task Root seal(1), Task disposal(1),
-        // and the original preparation's continuation(1): Activate or provider
-        // rollback. The same owner cannot issue both: activation requires its
-        // runnable, while rollback requires that no runnable was adopted.
-        let fixed_task_jobs = add(super::task_host_call::HOST_CALL_KINDS.len(), 4)?;
-        let projection_jobs = add(
-            mul(g.inputs.policy.task_base.effects, a)?,
-            mul(g.request_per_position.effects, r)?,
-        )?;
-        // Each R has independent notification and protocol-observation
-        // captures. Both can await their actual physical exit concurrently.
-        // Never-loaded Create disposal uses the same original R only after
-        // both captures are idle and its external delivery has actually ended;
-        // it cannot add a third concurrent queued capture for that R.
-        let request_jobs = mul(r, 2)?;
-        let global_jobs = add(
-            add(
-                add(projection_jobs, mul(fixed_task_jobs, a)?)?,
-                request_jobs,
-            )?,
-            r,
-        )?;
-        let participation_projection = add(
-            add(
-                mul(g.inputs.policy.task_base.effects, t)?,
-                super::participation_host::PARTICIPATION_BOOTSTRAP_STORAGE.effects,
-            )?,
-            mul(g.request_per_position.effects, r)?,
-        )?;
-        let local_jobs = add(
-            add(
-                add(
-                    participation_projection.min(projection_jobs),
-                    mul(fixed_task_jobs, a.min(t))?,
-                )?,
-                request_jobs,
-            )?,
-            1,
-        )?;
+        // The physical executor window follows configured ingress and
+        // preparation. Full leaves the exact lifecycle job with its Task or
+        // Participation owner until a worker advances the queue.
+        let lifecycle_workers = config.workers.lifecycle.get();
         let lifecycle = HostExecutorLimits {
-            // R has its notification and observation bodies; a retained-root sweep has
-            // one Participation effect/capture. N accounts for real running tails
-            // after their logical holder/role can already have retired.
-            jobs: nz(add(global_jobs, config.workers.lifecycle.get())?)?,
-            per_group: nz(add(local_jobs, config.workers.lifecycle.get())?)?,
+            jobs: nz(add(add(mul(r, 2)?, p)?, lifecycle_workers)?)?,
+            per_group: nz(add(add(mul(r, 2)?, per_preparing)?, lifecycle_workers)?)?,
             workers: config.workers.lifecycle,
         };
         Ok(Self {
@@ -388,14 +346,11 @@ impl OwnedNodeRuntime {
             refused: None,
         };
         let g = &state.config.geometry;
-        let invalid = if state.config.participation.max_tasks
-            != g.inputs.tasks_per_participation.get()
-            || state.config.control.max_pending_requests != g.request_positions.get()
+        let invalid = if state.config.control.max_pending_requests != g.request_positions.get()
             || state.config.participation.max_pending_requests != g.request_positions.get()
             || state.config.control.step_budget != ControlCore::MAX_STEP_WORK
             || state.config.participation.step_budget != ParticipationCore::MAX_STEP_WORK
             || state.config.participation.max_preparing == 0
-            || state.config.participation.max_preparing > state.config.participation.max_tasks
             || state.config.next_actor.get() <= state.config.root_actor.get()
         {
             Some("Node configuration differs from its checked geometry")
@@ -606,8 +561,6 @@ impl OwnedNodeRuntime {
                 core: state.config.participation,
                 policy: state.config.geometry.inputs.policy,
                 storage: state.config.geometry.admission.clone(),
-                max_live_tasks: state.config.geometry.inputs.tasks_per_participation.get(),
-                max_live_roots: state.config.geometry.inputs.tasks_per_participation.get(),
             },
             NodeActorIds::new(state.config.next_actor),
             state.config.clock.clone(),
