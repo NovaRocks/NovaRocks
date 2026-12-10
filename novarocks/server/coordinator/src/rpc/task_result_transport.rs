@@ -693,7 +693,7 @@ mod tests {
             .unwrap(),
             novarocks_execution_types::StageId::new(1).unwrap(),
             novarocks_execution_types::TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     #[test]
@@ -806,7 +806,11 @@ mod tests {
             Ok(_) => panic!("the original task has no frozen Client"),
         };
         let reply = transport
-            .dynamic_filters_async(TaskOperationId::new_v7(), task, None)
+            .dynamic_filters_async(
+                novarocks_execution_types::testkit::task_operation_id(),
+                task,
+                None,
+            )
             .await;
         assert!(
             matches!(reply, Err(DynamicFilterReadError::Refused(detail)) if detail == original)

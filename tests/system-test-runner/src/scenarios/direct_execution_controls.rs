@@ -38,7 +38,8 @@ pub(super) struct DeclaredQuery {
 }
 impl DeclaredQuery {
     fn fresh() -> Self {
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("fresh UUIDv7 is a valid CoordinatorProcessId");
         let bytes = coordinator.to_bytes();
         Self {
             query_id: common::UniqueId {
@@ -183,8 +184,11 @@ impl DirectIntentOwner {
             } else {
                 parameters["coordinator_process_id"] = json!(query.coordinator.to_string());
             }
-            let trigger_operation = (action == "participation-owner-panic-on-renew")
-                .then(|| novarocks_execution_types::TaskOperationId::new_v7().to_bytes());
+            let trigger_operation = (action == "participation-owner-panic-on-renew").then(|| {
+                novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                    .expect("fresh UUIDv7 is a valid TaskOperationId")
+                    .to_bytes()
+            });
             if let Some(operation) = trigger_operation {
                 parameters["trigger_operation"] = json!(operation);
             }
@@ -349,7 +353,7 @@ mod tests {
     #[test]
     fn saturation_participations_have_distinct_complete_identities() {
         let queries = (0..8).map(|_| DeclaredQuery::fresh()).collect::<Vec<_>>();
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         for (index, query) in queries.iter().enumerate() {
             let participation = query.participation(backend);
             assert_eq!(
@@ -402,7 +406,7 @@ mod tests {
                 .is_err()
         );
         let reference = &intent.references[&0];
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         RoleProcessReceipt {
             schema_version: 1,
             session_id: reference.session_id.clone(),
@@ -413,7 +417,11 @@ mod tests {
         .write_private(&reference.process_receipt)
         .unwrap();
         assert!(intent.verify_worker(0, process).is_ok());
-        assert!(intent.verify_worker(0, WorkerProcessId::new_v7()).is_err());
+        assert!(
+            intent
+                .verify_worker(0, novarocks_cluster_types::testkit::worker_process_id())
+                .is_err()
+        );
     }
     #[test]
     fn duplicate_tasks_are_refused_before_launch() {

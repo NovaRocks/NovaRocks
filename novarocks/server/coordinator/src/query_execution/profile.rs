@@ -1968,7 +1968,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(31, 41), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(4).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let mut builder = ProfileTerminalBuilder::new();
         builder.apply_missing_task_information(identity, FragmentId::new(7));
@@ -2008,7 +2008,7 @@ mod tests {
             .expect("execution id"),
             StageId::new(stage).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let key = FinalTaskInfoKey::new(identity, TaskConvergenceVersion::FIRST);
         FinalTaskInfo::try_new(key, operators, false).expect("a matching final info")

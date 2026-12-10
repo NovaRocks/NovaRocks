@@ -1060,7 +1060,6 @@ impl PreparedLocalTaskOffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1093,7 +1092,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(91_216, 1), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(4).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let original = Arc::new(OriginalReadiness::default());
         let health = Arc::new(ExecutionHealth::new());

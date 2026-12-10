@@ -440,7 +440,7 @@ mod tests {
         let client = RpcClient::new_backend_endpoint(
             crate::worker_test_support::test_worker_data_runtime(),
             novarocks_cluster_types::RpcEndpoint::from_host_port("127.0.0.1", port).unwrap(),
-            novarocks_cluster_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let frame = DecodedExchangeUnitFrame {
             stream: crate::exchange_transmitter::tests::unit_frame()
@@ -617,7 +617,7 @@ mod exchange_unit_call_tests {
         let client = RpcClient::new_backend_endpoint(
             crate::worker_test_support::test_worker_data_runtime(),
             endpoint,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let result = client
             .deliver_exchange_unit_async(

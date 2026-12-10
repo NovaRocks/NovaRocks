@@ -336,7 +336,6 @@ mod tests {
         }
     }
     use bytes::Bytes;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{RootOutputKind, RootProfileId};
@@ -347,7 +346,7 @@ mod tests {
             execution,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         RootResultRead::try_new(
             identity,

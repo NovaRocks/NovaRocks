@@ -68,7 +68,7 @@ fn local_case(
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     socket.set_nonblocking(true).unwrap();
     let runtime = original_runtime();
-    let peer = WorkerProcessId::new_v7();
+    let peer = novarocks_cluster_types::testkit::worker_process_id();
     let client = Client::for_endpoint(
         RpcEndpoint::from_socket_addr(socket.local_addr().unwrap()),
         domain,
@@ -448,7 +448,7 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
     let client = Client::for_endpoint(
         endpoint.clone(),
         RpcEndpointDomain::WorkerControl,
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         runtime.clone(),
     );
     let requests = Arc::new(AtomicUsize::new(0));
@@ -536,7 +536,7 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
         let other = Client::for_endpoint(
             endpoint.clone(),
             RpcEndpointDomain::WorkerControl,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             runtime.clone(),
         );
         let mut other_source =

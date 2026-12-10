@@ -144,7 +144,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 // A new independent RPC nonce, never a hash/reinterpretation
                 // of the caller's operation ID. The Worker chooses replay.
                 let ticket =
-                    AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes())
+                    AdmissionTicketId::try_from_bytes(uuid::Uuid::now_v7().into_bytes())
                         .map_err(|_| Status::internal("RPC ticket nonce issuer produced zero"))?;
                 match self.control.acquire(request, ticket, deadline).await {
                     Ok(original) => encode_control(identity, original),
@@ -960,7 +960,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         use novarocks_proto_codec::FieldPath;
         let request = novarocks_task_codec::operation::decode_fetch_dynamic_filters(
             &request,
-            TaskOperationId::new_v7(),
+            TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId"),
             FieldPath::root("fetch_task_dynamic_filters"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
@@ -1028,7 +1029,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         use novarocks_proto_codec::FieldPath;
         let request = novarocks_task_codec::operation::decode_get_final_task_info(
             &request,
-            TaskOperationId::new_v7(),
+            TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId"),
             FieldPath::root("get_final_task_info"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;

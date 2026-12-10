@@ -587,7 +587,6 @@ mod tests {
     };
     use crate::task_execution::identity::TaskIdentity;
     use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -954,7 +953,7 @@ mod tests {
 
     #[test]
     fn gates_are_frozen_from_the_descriptors_outbound_edges() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let identity = |task: u32| {
             TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).expect("nonzero"))

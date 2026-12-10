@@ -1276,12 +1276,16 @@ impl Scenario for FrozenReplayAndMembership {
 
         // Another scope never reads this identity's receipt.
         let mut foreign_coordinator = first.clone();
-        foreign_coordinator.participation =
-            session.participation_under(CoordinatorProcessId::new_v7(), 1);
+        foreign_coordinator.participation = session.participation_under(
+            CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId"),
+            1,
+        );
         let mut next_attempt = first.clone();
         next_attempt.participation = session.participation_under(session.coordinator, 2);
         let mut foreign_backend = first.clone();
-        let stranger = WorkerProcessId::new_v7();
+        let stranger = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("fresh UUIDv7 is a valid WorkerProcessId");
         foreign_backend.backend_override = Some(stranger);
         let mut scope_outcomes = Vec::new();
         for (label, mut request) in [
@@ -1420,7 +1424,11 @@ impl RawBackendSession {
             lo: ((u64::from(std::process::id()) << 32)
                 | NEXT_SESSION.fetch_add(1, Ordering::Relaxed)) as i64,
         };
-        (query_id, CoordinatorProcessId::new_v7())
+        (
+            query_id,
+            CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId"),
+        )
     }
 
     /// Use the request identities fixed by this direct consumer before role launch.

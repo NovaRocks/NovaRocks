@@ -66,6 +66,9 @@ pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Durati
 
 /// How long to wait after a failed `accept` before trying again, so a full
 /// descriptor table cannot turn this loop into a spin.
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
 const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How many `accept` calls may fail in a row before the listener is reported
@@ -1250,6 +1253,3 @@ mod tests {
         let _ = driver.await;
     }
 }
-
-// Deep SQL planning and fragment building need more than the platform default stack.
-const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;

@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::QuiesceParticipationReceipt;
 use novarocks_execution_types::task_execution::participation_convergence::{
@@ -45,9 +44,13 @@ use std::num::NonZeroU64;
 fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
     let execution =
         QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     (
-        ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend),
+        ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        ),
         TaskIdentity::new(
             execution,
             StageId::new(1).unwrap(),

@@ -427,7 +427,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
 }
 #[test]
 fn native_install_refuses_retained_projection_metadata_at_work_publication() {
-    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::execution_runtime::{
         DEFAULT_DRIVER_TIME_SLICE, ExecutionRuntime, ExecutionRuntimeConfig,
     };
@@ -477,7 +477,7 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         binding.execution(),
         StageId::new(2).unwrap(),
         TaskId::new(2).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let outbound = ExchangeEdge::try_new(
         edge,
@@ -562,12 +562,11 @@ fn functions() -> PureEngineFunctionCatalog {
 fn preparation_identity(
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> novarocks_execution_types::TaskIdentity {
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{StageId, TaskId};
     novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }

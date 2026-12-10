@@ -203,7 +203,6 @@ pub type FinalTaskInfoOutcome = OperationReceipt<FinalTaskInfo>;
 
 #[cfg(test)]
 mod tests {
-    use novarocks_execution_types::task_execution::identity::TaskOperationId;
     use novarocks_execution_types::task_execution::operation::OperationOutcome;
 
     use super::OperationReceipt;
@@ -211,7 +210,7 @@ mod tests {
     #[test]
     fn rejected_receipt_retains_only_a_bounded_safe_detail() {
         let receipt: OperationReceipt<()> = OperationReceipt::rejected(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::InvalidStateOrRequest,
             "invalid state",
         );

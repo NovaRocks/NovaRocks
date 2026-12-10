@@ -520,7 +520,7 @@ mod tests {
     }
 
     fn descriptor(endpoint: SocketAddr) -> WorkerProcessDescriptor {
-        let process_id = WorkerProcessId::new_v7();
+        let process_id = novarocks_cluster_types::testkit::worker_process_id();
         WorkerProcessDescriptor::try_new(
             process_id,
             RuntimeEndpoint::new(endpoint.ip().to_string(), i32::from(endpoint.port()))

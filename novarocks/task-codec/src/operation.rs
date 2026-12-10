@@ -2981,13 +2981,16 @@ pub fn encode_revision_status_event(
 
 #[cfg(test)]
 fn observation_test_identity() -> (ParticipationRef, TaskIdentity) {
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     let execution =
         QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
-    let backend = WorkerProcessId::new_v7();
-    let participation = ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let participation = ParticipationRef::new(
+        execution,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        backend,
+    );
     let task = TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),

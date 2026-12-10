@@ -1847,7 +1847,6 @@ mod tests {
     use crate::coordination::backend_active_custody::{
         BackendActivationReturnObligation, PendingBackendCleanupRefusal,
     };
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_coordination_types::AttemptActivationIdentity;
     use novarocks_execution_types::AttemptId;
     use novarocks_execution_types::TaskIdentity;
@@ -1864,8 +1863,8 @@ mod tests {
     fn participation(execution: QueryExecutionId) -> ParticipationRef {
         ParticipationRef::new(
             execution,
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn root(participation: ParticipationRef) -> TaskIdentity {

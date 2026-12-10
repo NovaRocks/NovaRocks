@@ -331,7 +331,7 @@ fn core_publication_rejects_foreign_wrong_kind_and_changed_selection_refs() {
         "resolved old profile cannot be relabeled SourceGone"
     );
     cut.sources.runtime_filters.contributions.push((
-        novarocks_cluster_types::WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         reference(1).0,
     ));
     assert!(DiagnosticSourceSnapshot::resolve(&cut, &records).is_err());
@@ -351,7 +351,7 @@ fn core_publication_rejects_foreign_wrong_kind_and_changed_selection_refs() {
         OwnedPayload::RuntimeFilter(records.activation, records.parts[0], telemetry),
     );
     cut.sources.runtime_filters.contributions[0].0 =
-        novarocks_cluster_types::WorkerProcessId::new_v7();
+        novarocks_cluster_types::testkit::worker_process_id();
     assert!(
         DiagnosticSourceSnapshot::resolve(&cut, &records).is_err(),
         "a frozen RF row cannot be attributed to a different backend"
@@ -579,7 +579,7 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::WorkerProcessId::new_v7());
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,

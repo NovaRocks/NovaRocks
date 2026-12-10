@@ -1171,7 +1171,6 @@ mod tests {
     use crate::{
         TaskFailure, TaskFailureCategory, TaskFailurePhase, TaskIdentity, TerminationDetail,
     };
-    use novarocks_cluster_types::WorkerProcessId;
 
     fn identity() -> TaskIdentity {
         TaskIdentity::new(
@@ -1179,7 +1178,7 @@ mod tests {
                 .expect("query execution"),
             StageId::new(2).expect("stage"),
             TaskId::new(3).expect("task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

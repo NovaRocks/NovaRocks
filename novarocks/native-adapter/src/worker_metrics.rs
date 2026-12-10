@@ -2216,7 +2216,7 @@ mod tests {
             RpcNodeFixture, factory_from_host,
         };
         RpcNodeFixture::start(
-            novarocks_cluster_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             factory_from_host(Arc::new(UnusedPreparationHost)),
             Arc::new(UnusedPreparationHost),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),

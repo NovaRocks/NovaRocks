@@ -240,7 +240,6 @@ mod tests {
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::{DataType, Field};
     use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
     use novarocks_execution_types::task_execution::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -255,7 +254,7 @@ mod tests {
             .expect("nonzero query identity"),
             StageId::new(seed).expect("nonzero stage"),
             TaskId::new(seed).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

@@ -48,7 +48,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_execution::runtime::task::io::{
     ResultWriteAdmission, ResultWriteCredit, RootResultWriteSpec,
 };
@@ -72,9 +72,7 @@ use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, PlanNodeId,
 };
-use novarocks_execution_types::task_execution::identity::{
-    ParticipationRef, TaskIdentity, TaskOperationId,
-};
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_types::task_execution::lease::{LeaseSequence, LeaseValidFor};
 use novarocks_execution_types::task_execution::operation::{
     AcquireParticipationAdmissionTicket, CreateTask, CredentialUpdate, EstablishParticipation,
@@ -595,11 +593,14 @@ impl Fixture {
         gate: Option<Arc<Gate>>,
         history: Option<novarocks_worker::WorkerHistoryCapture>,
     ) -> Self {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let execution =
             QueryExecutionId::new(QueryId::new(32100, 32101), AttemptId::new(1).unwrap()).unwrap();
-        let participation =
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+        let participation = ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
         let identity = TaskIdentity::new(
             execution,
             StageId::new(1).unwrap(),
@@ -668,11 +669,13 @@ impl Fixture {
         let (node, ingress) = start_node(backend, clock.clone(), host.clone(), health, history);
         let control = node.task_control();
         let lease = || LeaseValidFor::new(Duration::from_secs(10)).unwrap();
-        let ticket =
-            AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes()).unwrap();
+        let ticket = AdmissionTicketId::try_from_bytes(
+            novarocks_execution_types::testkit::task_operation_id().to_bytes(),
+        )
+        .unwrap();
         let admitted = await_original(control.acquire(
             AcquireParticipationAdmissionTicket::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 participation,
                 lease(),
                 control.admission_epoch_capability(),
@@ -688,7 +691,7 @@ impl Fixture {
         drop(admitted);
         let established = await_original(control.establish(
             EstablishParticipation::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 participation,
                 ticket,
                 Arc::new(Content),
@@ -742,7 +745,7 @@ impl Fixture {
         )
         .unwrap();
         let create = CreateTask::try_new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             self.participation,
             descriptor,
             Vec::new(),
@@ -831,7 +834,10 @@ impl Fixture {
     }
     fn seal(&self) {
         let reply = await_original(self.control.quiesce(
-            QuiesceParticipation::new(TaskOperationId::new_v7(), self.participation),
+            QuiesceParticipation::new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                self.participation,
+            ),
             deadline(&self.control),
         ))
         .unwrap();
@@ -847,7 +853,10 @@ impl Fixture {
         let participation = self.participation;
         *self.release.lock().unwrap() = Some(std::thread::spawn(move || {
             let reply = await_original(control.release(
-                ReleaseParticipation::new(TaskOperationId::new_v7(), participation),
+                ReleaseParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                ),
                 deadline(&control),
             ))
             .unwrap();
@@ -1306,7 +1315,7 @@ mod root_observation_tests {
         // closed-participation Renew cannot extend its original lease.
         let releasing = await_original(fixture.control.renew(
             RenewParticipationLease::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 fixture.participation,
                 LeaseSequence::new(1),
                 LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
@@ -1372,7 +1381,7 @@ mod root_observation_tests {
             task.query_execution_id(),
             task.stage_id(),
             task.task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let foreign_attempt = TaskIdentity::new(
             QueryExecutionId::new(
@@ -1416,7 +1425,7 @@ async fn participation_read_survives_task_retirement_and_horizon() {
         fixture.clock.advance(Duration::from_secs(5));
         let renewed = await_original(fixture.control.renew(
             RenewParticipationLease::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 fixture.participation,
                 LeaseSequence::new(sequence),
                 LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
@@ -1788,7 +1797,10 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
                 return;
             }
             let reply = await_original(control.quiesce(
-                QuiesceParticipation::new(TaskOperationId::new_v7(), participation),
+                QuiesceParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                ),
                 deadline(&control),
             ))
             .unwrap();
@@ -1806,7 +1818,10 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
             let control = control.clone();
             *callback_release.lock().unwrap() = Some(std::thread::spawn(move || {
                 let result = await_original(control.release(
-                    ReleaseParticipation::new(TaskOperationId::new_v7(), participation),
+                    ReleaseParticipation::new(
+                        novarocks_execution_types::testkit::task_operation_id(),
+                        participation,
+                    ),
                     deadline(&control),
                 ))
                 .unwrap();

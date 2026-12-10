@@ -1103,7 +1103,6 @@ mod tests {
     mod slot_storage;
     use super::*;
     use crate::task_completion_set::AdmittedCompletionTransfer;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::{
         completion::ReportSlot,
         obligation::{ReservationObligation, WorkObligation},
@@ -1162,7 +1161,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(12501, 12502), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn dimension() -> DimensionId {

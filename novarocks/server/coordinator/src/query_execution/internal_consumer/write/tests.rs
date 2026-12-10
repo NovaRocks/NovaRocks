@@ -29,7 +29,6 @@ use crate::{
     rpc::data_runtime::CoordinatorDataRuntime,
 };
 use bytes::Bytes;
-use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_execution_types::{
     SafeDetail, TaskFailure, TaskFailurePhase,
@@ -1283,7 +1282,7 @@ async fn run_arrival_order_with_summary_source(
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = crate::rpc::task_transport::tests::Loopback::start().await;
     let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::WorkerProcessId::new_v7());
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     let mut result_config = novarocks_workload_control::ResultCapacityConfig::V1;
     result_config.positions[2] = 1;
@@ -1744,7 +1743,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                 tokio::runtime::Handle::current(),
                 Arc::new(ReservationOnly),
                 QueryProcessNamespace::new(0x9b8),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 LogicalExecutionSupervisorConfig::new(
                     NonZeroUsize::MIN,
                     NonZeroUsize::MIN,

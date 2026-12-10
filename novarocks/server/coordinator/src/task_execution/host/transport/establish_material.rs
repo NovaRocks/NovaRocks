@@ -351,7 +351,6 @@ mod tests {
         query_execution::lifecycle_plan::QueryCredentialLeases,
         task_execution::sources::AttemptEstablishFacts,
     };
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::CodecOwnedContent;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use std::sync::{
@@ -428,9 +427,12 @@ mod tests {
             let execution =
                 QueryExecutionId::new(QueryId::new(0xa9, 0xb3), AttemptId::new(1).unwrap())
                     .unwrap();
-            let coordinator = CoordinatorProcessId::new_v7();
-            let participants = [WorkerProcessId::new_v7(), WorkerProcessId::new_v7()]
-                .map(|backend| ParticipationRef::new(execution, coordinator, backend));
+            let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+            let participants = [
+                novarocks_cluster_types::testkit::worker_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
+            ]
+            .map(|backend| ParticipationRef::new(execution, coordinator, backend));
             let original = AttemptEstablishFacts::freeze(
                 Default::default(),
                 participants.map(|p| (p.worker_process_id(), Default::default())),

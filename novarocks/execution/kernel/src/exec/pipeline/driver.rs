@@ -5502,14 +5502,13 @@ mod root_quantum_retirement_tests {
         direct_root: bool,
         state: Arc<RuntimeState>,
     ) -> Fixture {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         let task = state.error_state().task_identity().unwrap_or_else(|| {
             novarocks_execution_types::TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             )
         });
         let spec = RootResultWriteSpec {

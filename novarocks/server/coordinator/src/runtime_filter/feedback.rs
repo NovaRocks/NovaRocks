@@ -884,7 +884,7 @@ mod tests {
         use novarocks_execution_types::{StageId, TaskId};
 
         let execution = execution_id();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let stage = StageId::new(1).unwrap();
         let original = TaskIdentity::new(execution, stage, TaskId::new(1).unwrap(), process);
         let other = TaskIdentity::new(execution, stage, TaskId::new(2).unwrap(), process);
@@ -995,7 +995,7 @@ mod tests {
     #[test]
     fn admits_only_the_first_authorized_terminal_domain_for_the_active_attempt() {
         let execution_id = execution_id();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let state = RuntimeFilterFeedbackState::new(execution_id, declaration(process))
             .expect("feedback state");
         let first = exact(41);
@@ -1031,8 +1031,8 @@ mod tests {
         use novarocks_proto::filter;
 
         let execution_id = execution_id();
-        let first = WorkerProcessId::new_v7();
-        let second = WorkerProcessId::new_v7();
+        let first = novarocks_cluster_types::testkit::worker_process_id();
+        let second = novarocks_cluster_types::testkit::worker_process_id();
         let declaration = CoordinatorRuntimeFilterFeedbackDeclaration::new([
             CoordinatorRuntimeFilterFeedbackChannel {
                 channel_id: 7,
@@ -1083,7 +1083,7 @@ mod tests {
     #[test]
     fn close_suppresses_late_active_feedback_without_reopening_the_channel() {
         let execution_id = execution_id();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let state = RuntimeFilterFeedbackState::new(execution_id, declaration(process))
             .expect("feedback state");
         let feedback =
@@ -1129,7 +1129,7 @@ mod tests {
         // just cannot be claimed, because the claim never travels. A process
         // that declares no publisher for the channel is refused.
         let execution_id = execution_id();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let state = RuntimeFilterFeedbackState::new(execution_id, declaration(process))
             .expect("feedback state");
         let domain = exact(41);
@@ -1142,7 +1142,10 @@ mod tests {
         .expect("a legal envelope");
 
         let stranger = state
-            .admit_task_feedback(&feedback, WorkerProcessId::new_v7())
+            .admit_task_feedback(
+                &feedback,
+                novarocks_cluster_types::testkit::worker_process_id(),
+            )
             .expect_err("an undeclared process is not a publisher of this channel");
         assert!(
             stranger.contains("publisher is not authorized"),
@@ -1203,7 +1206,7 @@ mod tests {
         // the one that matters: this publisher will never produce a usable
         // domain, which makes an any-of channel terminal.
         let execution_id = execution_id();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let state = RuntimeFilterFeedbackState::new(execution_id, declaration(process))
             .expect("feedback state");
         let mut envelope = task_envelope(execution_id, 7, [9; 32], Vec::new());
@@ -1248,8 +1251,8 @@ mod tests {
     #[test]
     fn initial_wait_stops_at_the_first_usable_domain() {
         let execution_id = execution_id();
-        let first = WorkerProcessId::new_v7();
-        let second = WorkerProcessId::new_v7();
+        let first = novarocks_cluster_types::testkit::worker_process_id();
+        let second = novarocks_cluster_types::testkit::worker_process_id();
         let declaration = CoordinatorRuntimeFilterFeedbackDeclaration::new([
             CoordinatorRuntimeFilterFeedbackChannel {
                 channel_id: 7,

@@ -1053,7 +1053,6 @@ impl<'a> QueryPreparationContext<'a> {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{
         AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
     };
@@ -1249,7 +1248,7 @@ mod tests {
                 LiveWorkerTarget::new(
                     backend_idx,
                     WorkerProcessDescriptor::try_new(
-                        WorkerProcessId::new_v7(),
+                        novarocks_cluster_types::testkit::worker_process_id(),
                         RuntimeEndpoint::new(
                             "127.0.0.1",
                             9030 + i32::try_from(backend_idx).expect("fixture backend index"),
@@ -1285,7 +1284,7 @@ mod tests {
             vec![LiveWorkerTarget::new(
                 7,
                 WorkerProcessDescriptor::try_new(
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                     RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
                     RuntimeEndpoint::new("control.test.invalid", 19061)
                         .expect("valid control endpoint"),

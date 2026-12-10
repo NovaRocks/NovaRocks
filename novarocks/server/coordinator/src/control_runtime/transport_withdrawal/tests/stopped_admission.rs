@@ -21,23 +21,22 @@ use novarocks_attempt::{
     effect::{AttemptEffect, EffectBody, EffectClass, OperationIntent, QueuedInputPayload},
     input::SendGeneration,
 };
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::exit_work::HandoffState;
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_execution_types::{ParticipationRef, QuiesceParticipation, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, QuiesceParticipation};
 use std::{num::NonZeroU64, sync::Arc};
 
 #[test]
 fn stopped_quiesce_admission_reaches_teardown_through_its_original_cell() {
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(1, 1), AttemptId::new(1).unwrap()).unwrap(),
-        CoordinatorProcessId::new_v7(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let id = AttemptActionId::new(NonZeroU64::MIN);
     let operation = OperationIntent::QuiesceParticipation(QuiesceParticipation::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation,
     ));
     let lane = operation.lane();

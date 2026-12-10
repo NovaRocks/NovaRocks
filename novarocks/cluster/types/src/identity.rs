@@ -45,11 +45,6 @@ impl fmt::Display for WorkerProcessIdentityError {
 impl std::error::Error for WorkerProcessIdentityError {}
 
 impl WorkerProcessId {
-    /// Allocates a fresh process-lifetime UUIDv7 identity.
-    pub fn new_v7() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn try_from_uuid(value: Uuid) -> Result<Self, WorkerProcessIdentityError> {
         if value.is_nil() {
             return Err(WorkerProcessIdentityError::Nil);
@@ -116,11 +111,6 @@ impl fmt::Display for CoordinatorProcessIdentityError {
 impl std::error::Error for CoordinatorProcessIdentityError {}
 
 impl CoordinatorProcessId {
-    /// Allocates a fresh process-lifetime UUIDv7 identity.
-    pub fn new_v7() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn try_from_uuid(value: Uuid) -> Result<Self, CoordinatorProcessIdentityError> {
         if value.is_nil() {
             return Err(CoordinatorProcessIdentityError::Nil);
@@ -212,7 +202,7 @@ mod tests {
 
     #[test]
     fn worker_process_id_is_exact_uuid_v7_and_non_nil() {
-        let id = WorkerProcessId::new_v7();
+        let id = crate::testkit::worker_process_id();
         assert_eq!(WorkerProcessId::try_from_bytes(id.to_bytes()), Ok(id));
         assert_eq!(id.as_uuid().get_version_num(), 7);
         assert_eq!(
@@ -227,7 +217,7 @@ mod tests {
 
     #[test]
     fn coordinator_process_id_is_exact_uuid_v7_and_non_nil() {
-        let id = CoordinatorProcessId::new_v7();
+        let id = crate::testkit::coordinator_process_id();
         assert_eq!(CoordinatorProcessId::try_from_bytes(id.to_bytes()), Ok(id));
         assert_eq!(id.as_uuid().get_version_num(), 7);
         assert_eq!(
@@ -238,6 +228,6 @@ mod tests {
             CoordinatorProcessId::try_from_uuid(Uuid::new_v4()),
             Err(CoordinatorProcessIdentityError::NotUuidV7)
         );
-        assert_ne!(CoordinatorProcessId::new_v7(), id);
+        assert_ne!(crate::testkit::coordinator_process_id(), id);
     }
 }

@@ -475,7 +475,6 @@ mod tests {
     use crate::task_proposal_ingress::{
         CutSourceAdmission, PairRoute, RetiredCut, TaskProposalIngress,
     };
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::{
         actor::ActorConfig,
         actor_turn::ActorRuntime,
@@ -517,8 +516,8 @@ mod tests {
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn task(c: ParticipationRef, n: u32) -> TaskIdentity {

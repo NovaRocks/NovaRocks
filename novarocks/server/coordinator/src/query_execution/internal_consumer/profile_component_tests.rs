@@ -238,7 +238,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::WorkerProcessId::new_v7());
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // These are the original first-two fixture budgets, not defaults and not
     // the independent pumps diagnostic case's 10ms/60s policy.
@@ -576,7 +576,7 @@ impl IndependentProfileSource {
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
         let descriptor =
-            peer.bounded_root_descriptor(novarocks_cluster_types::WorkerProcessId::new_v7());
+            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
         let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
         let PreparedOriginalRecipeProcess {
             mut fixture,

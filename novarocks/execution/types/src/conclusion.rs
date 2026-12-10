@@ -473,7 +473,6 @@ mod source_ownership_tests {
     use super::*;
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use crate::{SafeDetail, TaskFailure};
-    use novarocks_cluster_types::WorkerProcessId;
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Debug)]
     struct Origin(Arc<AtomicUsize>);
@@ -506,7 +505,7 @@ mod source_ownership_tests {
                     .unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             NonZeroU64::new(1).unwrap(),
             conclusion,

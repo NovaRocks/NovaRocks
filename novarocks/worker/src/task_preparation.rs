@@ -1031,7 +1031,6 @@ mod host_handoff_tests {
         use crate::control_runtime::preparation::{
             PREPARATION_STORAGE, PreparationBinding, PreparationCustody,
         };
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_control_runtime::{completion::ReportSlot, transaction::RuntimeLedger};
         use novarocks_control_runtime_core::{
             capacity::ResourceVector, completion::ConsumerKind, identity::Generation,
@@ -1042,7 +1041,7 @@ mod host_handoff_tests {
             QueryExecutionId::new(QueryId::new(9301, 9302), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let quota = ResourceVector::new([(Dimension::PreparingTasks.id(), 1)]).unwrap();
         let ledger = RuntimeLedger::new(quota.clone());

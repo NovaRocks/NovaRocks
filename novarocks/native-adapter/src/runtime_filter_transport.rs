@@ -796,7 +796,7 @@ mod tests {
             BackendRouteEndpoint::new(1, source).unwrap(),
             BackendRouteEndpoint::new(2, BackendRouteRole::Aggregator).unwrap(),
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 2,
                 endpoint: RuntimeEndpoint::new("127.0.0.1", 9072).unwrap(),
             },

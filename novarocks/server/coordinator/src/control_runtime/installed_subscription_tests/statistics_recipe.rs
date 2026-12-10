@@ -48,7 +48,6 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use bytes::Bytes;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, api::ExecutionOutputObligation,
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
@@ -956,7 +955,8 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
     let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = Loopback::start().await;
-    let descriptor = peer.bounded_root_descriptor(WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let mut result = ResultCapacityConfig::V1;
     result.positions[2] = 1;

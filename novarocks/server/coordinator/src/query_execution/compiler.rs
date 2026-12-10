@@ -825,7 +825,6 @@ fn test_request_context_with_role(
     current_database: &str,
     role: novarocks_cluster_types::ClusterRole,
 ) -> novarocks_query::admitted_query_context::RequestContext {
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
     use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
@@ -859,7 +858,7 @@ fn test_request_context_with_role(
                 vec![LiveWorkerTarget::new(
                     0,
                     WorkerProcessDescriptor::try_new(
-                        WorkerProcessId::new_v7(),
+                        novarocks_cluster_types::testkit::worker_process_id(),
                         RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
                         RuntimeEndpoint::new("control-0.test.invalid", 19061)
                             .expect("valid control endpoint"),

@@ -1020,7 +1020,7 @@ mod tests {
         time::Duration,
     };
 
-    use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
         ExchangeInbound, ExchangeSource, ExchangeTopology, FragmentNodeId, ParticipationRef,
@@ -1037,13 +1037,13 @@ mod tests {
             execution,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let source = TaskIdentity::new(
             execution,
             StageId::new(2).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let source_kernel = UniqueId::new(query + 10, query + 11);
         let topology = ExchangeTopology::try_new(
@@ -1110,7 +1110,7 @@ mod tests {
         );
         let participation = ParticipationRef::new(
             first.identity().query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             first.identity().worker_process_id(),
         );
         capabilities.forget_participation(participation);
@@ -1179,7 +1179,7 @@ mod tests {
 
         owner.forget_participation(ParticipationRef::new(
             first.identity().query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             first.identity().worker_process_id(),
         ));
         assert_eq!(owner.inbound_retention(), (0, 0));
@@ -1223,7 +1223,7 @@ mod tests {
         assert_eq!(capabilities.inbound_retention(), both_retained);
         capabilities.forget_participation(ParticipationRef::new(
             first.identity().query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             first.identity().worker_process_id(),
         ));
         assert_eq!(capabilities.inbound_retention().0, 1);
@@ -1241,7 +1241,7 @@ mod tests {
         ));
         capabilities.forget_participation(ParticipationRef::new(
             second.identity().query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             second.identity().worker_process_id(),
         ));
         assert_eq!(capabilities.inbound_retention(), (0, 0));
@@ -1299,7 +1299,7 @@ mod tests {
         capabilities.install(Arc::new(descriptor.clone())).unwrap();
         let participation = ParticipationRef::new(
             descriptor.identity().query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             descriptor.identity().worker_process_id(),
         );
         capabilities.close_participation(participation);
@@ -1345,7 +1345,7 @@ mod tests {
             let key = descriptor.task_key();
             let participation = ParticipationRef::new(
                 task.query_execution_id(),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 task.worker_process_id(),
             );
             owner.stop_failed_task(&descriptor);
@@ -1384,7 +1384,7 @@ mod tests {
                     task.query_execution_id(),
                     input_source.task().stage_id(),
                     input_source.task().task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 source,
                 input_source.sender_ordinal(),
@@ -1491,7 +1491,7 @@ mod tests {
             source.task().query_execution_id(),
             source.task().stage_id(),
             source.task().task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let forged_stream = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(forged, source.task_key(), source.sender_ordinal()),
@@ -1523,7 +1523,7 @@ mod tests {
             let destination = base.identity();
             let kernel = base.task_key();
             let node = FragmentNodeId::new(7);
-            let source_worker = WorkerProcessId::new_v7();
+            let source_worker = novarocks_cluster_types::testkit::worker_process_id();
             let source = |ordinal| {
                 ExchangeSource::new(
                     TaskIdentity::new(
@@ -1580,13 +1580,13 @@ mod tests {
                     exact_source.task().query_execution_id(),
                     exact_source.task().stage_id(),
                     exact_source.task().task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 );
                 let foreign_destination = TaskIdentity::new(
                     destination.query_execution_id(),
                     destination.stage_id(),
                     destination.task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 );
                 for wrong in [
                     ExchangeStreamIdentity::try_new(
@@ -1880,7 +1880,7 @@ mod tests {
             stream.source().task().query_execution_id(),
             stream.source().task().stage_id(),
             stream.source().task().task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let forged = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(

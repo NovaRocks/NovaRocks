@@ -73,6 +73,7 @@ mod carrier_map_tests;
 pub mod carrier_text;
 mod cast;
 mod comparison;
+pub mod constant_diagnostic;
 pub mod control_values;
 pub mod datasketches_hll;
 pub mod datasketches_hll_failure;

@@ -63,6 +63,7 @@ tokio-stream.workspace = true
 tonic = { workspace = true, features = ["transport"] }
 tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [build-dependencies]
 protoc-bin-vendored.workspace = true

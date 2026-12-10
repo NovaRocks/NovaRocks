@@ -304,9 +304,12 @@ fn binary_constant_display_preserves_selected_bytes_empty_and_null() {
                 .unwrap();
             assert_eq!(streamed, expected);
             assert_eq!(
-                value
-                    .format_diagnostic_observed(CompilePhase::LowerProgram, &Control::default())
-                    .unwrap(),
+                novarocks_functions::constant_diagnostic::format_diagnostic_observed(
+                    &value,
+                    CompilePhase::LowerProgram,
+                    &Control::default(),
+                )
+                .unwrap(),
                 diagnostic
             );
             assert_eq!(value.ordinal(), ordinal);

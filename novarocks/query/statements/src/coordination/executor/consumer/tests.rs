@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{AttemptId, StageId, TaskId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_result_types::RootOutputKind;
@@ -35,7 +34,7 @@ fn root(a: AttemptActivationIdentity) -> TaskIdentity {
         a.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 fn end() -> RootResultEnd {

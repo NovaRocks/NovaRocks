@@ -1596,13 +1596,12 @@ mod tests {
         MaxWait, MaxWaitError, OperationEnvelope, OperationKind, PlanNodeSplitReceipt,
         ResultByteLimit, ResultByteLimitError, TaskDomainReceipt,
     };
-    use crate::TaskOperationId;
     use crate::{DomainProgression, PlanNodeId, SplitSequence, SplitWatermark, TaskDomainKind};
     use std::time::Duration;
 
     #[test]
     fn operation_envelope_carries_exact_identity_kind_and_wait() {
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = crate::testkit::task_operation_id();
         let envelope =
             OperationEnvelope::with_default_wait(operation_id, OperationKind::CancelTask);
         assert_eq!(envelope.operation_id(), operation_id);
@@ -1650,13 +1649,13 @@ mod request_tests {
     };
     use crate::task_execution::identity::{
         AdmissionEpochCapability, AdmissionTicketId, IdentityField, IdentityMismatch,
-        ParticipationRef, TaskIdentity, TaskOperationId,
+        ParticipationRef, TaskIdentity,
     };
     use crate::task_execution::lease::{LeaseSequence, LeaseValidFor};
     use crate::task_execution::status::{AbortCause, CancelReason};
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::time::Duration;
@@ -1736,13 +1735,13 @@ mod request_tests {
 
     #[test]
     fn a_create_request_takes_its_identity_from_its_required_descriptor() {
-        let backend = WorkerProcessId::new_v7();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let identity = task(1, backend);
         let participation = ParticipationRef::new(execution(), coordinator, backend);
 
         let request = CreateTask::try_new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             participation,
             descriptor(identity),
             Vec::new(),
@@ -1757,16 +1756,16 @@ mod request_tests {
 
     #[test]
     fn a_create_request_rejects_a_participation_for_another_backend() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let identity = task(1, backend);
         let wrong = ParticipationRef::new(
             execution(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         assert_eq!(
             CreateTask::try_new(
-                TaskOperationId::new_v7(),
+                crate::testkit::task_operation_id(),
                 wrong,
                 descriptor(identity),
                 Vec::new()
@@ -1780,15 +1779,15 @@ mod request_tests {
 
     #[test]
     fn an_update_must_carry_at_least_one_domain_change() {
-        let identity = task(1, WorkerProcessId::new_v7());
+        let identity = task(1, novarocks_cluster_types::testkit::worker_process_id());
         assert_eq!(
-            UpdateTask::try_new(TaskOperationId::new_v7(), identity, Vec::new())
+            UpdateTask::try_new(crate::testkit::task_operation_id(), identity, Vec::new())
                 .expect_err("an empty update is meaningless"),
             RequestError::EmptyUpdate
         );
         assert_eq!(
             UpdateTask::try_new(
-                TaskOperationId::new_v7(),
+                crate::testkit::task_operation_id(),
                 identity,
                 vec![TaskDomainUpdate::OpenExchangeEdges {
                     version: EdgeOpenVersion::FIRST,
@@ -1800,7 +1799,7 @@ mod request_tests {
         );
 
         let request = UpdateTask::try_new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             identity,
             vec![TaskDomainUpdate::OpenExchangeEdges {
                 version: EdgeOpenVersion::FIRST,
@@ -1848,11 +1847,11 @@ mod request_tests {
     fn only_establish_may_create_a_participation() {
         let participation = ParticipationRef::new(
             execution(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let establish = UpdateParticipation::Establish(EstablishParticipation::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             participation,
             AdmissionTicketId::try_from_bytes([0x51; 16]).expect("nonzero ticket"),
             content(),
@@ -1862,7 +1861,7 @@ mod request_tests {
             valid_for(),
         ));
         let advance = UpdateParticipation::AdvanceDomain(AdvanceParticipationDomain::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             participation,
             ParticipationDomainUpdate::SharedDynamicFilter {
                 version: DomainVersion::FIRST,
@@ -1870,7 +1869,7 @@ mod request_tests {
             },
         ));
         let renew = UpdateParticipation::RenewLease(RenewParticipationLease::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             participation,
             LeaseSequence::new(1),
             valid_for(),
@@ -1892,11 +1891,11 @@ mod request_tests {
     fn an_establish_can_only_ever_carry_lease_sequence_zero() {
         let participation = ParticipationRef::new(
             execution(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let establish = EstablishParticipation::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             participation,
             AdmissionTicketId::try_from_bytes([0x52; 16]).expect("nonzero ticket"),
             content(),
@@ -1918,10 +1917,10 @@ mod request_tests {
     fn establish_semantic_identity_tracks_each_public_semantic_fact() {
         let participation = ParticipationRef::new(
             execution(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let operation = TaskOperationId::new_v7();
+        let operation = crate::testkit::task_operation_id();
         let ticket = AdmissionTicketId::try_from_bytes([0x61; 16]).expect("nonzero ticket");
         let establish = |catalog,
                          runtime_filter,
@@ -2048,15 +2047,15 @@ mod request_tests {
         assert_eq!(baseline, same_facts_different_secret.semantic_identity());
 
         let different_routing_identity = EstablishParticipation::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             ParticipationRef::new(
                 QueryExecutionId::new(
                     QueryId::new(8, 10),
                     AttemptId::new(2).expect("nonzero attempt"),
                 )
                 .expect("nonzero query"),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             AdmissionTicketId::try_from_bytes([0x62; 16]).expect("nonzero ticket"),
             content_with(1),
@@ -2095,12 +2094,12 @@ mod request_tests {
     fn admission_ticket_request_and_receipt_bind_exact_participation_and_validity() {
         let participation = ParticipationRef::new(
             execution(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let valid_for = valid_for();
         let request = AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             participation,
             valid_for,
             AdmissionEpochCapability::try_from_bytes([0x51; 16]).expect("nonzero epoch"),
@@ -2142,13 +2141,16 @@ mod request_tests {
 
     #[test]
     fn the_remaining_requests_carry_their_own_kind_and_deadline() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let identity = task(1, backend);
-        let participation =
-            ParticipationRef::new(execution(), CoordinatorProcessId::new_v7(), backend);
+        let participation = ParticipationRef::new(
+            execution(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
 
         let cancel = CancelTask::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             identity,
             CancelReason::UpstreamNoLongerNeeded,
         );
@@ -2156,14 +2158,14 @@ mod request_tests {
         assert_eq!(cancel.reason(), CancelReason::UpstreamNoLongerNeeded);
 
         let abort = AbortParticipation::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             participation,
             AbortCause::LeaseExpired,
         );
         assert_eq!(abort.envelope().kind(), OperationKind::AbortParticipation);
         assert_eq!(abort.cause(), AbortCause::LeaseExpired);
 
-        let release = ReleaseParticipation::new(TaskOperationId::new_v7(), participation);
+        let release = ReleaseParticipation::new(crate::testkit::task_operation_id(), participation);
         assert_eq!(
             release.envelope().kind(),
             OperationKind::ReleaseParticipation
@@ -2171,7 +2173,7 @@ mod request_tests {
         assert_eq!(release.participation(), participation);
 
         let fetch = FetchTaskDynamicFilters::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             identity,
             Some(DomainVersion::FIRST),
         );
@@ -2181,13 +2183,13 @@ mod request_tests {
         );
         assert_eq!(fetch.acknowledged_version(), Some(DomainVersion::FIRST));
         assert_eq!(
-            FetchTaskDynamicFilters::new(TaskOperationId::new_v7(), identity, None)
+            FetchTaskDynamicFilters::new(crate::testkit::task_operation_id(), identity, None)
                 .acknowledged_version(),
             None
         );
 
         let key = crate::FinalTaskInfoKey::new(identity, crate::TaskConvergenceVersion::FIRST);
-        let info = GetFinalTaskInfo::new(TaskOperationId::new_v7(), key);
+        let info = GetFinalTaskInfo::new(crate::testkit::task_operation_id(), key);
         assert_eq!(info.envelope().kind(), OperationKind::GetFinalTaskInfo);
         assert_eq!(info.identity(), identity);
         assert_eq!(info.key(), key);
@@ -2205,15 +2207,15 @@ mod request_tests {
 
     #[test]
     fn every_request_carries_a_distinct_operation_id() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let identity = task(1, backend);
         let first = CancelTask::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             identity,
             CancelReason::UpstreamNoLongerNeeded,
         );
         let second = CancelTask::new(
-            TaskOperationId::new_v7(),
+            crate::testkit::task_operation_id(),
             identity,
             CancelReason::UpstreamNoLongerNeeded,
         );

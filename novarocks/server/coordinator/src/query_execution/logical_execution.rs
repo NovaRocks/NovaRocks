@@ -610,7 +610,6 @@ impl PreparedLogicalComputation {
 #[cfg(test)]
 mod initial_reservation_tests {
     use super::*;
-    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_execution_types::{AttemptId, QueryProcessNamespace};
     use novarocks_query::{
         api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
@@ -644,7 +643,7 @@ mod initial_reservation_tests {
             tokio::runtime::Handle::current(),
             Arc::new(NoStart),
             QueryProcessNamespace::new(0x9b1),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,

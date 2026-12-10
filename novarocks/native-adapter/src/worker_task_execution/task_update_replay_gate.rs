@@ -413,7 +413,7 @@ mod tests {
     }
     fn request(fixture: &Controlled) -> UpdateTask {
         UpdateTask::try_new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             task(fixture, 2),
             vec![TaskDomainUpdate::SplitAssignment(
                 SplitAssignmentIntent::new(
@@ -518,7 +518,13 @@ mod tests {
                 .is_none(),
             "retry must not reserve a second gate"
         );
-        gate.observe_duplicate(request.identity(), TaskOperationId::new_v7(), 0, 1, 3);
+        gate.observe_duplicate(
+            request.identity(),
+            novarocks_execution_types::testkit::task_operation_id(),
+            0,
+            1,
+            3,
+        );
         gate.observe_duplicate(
             task(&fixture, 3),
             request.envelope().operation_id(),

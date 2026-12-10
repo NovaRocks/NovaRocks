@@ -21,7 +21,6 @@ use novarocks_attempt::{
     ids::IdSeed,
     observation::retry::{CoveredRetryBudget, RetryDisposition},
 };
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::time::Duration;
 fn generation(n: u64) -> NonZeroU64 {
@@ -31,8 +30,8 @@ fn key() -> StreamKey {
     StreamKey {
         participation: novarocks_execution_types::ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: generation(1),
     }

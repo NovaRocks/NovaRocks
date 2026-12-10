@@ -623,7 +623,6 @@ fn protocol(detail: &'static str) -> QueryExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{StageId, TaskId};
 
     fn execution(query: QueryId) -> QueryExecutionId {
@@ -645,8 +644,8 @@ mod tests {
         };
         let participation = ParticipationRef::new(
             initial,
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let activation = AttemptActivationIdentity::from_parts(19, initial, 23);
         let root = TaskIdentity::new(
@@ -877,8 +876,8 @@ mod tests {
             let exact = execution(query);
             let participation = ParticipationRef::new(
                 exact,
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             reservations.push(
                 table

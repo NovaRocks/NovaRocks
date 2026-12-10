@@ -2010,7 +2010,7 @@ mod tests {
     use std::num::{NonZeroU32, NonZeroUsize};
 
     use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::task_execution::AdmissionEpochCapability;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
@@ -2046,8 +2046,11 @@ mod tests {
             TaskId::new(id).expect("nonzero task"),
             backend,
         );
-        let participation =
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+        let participation = ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
         (identity, participation)
     }
 
@@ -2093,7 +2096,7 @@ mod tests {
         let execution = execution();
         (0..count)
             .map(|index| {
-                let backend = WorkerProcessId::new_v7();
+                let backend = novarocks_cluster_types::testkit::worker_process_id();
                 let (identity, participation) = task(execution, 1, index as u32 + 1, backend);
                 ProjectedTask {
                     identity,
@@ -2361,8 +2364,11 @@ mod tests {
         // This existing component seam projects one task per real fragment at
         // the fixture's original DOP=1 and exact selected backend. It does not
         // construct QA's move-only AttemptSchedule or alter the compiled graph.
-        let participation =
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+        let participation = ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
         let mut identities = std::collections::BTreeMap::new();
         let fragments = prepared
             .fragments
@@ -2443,10 +2449,17 @@ mod tests {
     fn full_manifest_bind_refuses_missing_root_support_for_both_purposes() {
         for purpose in [FullBindPurpose::ClientRows, FullBindPurpose::CountOnly] {
             let execution = execution();
-            let legacy = live_target(0, WorkerProcessId::new_v7(), 19010);
+            let legacy = live_target(
+                0,
+                novarocks_cluster_types::testkit::worker_process_id(),
+                19010,
+            );
             let process = legacy.descriptor().process_id();
-            let supported_peer =
-                full_bind_supported(live_target(1, WorkerProcessId::new_v7(), 19011));
+            let supported_peer = full_bind_supported(live_target(
+                1,
+                novarocks_cluster_types::testkit::worker_process_id(),
+                19011,
+            ));
             let snapshot = WorkerTopologySnapshot::try_new(83, vec![legacy, supported_peer])
                 .expect("original snapshot preserves the supported non-root candidate");
             let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(snapshot)
@@ -2480,9 +2493,17 @@ mod tests {
     fn full_manifest_bind_accepts_supported_root_and_retains_unsupported_non_root_candidate() {
         for purpose in [FullBindPurpose::ClientRows, FullBindPurpose::CountOnly] {
             let execution = execution();
-            let supported = full_bind_supported(live_target(0, WorkerProcessId::new_v7(), 19010));
+            let supported = full_bind_supported(live_target(
+                0,
+                novarocks_cluster_types::testkit::worker_process_id(),
+                19010,
+            ));
             let process = supported.descriptor().process_id();
-            let legacy = live_target(1, WorkerProcessId::new_v7(), 19011);
+            let legacy = live_target(
+                1,
+                novarocks_cluster_types::testkit::worker_process_id(),
+                19011,
+            );
             let legacy_process = legacy.descriptor().process_id();
             let snapshot = WorkerTopologySnapshot::try_new(84, vec![supported, legacy])
                 .expect("one supported root and one legacy non-root candidate");
@@ -2568,11 +2589,23 @@ mod tests {
     #[test]
     fn bound_manifest_keeps_original_eligibility_exclusions_and_unplaced_candidates() {
         let execution = execution();
-        let selected = full_bind_supported(live_target(0, WorkerProcessId::new_v7(), 19010));
+        let selected = full_bind_supported(live_target(
+            0,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19010,
+        ));
         let process = selected.descriptor().process_id();
-        let excluded = live_target(1, WorkerProcessId::new_v7(), 19011);
+        let excluded = live_target(
+            1,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19011,
+        );
         let excluded_process = excluded.descriptor().process_id();
-        let unplaced = live_target(2, WorkerProcessId::new_v7(), 19012);
+        let unplaced = live_target(
+            2,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19012,
+        );
         let unplaced_process = unplaced.descriptor().process_id();
         let snapshot =
             WorkerTopologySnapshot::try_new(87, vec![selected, excluded, unplaced]).unwrap();
@@ -2631,7 +2664,11 @@ mod tests {
     #[test]
     fn full_manifest_bind_cannot_borrow_supported_backend_for_a_foreign_root_identity() {
         let execution = execution();
-        let supported = full_bind_supported(live_target(0, WorkerProcessId::new_v7(), 19010));
+        let supported = full_bind_supported(live_target(
+            0,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19010,
+        ));
         let process = supported.descriptor().process_id();
         let snapshot = WorkerTopologySnapshot::try_new(85, vec![supported]).expect("snapshot");
         let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(snapshot)
@@ -2668,8 +2705,16 @@ mod tests {
 
     #[test]
     fn manifest_root_cannot_borrow_support_from_another_frozen_backend() {
-        let legacy = live_target(0, WorkerProcessId::new_v7(), 19010);
-        let supported = live_target(1, WorkerProcessId::new_v7(), 19011);
+        let legacy = live_target(
+            0,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19010,
+        );
+        let supported = live_target(
+            1,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19011,
+        );
         let descriptor = supported.descriptor().clone();
         let support = novarocks_execution_types::result_support::BoundedRootSupport::new(
             descriptor.control_endpoint().clone(),
@@ -2709,8 +2754,17 @@ mod tests {
 
     #[test]
     fn manifest_root_support_requires_the_exact_frozen_process() {
-        let present = live_target(0, WorkerProcessId::new_v7(), 19010);
-        let (foreign_root, _) = task(execution(), 1, 1, WorkerProcessId::new_v7());
+        let present = live_target(
+            0,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19010,
+        );
+        let (foreign_root, _) = task(
+            execution(),
+            1,
+            1,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         let snapshot = WorkerTopologySnapshot::try_new(72, vec![present]).unwrap();
         let (_, backends, _) = FrozenAttemptTopology::capture(snapshot)
             .unwrap()
@@ -2722,8 +2776,8 @@ mod tests {
 
     #[test]
     fn successor_selection_preserves_the_complete_owner_snapshot() {
-        let failed = WorkerProcessId::new_v7();
-        let remaining = WorkerProcessId::new_v7();
+        let failed = novarocks_cluster_types::testkit::worker_process_id();
+        let remaining = novarocks_cluster_types::testkit::worker_process_id();
         let snapshot = WorkerTopologySnapshot::try_new(
             7,
             vec![
@@ -2749,7 +2803,7 @@ mod tests {
 
     #[test]
     fn frozen_attempt_topology_retains_the_exact_admission_epoch_snapshot() {
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let first = WorkerTopologySnapshot::try_new(
             41,
             vec![live_target_with_epoch(0, process, 19010, 0x61)],
@@ -2878,7 +2932,7 @@ mod tests {
 
     #[test]
     fn endpoint_snapshot_rejects_duplicate_process_and_endpoint_owners() {
-        let retained_process = WorkerProcessId::new_v7();
+        let retained_process = novarocks_cluster_types::testkit::worker_process_id();
         let retained = validate_backend_snapshot(&[live_target(0, retained_process, 18999)])
             .expect("one valid process forms an exact snapshot");
         let retained = &retained[&retained_process];
@@ -2887,7 +2941,7 @@ mod tests {
         assert_eq!(retained.endpoint().port(), 18999);
         assert_eq!(retained.admission_epoch_capability().to_bytes(), [0x61; 16]);
 
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let duplicate_process = [
             live_target(0, process, 19000),
             live_target(1, process, 19001),
@@ -2897,8 +2951,16 @@ mod tests {
         assert!(error.message().contains("repeats backend process"));
 
         let duplicate_endpoint = [
-            live_target(0, WorkerProcessId::new_v7(), 19002),
-            live_target(1, WorkerProcessId::new_v7(), 19002),
+            live_target(
+                0,
+                novarocks_cluster_types::testkit::worker_process_id(),
+                19002,
+            ),
+            live_target(
+                1,
+                novarocks_cluster_types::testkit::worker_process_id(),
+                19002,
+            ),
         ];
         let error = validate_backend_snapshot(&duplicate_endpoint)
             .expect_err("one endpoint must have one process owner");
@@ -2908,7 +2970,7 @@ mod tests {
     #[test]
     fn task_identity_rejects_foreign_stage_and_participation_process() {
         let execution = execution();
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let (identity, participation) = task(execution, 1, 1, backend);
         let wrong_stage = validate_task_identity(
             execution,
@@ -2925,8 +2987,8 @@ mod tests {
 
         let foreign_participation = ParticipationRef::new(
             execution,
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let error = validate_task_identity(
             execution,
@@ -2959,8 +3021,8 @@ mod tests {
     #[test]
     fn edge_validation_rejects_missing_foreign_and_wrong_sender_shape() {
         let execution = execution();
-        let backend_a = WorkerProcessId::new_v7();
-        let backend_b = WorkerProcessId::new_v7();
+        let backend_a = novarocks_cluster_types::testkit::worker_process_id();
+        let backend_b = novarocks_cluster_types::testkit::worker_process_id();
         let (producer, _) = task(execution, 1, 1, backend_a);
         let (destination, _) = task(execution, 2, 2, backend_b);
         let tasks = [(1, vec![producer]), (2, vec![destination])]
@@ -2976,7 +3038,7 @@ mod tests {
             execution,
             StageId::new(1).expect("stage"),
             TaskId::new(9).expect("task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let bad_producer = ProjectedEdge {
             edge_id: ExchangeEdgeId::new(1).expect("edge id"),
@@ -3008,9 +3070,24 @@ mod tests {
     #[test]
     fn edge_validation_rejects_duplicate_edge_identity() {
         let execution = execution();
-        let (producer_a, _) = task(execution, 1, 1, WorkerProcessId::new_v7());
-        let (producer_b, _) = task(execution, 2, 2, WorkerProcessId::new_v7());
-        let (destination, _) = task(execution, 3, 3, WorkerProcessId::new_v7());
+        let (producer_a, _) = task(
+            execution,
+            1,
+            1,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let (producer_b, _) = task(
+            execution,
+            2,
+            2,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let (destination, _) = task(
+            execution,
+            3,
+            3,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         let tasks = [
             (1, vec![producer_a]),
             (2, vec![producer_b]),
@@ -3096,7 +3173,7 @@ mod tests {
                     execution,
                     fragment.id().get(),
                     ordinal,
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 );
                 ordinal += 1;
                 tasks.push(super::BoundManifestTask {
@@ -3208,7 +3285,7 @@ mod tests {
                     execution,
                     fragment.id().get(),
                     ordinal,
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 );
                 ordinal += 1;
                 tasks.push(super::BoundManifestTask {
@@ -3267,7 +3344,11 @@ mod tests {
                 .get(template.template.compiled_template.root())
                 .unwrap(),
         );
-        let supported = full_bind_supported(live_target(0, WorkerProcessId::new_v7(), 19010));
+        let supported = full_bind_supported(live_target(
+            0,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19010,
+        ));
         let process = supported.descriptor().process_id();
         let schedule = full_bind_schedule(execution, process, &template);
         let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(
@@ -3325,7 +3406,7 @@ mod tests {
         };
         use novarocks_secret::SecretValue;
         let execution = execution();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let descriptor = WorkerProcessDescriptor::try_new(
             process,
             RuntimeEndpoint::new("2001:0DB8::1", 443).unwrap(),
@@ -3342,7 +3423,11 @@ mod tests {
             descriptor,
             AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
         ));
-        let unplaced = live_target(1, WorkerProcessId::new_v7(), 19012);
+        let unplaced = live_target(
+            1,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            19012,
+        );
         let frozen = FrozenAttemptTopology::capture(
             WorkerTopologySnapshot::try_new(88, vec![selected, unplaced]).unwrap(),
         )
@@ -3410,7 +3495,7 @@ mod tests {
         let facts = template.template.attempt_scheduling_facts().unwrap();
         let schedule = novarocks_query::test_support::qualification_schedule(
             execution,
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &[processes[selected]],
             &facts,
         );
@@ -3422,9 +3507,9 @@ mod tests {
     #[test]
     fn qualification_reentry_accepts_same_schedule_and_rejects_same_execution_new_placement() {
         let processes = [
-            WorkerProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ];
         let execution = execution();
         let (manifest, original) = qualification_fixture(execution, &processes, 0);

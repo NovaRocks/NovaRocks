@@ -19,6 +19,9 @@
 
 use arrow::datatypes::DataType;
 use novarocks_constant_types::{ConstantValidation, ConstantValue};
+use novarocks_functions::constant_diagnostic::{
+    format_diagnostic_observed, write_diagnostic_observed,
+};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 mod literal_run;
@@ -246,8 +249,7 @@ pub(crate) fn format_constant_observed(
         work.finish()?;
         return Ok(text);
     }
-    let text = value
-        .format_diagnostic_observed(CompilePhase::LowerProgram, control)
+    let text = format_diagnostic_observed(value, CompilePhase::LowerProgram, control)
         .map_err(SqlCompileError::from)?;
     let ty = value.value_type();
     if ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
@@ -327,7 +329,7 @@ pub(crate) fn write_constant_observed(
     if quoted && output.write_str("'").is_err() {
         return Ok(Err(std::fmt::Error));
     }
-    let result = value.write_diagnostic_observed(CompilePhase::LowerProgram, control, output)?;
+    let result = write_diagnostic_observed(value, CompilePhase::LowerProgram, control, output)?;
     if result.is_err() {
         return Ok(result);
     }

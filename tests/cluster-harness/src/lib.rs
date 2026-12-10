@@ -731,7 +731,8 @@ impl RpcTrustFixture {
 }
 
 fn fixture_environment() -> String {
-    let id = novarocks_cluster_types::WorkerProcessId::new_v7()
+    let id = novarocks_cluster_types::WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
+        .expect("fresh UUIDv7 is a valid WorkerProcessId")
         .to_string()
         .replace('-', "");
     format!("novarocks_system_{id}")
@@ -769,8 +770,14 @@ impl PreparedRpcTrustFixture {
         Ok(Self {
             fixture,
             shared_secret,
-            probe_coordinator: novarocks_cluster_types::CoordinatorProcessId::new_v7(),
-            probe_backend: novarocks_cluster_types::WorkerProcessId::new_v7(),
+            probe_coordinator: novarocks_cluster_types::CoordinatorProcessId::try_from_uuid(
+                uuid::Uuid::now_v7(),
+            )
+            .expect("fresh UUIDv7 is a valid CoordinatorProcessId"),
+            probe_backend: novarocks_cluster_types::WorkerProcessId::try_from_uuid(
+                uuid::Uuid::now_v7(),
+            )
+            .expect("fresh UUIDv7 is a valid WorkerProcessId"),
             pem_paths,
         })
     }
@@ -7680,7 +7687,7 @@ mod tests {
         value["snapshot"] = serde_json::Value::Null;
         value["root_status"] = serde_json::json!({
             "execution_id":"11:12:13", "stage_id":2, "task_id":3,
-            "worker_process_id":novarocks_cluster_types::WorkerProcessId::new_v7().to_string(),
+            "worker_process_id":novarocks_cluster_types::testkit::worker_process_id().to_string(),
             "installed":installed, "status_version":7,
         });
         value

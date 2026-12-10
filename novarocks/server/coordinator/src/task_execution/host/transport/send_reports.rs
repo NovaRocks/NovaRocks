@@ -696,7 +696,6 @@ mod tests {
     use super::*;
     use crate::task_execution::host::custody::tests::WithdrawalInbox;
     use novarocks_attempt::input::SendGeneration;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_control_runtime_core::{
         capacity::{ReservationResources, ResourceVector},
@@ -770,12 +769,12 @@ mod tests {
         work.start().unwrap();
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(9, 13), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let effect = AttemptActionId::new(NonZeroU64::MIN);
         let key = SendKey {
-            operation: TaskOperationId::new_v7(),
+            operation: novarocks_execution_types::testkit::task_operation_id(),
             generation: SendGeneration::new(effect),
         };
         let abort = OperationIntent::AbortParticipation(AbortParticipation::new(
@@ -968,7 +967,7 @@ mod tests {
             .bind(WorkKind::Settlement)
             .unwrap();
         work.start().unwrap();
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let report = |id| {
             let id = NonZeroU64::new(id).unwrap();
             let key = SendKey {
@@ -1121,11 +1120,11 @@ mod tests {
         work.start().unwrap();
         let part = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(9, 13), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let key = SendKey {
-            operation: TaskOperationId::new_v7(),
+            operation: novarocks_execution_types::testkit::task_operation_id(),
             generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
         };
         let mut report = SendMemberReport::new(
@@ -1207,15 +1206,15 @@ mod tests {
         work.start().unwrap();
         let effect = AttemptActionId::new(NonZeroU64::new(3).unwrap());
         let key = |id| SendKey {
-            operation: TaskOperationId::new_v7(),
+            operation: novarocks_execution_types::testkit::task_operation_id(),
             generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::new(id).unwrap())),
         };
         let establish = key(1);
         let cancel = key(2);
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let progress = || BackendProgressInput::new(inbox.reserve_standing(&work));
         let reports = Arc::new(ActorSendReports::new(

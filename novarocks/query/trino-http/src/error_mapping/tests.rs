@@ -805,7 +805,6 @@ fn catalog_placement_refusal_preserves_the_typed_reason_and_detail() {
 
 #[test]
 fn local_catalog_unavailability_has_a_distinct_standard_trino_code() {
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
         TaskFailurePhase, TaskIdentity, descriptor::CATALOG_NOT_AVAILABLE_REASON,
@@ -815,7 +814,7 @@ fn local_catalog_unavailability_has_a_distinct_standard_trino_code() {
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let detail = "no static catalog is installed for lake";
     let input = ExecutionFailureInput::new(

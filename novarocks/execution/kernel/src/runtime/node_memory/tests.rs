@@ -227,7 +227,6 @@ fn shared_shortage_fails_with_original_receipt_before_enforcement() {
 
 #[test]
 fn release_observations_keep_original_work_and_constraint_separate_from_cpu_readiness() {
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     let authority = authority();
@@ -263,8 +262,8 @@ fn release_observations_keep_original_work_and_constraint_separate_from_cpu_read
 
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(23, 1), AttemptId::new(1).unwrap()).unwrap(),
-        CoordinatorProcessId::new_v7(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let original = node
         .observe_participation(local.clone(), participation)

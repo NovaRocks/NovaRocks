@@ -42,6 +42,9 @@ pub use preserving_cpu::{
     QueryCpuPublishRefusal, QueryCpuReceipt,
 };
 
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
 type CpuResult = Box<dyn Any + Send>;
 
 /// Original opaque failure custody. No formatter or destructor is invoked when
@@ -3423,6 +3426,3 @@ mod joint_queue_tests {
         shutdown(&mut foreign_owner).await;
     }
 }
-
-// Deep SQL planning and fragment building need more than the platform default stack.
-const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;

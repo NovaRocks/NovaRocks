@@ -24,7 +24,6 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Fields, Int32Type};
 use arrow::record_batch::RecordBatch;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_execution::exec::operators::RootResultSinkFactory;
 use novarocks_execution::exec::pipeline::driver::{DriverState, PipelineDriver};
@@ -382,7 +381,7 @@ fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
             QueryExecutionId::new(QueryId::new(51, 52), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         contract: Arc::new(RootOutputContract::new(
             RootProfileId::V1,

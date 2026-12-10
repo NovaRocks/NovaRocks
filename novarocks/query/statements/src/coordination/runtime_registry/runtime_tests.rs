@@ -781,8 +781,8 @@ async fn runtime_receipt_refusal_returns_original_proof_and_stale_generation_is_
 fn participation(execution: QueryExecutionId) -> ParticipationRef {
     ParticipationRef::new(
         execution,
-        novarocks_cluster_types::CoordinatorProcessId::new_v7(),
-        novarocks_cluster_types::WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 

@@ -867,7 +867,9 @@ mod tests {
     }
 
     fn backends(count: usize) -> Vec<WorkerProcessId> {
-        (0..count).map(|_| WorkerProcessId::new_v7()).collect()
+        (0..count)
+            .map(|_| novarocks_cluster_types::testkit::worker_process_id())
+            .collect()
     }
 
     /// Two fragments with one completed scan and one gather boundary. The
@@ -924,7 +926,7 @@ mod tests {
     fn empty_eligible_backend_set_refuses_distributed_scheduling() {
         let error = build_attempt_schedule(
             execution(1),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &[],
             &scan_edge_inputs(BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
@@ -942,7 +944,7 @@ mod tests {
     #[test]
     fn runtime_splits_fan_out_and_freeze_exchange_membership() {
         let execution = execution(1);
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = backends(3);
         let schedule = build_scan_edge(
             execution,
@@ -1001,7 +1003,7 @@ mod tests {
     fn single_unit_runtime_scan_uses_one_task_with_runtime_assignment() {
         let schedule = build_scan_edge(
             execution(1),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &backends(3),
             BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::SingleUnit,
@@ -1031,7 +1033,7 @@ mod tests {
         });
         let schedule = build_attempt_schedule(
             execution(1),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &backends(3),
             &inputs,
             #[cfg(novarocks_dev_controls)]
@@ -1066,7 +1068,7 @@ mod tests {
         };
         let schedule = build_attempt_schedule(
             execution(1),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &backends(3),
             &inputs,
             #[cfg(novarocks_dev_controls)]
@@ -1085,7 +1087,7 @@ mod tests {
 
     #[test]
     fn frozen_units_have_exact_task_assignments() {
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = backends(3);
         let frozen = build_scan_edge(
             execution(2),
@@ -1119,7 +1121,7 @@ mod tests {
     #[test]
     fn empty_static_scan_keeps_one_fragment_task_without_scan_assignment() {
         let execution = execution(1);
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = backends(3);
         let scheduling = scan_edge_inputs(BackendScanWork::Empty);
         let scan_fragment_id = scheduling
@@ -1155,7 +1157,7 @@ mod tests {
             .find_map(|fragment| fragment.scans.first().map(|scan| scan.scan))
             .expect("the stream-edge fixture reads one provider");
         let execution = execution(1);
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = backends(3);
         let stage = StageId::new(1).unwrap();
         let mut tasks = backends
@@ -1198,7 +1200,7 @@ mod tests {
 
     #[test]
     fn maximum_frozen_unit_count_stays_compact_and_exact() {
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = backends(3);
         let schedule = build_scan_edge(
             execution(1),
@@ -1236,7 +1238,7 @@ mod tests {
 
     #[test]
     fn a_new_attempt_mints_an_entirely_new_identity_manifest() {
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = backends(3);
         let first = build_scan_edge(
             execution(1),
@@ -1287,7 +1289,7 @@ mod tests {
     #[test]
     fn eligible_backend_set_order_cannot_change_the_schedule() {
         let execution = execution(1);
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let mut forward = backends(3);
         let mut reverse = forward.clone();
         reverse.reverse();
@@ -1352,7 +1354,7 @@ mod tests {
 
         let schedule = build_scan_edge(
             execution(1),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &backends(1),
             BackendScanWork::Empty,
         );
@@ -1377,11 +1379,11 @@ mod tests {
     fn controlled_single_fragment_placement_requires_the_retained_exact_process() {
         let execution =
             QueryExecutionId::new(QueryId::new(53, 59), AttemptId::new(1).unwrap()).unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let backends = [
-            WorkerProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ];
         let plan = scan_edge_inputs(BackendScanWork::RuntimeSplits {
             placement: RuntimeSplitPlacement::SingleUnit,
@@ -1412,7 +1414,7 @@ mod tests {
                 coordinator,
                 &backends,
                 &plan,
-                Ok(Some(WorkerProcessId::new_v7()))
+                Ok(Some(novarocks_cluster_types::testkit::worker_process_id()))
             )
             .unwrap_err()
             .to_string()

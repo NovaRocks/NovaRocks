@@ -764,10 +764,8 @@ mod tests {
 
     #[test]
     fn management_backend_projection_preserves_original_typed_rows() {
-        use novarocks_cluster_types::WorkerProcessId;
-
         let service = Arc::new(crate::topology::ClusterWorkerService::new_transient_for_test(1));
-        let announcer = WorkerProcessId::new_v7();
+        let announcer = novarocks_cluster_types::testkit::worker_process_id();
         service
             .register_backend("127.0.0.1:9071".parse().unwrap(), announcer)
             .unwrap();

@@ -832,7 +832,7 @@ fn finite_exchange_update_uses_the_same_created_descriptor_and_idempotent_receip
     assert!(!edges.is_empty());
     let mut actual = ScriptedExchangeUpdates::new(descriptor.clone());
     let request = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![TaskDomainUpdate::OpenExchangeEdges {
             version: EdgeOpenVersion::FIRST,
@@ -877,7 +877,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
     assert!(descriptor.topology().edge(foreign).is_none());
     let mut actual = ScriptedExchangeUpdates::new(descriptor.clone());
     let bad = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![
             TaskDomainUpdate::OpenExchangeEdges {
@@ -897,7 +897,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
         tonic::Code::FailedPrecondition
     );
     let valid = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![TaskDomainUpdate::OpenExchangeEdges {
             version: EdgeOpenVersion::FIRST,
@@ -924,7 +924,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
         destination: descriptor.identity(),
     };
     let bad = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![domain],
     )
@@ -933,7 +933,7 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
     let original = descriptor.topology().outbound().first().unwrap();
     let member = original.destinations().first().unwrap().task();
     let close = UpdateTask::try_new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
         vec![TaskDomainUpdate::CloseExchangeDestination {
             version: DomainVersion::FIRST,

@@ -676,7 +676,6 @@ mod tests {
         task_execution::sources::AttemptEstablishFacts,
     };
     use novarocks_attempt::port_output::AttemptAuthorization;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{
         AdmissionTicketId, LeaseSequence, LeaseValidFor, OperationEnvelope, OperationKind,
         ParticipationRef, RenewParticipationLease, UpdateParticipation,
@@ -742,9 +741,17 @@ mod tests {
         };
         let execution =
             QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
-        let first = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
-        let second = ParticipationRef::new(execution, coordinator, WorkerProcessId::new_v7());
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let first = ParticipationRef::new(
+            execution,
+            coordinator,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let second = ParticipationRef::new(
+            execution,
+            coordinator,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         let original_facts = AttemptEstablishFacts::freeze(
             Default::default(),
             [(first, 11), (second, 22)].map(|(participation, participant_id)| {
@@ -773,7 +780,7 @@ mod tests {
         assert_eq!(next_payload.get(), 14);
         let material = Arc::new(material);
         let requests = FrozenSendRequests::with_establish(material.clone());
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let intent = |payload: PayloadRef, ticket: u8| ProtocolIntent::EstablishParticipation {
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
@@ -839,11 +846,11 @@ mod tests {
     fn core_renewal_projects_inline_with_its_exact_wire_identity() {
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let original = RenewParticipationLease::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             LeaseSequence::INITIAL.next().unwrap(),
             LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
@@ -879,7 +886,7 @@ mod tests {
                 execution,
                 StageId::new(ordinal).unwrap(),
                 TaskId::new(ordinal).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             )
         };
         let (producer, destination) = (task(1), task(2));
@@ -909,7 +916,7 @@ mod tests {
                 },
             ),
         ] {
-            let operation = TaskOperationId::new_v7();
+            let operation = novarocks_execution_types::testkit::task_operation_id();
             let original = UpdateTask::try_new(operation, producer, vec![original]).unwrap();
             let passive = ProtocolIntent::UpdateTask {
                 envelope: original.envelope(),
@@ -1000,7 +1007,7 @@ mod tests {
             execution,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let node = PlanNodeId::new(7).unwrap();
         let original = wire_split_assignment(SplitAssignment {
@@ -1021,7 +1028,7 @@ mod tests {
         };
         let payload = store.install(&row).unwrap().unwrap();
         let envelope = OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::UpdateTask,
         );
         let passive = ProtocolIntent::UpdateTask {

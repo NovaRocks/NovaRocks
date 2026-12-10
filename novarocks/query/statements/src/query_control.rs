@@ -221,7 +221,7 @@ pub struct QueryControlSessionGeometry {
 #[cfg(any(test, novarocks_dev_controls))]
 impl Default for QueryApplicationControl {
     fn default() -> Self {
-        Self::new(novarocks_cluster_types::CoordinatorProcessId::new_v7())
+        Self::new(novarocks_cluster_types::testkit::coordinator_process_id())
     }
 }
 impl QueryApplicationControl {

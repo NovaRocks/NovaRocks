@@ -1222,7 +1222,7 @@ mod observation_authorization_tests {
         assert!(owner.freeze(3, deadline, true).is_err());
         let references = owner.0.lock().unwrap().as_ref().unwrap().references.clone();
         for (index, reference) in references.iter().enumerate() {
-            let process = WorkerProcessId::new_v7();
+            let process = novarocks_cluster_types::testkit::worker_process_id();
             RoleProcessReceipt {
                 schema_version: 1,
                 session_id: reference.session_id.clone(),

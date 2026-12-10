@@ -125,7 +125,6 @@ impl ExecutionHealth {
 mod tests {
     use super::*;
     use crate::runtime::task::ExecutionFailure;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_failure_types::{
         FailureClass, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
@@ -151,7 +150,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(741, 742), AttemptId::new(23).unwrap()).unwrap(),
             StageId::new(7).unwrap(),
             TaskId::new(19).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

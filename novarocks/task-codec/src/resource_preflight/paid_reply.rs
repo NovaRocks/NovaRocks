@@ -346,7 +346,6 @@ fn layout_contains_open_edges(wire: &WireField) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_types::identity::TaskOperationId;
     use novarocks_execution_types::operation::{OperationOutcome, OperationResult};
     use prost::Message;
 
@@ -363,7 +362,7 @@ mod tests {
     // independent wire/semantic oracle; ordinary owner tests maintain it.
     #[test]
     fn registered_model_decodes_a_default_reply_above_one_eighth_of_its_wire_limit() {
-        let id = TaskOperationId::new_v7();
+        let id = novarocks_execution_types::testkit::task_operation_id();
         let receipt = crate::operation::encode_receipt(
             id,
             OperationResult::Verdict {
@@ -438,16 +437,15 @@ mod tests {
 
     #[test]
     fn layout_bound_covers_repeated_typed_identity_and_generated_arrays_in_both_wire_forms() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::identity::TaskIdentity;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let id = TaskOperationId::new_v7();
+        let id = novarocks_execution_types::testkit::task_operation_id();
         for packed in [false, true] {
             let mut edges = Vec::new();
             for value in 1..=crate::domain::MAX_OPEN_EDGES {

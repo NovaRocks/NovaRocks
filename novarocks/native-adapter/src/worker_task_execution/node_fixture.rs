@@ -20,7 +20,7 @@
 //! The metadata fixture pauses the real preparation callback. Its weak view
 //! neither accepts a conclusion nor creates replacement preparation authority.
 
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::{
     execution_health::ExecutionHealth, task::ExecutionFailure, task_control::TaskExecutionControl,
 };
@@ -245,7 +245,7 @@ impl RpcNodeFixture {
             .control
             .begin_status_subscription(
                 participation,
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 self.deadline(),
                 1,
                 0,
@@ -295,10 +295,12 @@ impl RpcNodeFixture {
         );
     }
     pub fn establish_with(&self, participation: ParticipationRef, contents: ParticipationContents) {
-        let ticket =
-            AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes()).unwrap();
+        let ticket = AdmissionTicketId::try_from_bytes(
+            novarocks_execution_types::testkit::task_operation_id().to_bytes(),
+        )
+        .unwrap();
         let request = AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
             self.control.admission_epoch_capability(),
@@ -313,7 +315,7 @@ impl RpcNodeFixture {
         drop(admitted);
         let result = await_original(self.control.establish(
             EstablishParticipation::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 participation,
                 ticket,
                 contents.catalog,
@@ -606,7 +608,7 @@ impl RpcNodePreparation {
     pub fn new(task: TaskIdentity) -> Self {
         let participation = ParticipationRef::new(
             task.query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             task.worker_process_id(),
         );
         Self::with_participation(
@@ -677,8 +679,13 @@ impl RpcNodePreparation {
             )
             .unwrap();
             let request = Arc::new(
-                CreateTask::try_new(TaskOperationId::new_v7(), participation, descriptor, vec![])
-                    .unwrap(),
+                CreateTask::try_new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                    descriptor,
+                    vec![],
+                )
+                .unwrap(),
             );
             let delivery = await_original(node.control.create(
                 request,
@@ -758,7 +765,7 @@ impl RpcNodePreparation {
         await_original(self.node.control.get_dynamic_filters(
             self.participation,
             novarocks_execution_types::FetchTaskDynamicFilters::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 self.task,
                 None,
             ),
@@ -775,7 +782,7 @@ impl RpcNodePreparation {
             .expect("the original Participation members");
         let quiesce = await_original(first.node.control.quiesce(
             novarocks_execution_types::QuiesceParticipation::new(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 first.participation,
             ),
             first.node.deadline(),
@@ -800,7 +807,7 @@ impl RpcNodePreparation {
         loop {
             let release = await_original(first.node.control.release(
                 novarocks_execution_types::ReleaseParticipation::new(
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     first.participation,
                 ),
                 first.node.deadline(),
@@ -865,7 +872,11 @@ impl RpcNodePreparation {
             PreparationStop::Cancel(reason) => {
                 drop(
                     await_original(self.node.control.cancel(
-                        CancelTask::new(TaskOperationId::new_v7(), self.task, reason),
+                        CancelTask::new(
+                            novarocks_execution_types::testkit::task_operation_id(),
+                            self.task,
+                            reason,
+                        ),
                         self.node.deadline(),
                     ))
                     .unwrap(),
@@ -875,7 +886,7 @@ impl RpcNodePreparation {
                 drop(
                     await_original(self.node.control.abort(
                         AbortParticipation::new(
-                            TaskOperationId::new_v7(),
+                            novarocks_execution_types::testkit::task_operation_id(),
                             self.participation,
                             cause,
                         ),
@@ -1006,12 +1017,18 @@ pub fn inspect_install(
     );
     let participation = ParticipationRef::new(
         task.query_execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         task.worker_process_id(),
     );
     node.establish(participation);
     let result = node.create(
-        CreateTask::try_new(TaskOperationId::new_v7(), participation, descriptor, vec![]).unwrap(),
+        CreateTask::try_new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+            descriptor,
+            vec![],
+        )
+        .unwrap(),
         input,
     );
     assert!(

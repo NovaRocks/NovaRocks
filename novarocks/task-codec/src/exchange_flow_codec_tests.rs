@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_proto_codec::ProtocolErrorKind;
@@ -27,7 +26,7 @@ fn task(attempt: u64, ordinal: u32) -> TaskIdentity {
         QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(attempt).unwrap()).unwrap(),
         StageId::new(ordinal).unwrap(),
         TaskId::new(ordinal).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 

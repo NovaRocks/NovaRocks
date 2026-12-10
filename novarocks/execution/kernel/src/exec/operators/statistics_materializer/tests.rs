@@ -20,7 +20,6 @@ use crate::exec::chunk::{ChunkSchema, RootArrayStorageLimits, borrowed_root_chun
 use crate::runtime::task::io::{
     ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootResultWriteSpec,
 };
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_local_program::arrow_metadata_owner::{
@@ -247,7 +246,7 @@ fn permit() -> RootInputPermit {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         contract: Arc::new(RootOutputContract::new(
             RootProfileId::V1,

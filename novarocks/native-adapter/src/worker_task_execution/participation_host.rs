@@ -2222,7 +2222,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
 
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::ConfidentialContent;
     use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, CredentialDomainId, CredentialEpoch, DomainVersion,
@@ -2284,8 +2283,8 @@ mod tests {
     fn participation(attempt: u64) -> ParticipationRef {
         ParticipationRef::new(
             execution_id(attempt),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -2889,7 +2888,7 @@ mod tests {
         assert!(fixture.create_instance(identity).is_err());
         let other_reference = ParticipationRef::new(
             identity.query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             identity.worker_process_id(),
         );
         assert!(fixture.create_instance(other_reference).is_err());

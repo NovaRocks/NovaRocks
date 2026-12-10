@@ -122,7 +122,7 @@ mod tests {
     }
 
     fn responder(drain: Arc<WorkerDrainState>) -> (WorkerHeartbeatResponder, WorkerProcessId) {
-        let process_id = WorkerProcessId::new_v7();
+        let process_id = novarocks_cluster_types::testkit::worker_process_id();
         let descriptor = WorkerProcessDescriptor::try_new(
             process_id,
             RuntimeEndpoint::new("be-0.internal", 9090).expect("endpoint"),

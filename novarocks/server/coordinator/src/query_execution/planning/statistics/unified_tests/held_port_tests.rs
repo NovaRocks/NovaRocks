@@ -230,7 +230,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             runtime.handle().clone(),
             Arc::new(StatisticsNoStart),
             novarocks_execution_types::QueryProcessNamespace::new(0x9b1),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,

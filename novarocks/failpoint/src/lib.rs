@@ -877,7 +877,7 @@ mod typed {
         let root = super::tests::unique_temp_root("replaced-trigger");
         fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let execution = QueryExecutionId::new(
             novarocks_execution_types::QueryId::new(7, 9),
             AttemptId::new(1).unwrap(),
@@ -1217,14 +1217,13 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn concurrent_binders_cannot_republish_a_consumed_token() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         use std::sync::{Arc, Barrier};
 
         let root = unique_temp_root("concurrent-bind");
         std::fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         for round in 0..32 {
             let execution =
                 QueryExecutionId::new(QueryId::new(7, round), AttemptId::new(1).unwrap()).unwrap();
@@ -1263,7 +1262,6 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn failed_binding_restores_the_arm_without_overwriting_a_trigger() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
         let root = unique_temp_root("refused-bind");
@@ -1271,7 +1269,7 @@ mod tests {
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
         let execution =
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let arm = arm_path(&root, 0, kind);
         let trigger = trigger_path(&root, 0, kind);
         std::fs::write(&arm, "token=next\nbackend_index=0\n").unwrap();

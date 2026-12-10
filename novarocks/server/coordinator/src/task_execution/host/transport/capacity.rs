@@ -306,7 +306,7 @@ mod tests {
                 .unwrap();
         let generation = Generation::new(1).unwrap();
         let scope = ledger.open_scope_next(None, generation).unwrap();
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let (mut parent, mut metadata) = scope
             .reserve_next(
                 generation,

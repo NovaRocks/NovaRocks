@@ -72,7 +72,7 @@ fn original_establish_quote_counts_nonempty_query_options_and_all_original_field
     let quote = quotes[&participation];
     assert_eq!(quote.queued_bytes, expected);
     assert_ne!(quote.queued_bytes, expected - option_bytes);
-    let operation_id = TaskOperationId::new_v7();
+    let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let intent = OperationIntent::EstablishParticipation {
         envelope: OperationEnvelope::with_default_wait(
             operation_id,

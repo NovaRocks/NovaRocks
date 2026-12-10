@@ -693,7 +693,7 @@ mod tests {
                 vec![LiveWorkerTarget::new(
                     0,
                     WorkerProcessDescriptor::try_new(
-                        novarocks_cluster_types::WorkerProcessId::new_v7(),
+                        novarocks_cluster_types::testkit::worker_process_id(),
                         RuntimeEndpoint::new("127.0.0.1", 19010).unwrap(),
                         RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
                         "test-deployment",

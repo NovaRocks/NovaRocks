@@ -647,8 +647,8 @@ mod tests {
     #[test]
     fn bare_reply_capacity_refusals_match_prost_in_the_batch() {
         let refused = [
-            encode_reply_capacity_refusal(TaskOperationId::new_v7()),
-            encode_reply_capacity_refusal(TaskOperationId::new_v7()),
+            encode_reply_capacity_refusal(novarocks_execution_types::testkit::task_operation_id()),
+            encode_reply_capacity_refusal(novarocks_execution_types::testkit::task_operation_id()),
         ];
         let reply = novarocks::ApplyTaskOperationsResponse {
             receipts: refused.to_vec(),
@@ -701,14 +701,14 @@ mod tests {
         .unwrap();
         let (participation, _) = super::super::observation_test_identity();
         let ticket = AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             LeaseValidFor::new(std::time::Duration::from_secs(1)).unwrap(),
             novarocks_execution_types::task_execution::identity::AdmissionEpochCapability::try_from_bytes([42; 16]).unwrap(),
         );
         let ordinary = encode_acquire_participation_admission_ticket(ticket);
         let control = encode_quiesce_participation(QuiesceParticipation::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
         ));
         let path = FieldPath::root("request");
@@ -791,7 +791,6 @@ mod tests {
 
     #[test]
     fn scalar_bound_covers_a_quiesce_with_maximum_fence_and_count() {
-        use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
         use novarocks_execution_types::status::{SAFE_DETAIL_MAX_BYTES, SafeDetail};
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
@@ -802,10 +801,10 @@ mod tests {
         .unwrap();
         let participation = ParticipationRef::new(
             execution,
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let decoded = DecodedOperation::QuiesceParticipation(QuiesceParticipation::new(
             operation_id,
             participation,
@@ -926,7 +925,7 @@ mod tests {
 
         let (participation, _) = super::super::observation_test_identity();
         let receipt = encode_receipt(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationResult::Verdict {
                 outcome: OperationOutcome::Accepted,
                 detail: None,
@@ -964,7 +963,7 @@ mod tests {
     #[test]
     fn borrowed_create_uses_the_original_codec_at_length_prefix_boundaries() {
         let envelope = OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
         for (fragment, metadata) in [(0, 0), (1, 1), (127, 128), (16384, 3), (70000, 200000)] {

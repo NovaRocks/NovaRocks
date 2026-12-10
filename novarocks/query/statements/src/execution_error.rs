@@ -470,7 +470,6 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
 mod boundary_tests {
     use super::*;
     use crate::api::QueryExecutionError;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::failure::{
         FailureEvidence, ResourceDimension, ResourceFacts, ResourceScope,
     };
@@ -482,7 +481,7 @@ mod boundary_tests {
             QueryExecutionId::new(QueryId::new(61, 21), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(3).unwrap(),
             TaskId::new(id).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     #[test]
@@ -789,7 +788,7 @@ mod boundary_tests {
     }
     #[test]
     fn only_actual_backend_loss_can_request_a_replacement_process() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         for reason in [
             QueryFailureReason::TransportDeadline,
             QueryFailureReason::TransportRefused,

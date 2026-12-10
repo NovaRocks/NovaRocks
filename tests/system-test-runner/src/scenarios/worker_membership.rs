@@ -1604,7 +1604,7 @@ mod binding_tests {
             target_session_id: "original-session".into(),
             statement_run_token: "fired".into(),
             backend_index: 1,
-            worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7().to_string(),
+            worker_process_id: novarocks_cluster_types::testkit::worker_process_id().to_string(),
             query_id_hi: -11,
             query_id_lo: 12,
             attempt_id: 1,

@@ -356,7 +356,6 @@ impl TaskCompletionSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::transaction::{RuntimeLedger, ScopeHandle};
     use novarocks_control_runtime_core::{
         capacity::ResourceVector,
@@ -479,7 +478,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(531, 532), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let (roles, admitted) = TaskCompletionSet::from_admitted(
             identity,

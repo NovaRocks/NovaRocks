@@ -46,7 +46,6 @@ use novarocks_attempt::{
     input::{AttemptInput, ExecutorFact, QueuedInputGrantRef, SendGeneration},
     operation::OperationDispatchResult as PassiveDispatch,
 };
-use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{
@@ -293,15 +292,19 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     let mut wc = Governed::for_rpc_origin(Some(&peer.control_endpoint));
     let handle = Handle::current();
     let mut data = CoordinatorDataRuntime::new(handle.clone());
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let execution =
         QueryExecutionId::new(QueryId::new(0x7a5c, 7), AttemptId::new(1).unwrap()).unwrap();
     let activation = AttemptActivationIdentity::from_parts(1, execution, 1);
-    let participation = ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+    let participation = ParticipationRef::new(
+        execution,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        backend,
+    );
     peer.expect_transport_unknown();
     peer.accept_abort(participation);
     let protocol = ProtocolIntent::AbortParticipation(AbortParticipation::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation,
         AbortCause::QueryFailed,
     ));

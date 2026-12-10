@@ -3327,7 +3327,6 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
@@ -3355,9 +3354,7 @@ pub(crate) mod tests {
         CodecOwnedContent, ContentFingerprint, DomainVersion, EdgeOpenVersion, ExchangeEdgeId,
         PlanNodeId, SplitOffer, SplitSequence,
     };
-    use novarocks_execution_types::task_execution::identity::{
-        ParticipationRef, TaskIdentity, TaskOperationId,
-    };
+    use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
     use novarocks_execution_types::task_execution::operation::{
         CreateTask, OperationEnvelope, OperationKind, OperationOutcome, ParticipationDomainUpdate,
         ReleaseParticipation, TaskDomainUpdate,
@@ -3586,7 +3583,7 @@ pub(crate) mod tests {
             execution(query),
             StageId::new(stage).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -4172,7 +4169,7 @@ pub(crate) mod tests {
         );
         let participation = ParticipationRef::new(
             consumer.query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             consumer.worker_process_id(),
         );
         let capabilities = TaskInboundCapabilities::new();
@@ -5130,7 +5127,7 @@ pub(crate) mod tests {
                     version: EdgeOpenVersion::FIRST,
                     edges: vec![ExchangeEdgeId::new(1).expect("nonzero edge")],
                 },
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
             )
             .expect_err("no prepared fragment exists");
         assert_backend_preparation_refusal(
@@ -5288,7 +5285,7 @@ pub(crate) mod tests {
                             version: EdgeOpenVersion::FIRST,
                             edges: vec![ExchangeEdgeId::new(9).expect("nonzero edge")],
                         },
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                     )
                     .expect_err("an unfrozen edge cannot be opened");
                 use novarocks_execution_types::{
@@ -5313,7 +5310,7 @@ pub(crate) mod tests {
                         version: EdgeOpenVersion::FIRST,
                         edges: vec![edge],
                     },
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                 )
                 .expect("a frozen edge opens at version one");
             },
@@ -5362,7 +5359,7 @@ pub(crate) mod tests {
                     consumer.query_execution_id(),
                     consumer.stage_id(),
                     consumer.task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 );
                 let close = |destination| TaskDomainUpdate::CloseExchangeDestination {
                     version: DomainVersion::FIRST,
@@ -5373,7 +5370,7 @@ pub(crate) mod tests {
                     host.apply_task_domain(
                         descriptor,
                         &close(replacement_process),
-                        TaskOperationId::new_v7()
+                        novarocks_execution_types::testkit::task_operation_id()
                     )
                     .is_err()
                 );
@@ -5386,18 +5383,26 @@ pub(crate) mod tests {
                     .clone();
                 assert!(!gate.is_normally_canceled());
 
-                host.apply_task_domain(descriptor, &close(consumer), TaskOperationId::new_v7())
-                    .expect("exact destination closes");
+                host.apply_task_domain(
+                    descriptor,
+                    &close(consumer),
+                    novarocks_execution_types::testkit::task_operation_id(),
+                )
+                .expect("exact destination closes");
                 assert!(gate.is_normally_canceled());
-                host.apply_task_domain(descriptor, &close(consumer), TaskOperationId::new_v7())
-                    .expect("repeat close is harmless");
+                host.apply_task_domain(
+                    descriptor,
+                    &close(consumer),
+                    novarocks_execution_types::testkit::task_operation_id(),
+                )
+                .expect("repeat close is harmless");
                 host.apply_task_domain(
                     descriptor,
                     &TaskDomainUpdate::OpenExchangeEdges {
                         version: EdgeOpenVersion::FIRST,
                         edges: vec![edge],
                     },
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                 )
                 .expect("edge grant after close is recorded");
                 assert!(
@@ -5446,7 +5451,7 @@ pub(crate) mod tests {
                             novarocks_proto::filter::RuntimeFilterEnvelope::default(),
                         )),
                     },
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                 )
                 .expect("the participation host accepts it");
                 assert_eq!(facts.dynamic_filters_delivered.load(Ordering::SeqCst), 1);
@@ -5512,7 +5517,11 @@ pub(crate) mod tests {
             ),
         );
                 let rejection = host
-                    .apply_task_domain(descriptor, &update, TaskOperationId::new_v7())
+                    .apply_task_domain(
+                        descriptor,
+                        &update,
+                        novarocks_execution_types::testkit::task_operation_id(),
+                    )
                     .expect_err("a filter envelope is not a split batch");
                 assert_backend_preparation_refusal(
                     &rejection,
@@ -5559,7 +5568,7 @@ pub(crate) mod tests {
                             Vec::new(),
                             SplitOffer::Seal,
                         ),
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                     )
                     .expect_err("two plan nodes is not one assignment");
                 assert_backend_preparation_refusal(
@@ -5605,7 +5614,7 @@ pub(crate) mod tests {
                         Vec::new(),
                         SplitOffer::Seal,
                     ),
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                 )
                 .expect("a terminal marker needs no provider payload");
             },
@@ -5650,7 +5659,7 @@ pub(crate) mod tests {
                     SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, false)
                         .expect("one split"),
                 ),
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
             )
             .expect_err("no typed connector read execution exists");
                 assert_backend_preparation_refusal(
@@ -6712,7 +6721,7 @@ pub(crate) mod tests {
         let host = Arc::new(CountingHost::from_rpc_host(rpc_host));
         let participation = ParticipationRef::new(
             descriptor.identity().query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             descriptor.identity().worker_process_id(),
         );
         // A held activation callback occupies this Participation's original
@@ -6753,7 +6762,7 @@ pub(crate) mod tests {
             CallbackPause(gate)
         });
         let request = CreateTask::try_new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             descriptor.clone(),
             vec![],
@@ -6896,7 +6905,7 @@ pub(crate) mod tests {
                             control
                                 .abort(
                                     novarocks_execution_types::AbortParticipation::new(
-                                        TaskOperationId::new_v7(),
+                                        novarocks_execution_types::testkit::task_operation_id(),
                                         participation,
                                         AbortCause::QueryFailed,
                                     ),
@@ -6908,7 +6917,7 @@ pub(crate) mod tests {
                             control
                                 .quiesce(
                                     novarocks_execution_types::QuiesceParticipation::new(
-                                        TaskOperationId::new_v7(),
+                                        novarocks_execution_types::testkit::task_operation_id(),
                                         participation,
                                     ),
                                     deadline,
@@ -6986,7 +6995,7 @@ pub(crate) mod tests {
             drop(
                 await_original(node.control.abort(
                     novarocks_execution_types::AbortParticipation::new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         participation,
                         AbortCause::QueryFailed,
                     ),
@@ -7409,7 +7418,7 @@ pub(crate) mod tests {
     ) {
         let participation = ParticipationRef::new(
             task.query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             task.worker_process_id(),
         );
         let node = super::super::tests::node_fixture::RpcNodeFixture::start(
@@ -7492,7 +7501,7 @@ pub(crate) mod tests {
             Self::with_settings(query, 1, 256 * 1024 * 1024, true)
         }
         fn with_settings(query: i64, dop: i32, legacy_root_bytes: usize, profile: bool) -> Self {
-            let backend = WorkerProcessId::new_v7();
+            let backend = novarocks_cluster_types::testkit::worker_process_id();
             let facts = Arc::new(StubParticipationFacts::default());
             facts.set_participation_dop(dop);
             facts.query_options.lock().unwrap().enable_profile = profile;
@@ -7522,8 +7531,11 @@ pub(crate) mod tests {
                 counting.inner.execution_runtime.execution_health(),
                 1,
             );
-            let participation =
-                ParticipationRef::new(execution(query), CoordinatorProcessId::new_v7(), backend);
+            let participation = ParticipationRef::new(
+                execution(query),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                backend,
+            );
             node.establish(participation);
             Self {
                 node,
@@ -7545,7 +7557,7 @@ pub(crate) mod tests {
                 .control
                 .begin_status_subscription(
                     self.participation,
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     self.node.deadline(),
                     1,
                     0,
@@ -7573,7 +7585,10 @@ pub(crate) mod tests {
             drop(stream);
             let original = await_original(self.node.control.get_final_task_info(
                 self.participation,
-                novarocks_execution_types::GetFinalTaskInfo::new(TaskOperationId::new_v7(), key),
+                novarocks_execution_types::GetFinalTaskInfo::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    key,
+                ),
                 self.node.deadline(),
             ))
             .expect("original Task final-info R");
@@ -7604,7 +7619,7 @@ pub(crate) mod tests {
         {
             self.node.control.begin_root_read(
                 self.participation,
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 self.node.deadline(),
                 request,
             )
@@ -7613,7 +7628,7 @@ pub(crate) mod tests {
             let original =
                 super::super::tests::node_fixture::await_original(self.node.control.quiesce(
                     novarocks_execution_types::QuiesceParticipation::new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         self.participation,
                     ),
                     self.node.deadline(),
@@ -7631,7 +7646,7 @@ pub(crate) mod tests {
             let original =
                 super::super::tests::node_fixture::await_original(self.node.control.abort(
                     novarocks_execution_types::AbortParticipation::new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         self.participation,
                         AbortCause::QueryFailed,
                     ),
@@ -7648,7 +7663,10 @@ pub(crate) mod tests {
             loop {
                 let original =
                     super::super::tests::node_fixture::await_original(self.node.control.release(
-                        ReleaseParticipation::new(TaskOperationId::new_v7(), self.participation),
+                        ReleaseParticipation::new(
+                            novarocks_execution_types::testkit::task_operation_id(),
+                            self.participation,
+                        ),
                         self.node.deadline(),
                     ))
                     .unwrap();
@@ -7695,7 +7713,7 @@ pub(crate) mod tests {
             );
             let operation = novarocks_task_codec::operation::encode_create_task(
                 OperationEnvelope::with_default_wait(
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     OperationKind::CreateTask,
                 ),
                 &body.frozen_bytes(),
@@ -8365,7 +8383,7 @@ pub(crate) mod tests {
             let abort = std::thread::spawn(move || {
                 super::super::tests::node_fixture::await_original(control.abort(
                     novarocks_execution_types::AbortParticipation::new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         participation,
                         cause,
                     ),
@@ -8573,7 +8591,10 @@ pub(crate) mod tests {
         let release = std::thread::spawn(move || {
             loop {
                 let original = super::super::tests::node_fixture::await_original(control.release(
-                    ReleaseParticipation::new(TaskOperationId::new_v7(), participation),
+                    ReleaseParticipation::new(
+                        novarocks_execution_types::testkit::task_operation_id(),
+                        participation,
+                    ),
                     deadline,
                 ))
                 .unwrap();
@@ -9788,7 +9809,7 @@ pub(crate) mod tests {
                     identity.query_execution_id(),
                     StageId::new(2).expect("nonzero stage"),
                     TaskId::new(1).expect("nonzero task"),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 UniqueId::new(900, 901),
                 RuntimeEndpoint::new("127.0.0.1", 9060).expect("a legal endpoint"),
@@ -10747,7 +10768,7 @@ pub(crate) mod tests {
             *host.retire_pause.lock().unwrap() = Some(gate);
             let accepted = node.create(
                 CreateTask::try_new(
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     participation,
                     descriptor.clone(),
                     vec![],
@@ -10805,7 +10826,7 @@ pub(crate) mod tests {
                 node.control.update_task(
                     participation,
                     novarocks_execution_types::UpdateTask::try_new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         identity,
                         vec![split_intent(
                             PlanNodeId::new(SCAN_NODE).unwrap(),
@@ -10914,7 +10935,7 @@ pub(crate) mod tests {
             let (node, participation) = original_node_for(&host, identity);
             let accepted = node.create(
                 CreateTask::try_new(
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     participation,
                     descriptor.clone(),
                     vec![],
@@ -10941,7 +10962,7 @@ pub(crate) mod tests {
                 node.control.update_task(
                     participation,
                     novarocks_execution_types::UpdateTask::try_new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         identity,
                         vec![split_intent(
                             PlanNodeId::new(SCAN_NODE).unwrap(),
@@ -10984,7 +11005,7 @@ pub(crate) mod tests {
             drop(
                 await_original(node.control.abort(
                     novarocks_execution_types::AbortParticipation::new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         participation,
                         AbortCause::QueryFailed,
                     ),
@@ -11276,7 +11297,7 @@ pub(crate) mod tests {
                     identity.query_execution_id(),
                     StageId::new(2).expect("nonzero stage"),
                     TaskId::new(1).expect("nonzero task"),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 UniqueId::new(900, 901),
                 RuntimeEndpoint::new("127.0.0.1", 9060).expect("a legal endpoint"),

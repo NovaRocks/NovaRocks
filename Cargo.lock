@@ -3332,6 +3332,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-stream",
  "tower 0.5.2",
+ "uuid",
 ]
 
 [[package]]
@@ -3369,7 +3370,6 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
- "arrow-cast",
  "arrow-data",
  "arrow-schema",
  "novarocks-failure-types",
@@ -3738,7 +3738,6 @@ dependencies = [
  "novarocks-config-declaration",
  "novarocks-config-value",
  "novarocks-connector-contract",
- "novarocks-execution",
  "novarocks-failpoint",
  "novarocks-failure-types",
  "novarocks-fs",
@@ -3954,6 +3953,7 @@ dependencies = [
  "tonic-build",
  "tower 0.5.2",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

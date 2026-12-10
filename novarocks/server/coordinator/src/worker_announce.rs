@@ -147,7 +147,7 @@ mod tests {
         };
         let coordinator = Arc::new(trust("registration-test"));
         let worker = trust("registration-test");
-        let worker_id = WorkerProcessId::new_v7();
+        let worker_id = novarocks_cluster_types::testkit::worker_process_id();
         worker
             .bind_process_identity(RpcProcessIdentity::Worker(worker_id))
             .unwrap();

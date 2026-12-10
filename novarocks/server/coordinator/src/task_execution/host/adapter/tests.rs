@@ -471,7 +471,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         runtime.retire_input(actor, input).unwrap();
     }
 
-    let other = WorkerProcessId::new_v7();
+    let other = novarocks_cluster_types::testkit::worker_process_id();
     let occupy = |backend, items| {
         scope
             .reserve_next(
@@ -599,7 +599,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         .fill(post(AttemptInput::StartProtocol))
         .unwrap();
     let key = SendKey {
-        operation: TaskOperationId::new_v7(),
+        operation: novarocks_execution_types::testkit::task_operation_id(),
         generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
     };
     let mut receipt = registered

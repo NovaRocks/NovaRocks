@@ -974,7 +974,7 @@ mod tests {
 
     #[test]
     fn an_edges_sender_ordinal_must_be_below_its_sender_count() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         assert_eq!(
             edge(1, 10, vec![destination(task(2, 1, backend), 10)], 3, 3),
             Err(DescriptorError::SenderOrdinalOutOfRange {
@@ -994,7 +994,7 @@ mod tests {
     /// edge reads the same position.
     #[test]
     fn an_edges_sender_position_is_shared_by_every_destination() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let edge = edge(
             4,
             10,
@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn an_edge_needs_destinations_that_all_sit_on_its_node() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         assert_eq!(
             edge(1, 10, Vec::new(), 0, 1),
             Err(DescriptorError::EdgeWithoutDestinations(edge_id(1)))
@@ -1042,7 +1042,7 @@ mod tests {
 
     #[test]
     fn an_edges_destination_set_is_a_set_on_both_addresses() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let target = task(2, 1, backend);
         let repeated = destination(target, 10);
         assert_eq!(
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn an_inbound_nodes_sender_count_is_exactly_its_frozen_source_set() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         assert_eq!(
             ExchangeInbound::try_new(
                 FragmentNodeId::new(10),
@@ -1167,7 +1167,7 @@ mod tests {
 
     #[test]
     fn topology_rejects_duplicate_edges_and_duplicate_inbound_nodes() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let random_edge = |id: u32| {
             ExchangeEdge::try_new(
                 edge_id(id),
@@ -1209,7 +1209,7 @@ mod tests {
 
     #[test]
     fn descriptor_holds_the_exact_outbound_edge_facts() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let outbound = vec![
             ExchangeEdge::try_new(
                 edge_id(1),
@@ -1254,7 +1254,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_rejects_duplicate_split_nodes() {
-        let identity = task(1, 1, WorkerProcessId::new_v7());
+        let identity = task(1, 1, novarocks_cluster_types::testkit::worker_process_id());
         let node = PlanNodeId::new(3).expect("nonnegative");
         assert_eq!(
             TaskDescriptor::try_new(
@@ -1270,7 +1270,7 @@ mod tests {
 
     #[test]
     fn descriptor_equality_is_an_exact_comparison_of_typed_facts() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let identity = task(9, 1, backend);
         let source_a = task(1, 1, backend);
         let source_b = task(1, 2, backend);
@@ -1303,7 +1303,7 @@ mod tests {
     #[test]
     fn the_descriptor_exposes_its_typed_facts() {
         let descriptor = descriptor(
-            task(1, 1, WorkerProcessId::new_v7()),
+            task(1, 1, novarocks_cluster_types::testkit::worker_process_id()),
             Vec::new(),
             Vec::new(),
         );

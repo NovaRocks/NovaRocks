@@ -50,7 +50,7 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
     let parts = seed.freeze(lengths).unwrap();
     OperationIntent::CreateTask(CreateTaskIntent::new(
         novarocks_execution::task_execution::OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         ),
         identity,
@@ -203,7 +203,7 @@ fn apply_methods_advertise_their_own_response_limits() {
         ..TransportMessageLimits::DEFAULT
     };
     let transport = budget(limits, 48 * 1024 * 1024);
-    let worker = WorkerProcessId::new_v7();
+    let worker = novarocks_cluster_types::testkit::worker_process_id();
     let batches = encode_method_batches(
         vec![
             (false, encode_operation(&create(worker, 32)).unwrap()),
@@ -255,7 +255,7 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
             },
         ),
     ] {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let intent = create(backend, padding);
         let bytes = intent.encoded_protobuf_bytes().unwrap();
         let transport = budget(limits, 48 * 1024 * 1024);
@@ -312,7 +312,7 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intent = create(backend, 1024);
     let exact = intent.encoded_protobuf_bytes().unwrap()
         + novarocks_task_codec::operation::wire_size::apply_response_limit_size(
@@ -359,7 +359,7 @@ async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wire_limit_is_checked_before_any_queue_reservation() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intent = create(backend, 1024);
     let exact = intent.encoded_protobuf_bytes().unwrap();
     let limits = TransportMessageLimits {
@@ -389,7 +389,7 @@ async fn wire_limit_is_checked_before_any_queue_reservation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_impossible_queued_carrier_is_rejected_without_reserving_the_original_window() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let transport = TransportBudget::DEFAULT;
     let capacity = RequestWindows::for_transport(transport)
         .unwrap()
@@ -420,7 +420,7 @@ async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failu
     use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult, SendGeneration};
     use novarocks_coordination_types::AttemptActionId;
 
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let limits = TransportMessageLimits {
         ordinary_response_max_bytes: 32,
         control_response_max_bytes: 32,

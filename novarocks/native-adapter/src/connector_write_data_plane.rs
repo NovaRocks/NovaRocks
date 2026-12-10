@@ -570,8 +570,10 @@ mod tests {
             &fixture.token,
         ))
         .unwrap();
-        let replaced = BackendConnectorWriteObservationPort::new(WorkerProcessId::new_v7())
-            .with_test_controls(Arc::clone(&fixture.controls));
+        let replaced = BackendConnectorWriteObservationPort::new(
+            novarocks_cluster_types::testkit::worker_process_id(),
+        )
+        .with_test_controls(Arc::clone(&fixture.controls));
         assert!(
             replaced
                 .claim_append_hold(fixture.execution)

@@ -468,7 +468,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     let descriptors = peers
         .iter()
         .map(|peer| {
-            peer.bounded_root_descriptor(WorkerProcessId::new_v7())
+            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id())
                 .with_catalog_manifest(commitment)
                 .unwrap()
         })

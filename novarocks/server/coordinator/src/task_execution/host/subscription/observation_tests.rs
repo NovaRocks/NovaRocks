@@ -42,7 +42,7 @@ mod source_children_lifetime;
 
 use super::*;
 use novarocks_attempt::failure::AttemptFailure;
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
     actor_turn::ActorRuntime,
@@ -84,8 +84,8 @@ fn key() -> StreamKey {
     StreamKey {
         participation: ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: NonZeroU64::new(1).unwrap(),
     }
@@ -1732,7 +1732,7 @@ fn two_streams_decode_out_of_order_but_fill_their_original_ready_order_before_co
         participation: ParticipationRef::new(
             f.key.participation.query_execution_id(),
             f.key.participation.coordinator_process_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: f.key.generation,
     };
@@ -2777,7 +2777,7 @@ fn ordered_protocol_fixture(
     let mut start = start();
     let root = start.plan.graph.root;
     let root_task = start.plan.graph.tasks[&root.task_id()].clone();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let sibling = TaskIdentity::new(
         root.query_execution_id(),
         StageId::new(root.stage_id().get() + 1).unwrap(),

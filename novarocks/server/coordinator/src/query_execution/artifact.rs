@@ -1679,7 +1679,7 @@ mod tests {
         payload: &[u8],
         schema: &novarocks_execution::exec::chunk::ChunkSchemaRef,
     ) -> Result<novarocks_execution::exec::chunk::Chunk, String> {
-        use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+        use novarocks_cluster_types::UniqueId;
         use novarocks_execution::runtime::exchange::{
             ExchangeColumnBinding, ExchangeKey, ExchangePopResult, ExecutionExchangeRegistry,
         };
@@ -1715,7 +1715,7 @@ mod tests {
             .map_err(|source| source.to_string())?;
         let execution = QueryExecutionId::new(QueryId::new(13, 17), AttemptId::new(1).unwrap())
             .map_err(|error| error.to_string())?;
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let sender = TaskIdentity::new(
             execution,
             StageId::new(2).unwrap(),

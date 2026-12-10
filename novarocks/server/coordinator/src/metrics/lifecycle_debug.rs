@@ -500,7 +500,7 @@ mod tests {
         RuntimeFilterTerminalRollup {
             participants: vec![RuntimeFilterParticipantTerminalTelemetry {
                 participant: RuntimeFilterTerminalParticipant {
-                    process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                    process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 },
                 telemetry: RuntimeFilterParticipantTerminalTelemetryValue::Available(
                     RuntimeFilterParticipantTerminalDetails {

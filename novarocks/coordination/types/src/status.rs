@@ -146,7 +146,6 @@ pub fn classify_observed_task_transition(
 #[cfg(test)]
 mod accepted_cause_observation_tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{
         AbortCause, CancelReason, SafeDetail, TaskFailure, TaskIdentity, TaskOutputFacts,
         TaskState, TaskStatusVersion, TerminationDetail,
@@ -157,7 +156,7 @@ mod accepted_cause_observation_tests {
             QueryExecutionId::new(QueryId::new(3903, 1), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn snapshot(

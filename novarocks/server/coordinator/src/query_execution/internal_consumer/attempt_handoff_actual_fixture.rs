@@ -31,7 +31,6 @@ use crate::query_execution::internal_consumer::profile::{
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{ComputationReadyToken, ExecutionOutputObligation},
@@ -94,7 +93,8 @@ impl HandoffCase {
         let mailbox = Arc::downgrade(&pair.1.mailbox);
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
-        let descriptor = peer.bounded_root_descriptor(WorkerProcessId::new_v7());
+        let descriptor =
+            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
         let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
         let PreparedOriginalRecipeProcess {
             mut fixture,

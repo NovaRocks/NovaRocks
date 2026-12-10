@@ -506,7 +506,7 @@ mod tests {
             plane(&frame)
                 .deliver_unit(
                     raw.clone(),
-                    novarocks_cluster_types::WorkerProcessId::new_v7()
+                    novarocks_cluster_types::testkit::worker_process_id()
                 )
                 .unwrap_err()
                 .code(),
@@ -515,7 +515,7 @@ mod tests {
         let wrong = RpcExchangeDataPlane::new(
             Arc::new(UnavailableExchangeReceiverPort),
             TaskInboundCapabilities::new(),
-            novarocks_cluster_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         assert_eq!(
             wrong

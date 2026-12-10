@@ -2545,13 +2545,13 @@ mod tests {
             query,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let destination = TaskIdentity::new(
             query,
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         ExchangeStreamIdentity::try_new(
             ExchangeSource::new(source, UniqueId::new(3, 4), 0),
@@ -2677,7 +2677,7 @@ mod tests {
             require_pair(
                 &core,
                 ExchangeProcessPair::for_stream(stream),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
                 1
             )
             .is_err()
@@ -2685,7 +2685,7 @@ mod tests {
         for (subject, identity) in [
             (
                 peers(stream)[0].1.clone(),
-                RpcProcessIdentity::Worker(WorkerProcessId::new_v7()),
+                RpcProcessIdentity::Worker(novarocks_cluster_types::testkit::worker_process_id()),
             ),
             (
                 RpcCallerSubject::parse("be")?,
@@ -2697,7 +2697,9 @@ mod tests {
             ),
             (
                 peers(stream)[0].1.clone(),
-                RpcProcessIdentity::Coordinator(CoordinatorProcessId::new_v7()),
+                RpcProcessIdentity::Coordinator(
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                ),
             ),
         ] {
             assert!(authenticate(&core, &signed_request(DELIVER, subject, identity)?, 1).is_err());
@@ -2779,7 +2781,7 @@ mod tests {
                 source.task().query_execution_id(),
                 source.task().stage_id(),
                 source.task().task_id(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             source.task_key(),
             source.sender_ordinal(),
@@ -2841,7 +2843,7 @@ mod tests {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let stream = stream();
-        let caller = CoordinatorProcessId::new_v7();
+        let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         {
             let state = core.state.lock().unwrap();
             assert_eq!(
@@ -3317,7 +3319,9 @@ mod tests {
         let root = signed_request(
             ROOT_PATH,
             fixture_core.normal_subject.clone(),
-            RpcProcessIdentity::Coordinator(CoordinatorProcessId::new_v7()),
+            RpcProcessIdentity::Coordinator(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+            ),
         )?;
         let mut root_sender = sender.clone().ready().await?;
         let (root_reply, mut root_send) = root_sender.send_request(root, false)?;
@@ -4137,7 +4141,7 @@ mod tests {
                         downstream: response.stream_id().as_u32(),
                     };
                     if case == GrantHeaderCase::ForeignScope {
-                        scope.caller = WorkerProcessId::new_v7();
+                        scope.caller = novarocks_cluster_types::testkit::worker_process_id();
                     }
                     let mut up_sender = up_sender.ready().await?;
                     let (up_reply, mut sending) =
@@ -4510,7 +4514,7 @@ mod tests {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let stream = stream();
-        let caller = CoordinatorProcessId::new_v7();
+        let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         if class == StreamClass::NonTarget {
             control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
             control.begin_exchange_capture(
@@ -4944,7 +4948,7 @@ mod tests {
                         }
                         DeliveryResetCase::ReplacedPeer => {
                             let mut state = downstream_core.state.lock().unwrap();
-                            state.exchange.peers.iter_mut().find(|(index, _, _)| *index == 1).unwrap().2 = WorkerProcessId::new_v7();
+                            state.exchange.peers.iter_mut().find(|(index, _, _)| *index == 1).unwrap().2 = novarocks_cluster_types::testkit::worker_process_id();
                         }
                         DeliveryResetCase::Selected | DeliveryResetCase::SameStreamEnd |
                         DeliveryResetCase::SameStreamSuccessor | DeliveryResetCase::Custody | DeliveryResetCase::Subscription | DeliveryResetCase::Unknown => {

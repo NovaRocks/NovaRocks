@@ -975,7 +975,6 @@ pub(crate) mod tests {
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
     use novarocks_execution::task_execution::{
         ExchangeEdgeId, OperationEnvelope, OperationKind, ParticipationRef, TaskIdentity,
-        TaskOperationId,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_physical_plan::PipelineDopDomain;
@@ -1051,7 +1050,7 @@ pub(crate) mod tests {
     }
 
     fn fixture_with_producers(width: u32) -> Fixture {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let producers = (1..=width)
             .map(|id| task(1, id, backend))
             .collect::<Vec<_>>();
@@ -1089,7 +1088,7 @@ pub(crate) mod tests {
             topology,
             producers,
             backend,
-            coordinator: CoordinatorProcessId::new_v7(),
+            coordinator: novarocks_cluster_types::testkit::coordinator_process_id(),
         }
     }
 
@@ -1358,7 +1357,7 @@ pub(crate) mod tests {
         );
 
         let envelope = OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
         let operation = encode_create_task(envelope, parts.fragment().content(), parts.metadata());

@@ -477,7 +477,12 @@ mod tests {
             .unwrap_or_else(|(error, _)| panic!("{error}"));
         let fact = run_future_in_generation(
             exit,
-            records.run_admitted_read(request, task, TaskOperationId::new_v7(), None),
+            records.run_admitted_read(
+                request,
+                task,
+                novarocks_execution_types::testkit::task_operation_id(),
+                None,
+            ),
             PanicSink::new(),
             generation,
         )

@@ -92,7 +92,7 @@ mod tests {
         encode_participation_state,
     };
     use super::status::{decode_task_status, encode_task_status};
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::task_execution::creation::FrozenBytes;
     use novarocks_execution_types::task_execution::domain::{
         CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId,
@@ -129,7 +129,7 @@ mod tests {
     }
 
     fn backend() -> WorkerProcessId {
-        WorkerProcessId::new_v7()
+        novarocks_cluster_types::testkit::worker_process_id()
     }
 
     fn identity(stage: u32, task: u32, process: WorkerProcessId) -> TaskIdentity {
@@ -142,7 +142,11 @@ mod tests {
     }
 
     fn participation(process: WorkerProcessId) -> ParticipationRef {
-        ParticipationRef::new(execution(), CoordinatorProcessId::new_v7(), process)
+        ParticipationRef::new(
+            execution(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            process,
+        )
     }
 
     /// A descriptor and an envelope that actually pair.
@@ -1259,7 +1263,7 @@ mod tests {
 
         let key = FinalTaskInfoKey::new(root, TaskConvergenceVersion::new(41).unwrap());
         let read = encode_get_final_task_info(key);
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let decoded = decode_get_final_task_info(&read, operation, FieldPath::root("info"))
             .expect("a legal read");
         assert_eq!(decoded.key(), key);
@@ -1274,7 +1278,7 @@ mod tests {
     }
 
     fn envelope(kind: OperationKind) -> (TaskOperationId, novarocks::TaskOperationEnvelope) {
-        let id = TaskOperationId::new_v7();
+        let id = novarocks_execution_types::testkit::task_operation_id();
         let millis = match kind {
             OperationKind::AcquireParticipationAdmissionTicket
             | OperationKind::CreateTask
@@ -1297,7 +1301,7 @@ mod tests {
         let admission_epoch_capability =
             AdmissionEpochCapability::try_from_bytes([0x51; 16]).expect("nonzero epoch");
         let request = AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             target_participation,
             valid_for,
             admission_epoch_capability,
@@ -1411,7 +1415,8 @@ mod tests {
             &ProtocolErrorKind::InvalidValue
         );
 
-        let other_participation = participation(WorkerProcessId::new_v7());
+        let other_participation =
+            participation(novarocks_cluster_types::testkit::worker_process_id());
         let wrong_participation = AcquireParticipationAdmissionTicket::new(
             request.envelope().operation_id(),
             other_participation,
@@ -1526,8 +1531,8 @@ mod tests {
 
     #[test]
     fn a_batch_response_must_answer_every_item_in_request_order() {
-        let first = TaskOperationId::new_v7();
-        let second = TaskOperationId::new_v7();
+        let first = novarocks_execution_types::testkit::task_operation_id();
+        let second = novarocks_execution_types::testkit::task_operation_id();
         let receipt = |id: TaskOperationId, outcome: novarocks::TaskOperationOutcome| {
             novarocks::TaskOperationReceipt {
                 operation_id: Some(super::identity::encode_task_operation_id(id)),
@@ -1993,7 +1998,7 @@ mod tests {
 
         let zero_wait = cancel(Some(novarocks::TaskOperationEnvelope {
             operation_id: Some(super::identity::encode_task_operation_id(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
             )),
             max_wait_millis: 0,
         }));
@@ -2009,7 +2014,7 @@ mod tests {
 
         let unbounded_wait = cancel(Some(novarocks::TaskOperationEnvelope {
             operation_id: Some(super::identity::encode_task_operation_id(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
             )),
             max_wait_millis: 10_000_000,
         }));
@@ -2247,7 +2252,7 @@ mod tests {
         let descriptor = decode_task_descriptor(&wire_descriptor, FieldPath::root("d"))
             .expect("legal descriptor");
 
-        let create_id = TaskOperationId::new_v7();
+        let create_id = novarocks_execution_types::testkit::task_operation_id();
         let create = CreateTask::try_new(create_id, participation, descriptor, Vec::new())
             .expect("matching participation");
         let frozen_fragment = FrozenBytes::freeze(frozen_fragment(4).encode_to_vec().into());
@@ -2261,16 +2266,16 @@ mod tests {
             .encode_to_vec()
             .into(),
         );
-        let cancel_id = TaskOperationId::new_v7();
+        let cancel_id = novarocks_execution_types::testkit::task_operation_id();
         let cancel = CancelTask::new(cancel_id, identity, CancelReason::UpstreamNoLongerNeeded);
-        let renew_id = TaskOperationId::new_v7();
+        let renew_id = novarocks_execution_types::testkit::task_operation_id();
         let renew = RenewParticipationLease::new(
             renew_id,
             participation,
             LeaseSequence::new(1),
             LeaseValidFor::new(Duration::from_secs(5)).expect("representable"),
         );
-        let release_id = TaskOperationId::new_v7();
+        let release_id = novarocks_execution_types::testkit::task_operation_id();
         let release = ReleaseParticipation::new(release_id, participation);
 
         let batch = encode_operation_batch(
@@ -2346,7 +2351,7 @@ mod tests {
 
         let process = backend();
         let one = encode_cancel_task(CancelTask::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             identity(2, 3, process),
             CancelReason::UpstreamNoLongerNeeded,
         ));
@@ -2683,7 +2688,10 @@ mod tests {
 
         let backend = backend();
         let participation = participation(backend);
-        let request = QuiesceParticipation::new(TaskOperationId::new_v7(), participation);
+        let request = QuiesceParticipation::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+        );
         let batch = encode_control_operation_batch(
             vec![encode_quiesce_participation(request)],
             TransportBudget::DEFAULT,
@@ -2791,7 +2799,7 @@ mod tests {
             DomainFailureOutcome, OperationDomainFailure, OperationResult,
         };
         let fact = complete_canonical_fact();
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         for outcome in [
             DomainFailureOutcome::InvalidStateOrRequest,
             DomainFailureOutcome::ResourceExhausted,
@@ -2830,7 +2838,7 @@ mod tests {
         use novarocks_execution_types::operation::{
             DomainFailureOutcome, OperationDomainFailure, OperationResult,
         };
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let valid = super::operation::encode_receipt(
             operation,
             OperationResult::DomainFailure {

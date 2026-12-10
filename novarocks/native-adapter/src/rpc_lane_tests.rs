@@ -589,7 +589,7 @@ fn coordinator_trust() -> Arc<RpcTrust> {
     let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
         .bind_process_identity(RpcProcessIdentity::Coordinator(
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
         ))
         .unwrap();
     trust

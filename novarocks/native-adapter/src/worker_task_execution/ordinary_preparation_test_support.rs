@@ -20,7 +20,6 @@
 use super::*;
 use crate::established_query_options::query_options_fingerprint;
 use crate::worker_task_execution::node_test_support::{factory_from_host, inspect_install};
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::{
     mem_tracker::MemTracker,
     query_context::QueryContext,
@@ -268,7 +267,7 @@ pub fn observe_original_native_preparation(
         binding.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let sink_edge_ids = topology.edge_ids().map(|edge| edge.get()).collect();
     let descriptor = TaskDescriptor::try_new(

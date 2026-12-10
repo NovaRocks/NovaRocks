@@ -18,7 +18,6 @@
 //! Exact real admission refusal projected at the existing task-resource boundary.
 use super::memory_admission_failure_to_host;
 use crate::rpc_query_context::{RpcQueryContextRuntime, RpcTaskAdmissionError};
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::query_context::QueryMemoryAccountError;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{TaskFailureCategory, TaskIdentity};
@@ -37,7 +36,7 @@ fn mem_a1_v2_actual_none_metadata_refusal_uses_existing_task_resource_category()
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let error = runtime
         .establish_query_resources(execution, None)
@@ -74,7 +73,7 @@ fn read_schema_construction_failure_keeps_resource_and_local_model_categories() 
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     // The real checked Layout author refuses this array before allocation.
     let arithmetic = std::alloc::Layout::array::<u64>(usize::MAX)
@@ -150,7 +149,7 @@ fn compiled_capability_refusal_does_not_reclassify_content_or_control_failures()
         QueryExecutionId::new(QueryId::new(97421, 97422), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     for (error, expected) in [
         (

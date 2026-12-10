@@ -57,7 +57,7 @@ fn expected_response(
 
 #[test]
 fn the_grant_is_quoted_by_the_actual_message_at_offset_and_length_boundaries() {
-    let process = DomainWorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     for offset in [0, 1, 127, 128, 16_383, 16_384] {
         for length in [1, 126, 127, 128, 129, 16_383, 16_384] {
             let manifest = manifest_of_length((offset as usize + length + 2).max(41));
@@ -101,7 +101,7 @@ fn the_grant_is_quoted_by_the_actual_message_at_offset_and_length_boundaries() {
 
 #[test]
 fn terminal_flag_bytes_are_admitted_before_the_last_page_is_sent() {
-    let process = DomainWorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let manifest = manifest_of_length(128);
     let complete = expected_response(request(process, &manifest, 0, 512), 128, true);
     let complete_budget = complete.encoded_len();
@@ -149,7 +149,7 @@ fn terminal_flag_bytes_are_admitted_before_the_last_page_is_sent() {
 
 #[test]
 fn an_empty_manifest_still_costs_its_complete_terminal_envelope() {
-    let process = DomainWorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let empty = CatalogManifest::try_from_handles([]).unwrap();
     let budget = expected_response(request(process, &empty, 0, 512), 0, true).encoded_len();
     let exactly = request(process, &empty, 0, budget);
@@ -185,11 +185,15 @@ fn an_empty_manifest_still_costs_its_complete_terminal_envelope() {
 
 #[test]
 fn a_request_can_only_read_the_named_process_and_root_at_a_real_offset() {
-    let process = DomainWorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let manifest = manifest_of_length(41);
     let valid = request(process, &manifest, 0, 1024);
     let error = valid
-        .respond(DomainWorkerProcessId::new_v7(), &manifest, 1024)
+        .respond(
+            novarocks_cluster_types::testkit::worker_process_id(),
+            &manifest,
+            1024,
+        )
         .unwrap_err();
     assert_eq!(error.kind(), &ProtocolErrorKind::Conflict);
     assert_eq!(
@@ -241,7 +245,7 @@ fn a_request_can_only_read_the_named_process_and_root_at_a_real_offset() {
 
 #[test]
 fn the_coordinator_checks_the_reply_against_the_original_admitted_request() {
-    let process = DomainWorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let manifest = manifest_of_length(41);
     let first = request(process, &manifest, 0, 1024);
     let raw = first
@@ -254,9 +258,11 @@ fn the_coordinator_checks_the_reply_against_the_original_admitted_request() {
             "process_id",
             wire::FetchCatalogManifestPageResponse {
                 process_id: Some(
-                    WorkerProcessId::from_domain(DomainWorkerProcessId::new_v7())
-                        .as_proto()
-                        .clone(),
+                    WorkerProcessId::from_domain(
+                        novarocks_cluster_types::testkit::worker_process_id(),
+                    )
+                    .as_proto()
+                    .clone(),
                 ),
                 ..raw.clone()
             },

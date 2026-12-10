@@ -1745,7 +1745,7 @@ mod tests {
             source_endpoint.clone(),
             target_endpoint.clone(),
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 2,
                 endpoint: endpoint(9072),
             },
@@ -1760,7 +1760,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },
@@ -1991,7 +1991,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },
@@ -2210,7 +2210,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },

@@ -84,7 +84,8 @@ impl ConstantError {
             source,
         })
     }
-    pub(crate) fn arrow_diagnostic(source: ArrowError) -> Self {
+    /// Arrow failed while formatting an admitted constant for diagnostics.
+    pub fn arrow_diagnostic(source: ArrowError) -> Self {
         Self::from_domain(ConstantArrowFailure {
             boundary: ArrowBoundary::Diagnostic,
             source,
@@ -285,9 +286,15 @@ impl ConstantError {
             )
     }
 
-    pub(crate) fn allocation(source: std::collections::TryReserveError) -> Self {
+    /// A fallible reservation for constant storage failed.
+    pub fn allocation(source: std::collections::TryReserveError) -> Self {
         Self::from_domain(ConstantAllocationFailure(source))
     }
+    /// The layout of a byte buffer for diagnostic output is unrepresentable.
+    pub fn diagnostic_output_backing(bytes: usize, source: std::alloc::LayoutError) -> Self {
+        Self::array_backing::<u8>(bytes, source)
+    }
+
     pub(crate) fn array_backing<T>(count: usize, source: std::alloc::LayoutError) -> Self {
         Self::from_domain(ConstantBackingFailure {
             required: count as u128 * std::mem::size_of::<T>() as u128,

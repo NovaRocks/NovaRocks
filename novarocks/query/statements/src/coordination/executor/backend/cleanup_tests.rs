@@ -394,9 +394,9 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let backends = vec![WorkerProcessId::new_v7()];
+        let backends = vec![novarocks_cluster_types::testkit::worker_process_id()];
         let scheduling = scheduling();
-        let coordinator_process = CoordinatorProcessId::new_v7();
+        let coordinator_process = novarocks_cluster_types::testkit::coordinator_process_id();
         let schedule = Arc::new(
             build_attempt_schedule(
                 execution,

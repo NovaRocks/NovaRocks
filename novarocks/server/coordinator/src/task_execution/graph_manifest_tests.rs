@@ -31,7 +31,7 @@ use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
 use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution::task_execution::{OperationKind, TaskIdentity, TaskOperationId};
+use novarocks_execution::task_execution::{OperationKind, TaskIdentity};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, TaskId};
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto::novarocks as wire;
@@ -254,7 +254,7 @@ fn endpoint(index: usize) -> RuntimeEndpoint {
 
 fn backends(count: usize) -> BTreeMap<usize, WorkerProcessId> {
     (0..count)
-        .map(|index| (index, WorkerProcessId::new_v7()))
+        .map(|index| (index, novarocks_cluster_types::testkit::worker_process_id()))
         .collect()
 }
 
@@ -489,7 +489,7 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
             .freeze(original.sizing.lengths)
             .expect("same priced creation");
         let envelope = OperationEnvelope::with_default_wait(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
         let intent = super::creation::CreateTaskIntent::new(envelope, task.identity, parts, None);
@@ -513,7 +513,7 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_metadata
     ];
     let graph = build_protocol_graph(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &schedule,
         &edges,
         &processes,
@@ -585,7 +585,7 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_metadata
     }
     let moved_graph = build_protocol_graph(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &moved,
         &edges,
         &processes,
@@ -617,7 +617,7 @@ fn router_route_positions_bind_their_actual_exchange_edge_ids() {
     let edges = multicast_edges();
     let graph = build_protocol_graph(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &schedule,
         &edges,
         &processes,
@@ -665,7 +665,7 @@ fn same_node_targets_bind_distinct_edges(router: bool) {
     let targets = [(ROOT_FRAGMENT, 0), (MIDDLE_FRAGMENT, 0)];
     let graph = build_protocol_graph(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &schedule,
         &edges,
         &processes,
@@ -730,7 +730,7 @@ fn static_sink_unknown_target_fragment_fails_closed() {
     ];
     let error = build_protocol_graph(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &schedule,
         &edges,
         &processes,
@@ -898,7 +898,7 @@ fn build_graph(
 ) -> Result<TaskGraph, TaskExecutionError> {
     build_protocol_graph(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         schedule,
         edges,
         processes,
@@ -1029,7 +1029,7 @@ fn a_scheduled_backend_without_a_frozen_process_identity_is_refused() {
             .expect("original fragments");
     let error = TaskManifestBinding::protocol_missing_backend_for_test(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &schedule,
         &edges,
         &processes,
@@ -1165,7 +1165,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     let fragments = protocol_frozen_fragments(&schedule, &mut plans).unwrap();
     let manifest = TaskManifestBinding::protocol_fixture_for_test(
         execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &schedule,
         &edges,
         &processes,

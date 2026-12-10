@@ -361,7 +361,8 @@ impl RpcRootResultReader {
     ) -> RpcRootReadResponse {
         let deadline = self.control.now().saturating_add(request.max_wait());
         let admitted = match self.control.begin_task_root_read(
-            novarocks_execution_types::TaskOperationId::new_v7(),
+            novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId"),
             deadline,
             request,
         ) {
@@ -843,7 +844,6 @@ mod write_prefix_tests {
 mod observation_marker_tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::root_result::{RootReadOutcome, RootResultData, RootResultEnd};
     use novarocks_execution_types::task_execution::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -860,7 +860,7 @@ mod observation_marker_tests {
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(2).unwrap()).unwrap(),
                 StageId::new(3).unwrap(),
                 TaskId::new(4).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             profile: RootProfileId::V1,
             kind: RootOutputKind::ClientRows,

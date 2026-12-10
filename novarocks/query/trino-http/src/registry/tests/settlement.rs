@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     TaskExecutionCounters, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
@@ -53,7 +52,7 @@ fn accept_observed_task(
         execution,
         stage,
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let retention_bytes = StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap();
     let charge = window.reserve_payload_bytes(retention_bytes).unwrap();

@@ -341,7 +341,6 @@ impl FailureProjection for TaskStopObservation {
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) mod test_support {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     #[cfg(test)]
     use novarocks_execution_types::SettledContinuation;
     use novarocks_execution_types::{
@@ -603,7 +602,7 @@ pub(crate) mod test_support {
                     .unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             Arc::new(Self {
                 health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),

@@ -19,7 +19,6 @@ mod source_storage;
 
 use super::*;
 use bytes::Bytes;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::transaction::RuntimeLedger;
 use novarocks_control_runtime_core::{
     completion::ConsumerKind,
@@ -43,7 +42,7 @@ fn identity(n: u32) -> TaskIdentity {
         QueryExecutionId::new(QueryId::new(7401, 7402), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(1).unwrap(),
         TaskId::new(n).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 struct Pending;

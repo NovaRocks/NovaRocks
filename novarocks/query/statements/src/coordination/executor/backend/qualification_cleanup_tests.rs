@@ -204,7 +204,7 @@ fn schedule(execution: QueryExecutionId) -> Arc<AttemptSchedule> {
     Arc::new(
         build_attempt_schedule(
             execution,
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &[process],
             &facts,
             #[cfg(novarocks_dev_controls)]
@@ -271,7 +271,7 @@ impl Fixture {
             registration,
             initial,
             initial_schedule,
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             Arc::new(Clock),
             work.owner.scope().cancellation().unwrap(),
         ));

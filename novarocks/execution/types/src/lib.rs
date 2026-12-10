@@ -99,3 +99,6 @@ pub mod root_result;
 
 mod query_identity;
 pub use query_identity::*;
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;

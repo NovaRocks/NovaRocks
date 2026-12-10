@@ -748,7 +748,8 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     let remote_budget = Duration::from_secs(60);
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor = peer.bounded_root_descriptor(WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,
@@ -1413,7 +1414,9 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             request: process_request,
             participation,
             sampled_at: clock.now(),
-            observation: MembershipObservation::ExactReplacement(WorkerProcessId::new_v7()),
+            observation: MembershipObservation::ExactReplacement(
+                novarocks_cluster_types::testkit::worker_process_id(),
+            ),
         }),
     );
     let mut remote_reported = false;

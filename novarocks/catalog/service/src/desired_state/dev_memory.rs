@@ -290,7 +290,8 @@ mod tests {
 
     #[test]
     fn preparing_has_no_effect_and_publication_does_not_overwrite() {
-        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
+        let source =
+            DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = config("iceberg-local");
         let first = source.prepare_create(catalog.clone()).unwrap();
         let concurrent = source.prepare_create(catalog.clone()).unwrap();
@@ -306,7 +307,8 @@ mod tests {
 
     #[test]
     fn drop_with_an_old_observation_preserves_same_name_recreation() {
-        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
+        let source =
+            DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = config("iceberg-local");
         let old = create(&source, catalog.clone());
         let observed_before_ref_check = source.locate(catalog.instance_id()).unwrap().unwrap();
@@ -326,7 +328,8 @@ mod tests {
 
     #[test]
     fn same_name_recreation_keeps_the_original_runtime_pin() {
-        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
+        let source =
+            DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = config("iceberg-local");
         let name = catalog.instance_id();
         let generations = CatalogGenerationOwner::new();
@@ -377,8 +380,8 @@ mod tests {
 
     #[test]
     fn new_coordinator_starts_empty_and_cannot_publish_an_old_candidate() {
-        let first_process = CoordinatorProcessId::new_v7();
-        let second_process = CoordinatorProcessId::new_v7();
+        let first_process = novarocks_cluster_types::testkit::coordinator_process_id();
+        let second_process = novarocks_cluster_types::testkit::coordinator_process_id();
         let config = config("iceberg-local");
         let first = DevMemoryCatalogSource::new(first_process);
         let previous = create(&first, config.clone());
@@ -403,7 +406,8 @@ mod tests {
 
     #[test]
     fn rejects_deployment_references_before_publishing() {
-        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
+        let source =
+            DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = CatalogLogicalConfig::try_new(
             ConnectorInstanceId::parse("lake").unwrap(),
             ConnectorProviderId::parse("iceberg").unwrap(),
@@ -422,7 +426,8 @@ mod tests {
 
     #[test]
     fn publishes_only_the_canonical_no_auth_definition() {
-        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
+        let source =
+            DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let prepare = |mut properties: Vec<(String, String)>| {
             properties.extend([
                 ("iceberg.catalog.type".into(), "REST".into()),

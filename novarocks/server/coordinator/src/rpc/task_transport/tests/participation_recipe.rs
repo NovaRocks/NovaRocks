@@ -172,7 +172,7 @@ impl ParticipationOnly {
     ) -> Result<Response<proto::GetFinalTaskInfoResponse>, Status> {
         let request = codec::decode_get_final_task_info(
             &request,
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             FieldPath::root("participation_only_final_info"),
         )
         .map_err(|_| {
@@ -761,7 +761,7 @@ impl TaskWirePeer {
 
 #[tokio::test]
 async fn participation_only_peer_has_no_root_result_even_for_its_declared_task() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let part = participation(backend);
     let declared = identity(1, backend);
     let peer = TaskWirePeer::default();
@@ -787,10 +787,10 @@ async fn participation_only_peer_has_no_root_result_even_for_its_declared_task()
 
 #[test]
 fn participation_only_roster_rejects_foreign_and_duplicate_tasks_before_any_rpc() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let part = participation(backend);
     let declared = identity(1, backend);
-    let foreign = identity(1, WorkerProcessId::new_v7());
+    let foreign = identity(1, novarocks_cluster_types::testkit::worker_process_id());
     assert_eq!(
         ParticipationOnly::new(part, &[foreign])
             .err()

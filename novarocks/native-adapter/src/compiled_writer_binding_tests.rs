@@ -126,7 +126,7 @@ fn bind(
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
-            worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+            worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
             runtime,
             task_key: FINST,
             query_options: &options,
@@ -227,7 +227,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
-            worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7(),
+            worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
             runtime: &runtime,
             task_key: FINST,
             query_options: &options,

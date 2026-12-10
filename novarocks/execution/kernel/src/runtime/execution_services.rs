@@ -41,6 +41,9 @@ use crate::runtime::task::ExecutionFailure;
 use crate::runtime::task::io::{TaskIoError, TaskIoErrorKind, TaskIoOperation};
 use crate::runtime::task_control::TaskExecutionControl;
 
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
+
 const SINK_IO_THREAD_NAME: &str = "novarocks-sink-io";
 
 /// Per-service counters. `queue_len = submitted - started`, `running = started - completed`.
@@ -913,6 +916,3 @@ mod tests {
         assert_eq!(executor.lifecycle.state.lock().unwrap().live, 0);
     }
 }
-
-// Deep SQL planning and fragment building need more than the platform default stack.
-const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;

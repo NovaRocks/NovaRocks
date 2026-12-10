@@ -52,11 +52,6 @@ impl fmt::Display for TaskOperationIdError {
 impl std::error::Error for TaskOperationIdError {}
 
 impl TaskOperationId {
-    /// Allocates a fresh operation identity.
-    pub fn new_v7() -> Self {
-        Self(Uuid::now_v7())
-    }
-
     pub fn try_from_uuid(value: Uuid) -> Result<Self, TaskOperationIdError> {
         if value.is_nil() {
             return Err(TaskOperationIdError::Nil);
@@ -495,7 +490,7 @@ mod tests {
         TaskOperationId, TaskOperationIdError,
     };
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
     use uuid::Uuid;
 
     fn execution(attempt: u64) -> QueryExecutionId {
@@ -522,7 +517,7 @@ mod tests {
 
     #[test]
     fn operation_id_is_exact_uuid_v7_and_non_nil() {
-        let id = TaskOperationId::new_v7();
+        let id = crate::testkit::task_operation_id();
         assert_eq!(TaskOperationId::try_from_bytes(id.to_bytes()), Ok(id));
         assert_eq!(
             TaskOperationId::try_from_uuid(Uuid::nil()),
@@ -562,7 +557,7 @@ mod tests {
 
     #[test]
     fn task_identity_reports_the_first_mismatching_component() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let base = identity(execution(1), 2, 3, backend);
 
         assert_eq!(base.verify_matches(base), Ok(()));
@@ -579,15 +574,20 @@ mod tests {
             Err(IdentityMismatch::new(IdentityField::Task))
         );
         assert_eq!(
-            base.verify_matches(identity(execution(1), 2, 3, WorkerProcessId::new_v7())),
+            base.verify_matches(identity(
+                execution(1),
+                2,
+                3,
+                novarocks_cluster_types::testkit::worker_process_id()
+            )),
             Err(IdentityMismatch::new(IdentityField::BackendProcess))
         );
     }
 
     #[test]
     fn create_requires_a_participation_ref_matching_query_and_backend_exactly() {
-        let backend = WorkerProcessId::new_v7();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let task = identity(execution(1), 2, 3, backend);
         let participation = ParticipationRef::new(execution(1), coordinator, backend);
 
@@ -600,7 +600,7 @@ mod tests {
             task.verify_participation(ParticipationRef::new(
                 execution(1),
                 coordinator,
-                WorkerProcessId::new_v7()
+                novarocks_cluster_types::testkit::worker_process_id()
             )),
             Err(IdentityMismatch::new(IdentityField::BackendProcess))
         );
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(
             task.verify_participation(ParticipationRef::new(
                 execution(1),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend
             )),
             Ok(())
@@ -618,15 +618,15 @@ mod tests {
 
     #[test]
     fn participation_ref_fences_the_coordinator_incarnation() {
-        let backend = WorkerProcessId::new_v7();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let base = ParticipationRef::new(execution(1), coordinator, backend);
 
         assert_eq!(base.verify_matches(base), Ok(()));
         assert_eq!(
             base.verify_matches(ParticipationRef::new(
                 execution(1),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend
             )),
             Err(IdentityMismatch::new(IdentityField::CoordinatorProcess))
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn identities_render_every_component() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let task = identity(execution(1), 2, 3, backend);
         let rendered = task.to_string();
         assert!(rendered.contains("stage-2"), "{rendered}");

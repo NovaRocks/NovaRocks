@@ -22,7 +22,7 @@ use novarocks_proto_codec::lifecycle::QueryOptions;
 #[test]
 fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_inference() {
     use novarocks_failure_types::FailureProjection;
-    let backend = novarocks_cluster_types::WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let query = novarocks_execution_types::QueryExecutionId::new(
         novarocks_execution_types::QueryId::new(31, 32),
         novarocks_execution_types::AttemptId::new(1).unwrap(),

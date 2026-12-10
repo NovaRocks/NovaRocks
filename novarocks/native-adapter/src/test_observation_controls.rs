@@ -856,9 +856,11 @@ mod tests {
             let prepared = PreparedRoleSession::read_and_claim(&file, role).unwrap();
             let runner = RunnerSession::start(declaration).unwrap();
             let process = match role {
-                SessionRole::Worker => ProcessBinding::Worker(WorkerProcessId::new_v7()),
+                SessionRole::Worker => {
+                    ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id())
+                }
                 SessionRole::Coordinator => ProcessBinding::Coordinator(
-                    novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                 ),
             };
             let role = prepared.bind(process).unwrap();
@@ -937,7 +939,6 @@ mod tests {
 
     #[test]
     fn participation_output_publishes_exact_ordered_facts_and_rejects_foreign_execution() {
-        use novarocks_cluster_types::CoordinatorProcessId;
         use novarocks_execution_types::task_execution::identity::ParticipationRef;
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
         use novarocks_worker::{
@@ -952,7 +953,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         let observer = output.observer();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let expired = ParticipationLifecycleEvent {
             participation: ParticipationRef::new(execution(1), coordinator, session.process()),
             close_epoch: 2,
@@ -1010,7 +1011,6 @@ mod tests {
 
     #[test]
     fn participation_output_preserves_external_same_name_abort_without_expiry() {
-        use novarocks_cluster_types::CoordinatorProcessId;
         use novarocks_execution_types::task_execution::{
             identity::ParticipationRef, status::AbortCause,
         };
@@ -1029,7 +1029,7 @@ mod tests {
         output.observer().try_observe(ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 execution(1),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 session.process(),
             ),
             close_epoch: 2,
@@ -1065,7 +1065,6 @@ mod tests {
 
     #[test]
     fn participation_output_reports_a_private_publication_conflict_on_join() {
-        use novarocks_cluster_types::CoordinatorProcessId;
         use novarocks_execution_types::task_execution::identity::ParticipationRef;
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
         use novarocks_worker::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
@@ -1088,7 +1087,7 @@ mod tests {
         output.observer().try_observe(ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 execution(1),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 session.process(),
             ),
             close_epoch: 2,
@@ -1118,7 +1117,7 @@ mod tests {
         let mut session = Session::new(vec![direct_grant()], SessionRole::Worker);
         let controls = session.controls().unwrap();
         assert!(controls.owns_backend(session.process()));
-        assert!(!controls.owns_backend(WorkerProcessId::new_v7()));
+        assert!(!controls.owns_backend(novarocks_cluster_types::testkit::worker_process_id()));
         assert!(
             controls
                 .observation_for(
@@ -1281,7 +1280,11 @@ mod tests {
             1
         );
         let mismatch = Session::new(vec![grant("reader-marker")], SessionRole::Worker);
-        mismatch.bind("reader-marker", execution(1), WorkerProcessId::new_v7());
+        mismatch.bind(
+            "reader-marker",
+            execution(1),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         assert!(
             mismatch
                 .controls()
@@ -1600,7 +1603,7 @@ mod tests {
                 .publish_nominated_binding(
                     "reader-marker",
                     &nominated,
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                     execution(1)
                 )
                 .unwrap()
@@ -1673,7 +1676,7 @@ mod tests {
         let mut replacements = vec![session.nomination("statement-run", 2), a.clone(), a.clone()];
         replacements[1].session_key = 2;
         replacements[2].coordinator_process_id =
-            novarocks_cluster_types::CoordinatorProcessId::new_v7().to_string();
+            novarocks_cluster_types::testkit::coordinator_process_id().to_string();
         let expected_errors = [
             "Nominated statement generation replacement refused",
             "Original statement input replacement refused",
@@ -1764,7 +1767,7 @@ mod tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                coordinator_process_id: novarocks_cluster_types::CoordinatorProcessId::new_v7()
+                coordinator_process_id: novarocks_cluster_types::testkit::coordinator_process_id()
                     .to_string(),
                 ..input.clone()
             },

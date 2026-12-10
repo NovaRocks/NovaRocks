@@ -257,13 +257,12 @@ fn root_request(
 mod request_tests {
     #[test]
     fn retained_root_request_shapes_pass_the_production_decoder_and_zero_wait_is_refused() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         let root = novarocks_execution_types::TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let task = novarocks_task_codec::identity::encode_task_identity(root);
         for (wanted, consumed) in [

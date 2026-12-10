@@ -488,7 +488,6 @@ fn handoff_error(message: &'static str) -> QueryExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
     use novarocks_physical_plan::PlanVersionId;
     use std::pin::Pin;
@@ -509,7 +508,7 @@ mod tests {
                 execution,
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             plan: PlanSeal::Version(PlanVersionId::try_new([3; 16]).unwrap()),
         }

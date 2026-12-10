@@ -535,11 +535,11 @@ mod tests {
         for placement in schedule.by_fragment.values().flatten() {
             processes
                 .entry(placement.backend_idx)
-                .or_insert_with(WorkerProcessId::new_v7);
+                .or_insert_with(novarocks_cluster_types::testkit::worker_process_id);
         }
         let manifest = TaskManifestBinding::protocol_fixture_for_test(
             execution_id(),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             &schedule,
             &[],
             &processes,
@@ -618,7 +618,6 @@ mod tests {
 
     #[test]
     fn each_backend_establishes_its_own_filter_contribution() {
-        use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
         use novarocks_execution::task_execution::identity::ParticipationRef;
         use novarocks_task_codec::domain::stored_message;
 
@@ -628,8 +627,8 @@ mod tests {
         // tasks play. Handing one backend another's contribution would install
         // the wrong producer and consumer identities, and nothing downstream
         // would notice until a filter reached the wrong place.
-        let first = WorkerProcessId::new_v7();
-        let second = WorkerProcessId::new_v7();
+        let first = novarocks_cluster_types::testkit::worker_process_id();
+        let second = novarocks_cluster_types::testkit::worker_process_id();
         let query_options = QueryOptions {
             node_query_memory_limit_bytes: Some(4096),
             pipeline_dop: 3,
@@ -658,7 +657,7 @@ mod tests {
         )
         .expect("a legal attempt");
 
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         for (backend, expected) in [(first, 11), (second, 22)] {
             let participation = ParticipationRef::new(execution_id(), coordinator, backend);
             let established = facts.facts_for(participation).expect("a scheduled backend");
@@ -677,14 +676,16 @@ mod tests {
         // A backend that hosts tasks but compiled no contribution is a
         // disagreement between the filter compiler and the scheduler, not an
         // empty install.
-        let stranger =
-            ParticipationRef::new(execution_id(), coordinator, WorkerProcessId::new_v7());
+        let stranger = ParticipationRef::new(
+            execution_id(),
+            coordinator,
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
         assert!(facts.facts_for(stranger).is_err());
     }
 
     #[test]
     fn managed_establish_announces_only_its_catalogs_and_descriptor_owners() {
-        use novarocks_cluster_types::CoordinatorProcessId;
         use novarocks_proto::catalog::{self, participation_catalog_assignment::Mode};
         use novarocks_spi::connector::{
             CatalogVersion, ConnectorInstanceId, CredentialLeaseId, CredentialLeaseProvider,
@@ -718,9 +719,14 @@ mod tests {
             lease(1, alpha.clone(), "s3://bucket/alpha"),
             lease(2, beta.clone(), "s3://bucket/beta"),
         ];
-        let coordinator = CoordinatorProcessId::new_v7();
-        let participation =
-            || ParticipationRef::new(execution_id(), coordinator, WorkerProcessId::new_v7());
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let participation = || {
+            ParticipationRef::new(
+                execution_id(),
+                coordinator,
+                novarocks_cluster_types::testkit::worker_process_id(),
+            )
+        };
         let tasks = [
             (participation(), Some(alpha)),
             (participation(), Some(beta)),
@@ -774,7 +780,6 @@ mod tests {
 
     #[test]
     fn the_credential_domain_is_frozen_into_every_establish() {
-        use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
         use novarocks_execution::task_execution::identity::ParticipationRef;
 
         use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
@@ -783,7 +788,7 @@ mod tests {
         // domain. The refresh owner that used to read it here is gone with the
         // rotation it drove (CAD-1 C14); the domain itself still has to be
         // exactly what each establish installs.
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let facts = AttemptEstablishFacts::freeze(
             CatalogSet::default(),
             vec![(backend, RuntimeFilterContribution::default())],
@@ -791,8 +796,11 @@ mod tests {
             &QueryCredentialLeases::empty(),
         )
         .expect("a legal attempt");
-        let participation =
-            ParticipationRef::new(execution_id(), CoordinatorProcessId::new_v7(), backend);
+        let participation = ParticipationRef::new(
+            execution_id(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
         let established = facts.facts_for(participation).expect("its own backend");
 
         assert_eq!(

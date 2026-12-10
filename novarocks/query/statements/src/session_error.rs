@@ -1396,7 +1396,7 @@ mod publication_message_tests {
             original.execution_failure().unwrap().fact(),
             SafeDetail::truncating("a backend stop observation"),
             ExecutionFailureSite::Backend {
-                process: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                process: novarocks_cluster_types::testkit::worker_process_id(),
             },
         ))
         .with_compile_control(original.compile_control_error());
@@ -1474,7 +1474,7 @@ mod publication_message_tests {
             source.failure_fact(),
             SafeDetail::truncating(source.detail()),
             ExecutionFailureSite::Backend {
-                process: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                process: novarocks_cluster_types::testkit::worker_process_id(),
             },
         ));
         foreign.failure_cause = Some(source.clone());

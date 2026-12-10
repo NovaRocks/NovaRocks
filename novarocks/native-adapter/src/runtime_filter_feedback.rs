@@ -296,7 +296,6 @@ mod tests {
 
     use std::sync::Arc;
 
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
     use novarocks_execution_types::task_execution::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -313,7 +312,7 @@ mod tests {
                 .expect("legal execution"),
             StageId::new(1).expect("nonzero stage"),
             TaskId::new(4).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

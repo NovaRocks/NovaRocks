@@ -3,9 +3,9 @@ too-many-arguments-threshold = 10
 disallowed-methods = [
     { path = "novarocks_coordination_types::MonotonicClock::now", reason = "Attempt time is an explicit actor input." },
     { path = "tokio::runtime::LocalRuntime::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
-    { path = "novarocks_cluster_types::WorkerProcessId::new_v7", reason = "Identifiers are explicit driver inputs." },
-    { path = "novarocks_cluster_types::CoordinatorProcessId::new_v7", reason = "Identifiers are explicit driver inputs." },
-    { path = "novarocks_execution_types::identity::TaskOperationId::new_v7", reason = "Identifiers are explicit driver inputs." },
+    { path = "novarocks_cluster_types::testkit::worker_process_id", reason = "Identifiers are explicit driver inputs." },
+    { path = "novarocks_cluster_types::testkit::coordinator_process_id", reason = "Identifiers are explicit driver inputs." },
+    { path = "novarocks_execution_types::testkit::task_operation_id", reason = "Identifiers are explicit driver inputs." },
     { path = "std::env::var_os", reason = "Pure control state receives environment facts from its driver." },
     { path = "std::env::vars", reason = "Pure control state receives environment facts from its driver." },
     { path = "std::env::vars_os", reason = "Pure control state receives environment facts from its driver." },

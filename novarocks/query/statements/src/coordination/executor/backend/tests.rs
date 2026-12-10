@@ -580,7 +580,7 @@ fn schedule_for(execution: QueryExecutionId) -> AttemptSchedule {
     };
     build_attempt_schedule(
         execution,
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &[root().worker_process_id()],
         &facts,
         #[cfg(novarocks_dev_controls)]

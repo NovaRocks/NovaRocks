@@ -760,7 +760,7 @@ mod routing_tests {
     #[tokio::test]
     async fn frozen_method_manifest_selects_exact_endpoints_and_refuses_other_domains() {
         let descriptor = FrozenBackendDescriptor::try_new(
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             RuntimeEndpoint::new("data.test.invalid", 19060).unwrap(),
             RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
             "routing-test",
@@ -817,7 +817,7 @@ mod routing_tests {
     #[tokio::test]
     async fn exact_process_and_manifest_lane_share_control_and_observation_but_isolate_data() {
         let descriptor = FrozenBackendDescriptor::try_new(
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             RuntimeEndpoint::new("data.test.invalid", 19060).unwrap(),
             RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
             "lane-test",
@@ -863,7 +863,7 @@ mod routing_tests {
         let replacement = Client::for_endpoint(
             descriptor.control_endpoint().rpc_endpoint().clone(),
             RpcEndpointDomain::WorkerControl,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             runtime,
         );
         assert_ne!(
@@ -908,7 +908,7 @@ mod routing_tests {
         let exact = Client::for_endpoint(
             endpoint.clone(),
             RpcEndpointDomain::WorkerControl,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             runtime.clone(),
         );
         let exact_key = exact
@@ -947,7 +947,7 @@ mod routing_tests {
         use novarocks_proto_codec::rpc::CoordinatorRpcLane;
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 12345).unwrap();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let exact = Client::for_endpoint(
             endpoint.clone(),
             RpcEndpointDomain::WorkerControl,
@@ -996,7 +996,7 @@ mod routing_tests {
         let exact = Client::for_endpoint(
             endpoint.clone(),
             RpcEndpointDomain::WorkerControl,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             runtime.clone(),
         );
         let generation = HeartbeatChannelGeneration::new();
@@ -1045,7 +1045,7 @@ mod routing_tests {
         let client = Client::for_endpoint(
             endpoint,
             RpcEndpointDomain::WorkerData,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             runtime,
         );
         let failure = tokio::time::timeout(
@@ -1186,7 +1186,7 @@ mod routing_tests {
                 4
             );
             let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-            let peer = WorkerProcessId::new_v7();
+            let peer = novarocks_cluster_types::testkit::worker_process_id();
             let accept_gate = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
             let (endpoint, accepted, listener_task) =
                 counting_listener_with_gate(Some(std::sync::Arc::clone(&accept_gate))).await;
@@ -1303,7 +1303,7 @@ mod routing_tests {
         use novarocks_proto_codec::rpc::CoordinatorRpcLane;
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let admission = runtime.transport_admission().clone();
-        let peer = WorkerProcessId::new_v7();
+        let peer = novarocks_cluster_types::testkit::worker_process_id();
         let (data, data_accepted, data_task) = counting_listener().await;
         let (control, control_accepted, control_task) = counting_listener().await;
         let data_client =
@@ -1415,7 +1415,7 @@ mod routing_tests {
             RpcEndpoint::from_host_port("127.0.0.1", socket.local_addr().unwrap().port()).unwrap();
         for cancel_leader in [false, true] {
             let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-            let peer = WorkerProcessId::new_v7();
+            let peer = novarocks_cluster_types::testkit::worker_process_id();
             let client = Client::for_endpoint(
                 endpoint.clone(),
                 RpcEndpointDomain::WorkerData,

@@ -65,7 +65,7 @@ fn place(
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
     build_attempt_schedule(
         execution(7),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         backends,
         plan,
         #[cfg(novarocks_dev_controls)]
@@ -228,7 +228,7 @@ fn catalog_backend(
         CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint, WorkerProcessDescriptor,
     };
 
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let descriptor = WorkerProcessDescriptor::try_new(
         process,
         RuntimeEndpoint::new("endpoint.test.invalid", 7900).unwrap(),
@@ -275,7 +275,7 @@ fn catalog_placement(
         .collect();
     build_attempt_schedule_with_catalogs(
         execution(7),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         &eligible_backends,
         plan,
         Some(CatalogPlacementFacts::new(mode, targets)),

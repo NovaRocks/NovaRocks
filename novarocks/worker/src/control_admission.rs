@@ -192,7 +192,6 @@ impl AdmissionPort for ScopeAdmissionPort {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -200,8 +199,8 @@ mod tests {
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(391, 392), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn task(participation: ParticipationRef) -> TaskIdentity {
@@ -291,7 +290,7 @@ mod tests {
         let first = participation();
         let second = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(393, 394), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             first.worker_process_id(),
         );
         let mut a = port(&ledger, first);

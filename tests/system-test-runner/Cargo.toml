@@ -67,7 +67,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 toml.workspace = true
 tonic = { workspace = true, features = ["transport"] }
-uuid.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = [

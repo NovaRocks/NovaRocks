@@ -1767,7 +1767,6 @@ mod tests {
         }
     }
     fn prefix_channel() -> Arc<novarocks_worker::root_result_channel::RootResultChannel> {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution::runtime::task::io::RootResultWriteSpec;
         use novarocks_execution_types::TaskIdentity;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -1785,7 +1784,7 @@ mod tests {
                         .unwrap(),
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 contract: Arc::new(RootOutputContract::new(
                     RootProfileId::V1,

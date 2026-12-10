@@ -1625,7 +1625,6 @@ mod tests {
     use super::*;
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::{DataType, Field};
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
     use novarocks_execution::runtime::exchange::encode_chunks_bounded_with_creation;
     use novarocks_execution::runtime::task::io::ResultAbort;
@@ -2054,7 +2053,7 @@ mod tests {
             query_execution,
             StageId::new(seed).expect("nonzero stage"),
             TaskId::new(seed).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

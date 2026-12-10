@@ -535,7 +535,6 @@ mod tests {
 
     #[tokio::test]
     async fn announcement_uses_the_bare_bound_token_and_never_follows_redirects() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_rpc_trust::{
             DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcTransportMode,
             ValidatedSharedSecret,
@@ -551,7 +550,7 @@ mod tests {
             RpcCallerSubject::parse("test-worker").unwrap(),
             RpcTransportMode::Disabled,
         );
-        let worker = WorkerProcessId::new_v7();
+        let worker = novarocks_cluster_types::testkit::worker_process_id();
         trust
             .bind_process_identity(RpcProcessIdentity::Worker(worker))
             .unwrap();

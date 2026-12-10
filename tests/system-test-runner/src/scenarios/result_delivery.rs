@@ -96,7 +96,8 @@ fn foreign_root_task() -> proto::TaskIdentity {
         // must reach exact-process refusal; each malformed field below
         // must instead be rejected before that same route lookup.
         worker_process_id: Some(proto::WorkerProcessId {
-            value: novarocks_cluster_types::WorkerProcessId::new_v7()
+            value: novarocks_cluster_types::WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid WorkerProcessId")
                 .to_bytes()
                 .to_vec(),
         }),

@@ -418,7 +418,7 @@ async fn saturated(blocked: TransportClass, expected: usize) {
     let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
         .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
         ))
         .unwrap();
     let data_observation = Arc::new(Observation::default());

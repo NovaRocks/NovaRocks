@@ -683,7 +683,6 @@ impl novarocks_execution::runtime::task_control::TaskExecutionPort for TaskExecu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::{
         actor::{Actor, ActorConfig, ActorStep},
         actor_turn::ActorRuntime,
@@ -811,7 +810,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(502, 503), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let wakes = Arc::new(AtomicUsize::new(0));
         let pending = source_notice.unwrap_or_else(|| Arc::new(Notice(wakes.clone())));

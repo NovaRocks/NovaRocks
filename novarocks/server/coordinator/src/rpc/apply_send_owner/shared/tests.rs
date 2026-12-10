@@ -49,7 +49,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{CancelReason, CancelTask, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{CancelReason, CancelTask, TaskIdentity};
 use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_workload_control::{
     ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
@@ -518,7 +518,7 @@ fn cancel(backend: WorkerProcessId) -> OperationIntent {
     let execution =
         QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap();
     OperationIntent::CancelTask(CancelTask::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         TaskIdentity::new(
             execution,
             StageId::new(1).unwrap(),
@@ -560,7 +560,7 @@ fn pending_row(
     mode: Mode,
     actor: Option<&custody::tests::WithdrawalInbox>,
 ) -> PendingRow {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let operation = cancel(backend);
     let mut layouts = source_layouts();
     if matches!(mode, Mode::InlineEncoded { .. }) {
@@ -1234,7 +1234,7 @@ async fn refused_attachment_survives_withdrawal_and_releases_only_after_join() {
     let (mut apply, port) =
         ApplySendOwner::new(Handle::current(), TransportBudget::DEFAULT).unwrap();
     apply.open_shared_bank().unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let operation = cancel(backend);
     let (parent, queue, principal) = roles.parent(backend, operation.queued_bytes());
     let encoding = roles.encoding(principal, backend, 64, WorkKind::Cleanup);
@@ -1347,7 +1347,7 @@ async fn withdrawn_send_before_apply_retires_its_original_loan_after_join() {
     let roles = Roles::new();
     let inbox = custody::tests::WithdrawalInbox::new(&roles.scope);
     let mut wc = transport::GovernedQueuedInputFixture::new();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let operations = [cancel(backend), cancel(backend)];
     let keys = [
         send_key(&operations[0]),
@@ -1809,7 +1809,6 @@ async fn run_actor_send(
         input::{ExecutorFact, QueuedInputGrantRef, SendGeneration, WithdrawalOutcome},
         start::PayloadRef,
     };
-    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_control_runtime::{
         actor::ActorConfig,
         actor_turn::{ActorHostTurn, ActorRuntime, EffectTicket, ProcessClock},
@@ -1870,7 +1869,7 @@ async fn run_actor_send(
         .as_ref()
         .map(|seed| seed.identity().worker_process_id())
         .or_else(|| frozen_participation.map(ParticipationRef::worker_process_id))
-        .unwrap_or_else(WorkerProcessId::new_v7);
+        .unwrap_or_else(novarocks_cluster_types::testkit::worker_process_id);
     let peer_endpoint = peer.as_ref().map(|peer| {
         if create_replay {
             peer.descriptor(backend).endpoint().clone()
@@ -1960,7 +1959,7 @@ async fn run_actor_send(
         .unwrap_or_else(|| {
             ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend,
             )
         });
@@ -1985,7 +1984,7 @@ async fn run_actor_send(
         }
     }
     let payload = PayloadRef(NonZeroU64::MIN);
-    let operation = TaskOperationId::new_v7();
+    let operation = novarocks_execution_types::testkit::task_operation_id();
     let creation = creation_seed.map(|seed| PricedTaskCreation::quote(seed, payload).unwrap());
     let creation_task = creation
         .as_ref()

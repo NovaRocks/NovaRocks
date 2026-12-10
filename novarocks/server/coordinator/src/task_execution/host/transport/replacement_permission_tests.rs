@@ -534,7 +534,7 @@ async fn rejected_establish(case: Case) {
     let probe = Arc::new(ProcessProbe {
         original: participation,
         endpoint: endpoint.clone(),
-        replacement: WorkerProcessId::new_v7(),
+        replacement: novarocks_cluster_types::testkit::worker_process_id(),
         replaced: AtomicBool::new(false),
         reads: AtomicU64::new(0),
     });

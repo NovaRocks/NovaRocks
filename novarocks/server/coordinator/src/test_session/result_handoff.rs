@@ -157,7 +157,6 @@ impl ResultHandoffControl {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_failpoint::{
@@ -215,9 +214,11 @@ mod tests {
             let prepared = PreparedRoleSession::read_and_claim(&path, role).unwrap();
             let runner = RunnerSession::start(declaration).unwrap();
             let process = if backend {
-                ProcessBinding::Worker(WorkerProcessId::new_v7())
+                ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id())
             } else {
-                ProcessBinding::Coordinator(CoordinatorProcessId::new_v7())
+                ProcessBinding::Coordinator(
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                )
             };
             Self {
                 role: prepared.bind(process).unwrap(),

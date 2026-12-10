@@ -587,7 +587,6 @@ fn encode_support_geometry(
 mod tests {
     use super::{WorkerProcessDescriptor, WorkerProcessId};
     use crate::lifecycle::QueryControlEndpoint;
-    use novarocks_cluster_types::WorkerProcessId as DomainWorkerProcessId;
     use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
     use novarocks_execution_types::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
@@ -596,7 +595,7 @@ mod tests {
 
     fn descriptor() -> WorkerProcessDescriptor {
         WorkerProcessDescriptor::new(
-            DomainWorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             QueryControlEndpoint::new("be-0.internal", 9090).expect("endpoint"),
             QueryControlEndpoint::new("be-0.internal", 9091).expect("control endpoint"),
             "warehouse-a",
@@ -620,7 +619,7 @@ mod tests {
         );
         assert!(
             WorkerProcessId::parse(
-                WorkerProcessId::from_domain(DomainWorkerProcessId::new_v7())
+                WorkerProcessId::from_domain(novarocks_cluster_types::testkit::worker_process_id())
                     .as_proto()
                     .clone()
             )

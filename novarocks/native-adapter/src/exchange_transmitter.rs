@@ -821,7 +821,7 @@ fn checked_envelope_size(
 pub(crate) mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::task::io::exchange_unit::{
         ExchangeCallActivity, ExchangeCallOutcome, ExchangeUnitFrame, ExchangeUnitReceiverFrame,
     };
@@ -842,13 +842,13 @@ pub(crate) mod tests {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let destination = TaskIdentity::new(
             source.query_execution_id(),
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let stream = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(source, UniqueId::new(1, 1), 0),
@@ -889,7 +889,7 @@ pub(crate) mod tests {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     pub(crate) fn unit_frame() -> ExchangeUnitFrame {
@@ -1350,7 +1350,7 @@ pub(crate) mod tests {
         };
         let participation = novarocks_execution_types::ParticipationRef::new(
             stream.destination().query_execution_id(),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             stream.destination().worker_process_id(),
         );
         // Missing metadata and normal quiesce provide no retirement proof.
@@ -1390,7 +1390,7 @@ pub(crate) mod tests {
             stream.destination().query_execution_id(),
             stream.destination().stage_id(),
             stream.destination().task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let remote_stream = ExchangeStreamIdentity::try_new(
             stream.source(),

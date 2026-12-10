@@ -75,7 +75,8 @@ mod tests {
     use super::*;
     #[test]
     fn ids_have_trino_shape_and_strictly_increasing_ordinals() {
-        let generator = ClientQueryIdGenerator::new(CoordinatorProcessId::new_v7());
+        let generator =
+            ClientQueryIdGenerator::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let first = generator.mint();
         let second = generator.mint();
         assert_eq!(first.as_str().len(), 27);
@@ -89,7 +90,9 @@ mod tests {
     }
     #[test]
     fn external_id_parser_requires_the_query_application_shape() {
-        let valid = ClientQueryIdGenerator::new(CoordinatorProcessId::new_v7()).mint();
+        let valid =
+            ClientQueryIdGenerator::new(novarocks_cluster_types::testkit::coordinator_process_id())
+                .mint();
         assert_eq!(ClientQueryId::parse(valid.as_str()).unwrap(), valid);
         for malformed in [
             "",

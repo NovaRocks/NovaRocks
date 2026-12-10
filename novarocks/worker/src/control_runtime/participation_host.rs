@@ -1257,7 +1257,6 @@ mod tests {
     };
     use crate::control_runtime::service::WorkerService;
     use crate::control_runtime_policy::IngressPositionLimits;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::{
         actor::ActorConfig,
         actor_turn::StandingInputObligation,
@@ -1442,8 +1441,8 @@ mod tests {
                 ParticipationRef::new(
                     QueryExecutionId::new(QueryId::new(8701, 8702), AttemptId::new(1).unwrap())
                         .unwrap(),
-                    CoordinatorProcessId::new_v7(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 )
             });
             let storage = AdmissionStorage {

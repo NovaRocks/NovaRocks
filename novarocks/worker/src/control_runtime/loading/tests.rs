@@ -17,7 +17,7 @@
 
 use super::*;
 use bytes::Bytes;
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+use novarocks_cluster_types::UniqueId;
 use novarocks_control_runtime::{
     obligation::{ReservationObligation, WorkObligation},
     transaction::{RuntimeLedger, ScopeHandle},
@@ -193,8 +193,8 @@ impl Fixture {
         let input_role = reserve_role(&scope, &loader.capacity, WorkKind::Cleanup, false);
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7501, 7502), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let task = TaskIdentity::new(
             participation.query_execution_id(),

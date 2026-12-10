@@ -307,7 +307,7 @@ impl StrictTail {
         activation: AttemptActivationIdentity,
         participation: ParticipationRef,
     ) -> (TaskOperationId, SendGeneration) {
-        let operation = TaskOperationId::new_v7();
+        let operation = novarocks_execution_types::testkit::task_operation_id();
         let step = self.input(
             self.sources.actor,
             AttemptInput::Port(LogicalToAttempt {

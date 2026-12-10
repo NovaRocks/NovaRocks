@@ -97,7 +97,6 @@ fn receive_and_run(
     bytes: &[u8],
     control: &SqlCompileControl,
 ) -> Vec<novarocks_execution::exec::chunk::Chunk> {
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::{
         execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig},
         function_set::ExecutionFunctionSetBuilder,
@@ -123,7 +122,7 @@ fn receive_and_run(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let original = node_test_support::RpcNodePreparation::new(task);
     let loan = original.loan();

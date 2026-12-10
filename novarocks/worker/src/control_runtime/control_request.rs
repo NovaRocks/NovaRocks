@@ -1744,7 +1744,6 @@ mod tests {
             PROCESS_CONTROL_BOOTSTRAP_STORAGE, ProcessControlBinding,
         },
     };
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::{actor::ActorConfig, transaction::RuntimeLedger};
     use novarocks_control_runtime_core::{
         capacity::{ReservationResources, ResourceVector},
@@ -1834,7 +1833,7 @@ mod tests {
             )
             .unwrap();
             let runtime = ActorRuntime::new();
-            let backend = WorkerProcessId::new_v7();
+            let backend = novarocks_cluster_types::testkit::worker_process_id();
             let core = ControlCore::new(
                 backend,
                 ControlConfig {
@@ -1873,7 +1872,7 @@ mod tests {
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(7001, 7002), AttemptId::new(1).unwrap())
                     .unwrap(),
-                CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend,
             );
             Self {

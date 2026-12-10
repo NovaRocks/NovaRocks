@@ -78,7 +78,7 @@ impl RootWireFixture {
         }
         let original = sink_fixture(peer, backend);
         let admission = AcquireParticipationAdmissionTicket::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
             novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x58; 16])
@@ -94,7 +94,7 @@ impl RootWireFixture {
         };
         assert_eq!(ticket.participation(), participation);
         let establish = EstablishParticipation::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation,
             ticket.ticket_id(),
             Arc::new(WireContent::new(
@@ -129,7 +129,7 @@ impl RootWireFixture {
         let parts = seed.freeze(lengths).unwrap();
         let create = crate::task_execution::creation::CreateTaskIntent::new(
             novarocks_execution_types::OperationEnvelope::with_default_wait(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 OperationKind::CreateTask,
             ),
             root,

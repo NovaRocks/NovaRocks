@@ -88,7 +88,6 @@ mod tests {
         CoveredStatusStreamFact, decode_revision_status_event,
         encode_participation_convergence_event,
     };
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::task_execution::identity::ParticipationRef;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_proto_codec::ProtocolErrorKind;
@@ -100,8 +99,8 @@ mod tests {
                 AttemptId::new(3).expect("nonzero attempt"),
             )
             .expect("nonzero query"),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

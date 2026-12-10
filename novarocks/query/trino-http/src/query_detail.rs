@@ -887,7 +887,7 @@ mod tests {
             .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
-                novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 ClientQueryHistoryConfig::default(),
                 Some(account),
             ),

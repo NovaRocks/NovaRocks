@@ -123,8 +123,8 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     let execution = original_execution();
     let counts = Arc::new(Counts::default());
     let health = Arc::new(OriginalHealth(execution, counts.clone()));
-    let coordinator = CoordinatorProcessId::new_v7();
-    let backends = vec![WorkerProcessId::new_v7()];
+    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let backends = vec![novarocks_cluster_types::testkit::worker_process_id()];
     let frozen = scheduling();
     let schedule = Arc::new(
         build_attempt_schedule(

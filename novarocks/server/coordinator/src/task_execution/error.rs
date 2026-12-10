@@ -570,12 +570,11 @@ mod canonical_input_tests {
     use novarocks_query::api::ExecutionFailurePresentation;
     use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
     fn participation() -> ParticipationRef {
-        use novarocks_cluster_types::CoordinatorProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(51, 52), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -701,7 +700,7 @@ mod canonical_input_tests {
     #[test]
     fn domain_operation_keeps_original_fact_detail_and_exact_operation_identity() {
         let participation = participation();
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let fact = FailureFact::new(
             FailureClass::Resource,
             FailureReason::new(domain::WORKER, std::num::NonZeroU16::new(30).unwrap()),
@@ -741,7 +740,7 @@ mod canonical_input_tests {
     #[test]
     fn establish_rejection_keeps_request_participation_and_operation_without_fake_task_phase() {
         let participation = participation();
-        let operation_id = TaskOperationId::new_v7();
+        let operation_id = novarocks_execution_types::testkit::task_operation_id();
         let input = TaskExecutionError::PreReadyEstablishRejected {
             participation,
             operation_id,
@@ -772,7 +771,7 @@ mod canonical_input_tests {
         use novarocks_query::api::AttemptTopologyRequirement;
         let input = TaskExecutionError::OperationFailed {
             participation: participation(),
-            operation_id: TaskOperationId::new_v7(),
+            operation_id: novarocks_execution_types::testkit::task_operation_id(),
             kind: OperationKind::ReleaseParticipation,
             rejection: OperationResult::Verdict {
                 outcome: OperationOutcome::OwnerFailed,
@@ -797,7 +796,7 @@ mod canonical_input_tests {
     fn ordinary_resource_verdict_is_a_protocol_fact_without_fabricated_resource_measurements() {
         let input = TaskExecutionError::OperationFailed {
             participation: participation(),
-            operation_id: TaskOperationId::new_v7(),
+            operation_id: novarocks_execution_types::testkit::task_operation_id(),
             kind: OperationKind::CreateTask,
             rejection: OperationResult::Verdict {
                 outcome: OperationOutcome::ResourceExhausted,
@@ -820,7 +819,7 @@ mod canonical_input_tests {
         ] {
             let input = TaskExecutionError::OperationFailed {
                 participation: participation(),
-                operation_id: TaskOperationId::new_v7(),
+                operation_id: novarocks_execution_types::testkit::task_operation_id(),
                 kind: OperationKind::CreateTask,
                 rejection: OperationResult::Verdict {
                     outcome,
@@ -838,7 +837,7 @@ mod canonical_input_tests {
     fn only_original_covered_connection_loss_requests_exact_process_recovery() {
         use novarocks_coordination_types::AttemptFailureClass;
         use novarocks_query::api::AttemptTopologyRequirement;
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let actual = TaskExecutionError::ParticipantUnobservable {
             backend,
             state: ParticipantObservationFailure::ConnectionLost,
@@ -883,7 +882,7 @@ mod canonical_input_tests {
 
     #[test]
     fn unknown_establish_and_expired_local_queue_do_not_invent_backend_loss() {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let unknown =
             TaskExecutionError::PreReadyEstablishTransportUnknown { backend }.preparation_input();
         assert_eq!(
@@ -895,7 +894,7 @@ mod canonical_input_tests {
             ExecutionFailureSite::Backend { process: backend }
         );
         let expired = TaskExecutionError::QueueResidenceExpired {
-            operation_id: TaskOperationId::new_v7(),
+            operation_id: novarocks_execution_types::testkit::task_operation_id(),
             kind: OperationKind::CreateTask,
             waited: Duration::from_millis(5),
         }

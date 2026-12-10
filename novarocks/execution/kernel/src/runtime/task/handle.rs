@@ -374,13 +374,12 @@ mod owner_tests {
     }
     impl BoundedRootSession {
         pub(super) fn new() -> Arc<Self> {
-            use novarocks_cluster_types::WorkerProcessId;
             use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
             let task = novarocks_execution_types::TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(390, 391), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             let spec = crate::runtime::task::io::RootResultWriteSpec {
                 task,
@@ -803,7 +802,6 @@ mod owner_tests {
     fn deferred_task_owner(
         id: UniqueId,
     ) -> Arc<crate::runtime::task_control::test_support::DeferredOwner> {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::TaskIdentity;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
         crate::runtime::task_control::test_support::deferred_owner_for(TaskIdentity::new(
@@ -814,7 +812,7 @@ mod owner_tests {
             .unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ))
     }
     fn deferred_task_with_receiver(

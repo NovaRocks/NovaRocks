@@ -806,7 +806,6 @@ mod tests {
                 CoordinatorRuntimeFilterFeedbackWaitEligibility,
             },
         };
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution::runtime_filter::{
             contribution::{MembershipValues, ValueDomainDelta},
             feedback_domain::RuntimeFilterFeedbackDomain,
@@ -845,7 +844,7 @@ mod tests {
         );
         let source = round.sources[0].as_mut().unwrap();
         let execution = fixture_execution();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let feedback = Arc::new(
             RuntimeFilterFeedbackState::new(
                 execution,

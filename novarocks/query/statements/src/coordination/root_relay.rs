@@ -408,7 +408,6 @@ impl RootRelayFrontier {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::root_result::{RootResultData, RootResultReply};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::RootProfileId;
@@ -418,7 +417,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn seq(value: u64) -> NonZeroU64 {

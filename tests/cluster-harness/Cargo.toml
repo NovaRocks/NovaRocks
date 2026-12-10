@@ -60,6 +60,7 @@ time = { version = "0.3", features = ["parsing"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-stream.workspace = true
 tower.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = ["tools/ci/fixtures/system-scenarios-base/**", "docker/iceberg-rest/*.sh", "docker/iceberg-rest/*.py", "docker/iceberg-rest/templates/**", "docker/iceberg-rest/spark/Dockerfile", "docker/fixture-inputs/*.sh", "docker/fixture-inputs/*.py", "docker/fixture-inputs/versions.json", "tests/fixtures/iceberg-rest-publication/**", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]

@@ -936,14 +936,14 @@ impl AdmissionSource {
 mod tests {
     use super::*;
     use crate::task_execution::error::CapacityBound;
-    use novarocks_execution_types::{OperationEnvelope, OperationKind, TaskOperationId};
+    use novarocks_execution_types::{OperationEnvelope, OperationKind};
     use novarocks_task_codec::{TransportBudget, TransportMessageLimits};
 
     fn operation(queued_bytes: usize) -> OperationIntent {
         let graph = crate::task_execution::graph_manifest_tests::unstarted_chain_graph();
         OperationIntent::CreateTask {
             envelope: OperationEnvelope::with_default_wait(
-                TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 OperationKind::CreateTask,
             ),
             identity: graph.root_identity(),

@@ -189,7 +189,6 @@ impl ResultStreamTestProducer {
         body: Vec<u8>,
         rows: u64,
     ) -> Result<TestResultDeliveryReceipt, QueryExecutionError> {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::TaskIdentity;
         use novarocks_execution_types::root_result::{
             RootReadOutcome, RootResultData, RootResultReply,
@@ -223,7 +222,7 @@ impl ResultStreamTestProducer {
                     self.execution_id,
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 profile: RootProfileId::V1,
                 kind: RootOutputKind::ClientRows,

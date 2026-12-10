@@ -1088,7 +1088,7 @@ mod statement_observation_tests {
                 execution,
                 novarocks_execution_types::StageId::new(2).unwrap(),
                 novarocks_execution_types::TaskId::new(3).unwrap(),
-                novarocks_cluster_types::WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             installed,
             status_version: TaskStatusVersion::new(version).unwrap(),
@@ -1491,7 +1491,7 @@ mod session_owner_tests {
         let mut runner = RunnerSession::start(declaration).unwrap();
         let mut role = prepared
             .bind(ProcessBinding::Coordinator(
-                novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
             ))
             .unwrap();
         assert!(
@@ -1596,7 +1596,7 @@ mod session_owner_tests {
             let runner = RunnerSession::start(declaration).unwrap();
             let role = prepared
                 .bind(ProcessBinding::Coordinator(
-                    novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                 ))
                 .unwrap();
             let owner = StatementObservationOwner::from_grants(
@@ -1987,7 +1987,7 @@ mod session_owner_tests {
                 0 => foreign.target_session_id.push_str("-foreign"),
                 1 => {
                     foreign.coordinator_process_id =
-                        novarocks_cluster_types::CoordinatorProcessId::new_v7().to_string()
+                        novarocks_cluster_types::testkit::coordinator_process_id().to_string()
                 }
                 2 => foreign.session_key += 1,
                 3 => foreign.statement_generation += 1,
@@ -2185,7 +2185,7 @@ mod session_owner_tests {
                 execution,
                 novarocks_execution_types::StageId::new(2).unwrap(),
                 novarocks_execution_types::TaskId::new(3).unwrap(),
-                novarocks_cluster_types::WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             installed: false,
             status_version: TaskStatusVersion::FIRST,

@@ -2289,8 +2289,8 @@ mod tests {
     #[test]
     fn remote_peer_retains_the_frozen_process_even_when_endpoint_is_reused() {
         use novarocks_worker::runtime_filter::domain::BackendRoutePeer;
-        let original = novarocks_cluster_types::WorkerProcessId::new_v7();
-        let replacement = novarocks_cluster_types::WorkerProcessId::new_v7();
+        let original = novarocks_cluster_types::testkit::worker_process_id();
+        let replacement = novarocks_cluster_types::testkit::worker_process_id();
         let peer =
             |process: novarocks_cluster_types::WorkerProcessId| filter::RuntimeFilterRoutePeer {
                 peer: Some(filter::runtime_filter_route_peer::Peer::Remote(
@@ -2315,7 +2315,7 @@ mod tests {
 
     #[test]
     fn remote_peer_refuses_missing_wrong_width_nil_and_non_v7_process() {
-        let mut non_v7 = novarocks_cluster_types::WorkerProcessId::new_v7().to_bytes();
+        let mut non_v7 = novarocks_cluster_types::testkit::worker_process_id().to_bytes();
         non_v7[6] = (non_v7[6] & 0x0f) | 0x40;
         for bytes in [
             Vec::new(),
@@ -2363,7 +2363,7 @@ mod tests {
                                 participant_id: 4,
                                 endpoint: "127.0.0.1:19040".to_string(),
                                 worker_process_id:
-                                    novarocks_cluster_types::WorkerProcessId::new_v7()
+                                    novarocks_cluster_types::testkit::worker_process_id()
                                         .to_bytes()
                                         .to_vec(),
                             },

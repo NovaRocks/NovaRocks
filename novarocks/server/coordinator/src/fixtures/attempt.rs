@@ -50,7 +50,6 @@ use novarocks_attempt::{
     failure::AttemptFailure,
     input::AttemptInput,
 };
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
     actor_turn::{ActorHostTurn, ActorTurnError, EffectTicket, StandingInputObligation},
@@ -657,7 +656,7 @@ impl AttemptBackend {
             participations
                 .first()
                 .map(|p| p.worker_process_id())
-                .unwrap_or_else(WorkerProcessId::new_v7),
+                .unwrap_or_else(novarocks_cluster_types::testkit::worker_process_id),
         );
         let roots = RootControlRequests::new(
             RootControlBinding::for_registered_source(registration.clone(), activation, root)

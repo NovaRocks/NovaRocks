@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::transaction::{RuntimeLedger, ScopeHandle};
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
@@ -35,8 +34,8 @@ fn stream() -> StreamKey {
     StreamKey {
         participation: ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(2, 3), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         generation: NonZeroU64::new(1).unwrap(),
     }

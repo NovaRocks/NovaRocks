@@ -1261,7 +1261,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         AttemptInput, ExecutorFact, ObservationEvent, ObservationFact, ObservationFailure,
     };
     use novarocks_attempt::port_output as ap;
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::obligation::OwnedPositionObligation;
     use novarocks_control_runtime_core::owned_storage::OwnedSlotKind;
     use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
@@ -1518,13 +1517,13 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         .unwrap_or_else(|_| panic!("same paid LP fact receiver"));
     let participation = ParticipationRef::new(
         execution,
-        CoordinatorProcessId::new_v7(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let late_participation = ParticipationRef::new(
         execution,
         participation.coordinator_process_id(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let lifecycle = FailureLifecycle::freeze([participation, late_participation].into_iter());
     lifecycle.starts().record(participation);
@@ -2214,7 +2213,6 @@ fn assert_withdrawal_reaches_the_original_send(executor_refuses: bool) {
         config::DispatchLane,
         effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
     };
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::exit_work::HandoffState;
     use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
     use std::{num::NonZeroU64, time::Duration};
@@ -2225,7 +2223,7 @@ fn assert_withdrawal_reaches_the_original_send(executor_refuses: bool) {
         class: EffectClass::Business,
         body: EffectBody::SendBatch {
             batch: DispatchBatch {
-                backend: WorkerProcessId::new_v7(),
+                backend: novarocks_cluster_types::testkit::worker_process_id(),
                 lane: DispatchLane::Create,
                 control_progress: false,
                 operations: Box::new([]),

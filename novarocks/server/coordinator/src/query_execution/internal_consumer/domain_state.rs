@@ -391,7 +391,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn bad_domain_body_never_produces_an_ack_receipt() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_execution_types::{
             identity::TaskIdentity,
@@ -409,7 +408,7 @@ mod tests {
                     QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 profile: RootProfileId::V1,
                 kind,

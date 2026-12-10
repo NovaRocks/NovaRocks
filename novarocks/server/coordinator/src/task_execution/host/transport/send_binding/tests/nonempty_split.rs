@@ -153,9 +153,14 @@ fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskUpdateRe
 fn original_graph(node: PlanNodeId) -> TaskGraph {
     let execution =
         QueryExecutionId::new(QueryId::new(711, 592), AttemptId::new(1).unwrap()).unwrap();
-    let backends = [WorkerProcessId::new_v7(), WorkerProcessId::new_v7()];
-    let coordinator =
-        CoordinatorProcessId::try_from_bytes(WorkerProcessId::new_v7().to_bytes()).unwrap();
+    let backends = [
+        novarocks_cluster_types::testkit::worker_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    ];
+    let coordinator = CoordinatorProcessId::try_from_bytes(
+        novarocks_cluster_types::testkit::worker_process_id().to_bytes(),
+    )
+    .unwrap();
     let mut tasks = BTreeMap::new();
     let mut stages = BTreeMap::new();
     let mut root = None;
@@ -315,7 +320,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             );
             assert!(offer.no_more_splits());
             records.input_published(delivery).unwrap();
-            let operation = TaskOperationId::new_v7();
+            let operation = novarocks_execution_types::testkit::task_operation_id();
             let envelope =
                 OperationEnvelope::with_default_wait(operation, OperationKind::UpdateTask);
             let passive = ProtocolIntent::UpdateTask {

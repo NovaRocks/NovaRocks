@@ -50,7 +50,7 @@ impl Fixture {
         let registry = ExchangeSlotRegistry::with_directory_observation(limits, None);
         let query =
             QueryExecutionId::new(QueryId::new(101, 102), AttemptId::new(1).unwrap()).unwrap();
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let task = |id| {
             TaskIdentity::new(
                 query,

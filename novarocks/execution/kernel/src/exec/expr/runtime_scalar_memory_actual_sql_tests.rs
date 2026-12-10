@@ -94,7 +94,7 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
             execution,
             novarocks_execution_types::StageId::new(1).unwrap(),
             novarocks_execution_types::TaskId::new(1).unwrap(),
-            novarocks_cluster_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let state = crate::runtime::task::runtime_state::build_runtime_state(
             crate::runtime::task::runtime_state::RuntimeStateInputs {

@@ -18,7 +18,6 @@
 //! Shared lawful package and actual host fixture constructors.
 //! This authors inputs for the original compiler; it is not a decoder or kernel.
 use arrow::{array::ArrayRef, record_batch::RecordBatch};
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::{
     runtime::function_set::ExecutionFunctionSetBuilder,
     runtime::{
@@ -132,7 +131,7 @@ pub(super) fn task(binding: &QueryMemoryBinding) -> TaskIdentity {
         binding.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 
@@ -419,12 +418,11 @@ pub(super) fn batch_for_arguments(program: &LocalProgram, columns: Vec<ArrayRef>
 fn preparation_identity(
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> novarocks_execution_types::TaskIdentity {
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{StageId, TaskId};
     novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }

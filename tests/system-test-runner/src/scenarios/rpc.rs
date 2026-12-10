@@ -42,7 +42,10 @@ pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::Participatio
             attempt_id: 1,
         }),
         coordinator_process_id: Some(proto::CoordinatorProcessId {
-            value: CoordinatorProcessId::new_v7().to_bytes().to_vec(),
+            value: CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId")
+                .to_bytes()
+                .to_vec(),
         }),
         worker_process_id: Some(proto::WorkerProcessId {
             value: backend.to_bytes().to_vec(),
@@ -53,7 +56,10 @@ pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::Participatio
 pub(super) fn raw_operation_envelope(max_wait_millis: u64) -> proto::TaskOperationEnvelope {
     proto::TaskOperationEnvelope {
         operation_id: Some(proto::TaskOperationId {
-            value: CoordinatorProcessId::new_v7().to_bytes().to_vec(),
+            value: CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid CoordinatorProcessId")
+                .to_bytes()
+                .to_vec(),
         }),
         max_wait_millis,
     }

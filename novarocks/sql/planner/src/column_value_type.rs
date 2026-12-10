@@ -81,6 +81,9 @@ pub fn sql_type_from_value_type(
 }
 
 pub trait ColumnValueType: Sized {
+    /// Persist the complete recursive declaration, including nominal children.
+    /// Catalog facts own their ordinary schema representation independently;
+    /// runtime frozen ports retain the original complete FunctionValueType.
     fn from_value_type(
         name: String,
         value_type: FunctionValueType,
@@ -89,6 +92,9 @@ pub trait ColumnValueType: Sized {
 
     fn declared_value_type(&self) -> Result<FunctionValueType, ColumnValueTypeError>;
 
+    /// Read the explicit SQL declaration and borrowed carrier NULL/layout facts.
+    /// This is a catalog authoring boundary. Nested Arrow annotations contribute
+    /// no domains; an absent declaration explicitly authors ordinary values.
     fn declared_value_type_observed<E: From<ColumnValueTypeError> + From<ValueTypeError>>(
         &self,
         observe: impl FnMut() -> Result<(), E>,
@@ -96,9 +102,6 @@ pub trait ColumnValueType: Sized {
 }
 
 impl ColumnValueType for ColumnDef {
-    /// Persist the complete recursive declaration, including nominal children.
-    /// Catalog facts own their ordinary schema representation independently;
-    /// runtime frozen ports retain the original complete FunctionValueType.
     fn from_value_type(
         name: String,
         value_type: FunctionValueType,
@@ -118,9 +121,6 @@ impl ColumnValueType for ColumnDef {
         self.declared_value_type_observed(|| Ok(()))
     }
 
-    /// Read the explicit SQL declaration and borrowed carrier NULL/layout facts.
-    /// This is a catalog authoring boundary. Nested Arrow annotations contribute
-    /// no domains; an absent declaration explicitly authors ordinary values.
     fn declared_value_type_observed<E: From<ColumnValueTypeError> + From<ValueTypeError>>(
         &self,
         mut observe: impl FnMut() -> Result<(), E>,

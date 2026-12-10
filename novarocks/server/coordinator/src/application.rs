@@ -1465,7 +1465,8 @@ impl CoordinatorApplicationHost {
             .transpose()?;
         // The role composition root mints one identity for both signed
         // calls and logical execution. Transport subjects remain diagnostic.
-        let coordinator_process_id = CoordinatorProcessId::new_v7();
+        let coordinator_process_id = CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("fresh UUIDv7 is a valid CoordinatorProcessId");
         native_trust
             .bind_process_identity(RpcProcessIdentity::Coordinator(coordinator_process_id))
             .map_err(|error| {
@@ -2699,7 +2700,7 @@ mod tests {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
@@ -2749,7 +2750,7 @@ mod tests {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
@@ -2810,7 +2811,7 @@ mod tests {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),

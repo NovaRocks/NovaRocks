@@ -817,7 +817,6 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
         }),
         ..LocalTaskPrepareContext::default()
     };
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
     use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
     let execution =
@@ -827,7 +826,7 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let owner = crate::runtime::task_control::test_support::owner_for(identity);
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();

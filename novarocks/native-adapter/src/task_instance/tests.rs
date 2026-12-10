@@ -18,7 +18,6 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::task_execution::descriptor::{
     DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource,
@@ -39,7 +38,7 @@ fn task(stage: u32, task: u32) -> TaskIdentity {
             .expect("execution"),
         StageId::new(stage).expect("stage"),
         TaskId::new(task).expect("task"),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 

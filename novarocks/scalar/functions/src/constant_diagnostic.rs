@@ -25,15 +25,16 @@
 //! library boundaries have checks before and after; they are not cooperative
 //! internally, and this module provides neither a MEM grant nor an invoice.
 
-use super::{ConstantError, ConstantValue, Row, logical_null, primitive_bytes, resolve_row};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_schema::{ArrowError, DataType};
+use novarocks_constant_types::{ConstantError, ConstantValue};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, ValueLogicalType,
 };
 use std::fmt::{self, Write};
 
-pub(super) fn format(
+/// Format the selected constant for diagnostics using the caller's control.
+pub fn format_diagnostic_observed(
     value: &ConstantValue,
     phase: CompilePhase,
     control: &dyn PureCompileControl,
@@ -78,7 +79,7 @@ impl DiagnosticRenderer for StringRenderer {
 }
 /// Stream the same selected representation to a caller-owned bounded writer.
 /// Writer refusal remains separate so its budget journal is not replaced.
-pub(super) fn write(
+pub fn write_diagnostic_observed(
     value: &ConstantValue,
     phase: CompilePhase,
     control: &dyn PureCompileControl,
@@ -167,11 +168,7 @@ fn format_value_with<R: DiagnosticRenderer>(
     work: &mut CompileCheckpoints<'_>,
     renderer: &mut R,
 ) -> Result<R::Output, ConstantError> {
-    let source = Row {
-        data: value.pool.data(),
-        index: value.ordinal() as usize,
-    };
-    if logical_null(source.data, source.index, work)? {
+    if value.is_null_in(work)? {
         return renderer.render(work, |writer| write_text(writer, format_args!("NULL")));
     }
     if value.value_type().logical_type() == ValueLogicalType::LargeInt {
@@ -185,10 +182,11 @@ fn format_value_with<R: DiagnosticRenderer>(
     }
     // Expose diagnostic distinctions that Arrow's usual display intentionally
     // omits. This does not change their bits or the source Field/FVT.
-    if let Some(selected) = resolve_row(source, work)? {
-        match selected.data.data_type() {
+    if let Some(selected) = value.resolve_selected_row_in(work)? {
+        match selected.data_type() {
             DataType::Float32 => {
-                let bytes = primitive_bytes(selected, 4)?
+                let bytes = selected
+                    .primitive_bytes()?
                     .try_into()
                     .map_err(|_| ConstantError::Invalid("Float32 diagnostic width differs"))?;
                 let bits = u32::from_ne_bytes(bytes);
@@ -208,7 +206,8 @@ fn format_value_with<R: DiagnosticRenderer>(
                 }
             }
             DataType::Float64 => {
-                let bytes = primitive_bytes(selected, 8)?
+                let bytes = selected
+                    .primitive_bytes()?
                     .try_into()
                     .map_err(|_| ConstantError::Invalid("Float64 diagnostic width differs"))?;
                 let bits = u64::from_ne_bytes(bytes);
@@ -234,7 +233,7 @@ fn format_value_with<R: DiagnosticRenderer>(
         .with_null("NULL")
         .with_display_error(false);
     work.flush()?;
-    let formatter = ArrayFormatter::try_new(value.pool.array().as_ref(), &options);
+    let formatter = ArrayFormatter::try_new(value.pool().array().as_ref(), &options);
     work.flush()?;
     let formatter = formatter.map_err(ConstantError::arrow_validation)?;
     renderer.render(work, |writer| {
@@ -381,12 +380,11 @@ impl Write for ObservedWriter<'_, '_> {
 }
 
 #[cfg(test)]
-#[path = "diagnostic/tests.rs"]
 mod tests;
 
 fn reserve_output(bound: usize) -> Result<String, ConstantError> {
     std::alloc::Layout::array::<u8>(bound)
-        .map_err(|source| ConstantError::array_backing::<u8>(bound, source))?;
+        .map_err(|source| ConstantError::diagnostic_output_backing(bound, source))?;
     let mut output = String::new();
     output
         .try_reserve_exact(bound)

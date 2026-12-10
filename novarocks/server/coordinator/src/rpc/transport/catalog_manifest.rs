@@ -98,13 +98,12 @@ fn check_deadline(deadline: Instant) -> Result<std::time::Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::CatalogManifestRoot;
     use std::num::NonZeroUsize;
 
     #[test]
     fn admitted_control_limits_apply_to_the_actual_request_and_response_grant() {
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let root = CatalogManifestRoot::from_bytes([5; 32]);
         let request =
             CatalogManifestPageRequest::new(process, root, 128, NonZeroUsize::new(1024).unwrap());

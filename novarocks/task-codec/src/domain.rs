@@ -946,7 +946,6 @@ mod tests {
     use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity};
     use novarocks_proto::{catalog, filter, novarocks};
 
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
@@ -963,7 +962,7 @@ mod tests {
                 .expect("query"),
             StageId::new(2).expect("stage"),
             TaskId::new(3).expect("task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let update = TaskDomainUpdate::CloseExchangeDestination {
             version: DomainVersion::FIRST,

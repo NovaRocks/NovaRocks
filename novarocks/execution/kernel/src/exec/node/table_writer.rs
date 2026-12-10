@@ -1113,7 +1113,7 @@ impl PositionShardWriterSources {
 mod position_shard_source_tests {
     use super::*;
     use crate::exec::chunk::Chunk;
-    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
@@ -1132,8 +1132,16 @@ mod position_shard_source_tests {
             )
         };
         let key = UniqueId::new(3, 4);
-        let source = ExchangeSource::new(task(WorkerProcessId::new_v7()), key, 0);
-        let other_process = ExchangeSource::new(task(WorkerProcessId::new_v7()), key, 0);
+        let source = ExchangeSource::new(
+            task(novarocks_cluster_types::testkit::worker_process_id()),
+            key,
+            0,
+        );
+        let other_process = ExchangeSource::new(
+            task(novarocks_cluster_types::testkit::worker_process_id()),
+            key,
+            0,
+        );
         let group = ConnectorMutationContributionGroupId::from_bytes([1; 32]);
         let width = NonZeroU32::new(4).unwrap();
         let roster = || {

@@ -46,13 +46,12 @@ use novarocks_scalar_types::{CompleteMetadataRequestFacts, MetadataRequestError}
 use std::{cell::Cell, sync::Arc};
 
 fn preparation_identity(binding: &QueryMemoryBinding) -> novarocks_execution_types::TaskIdentity {
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{StageId, TaskId};
     novarocks_execution_types::TaskIdentity::new(
         binding.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 

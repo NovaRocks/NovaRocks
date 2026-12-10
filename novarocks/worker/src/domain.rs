@@ -860,7 +860,6 @@ mod tests {
         AcceptedSplitWatermark, CredentialDomain, ExchangeDestinationClosureDomain,
         ExchangeEdgeDomain, ScalarDomain,
     };
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
         ConfidentialContent, ContentFingerprint, CredentialDomainId, CredentialEpoch,
@@ -898,7 +897,7 @@ mod tests {
                 .expect("query"),
             StageId::new(2).expect("stage"),
             TaskId::new(task).expect("task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

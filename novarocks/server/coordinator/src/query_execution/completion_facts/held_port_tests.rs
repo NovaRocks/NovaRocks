@@ -248,7 +248,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             runtime.handle().clone(),
             Arc::new(NoStart),
             novarocks_execution_types::QueryProcessNamespace::new(0x9b1),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,

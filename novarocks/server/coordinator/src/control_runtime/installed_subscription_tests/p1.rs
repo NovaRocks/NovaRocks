@@ -363,7 +363,7 @@ async fn run(domain_error: bool) {
             .peer
             .as_ref()
             .unwrap()
-            .bounded_root_descriptor(novarocks_cluster_types::WorkerProcessId::new_v7());
+            .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
         let mut result = ResultCapacityConfig::V1;
         result.positions[2] = 1;
         result.all_objects_bytes[2] = u64::try_from(BYTES).unwrap();

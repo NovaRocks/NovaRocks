@@ -223,7 +223,6 @@ fn error(path: FieldPath, kind: ProtocolErrorKind, detail: impl Into<String>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::FragmentNodeId;
     use novarocks_execution_types::task_execution::descriptor::{
         ExchangeDestination, RuntimeEndpoint,
@@ -237,7 +236,7 @@ mod tests {
             execution,
             StageId::new(2).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 
@@ -618,7 +617,7 @@ mod tests {
                     execution,
                     StageId::new(stage).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 UniqueId::new(key, 1),
                 RuntimeEndpoint::new("be.local", 8060).unwrap(),

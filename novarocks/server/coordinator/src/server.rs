@@ -1486,7 +1486,7 @@ mod tests {
 
         let control = QueryControlService::new(Arc::new(
             novarocks_query::query_control::QueryApplicationControl::new(
-                novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
             ),
         ));
         let access = novarocks_http_access::HttpAccess::local_client(

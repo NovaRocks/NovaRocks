@@ -978,7 +978,7 @@ impl Drop for TaskCompletionSupervisor {
 mod admitted_exit_tests {
     use super::*;
     use crate::task_lifecycle::{CompletionExitCapability, CompletionExitNotice};
-    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::task::{
         ExecutionFailure, LocalTaskExecutionError, LocalTaskExecutionErrorKind, LocalTaskOutcome,
     };
@@ -994,7 +994,7 @@ mod admitted_exit_tests {
                 .unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     struct Capture {
@@ -1262,7 +1262,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
     use novarocks_execution_types::task_execution::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -1285,7 +1284,7 @@ mod tests {
             .expect("nonzero query"),
             StageId::new(1).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
 

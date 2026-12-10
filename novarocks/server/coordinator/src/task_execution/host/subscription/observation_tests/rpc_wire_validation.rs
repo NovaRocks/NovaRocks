@@ -154,7 +154,7 @@ async fn original_wire_failure(case: ForeignSource) {
                 task.query_execution_id(),
                 task.stage_id(),
                 task.task_id(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             (
                 CoveredStatusStreamFact::Status(

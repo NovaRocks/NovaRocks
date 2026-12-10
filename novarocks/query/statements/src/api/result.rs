@@ -1032,7 +1032,6 @@ mod tests {
             ResultDeliveryDisposition::Completed
         );
 
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{StageId, TaskId};
         use novarocks_execution_types::{
             TaskIdentity,
@@ -1048,7 +1047,7 @@ mod tests {
                     id,
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
                 profile: RootProfileId::V1,
                 kind: RootOutputKind::ClientRows,
@@ -1121,7 +1120,6 @@ mod tests {
 
     #[test]
     fn rejected_root_segment_keeps_body_facts_and_releases_its_actual_retained_owner() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{StageId, TaskId};
         use novarocks_execution_types::{
             TaskIdentity,
@@ -1140,7 +1138,7 @@ mod tests {
             id,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let mut observations = Vec::new();
         for case in 0..5 {

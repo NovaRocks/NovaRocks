@@ -47,7 +47,7 @@ use novarocks_attempt::{
     effect::{AttemptEffect, EffectClass},
     observation::SubscriptionRequest,
 };
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{ActorHostTurn, ProcessClock},
@@ -231,8 +231,11 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let execution = QueryExecutionId::new(QueryId::new(17, 2), AttemptId::new(1).unwrap()).unwrap();
-    let coordinator = CoordinatorProcessId::new_v7();
-    let mut processes = [WorkerProcessId::new_v7(), WorkerProcessId::new_v7()];
+    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let mut processes = [
+        novarocks_cluster_types::testkit::worker_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    ];
     processes.sort_unstable();
     let backends: Arc<[WorkerProcessDescriptor]> =
         Arc::from(processes.map(|process| peer.descriptor(process)));
@@ -320,9 +323,13 @@ async fn failed_subscription_generation_waits_for_its_original_result_position()
         .unwrap();
     parent.start().unwrap();
     let action = AttemptActionId::new(NonZeroU64::MIN);
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let execution = QueryExecutionId::new(QueryId::new(17, 2), AttemptId::new(1).unwrap()).unwrap();
-    let participation = ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+    let participation = ParticipationRef::new(
+        execution,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        backend,
+    );
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation: NonZeroU64::MIN,
@@ -634,9 +641,13 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         .bind(WorkKind::Settlement)
         .unwrap();
     command.start().unwrap();
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let execution = QueryExecutionId::new(QueryId::new(17, 1), AttemptId::new(1).unwrap()).unwrap();
-    let participation = ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+    let participation = ParticipationRef::new(
+        execution,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        backend,
+    );
     let handle = tokio::runtime::Handle::current();
     let (wc_owner, mut wc_driver, capacity) = wc::fixture();
     let wc_root = wc_owner

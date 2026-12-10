@@ -1189,7 +1189,7 @@ mod tests {
         let endpoint = RpcEndpoint::from_host_port("be.example", 19040).expect("endpoint");
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
-            peer: novarocks_cluster_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         });
         first.cache_channel(key.clone(), channel);
@@ -1213,7 +1213,7 @@ mod tests {
             runtime.block_on(async { tonic::transport::Channel::balance_channel::<String>(1) });
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
-            peer: novarocks_cluster_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         });
         let old =
@@ -1265,7 +1265,7 @@ mod tests {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
-            peer: novarocks_cluster_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         };
         let ready_slot = slot(key.clone());
@@ -1300,7 +1300,7 @@ mod tests {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = slot(RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
-            peer: novarocks_cluster_types::WorkerProcessId::new_v7().into(),
+            peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission,
         });
         let old = runtime.begin_dial(key.clone()).unwrap();
@@ -1316,7 +1316,7 @@ mod tests {
             current.generation()
         ));
         let mut other = key.clone();
-        other.key.peer = novarocks_cluster_types::WorkerProcessId::new_v7().into();
+        other.key.peer = novarocks_cluster_types::testkit::worker_process_id().into();
         let cancelled = runtime.begin_dial(other.clone()).unwrap();
         assert!(!runtime.begin_dial(other.clone()).unwrap().is_leader());
         drop(cancelled);

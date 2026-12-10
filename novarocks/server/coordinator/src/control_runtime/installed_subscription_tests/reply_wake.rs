@@ -236,12 +236,12 @@ async fn run() {
         .peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(WorkerProcessId::new_v7());
+        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let sibling_descriptor = storage
         .sibling_peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(WorkerProcessId::new_v7());
+        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
     assert_ne!(descriptor.process_id(), sibling_descriptor.process_id());
     assert_ne!(descriptor.endpoint(), sibling_descriptor.endpoint());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);

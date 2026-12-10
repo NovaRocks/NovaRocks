@@ -1485,7 +1485,7 @@ pub(super) mod tests {
                 "original selected statistics failure",
             ),
             ExecutionFailureSite::Backend {
-                process: novarocks_cluster_types::WorkerProcessId::new_v7(),
+                process: novarocks_cluster_types::testkit::worker_process_id(),
             },
         );
         for original in [

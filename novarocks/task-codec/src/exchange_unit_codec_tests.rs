@@ -29,8 +29,8 @@ fn path() -> FieldPath {
 
 fn pair() -> ExchangeProcessPair {
     ExchangeProcessPair {
-        sender: WorkerProcessId::new_v7(),
-        receiver: WorkerProcessId::new_v7(),
+        sender: novarocks_cluster_types::testkit::worker_process_id(),
+        receiver: novarocks_cluster_types::testkit::worker_process_id(),
     }
 }
 
@@ -325,7 +325,7 @@ fn demand_batches_accept_more_than_a_publication_page_and_preserve_identity_chec
     let mut crossed = encoded.clone();
     crossed.entries[1].stream = Some(encode_stream(stream(
         ExchangeProcessPair {
-            sender: WorkerProcessId::new_v7(),
+            sender: novarocks_cluster_types::testkit::worker_process_id(),
             ..pair
         },
         1,

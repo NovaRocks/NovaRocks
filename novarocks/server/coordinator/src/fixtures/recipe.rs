@@ -1600,7 +1600,6 @@ fn prepare_original_recipe_process_inner(
 ) -> PreparedOriginalRecipeProcess {
     use crate::query_execution::backend_execution_adapter::CoordinatorLogicalExecutionBackendPort;
     use crate::rpc::task_transport::RpcTaskOperationSink;
-    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_query::coordination::LogicalExecutionSupervisor;
     use novarocks_workload_control::{
         ControlStorageConfig, PollRoleSourceBacking, WorkloadConfig, WorkloadControl,
@@ -1658,7 +1657,7 @@ fn prepare_original_recipe_process_inner(
         handle.clone(),
         Arc::new(CoordinatorLogicalExecutionBackendPort),
         namespace,
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         config,
         clock.clone(),
     )

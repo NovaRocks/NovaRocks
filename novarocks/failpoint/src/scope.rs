@@ -405,7 +405,7 @@ mod tests {
                 parameters: serde_json::json!({}),
             })
             .collect();
-        let process = ProcessBinding::Worker(WorkerProcessId::new_v7());
+        let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
         let scope = SessionScope::bind(
             SessionDeclaration {
                 schema_version: 1,

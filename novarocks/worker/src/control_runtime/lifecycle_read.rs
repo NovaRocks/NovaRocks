@@ -196,7 +196,6 @@ mod tests {
         task_port::TaskPendingNotice,
         task_proposal_ingress::{PairRoute, TaskProposalIngress},
     };
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::actor_turn::{ActorRuntime, EffectTicket, InputPhase};
     use novarocks_control_runtime::{
         actor::ActorConfig,
@@ -299,8 +298,8 @@ mod tests {
             }
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             let task = TaskIdentity::new(
                 participation.query_execution_id(),

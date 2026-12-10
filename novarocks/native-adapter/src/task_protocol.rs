@@ -713,7 +713,6 @@ mod tests {
 
     use super::proto;
     use crate::worker_node_projection::{encode_frame, observation_projection};
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
     use novarocks_execution_types::task_execution::operation::QuiesceParticipationReceipt;
     use novarocks_execution_types::task_execution::status::TaskStatus;
@@ -746,7 +745,7 @@ mod tests {
                     .unwrap(),
                     StageId::new(u32::MAX).unwrap(),
                     TaskId::new(u32::MAX).unwrap(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
             )),
             profile_id: novarocks_result_types::RootProfileId::V1.get(),
@@ -838,9 +837,12 @@ mod tests {
             AttemptId::new(1).expect("nonzero attempt"),
         )
         .expect("nonzero query");
-        let backend = WorkerProcessId::new_v7();
-        let participation =
-            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
+        let participation = ParticipationRef::new(
+            execution,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            backend,
+        );
         let identity = |task| {
             TaskIdentity::new(
                 execution,

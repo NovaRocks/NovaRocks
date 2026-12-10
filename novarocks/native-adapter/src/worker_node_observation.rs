@@ -78,7 +78,8 @@ pub(crate) fn subscribe_task_status(
     let stream = control
         .begin_status_subscription(
             participation,
-            novarocks_execution_types::TaskOperationId::new_v7(),
+            novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+                .expect("fresh UUIDv7 is a valid TaskOperationId"),
             control.now().saturating_add(remaining),
             generation,
             resume_revision,

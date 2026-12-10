@@ -713,7 +713,7 @@ fn static_path_package(
     sql: &str,
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> (Vec<u8>, novarocks_execution_types::ExchangeTopology) {
-    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::task_execution::descriptor::{
         DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
         RuntimeEndpoint,
@@ -757,7 +757,7 @@ fn static_path_package(
             execution,
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ),
         UniqueId::new(1, 3),
         RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),

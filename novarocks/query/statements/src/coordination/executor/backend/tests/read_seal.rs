@@ -168,7 +168,7 @@ impl Fixture {
             registration.clone(),
             activation,
             schedule.clone(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
             work.owner.scope().cancellation().unwrap(),
         ));

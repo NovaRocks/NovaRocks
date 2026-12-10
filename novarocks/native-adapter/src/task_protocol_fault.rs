@@ -1370,7 +1370,8 @@ pub fn task_status_foreign_process(
             return;
         }
     };
-    let foreign = WorkerProcessId::new_v7();
+    let foreign = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7())
+        .expect("fresh UUIDv7 is a valid WorkerProcessId");
     if let Err(error) = scope.record_hit() {
         tracing::warn!(%error,"record Fault hit failed");
         return;
@@ -2121,7 +2122,7 @@ mod tests {
         let other = ParticipationRef::new(
             fixture.execution,
             fixture.coordinator,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
         assert!(restart_after_establish_participation_holds_task_creation(
@@ -2204,7 +2205,7 @@ mod tests {
         let foreign = ParticipationRef::new(
             fixture.execution,
             fixture.coordinator,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         wait_for_restart_after_establish_participation_async(&fixture.controls, foreign, deadline)
             .await

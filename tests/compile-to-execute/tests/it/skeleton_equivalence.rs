@@ -164,9 +164,12 @@ fn compare_units(sql: &SqlAuthoredScalarUnit, text: &TypedText<'_>) -> Result<()
                     .map_err(|cause| cause.to_string())?
                 {
                     let diagnostic = |value: &ConstantValue| {
-                        value
-                            .format_diagnostic_observed(CompilePhase::Validate, &HarnessControl)
-                            .map_err(|cause| cause.to_string())
+                        novarocks_functions::constant_diagnostic::format_diagnostic_observed(
+                            value,
+                            CompilePhase::Validate,
+                            &HarnessControl,
+                        )
+                        .map_err(|cause| cause.to_string())
                     };
                     return Err(format!(
                         "constant value differs: {} versus {}",

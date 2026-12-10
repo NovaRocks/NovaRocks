@@ -1525,7 +1525,6 @@ mod root_input_tests {
 
     #[test]
     fn credit_exit_panic_returns_position_but_keeps_unknown_issuer_closed() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1534,7 +1533,7 @@ mod root_input_tests {
                 QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             contract: Arc::new(RootOutputContract::new(
                 RootProfileId::V1,
@@ -1582,7 +1581,6 @@ mod root_input_tests {
     }
     #[test]
     fn retained_readiness_backing_follows_observable_and_late_subscription() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1599,7 +1597,7 @@ mod root_input_tests {
                 QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             contract: Arc::new(RootOutputContract::new(
                 RootProfileId::V1,
@@ -1622,14 +1620,13 @@ mod root_input_tests {
 
     #[test]
     fn root_input_is_issuer_bound_single_position_and_retained_until_actual_drop() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
         let task = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let spec = RootResultWriteSpec {
             task,
@@ -1673,7 +1670,6 @@ mod root_input_tests {
         Arc::new(crate::runtime::execution_health::ExecutionHealth::new())
     }
     fn test_spec() -> RootResultWriteSpec {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
         RootResultWriteSpec {
@@ -1681,7 +1677,7 @@ mod root_input_tests {
                 QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             contract: Arc::new(RootOutputContract::new(
                 RootProfileId::V1,

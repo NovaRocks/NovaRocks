@@ -1822,7 +1822,7 @@ mod tests {
     #[test]
     fn runtime_task_refusal_survives_distributed_dml_and_final_user_projection() {
         use novarocks_failure_types::FailureProjection;
-        let backend = novarocks_cluster_types::WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let query = novarocks_execution_types::QueryExecutionId::new(
             novarocks_execution_types::QueryId::new(31, 32),
             novarocks_execution_types::AttemptId::new(1).unwrap(),
@@ -2034,7 +2034,7 @@ mod tests {
         use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
 
         let descriptor = WorkerProcessDescriptor::try_new(
-            novarocks_cluster_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             RuntimeEndpoint::new("127.0.0.1", 9030).expect("test endpoint"),
             RuntimeEndpoint::new("control-0.test.invalid", 19061).expect("test control endpoint"),
             "test-deployment",
@@ -2058,7 +2058,6 @@ mod tests {
     #[test]
     fn prepared_distributed_failure_route_keeps_selected_task_and_root_input() {
         use crate::query_execution::contract::DistributedQueryError;
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{SafeDetail, TaskFailurePhase, TaskIdentity};
         use novarocks_execution_types::{StageId, TaskId};
         use novarocks_failure_types::FailureProjection;
@@ -2071,7 +2070,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(91, 8), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let task_input = ExecutionFailureInput::new(
             ConnectorError::new(ConnectorErrorKind::Internal, "private selected Task cause")
@@ -2243,7 +2242,6 @@ mod tests {
 
     #[test]
     fn selected_task_execution_survives_dml_publication_and_sql_descriptor() {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_execution_types::{SafeDetail, TaskFailurePhase, identity::TaskIdentity};
         use novarocks_failure_types::FailureProjection;
@@ -2256,7 +2254,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(91, 7), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let source =
             ConnectorError::new(ConnectorErrorKind::Internal, "private provider diagnostic");
@@ -2754,7 +2752,6 @@ mod tests {
 #[cfg(test)]
 mod maintenance_selected_failure_tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{SafeDetail, TaskFailurePhase, TaskIdentity};
     use novarocks_failure_types::FailureProjection;
@@ -2767,7 +2764,7 @@ mod maintenance_selected_failure_tests {
             QueryExecutionId::new(QueryId::new(91, 18), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         ExecutionFailureInput::new(
             novarocks_local_compiler::FragmentCompileError::Unsupported {

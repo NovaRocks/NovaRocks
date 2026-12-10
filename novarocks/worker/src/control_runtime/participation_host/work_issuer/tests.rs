@@ -23,7 +23,6 @@ use crate::{
     HostRejection, ParticipationHostInstance, ParticipationMaterializationControl,
     ReleasedParticipationEvidence, SharedFactsRequest,
 };
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     exit_work::{ExitWorkError, ObligatedFuture, run_future},
     history::HistoryCapture,
@@ -62,8 +61,8 @@ impl ParticipationWorkTestOwner {
     pub fn new() -> Self {
         Self::new_for(ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(8761, 8762), AttemptId::new(1).unwrap()).unwrap(),
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         ))
     }
 
@@ -808,8 +807,8 @@ async fn run_replacement_with_backing(retained: u64, requested: u64, release_fir
         .unwrap(),
     );
     let query = QueryId::new(18, 19);
-    let coordinator = CoordinatorProcessId::new_v7();
-    let backend = WorkerProcessId::new_v7();
+    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let owner = |attempt| {
         ParticipationWorkTestOwner::new_for(ParticipationRef::new(
             QueryExecutionId::new(query, AttemptId::new(attempt).unwrap()).unwrap(),

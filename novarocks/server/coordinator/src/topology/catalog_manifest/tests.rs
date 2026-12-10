@@ -53,7 +53,7 @@ fn backend(
     version: &str,
     commitment: Option<CatalogManifestCommitment>,
 ) -> WorkerProcessDescriptor {
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let descriptor = WorkerProcessDescriptor::try_new(
         process,
         RuntimeEndpoint::new("be.test", port).unwrap(),

@@ -573,7 +573,7 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
     let feeds = (0..33)
         .map(|_| {
             let mut request = subscription(base, 1);
-            request.pair.sender = WorkerProcessId::new_v7();
+            request.pair.sender = novarocks_cluster_types::testkit::worker_process_id();
             publisher.subscribe(request).unwrap()
         })
         .collect::<Vec<_>>();
@@ -873,7 +873,10 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     let request = codec::encode_grant_subscription(subscription(base, 1));
     assert_eq!(
         plane
-            .subscribe_unit_grants(request.clone(), WorkerProcessId::new_v7())
+            .subscribe_unit_grants(
+                request.clone(),
+                novarocks_cluster_types::testkit::worker_process_id()
+            )
             .err()
             .unwrap()
             .code(),
@@ -910,7 +913,7 @@ fn caller_projection_requires_verified_backend_extension() {
         DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission, RpcTransportMode,
         RpcTrust, ValidatedSharedSecret,
     };
-    let process = WorkerProcessId::new_v7();
+    let process = novarocks_cluster_types::testkit::worker_process_id();
     let trust = RpcTrust::new(
         DeploymentId::parse("unit-test").unwrap(),
         ValidatedSharedSecret::new(novarocks_secret::SecretValue::new(
@@ -1316,7 +1319,7 @@ fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
     use crate::rpc_channel_identity::InlineRpcChannelIdentity;
     use crate::rpc_connection_key_capacity::RpcConnectionKeyCapacity;
     use novarocks_proto_codec::rpc::RpcMethod;
-    let peer = WorkerProcessId::new_v7();
+    let peer = novarocks_cluster_types::testkit::worker_process_id();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
     let identity = |method| {
         InlineRpcChannelIdentity::from_parts(Some(peer), endpoint.rpc_endpoint(), method).unwrap()

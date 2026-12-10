@@ -20,7 +20,6 @@ use super::*;
 use crate::runtime::execution_runtime::test_execution_runtime;
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::task::runtime_state::{RuntimeStateInputs, build_runtime_state};
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_memory::{AccountKind, ExternalRef};
@@ -44,7 +43,7 @@ fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let state = build_runtime_state(RuntimeStateInputs {
         query_options: None,

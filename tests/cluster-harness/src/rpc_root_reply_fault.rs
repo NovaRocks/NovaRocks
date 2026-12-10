@@ -4353,7 +4353,6 @@ async fn inject_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::root_result::{RootReadOutcome, RootResultReply};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
@@ -4562,7 +4561,7 @@ mod tests {
     #[test]
     fn full_identity_is_required_for_non_target_classification() {
         let request = expected();
-        let caller = CoordinatorProcessId::new_v7();
+        let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         let different = expected();
         let mut state = State::default();
         assert_eq!(
@@ -4663,7 +4662,7 @@ mod tests {
     fn status_request(core: &Arc<Core>) -> Result<(Request<()>, Bytes, CoordinatorProcessId)> {
         use novarocks_execution_types::identity::ParticipationRef;
         use novarocks_task_codec::identity::encode_participation_ref;
-        let caller = CoordinatorProcessId::new_v7();
+        let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         let trust = RpcTrust::new(
             DeploymentId::parse("root-actor-component")?,
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))?,
@@ -4706,7 +4705,13 @@ mod tests {
             Some(caller)
         );
         validate_covered_status(&body, caller)?;
-        assert!(validate_covered_status(&body, CoordinatorProcessId::new_v7()).is_err());
+        assert!(
+            validate_covered_status(
+                &body,
+                novarocks_cluster_types::testkit::coordinator_process_id()
+            )
+            .is_err()
+        );
         request.headers_mut().remove("authorization");
         assert!(authenticated_normal_coordinator(&request, &core).is_none());
         let (mut request, _, _) = status_request(&core)?;
@@ -5136,7 +5141,7 @@ mod tests {
                 execution,
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             ),
             RootProfileId::V1,
             RootOutputKind::ClientRows,
@@ -5468,7 +5473,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             let fixture_core = core();
             let expected = expected();
-            let caller = CoordinatorProcessId::new_v7();
+            let caller = novarocks_cluster_types::testkit::coordinator_process_id();
             let data_body = if matches!(case, OriginalHoldCase::SendDeadline | OriginalHoldCase::StopSending | OriginalHoldCase::ConnectionClose
                 | OriginalHoldCase::ExpectedConnectionClose | OriginalHoldCase::ExpectedConnectionCloseBeforeRelease
                 | OriginalHoldCase::UnconfirmedConnectionClose | OriginalHoldCase::DeclaredCancelThenConnectionClose
@@ -5661,7 +5666,7 @@ mod tests {
                 }
                 let mut wrong = Vec::new();
                 let mut key = held.identity.clone(); key.root = self::expected().root_task(); wrong.push(key);
-                let mut key = held.identity.clone(); key.caller = CoordinatorProcessId::new_v7(); wrong.push(key);
+                let mut key = held.identity.clone(); key.caller = novarocks_cluster_types::testkit::coordinator_process_id(); wrong.push(key);
                 let mut key = held.identity.clone(); key.backend_index += 1; wrong.push(key);
                 let mut key = held.identity.clone(); key.connection_id += 1; wrong.push(key);
                 let mut key = held.identity.clone(); key.downstream_stream += 2; wrong.push(key);

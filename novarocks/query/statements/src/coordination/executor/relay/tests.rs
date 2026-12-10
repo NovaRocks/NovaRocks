@@ -131,7 +131,6 @@ fn typed_fetch_failure_preserves_original_attempt_failure() {
     assert_eq!(projected.original_attempt_failure.as_deref(), Some(&input));
 }
 
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_execution_types::{
     TaskIdentity,
@@ -183,7 +182,7 @@ fn original_root() -> TaskIdentity {
         activation(1).execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
 fn profile() -> ClientRowProfile {

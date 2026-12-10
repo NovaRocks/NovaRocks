@@ -1008,10 +1008,10 @@ pub(crate) mod tests {
             let runner = RunnerSession::start(declaration).unwrap();
             let process = match role {
                 SessionRole::Coordinator => ProcessBinding::Coordinator(
-                    novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                 ),
                 SessionRole::Worker => {
-                    ProcessBinding::Worker(novarocks_cluster_types::WorkerProcessId::new_v7())
+                    ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id())
                 }
             };
             let role = prepared.bind(process).unwrap();
@@ -1245,7 +1245,7 @@ pub(crate) mod tests {
         foreign_session.target_session_id = "foreign-session".into();
         let mut foreign_process = pinned.clone();
         foreign_process.coordinator_process_id =
-            novarocks_cluster_types::CoordinatorProcessId::new_v7().to_string();
+            novarocks_cluster_types::testkit::coordinator_process_id().to_string();
         for foreign in [foreign_session, foreign_process] {
             assert!(controls.pin_statement_input(&foreign).is_err());
         }
@@ -1625,7 +1625,7 @@ pub(crate) mod tests {
         wrong_session.target_session_id = "other-fe-session".into();
         let mut wrong_process = original.clone();
         wrong_process.coordinator_process_id =
-            novarocks_cluster_types::CoordinatorProcessId::new_v7().to_string();
+            novarocks_cluster_types::testkit::coordinator_process_id().to_string();
         for foreign in [wrong_session, wrong_process] {
             assert!(
                 controls

@@ -395,7 +395,6 @@ mod tests {
         },
         task_port::TaskStopSignal,
     };
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_control_runtime_core::{
         capacity::ResourceVector, identity::Generation, scope::WorkAdmission,
@@ -497,7 +496,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(9971, 9972), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let pending: Arc<dyn TaskPendingNotice> = Arc::new(Pending);
         let health = Arc::new(ExecutionHealth::default());

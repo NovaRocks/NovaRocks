@@ -728,7 +728,6 @@ impl Drop for Marker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::{
         obligation::{ReservationObligation, WorkObligation},
         transaction::{RuntimeError, RuntimeLedger, ScopeHandle},
@@ -820,7 +819,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(931, 932), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let health = Arc::new(ExecutionHealth::default());
         let pending = Arc::new(Pending(AtomicUsize::new(0)));

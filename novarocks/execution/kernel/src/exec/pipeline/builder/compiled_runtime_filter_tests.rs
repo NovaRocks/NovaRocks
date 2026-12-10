@@ -2600,7 +2600,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             binding.execution(),
             novarocks_execution_types::StageId::new(1).unwrap(),
             novarocks_execution_types::TaskId::new(1).unwrap(),
-            novarocks_cluster_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         binding
             .validate_task(task, state.execution_runtime().unwrap().memory_authority())

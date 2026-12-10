@@ -1713,8 +1713,8 @@ pub(crate) mod tests {
             .prefix("g2-rpc-")
             .tempdir_in("/tmp")
             .unwrap();
-        let process = WorkerProcessId::new_v7();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let token = format!("g2-{process}");
         let execution =
             QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap();
@@ -1895,7 +1895,7 @@ pub(crate) mod tests {
     fn join_publication_action_requires_exact_task_selection_before_claim() {
         let directory = tempfile::tempdir().unwrap();
         for selected in [false, true] {
-            let process = WorkerProcessId::new_v7();
+            let process = novarocks_cluster_types::testkit::worker_process_id();
             let mut parameters = serde_json::json!({"action":"join-build-before-publish-hold","root":directory.path(),"backend_index":0,"statement_run_token":"json-mark","target_session_id":"mark-action"});
             if selected {
                 parameters["task_selector"] = serde_json::json!("left-mark-build");
@@ -1950,7 +1950,7 @@ pub(crate) mod tests {
                     binding,
                     stage,
                     task.task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 )
                 .unwrap()
                 .write_private(&binding_path.with_extension("task.json"))
@@ -2215,7 +2215,9 @@ pub(crate) mod tests {
             ("target_launch_id", serde_json::json!("foreign-launch")),
             (
                 "worker_process_id",
-                serde_json::json!(WorkerProcessId::new_v7().to_string()),
+                serde_json::json!(
+                    novarocks_cluster_types::testkit::worker_process_id().to_string()
+                ),
             ),
             ("statement_run_token", serde_json::json!("foreign-token")),
             ("action", serde_json::json!("lease-renewal-ack-drop")),
@@ -2542,7 +2544,12 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim(kind, fixture.execution, WorkerProcessId::new_v7(), false)
+                .claim(
+                    kind,
+                    fixture.execution,
+                    novarocks_cluster_types::testkit::worker_process_id(),
+                    false
+                )
                 .unwrap()
                 .is_none()
         );
@@ -2693,16 +2700,16 @@ pub(crate) mod tests {
                         fixture.execution,
                         selected.stage_id(),
                         selected.task_id(),
-                        WorkerProcessId::new_v7()
+                        novarocks_cluster_types::testkit::worker_process_id()
                     ),
-                    WorkerProcessId::new_v7()
+                    novarocks_cluster_types::testkit::worker_process_id()
                 )
                 .unwrap(),
             0,
             "an unselected candidate process consumes no bind grant"
         );
         assert!(role.scope().observations().is_empty());
-        let destination = WorkerProcessId::new_v7();
+        let destination = novarocks_cluster_types::testkit::worker_process_id();
         assert_eq!(
             controls
                 .publish_nominated_writer_task(&nomination, selected, destination)
@@ -2819,7 +2826,7 @@ pub(crate) mod tests {
                     fixture.execution,
                     selected.stage_id(),
                     selected.task_id(),
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                 ),
             ] {
                 assert!(
@@ -2957,7 +2964,7 @@ pub(crate) mod tests {
             controls
                 .publish_nominated_binding(
                     &nomination,
-                    WorkerProcessId::new_v7(),
+                    novarocks_cluster_types::testkit::worker_process_id(),
                     fixture.execution
                 )
                 .unwrap(),
@@ -3012,7 +3019,7 @@ pub(crate) mod tests {
             .prefix("g2-first-pin-")
             .tempdir_in("/tmp")
             .unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let token = "first-selection";
         let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:coordinator.to_string(),role:SessionRole::Coordinator,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-lease-renewal-ack-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
         let path = directory.path().join("fe.json");
@@ -3030,7 +3037,7 @@ pub(crate) mod tests {
             session_key: 2,
             statement_generation: 3,
         };
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let execution =
             QueryExecutionId::new(QueryId::new(91, 93), AttemptId::new(1).unwrap()).unwrap();
         assert!(
@@ -3070,7 +3077,10 @@ pub(crate) mod tests {
             let mut changed = a.clone();
             match field {
                 0 => changed.session_key += 1,
-                1 => changed.coordinator_process_id = CoordinatorProcessId::new_v7().to_string(),
+                1 => {
+                    changed.coordinator_process_id =
+                        novarocks_cluster_types::testkit::coordinator_process_id().to_string()
+                }
                 _ => changed.target_session_id = "another-fe-session".into(),
             }
             assert!(
@@ -3184,7 +3194,7 @@ pub(crate) mod tests {
             fixture.execution,
             exact.stage_id(),
             exact.task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         assert!(
             fixture
@@ -3267,7 +3277,10 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim_dormant_after_visible_prefix(fixture.execution, WorkerProcessId::new_v7())
+                .claim_dormant_after_visible_prefix(
+                    fixture.execution,
+                    novarocks_cluster_types::testkit::worker_process_id()
+                )
                 .unwrap()
                 .is_none()
         );
@@ -3492,8 +3505,8 @@ pub(crate) mod tests {
     #[test]
     fn restart_placement_is_bound_to_the_first_attempt_and_closes_with_its_session() {
         let directory = tempfile::tempdir().unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
-        let backend = WorkerProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let receipt = directory.path().join("selected.process.json");
         RoleProcessReceipt {
             schema_version: 1,
@@ -3597,7 +3610,7 @@ pub(crate) mod tests {
     #[test]
     fn unbound_input_pin_refuses_client_sql_rearm_but_allows_a_fresh_declared_slot() {
         let directory = tempfile::tempdir().unwrap();
-        let coordinator = CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let declaration = SessionDeclaration {
             schema_version: 1,
             session_id: "input-pin-fe".into(),
@@ -3683,7 +3696,8 @@ pub(crate) mod tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                coordinator_process_id: CoordinatorProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_cluster_types::testkit::coordinator_process_id()
+                    .to_string(),
                 ..input.clone()
             },
         ] {

@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use crate::{ConstantPolicy, ConstantPool};
 use arrow_array::types::{Int8Type, Int32Type, Int64Type};
 use arrow_array::{
     Array, ArrayRef, Date32Array, Decimal128Array, DictionaryArray, FixedSizeBinaryArray,
@@ -24,6 +23,7 @@ use arrow_array::{
     StringArray, StructArray,
 };
 use arrow_schema::Field;
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 use std::{
     collections::HashMap,
@@ -110,11 +110,11 @@ fn pool(array: ArrayRef, nullable: bool) -> ConstantPool {
     typed_pool(array, ty, HashMap::new())
 }
 fn diagnostic(value: &ConstantValue) -> String {
-    format(value, PHASE, &Control::good()).unwrap()
+    format_diagnostic_observed(value, PHASE, &Control::good()).unwrap()
 }
 fn assert_all_callbacks(value: &ConstantValue, ordinary_error: bool) -> Vec<(CompilePhase, u32)> {
     let baseline = Control::good();
-    let result = format(value, PHASE, &baseline);
+    let result = format_diagnostic_observed(value, PHASE, &baseline);
     if ordinary_error {
         assert!(matches!(result, Err(ConstantError::Source(_))));
     } else {
@@ -131,7 +131,7 @@ fn assert_all_callbacks(value: &ConstantValue, ordinary_error: bool) -> Vec<(Com
         for cause in causes() {
             let control = Control::refusing(at, cause.clone());
             assert!(
-                matches!(format(value, PHASE, &control), Err(ConstantError::Control(actual)) if actual == cause)
+                matches!(format_diagnostic_observed(value, PHASE, &control), Err(ConstantError::Control(actual)) if actual == cause)
             );
             assert_eq!(control.trace(), trace[..=at]);
         }
@@ -282,7 +282,7 @@ fn diagnostic_observes_wide_actual_fields_and_ordinary_date_failure_tail() {
     let p = typed_pool(Arc::new(array), ty, metadata);
     let value = p.value(0).unwrap();
     let control = Control::good();
-    let text = format(&value, PHASE, &control).unwrap();
+    let text = format_diagnostic_observed(&value, PHASE, &control).unwrap();
     assert!(text.starts_with("{field0: 0, field1: 1"));
     assert!(text.ends_with("field319: 319}"));
     assert_eq!(p.field().metadata().len(), 320);
@@ -296,14 +296,14 @@ fn diagnostic_observes_wide_actual_fields_and_ordinary_date_failure_tail() {
         for cause in causes() {
             let refusal = Control::refusing(at, cause.clone());
             assert!(
-                matches!(format(&value, PHASE, &refusal), Err(ConstantError::Control(actual)) if actual == cause)
+                matches!(format_diagnostic_observed(&value, PHASE, &refusal), Err(ConstantError::Control(actual)) if actual == cause)
             );
             assert_eq!(refusal.trace(), trace[..=at]);
         }
     }
     let p = pool(Arc::new(Date32Array::from(vec![0, i32::MAX])), false);
     let value = p.value(1).unwrap();
-    let error = format(&value, PHASE, &Control::good()).unwrap_err();
+    let error = format_diagnostic_observed(&value, PHASE, &Control::good()).unwrap_err();
     assert!(
         matches!(error, ConstantError::Source(message) if message.detail().contains("Failed to convert"))
     );
@@ -320,7 +320,10 @@ fn diagnostic_long_selected_unicode_text_observes_each_pass_and_never_publishes_
     );
     let value = p.value(1).unwrap();
     let control = Control::good();
-    assert_eq!(format(&value, PHASE, &control).unwrap(), selected);
+    assert_eq!(
+        format_diagnostic_observed(&value, PHASE, &control).unwrap(),
+        selected
+    );
     let trace = control.trace();
     let quanta = trace
         .iter()
@@ -339,7 +342,7 @@ fn diagnostic_long_selected_unicode_text_observes_each_pass_and_never_publishes_
         for cause in causes() {
             let refusal = Control::refusing(at, cause.clone());
             assert!(
-                matches!(format(&value, PHASE, &refusal), Err(ConstantError::Control(actual)) if actual == cause)
+                matches!(format_diagnostic_observed(&value, PHASE, &refusal), Err(ConstantError::Control(actual)) if actual == cause)
             );
             assert_eq!(refusal.trace(), trace[..=at]);
         }
@@ -416,4 +419,58 @@ fn actual_diagnostic_backing_refuses_unrepresentable_string_before_allocation() 
     }
     assert!(super::reserve_output(0).unwrap().is_empty());
     assert!(super::reserve_output(64).unwrap().capacity() >= 64);
+}
+
+#[test]
+fn diagnostic_stream_preserves_mid_write_refusal_and_control() {
+    struct PrefixWriter {
+        text: String,
+        calls: usize,
+    }
+
+    impl Write for PrefixWriter {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.calls += 1;
+            if self.calls > 1 {
+                return Err(fmt::Error);
+            }
+            self.text.push_str(text);
+            Ok(())
+        }
+    }
+
+    let text = "雪".repeat(120);
+    let values = StringArray::from(vec!["unselected", text.as_str()]);
+    let value = pool(Arc::new(values), false).value(1).unwrap();
+
+    // Entry, the row-resolution tail before Arrow, and three boundary
+    // flushes precede the first 255-byte UTF-8 chunk and its checkpoint.
+    let expected = [0, 2, 0, 0, 0, 255].map(|units| (PHASE, units));
+    let control = Control::good();
+    let mut writer = PrefixWriter {
+        text: String::new(),
+        calls: 0,
+    };
+    assert_eq!(
+        write_diagnostic_observed(&value, PHASE, &control, &mut writer).unwrap(),
+        Err(fmt::Error)
+    );
+    assert_eq!(writer.calls, 2);
+    assert_eq!(writer.text, text[..255]);
+    assert_eq!(control.trace(), expected);
+
+    for cause in causes() {
+        let control = Control::refusing(expected.len() - 1, cause.clone());
+        let mut writer = PrefixWriter {
+            text: String::new(),
+            calls: 0,
+        };
+        assert!(matches!(
+            write_diagnostic_observed(&value, PHASE, &control, &mut writer),
+            Err(ConstantError::Control(actual)) if actual == cause
+        ));
+        assert_eq!(writer.calls, 1);
+        assert_eq!(writer.text, text[..255]);
+        assert_eq!(control.trace(), expected);
+    }
 }

@@ -28,7 +28,7 @@ use crate::{
     task_execution::{clock::ProcessMonotonicClock, host::transport::GovernedQueuedInputFixture},
 };
 use novarocks_attempt::input::SendGeneration;
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     completion::ReportSlot, exit_custody::ExitCustody, exit_work::GatedNotStarted,
     reported_work::ReportedWork, transaction::ScopeHandle,
@@ -40,7 +40,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::{AttemptActionId, MonotonicClock};
 use novarocks_execution_types::{
-    AdmissionEpochCapability, AdmissionTicketId, LeaseValidFor, ParticipationRef, TaskOperationId,
+    AdmissionEpochCapability, AdmissionTicketId, LeaseValidFor, ParticipationRef,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::{
@@ -186,11 +186,11 @@ fn request() -> AcquireParticipationAdmissionTicket {
         QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap();
     let participation = ParticipationRef::new(
         execution,
-        CoordinatorProcessId::new_v7(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     AcquireParticipationAdmissionTicket::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation,
         LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
         AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),

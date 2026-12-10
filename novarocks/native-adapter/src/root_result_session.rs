@@ -2074,7 +2074,6 @@ pub(crate) mod terminal_observation_tests {
 
     use arrow::array::Int64Array;
     use arrow::datatypes::DataType;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
     use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -2278,7 +2277,7 @@ pub(crate) mod terminal_observation_tests {
         )))));
         let participation = ParticipationRef::new(
             task.query_execution_id(),
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             task.worker_process_id(),
         );
         let node = RpcNodeFixture::start(
@@ -2298,8 +2297,13 @@ pub(crate) mod terminal_observation_tests {
         )
         .unwrap();
         let created = node.create(
-            CreateTask::try_new(TaskOperationId::new_v7(), participation, descriptor, vec![])
-                .unwrap(),
+            CreateTask::try_new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                participation,
+                descriptor,
+                vec![],
+            )
+            .unwrap(),
             TaskCreationInput::new(
                 FrozenBytes::freeze(bytes::Bytes::from_static(&[1])),
                 Box::new(RootAssignment),
@@ -2425,7 +2429,7 @@ pub(crate) mod terminal_observation_tests {
             drop(
                 await_original(control.abort(
                     novarocks_execution_types::AbortParticipation::new(
-                        TaskOperationId::new_v7(),
+                        novarocks_execution_types::testkit::task_operation_id(),
                         self.node.participation,
                         cause,
                     ),
@@ -2450,7 +2454,7 @@ pub(crate) mod terminal_observation_tests {
             };
             let receipt = await_original(control.cancel(
                 novarocks_execution_types::CancelTask::new(
-                    TaskOperationId::new_v7(),
+                    novarocks_execution_types::testkit::task_operation_id(),
                     self.node.task,
                     reason,
                 ),
@@ -2682,7 +2686,7 @@ pub(crate) mod terminal_observation_tests {
             QueryExecutionId::new(QueryId::new(907, 908), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn root_control_lifetime(

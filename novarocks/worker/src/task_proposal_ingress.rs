@@ -1809,13 +1809,12 @@ mod tests {
         }
     }
     fn task(n: u32) -> TaskIdentity {
-        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(7311, 7312), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(n).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn observer() -> ConsumerId {

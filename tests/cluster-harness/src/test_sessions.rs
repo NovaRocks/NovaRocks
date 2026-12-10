@@ -1421,7 +1421,7 @@ mod tests {
         .unwrap();
         let body=serde_json::to_vec(&serde_json::json!({"kind":"hello","session_id":declaration.session_id,
             "launch_id":declaration.launch_id,"role":declaration.role,
-            "process_id":match role { RoleSlot::Coordinator => novarocks_cluster_types::CoordinatorProcessId::new_v7().to_string(), RoleSlot::Backend(_) => novarocks_cluster_types::WorkerProcessId::new_v7().to_string() },"handshake_secret":declaration.handshake_secret})).unwrap();
+            "process_id":match role { RoleSlot::Coordinator => novarocks_cluster_types::testkit::coordinator_process_id().to_string(), RoleSlot::Backend(_) => novarocks_cluster_types::testkit::worker_process_id().to_string() },"handshake_secret":declaration.handshake_secret})).unwrap();
         peer.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
         peer.write_all(&body).unwrap();
         while runner.bound_process().unwrap().is_none() {

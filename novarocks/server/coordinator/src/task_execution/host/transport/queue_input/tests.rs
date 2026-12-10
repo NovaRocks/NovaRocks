@@ -181,7 +181,7 @@ fn key(operation: TaskOperationId, generation: u64) -> SendKey {
 #[test]
 fn new_generation_admits_a_fresh_queue_while_original_payload_retention_survives() {
     let mut governed = Governed::new();
-    let operation = TaskOperationId::new_v7();
+    let operation = novarocks_execution_types::testkit::task_operation_id();
     let first_key = key(operation, 1);
     let second_key = key(operation, 2);
     let first = governed.admit(first_key, 8192);
@@ -218,7 +218,13 @@ fn cancelling_pending_original_proposal_releases_its_actual_observer_and_queue_c
     )
     .unwrap();
     let mut pending = Box::pin(
-        AdmitQueuedInput::new(key(TaskOperationId::new_v7(), 1), &authority, false, quote).unwrap(),
+        AdmitQueuedInput::new(
+            key(novarocks_execution_types::testkit::task_operation_id(), 1),
+            &authority,
+            false,
+            quote,
+        )
+        .unwrap(),
     );
     let observed = pending
         .as_mut()

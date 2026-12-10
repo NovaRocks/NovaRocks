@@ -24,7 +24,6 @@ use crate::{
     control_admission::AdmissionStorage,
     control_runtime::actors::{ParticipationActor, tests::initial_establishment},
 };
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{ActorRegistration, ActorTurnError},
@@ -93,8 +92,8 @@ impl Fixture {
             let identity = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(8101, 8102), AttemptId::new(1).unwrap())
                     .unwrap(),
-                CoordinatorProcessId::new_v7(),
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                novarocks_cluster_types::testkit::worker_process_id(),
             );
             let core = ParticipationCore::new(
                 identity,

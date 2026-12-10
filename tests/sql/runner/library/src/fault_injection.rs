@@ -2202,7 +2202,7 @@ mod tests {
         std::fs::write(&log, "").unwrap();
         let token = format!(
             "durable-{}",
-            novarocks_cluster_types::WorkerProcessId::new_v7()
+            novarocks_cluster_types::testkit::worker_process_id()
         );
         let rendezvous = RestartAfterEstablishRendezvous::bind(&token).unwrap();
         let path = rendezvous.path.clone();

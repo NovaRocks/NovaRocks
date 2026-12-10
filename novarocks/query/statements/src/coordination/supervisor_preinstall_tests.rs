@@ -138,8 +138,7 @@ async fn admitted_capacity_reaches_original_request_and_survives_failed_start() 
                 novarocks_workload_control::ResultWindowClass::Internal,
             )
             .unwrap();
-        let original =
-            QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
+        let original = QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
         let activity = original.begin_result_activity().unwrap();
         let (captured, received) = oneshot::channel();
         let request = completion_request(CaptureAdmittedCapacityPort {
@@ -152,7 +151,7 @@ async fn admitted_capacity_reaches_original_request_and_survives_failed_start() 
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x75),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
         let result = client.start(request, root.owner).await;
@@ -220,7 +219,7 @@ async fn foreign_runtime_capacity_is_rejected_before_backend_open() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x76),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
         let Err(error) = client.start(request, root.owner).await else {
@@ -288,7 +287,7 @@ async fn an_owner_abandoned_by_an_unwind_reports_the_original_panic() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x4f),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
 
@@ -392,9 +391,7 @@ async fn start_handoff_has_no_second_capacity_and_closed_supervisor_rejects_work
         for _ in 0..2 {
             let completion = bank.progress_turn(NonZeroUsize::new(7).unwrap()).unwrap();
             let (_source, completion) = completion.into_parts();
-            assert!(
-                matches!(&completion, PollCompletion::Ready(output) if output.value().is_ok())
-            );
+            assert!(matches!(&completion, PollCompletion::Ready(output) if output.value().is_ok()));
             drop(completion);
         }
         let first_error = first_start
@@ -462,7 +459,7 @@ async fn process_source_health_is_observed_before_the_original_service_exits() {
         Handle::current(),
         Arc::new(BindingBackendPort),
         QueryProcessNamespace::new(0x61),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         supervisor_config(),
     );
     assert!(supervisor.process_failure().is_none());
@@ -508,7 +505,7 @@ async fn logical_task_panic_completes_uninstalled_work_and_drains_supervisor() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x49),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
 
@@ -560,7 +557,7 @@ async fn deadline_before_actor_install_settles_its_cancel_control() {
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x4a),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
 
@@ -628,7 +625,7 @@ async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x47),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
 
@@ -745,7 +742,7 @@ async fn reserved_identity_reaches_backend_open_without_reallocation() {
                 opened: Arc::clone(&opened),
             }),
             QueryProcessNamespace::new(0x51),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
         let reserved = client.reserve_identity().unwrap();
@@ -792,7 +789,7 @@ async fn foreign_reservation_is_refused_before_backend_side_effects() {
                 opened: Arc::clone(&opened),
             }),
             namespace,
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
 
@@ -831,7 +828,7 @@ async fn registry_shutdown_error_retains_owner_and_run_failure_for_retry() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x4f),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
 
@@ -894,7 +891,7 @@ async fn cancelled_original_prepare_closes_its_same_consumer_before_actor_instal
         Handle::current(),
         Arc::new(BindingBackendPort),
         QueryProcessNamespace::new(0xae),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         supervisor_config(),
     );
     let started = client.start(request, root.owner);
@@ -908,7 +905,7 @@ async fn cancelled_original_prepare_closes_its_same_consumer_before_actor_instal
         .await
         .unwrap();
     assert_eq!(consumer.consume_calls.load(Ordering::SeqCst), 0);
-        assert!(!consumer.decoded.load(Ordering::SeqCst));
+    assert!(!consumer.decoded.load(Ordering::SeqCst));
     assert!(consumer.accepted.lock().unwrap().is_none());
     assert!(
         consumer.ready_observation.lock().unwrap().is_none(),
@@ -937,7 +934,7 @@ async fn internal_registration_errors_refuse_before_backend_open() {
                 opened: Arc::clone(&opened),
             }),
             QueryProcessNamespace::new(0x6f),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             supervisor_config(),
         );
         let consumer: Arc<dyn InternalComputationConsumer> = Arc::new(ObservedCountConsumer(

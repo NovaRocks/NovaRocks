@@ -271,12 +271,11 @@ mod tests {
         NodeVersion, WorkerProcessDescriptor, WorkerProcessDescriptorError,
     };
     use crate::RuntimeEndpoint;
-    use novarocks_cluster_types::WorkerProcessId;
 
     #[test]
     fn a_backend_cannot_change_its_manifest_mode_or_root() {
         let descriptor = WorkerProcessDescriptor::try_new(
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             RuntimeEndpoint::new("be-0.internal", 9060).unwrap(),
             RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
             "warehouse-a",
@@ -318,7 +317,7 @@ mod tests {
         let endpoint = RuntimeEndpoint::new("be-0.internal", 9060).expect("endpoint");
         assert_eq!(
             WorkerProcessDescriptor::try_new(
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
                 endpoint.clone(),
                 RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
                 "",
@@ -331,7 +330,7 @@ mod tests {
         );
         assert_eq!(
             WorkerProcessDescriptor::try_new(
-                WorkerProcessId::new_v7(),
+                novarocks_cluster_types::testkit::worker_process_id(),
                 endpoint,
                 RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
                 "deployment",
@@ -349,7 +348,7 @@ mod tests {
         use crate::result_support::BoundedRootSupport;
         use novarocks_result_types::RootProfileId;
         let base = WorkerProcessDescriptor::try_new(
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             RuntimeEndpoint::new("be", 9060).unwrap(),
             RuntimeEndpoint::new("be", 9061).unwrap(),
             "deployment",
@@ -393,7 +392,7 @@ mod tests {
 
     #[test]
     fn mandatory_control_endpoint_is_distinct_and_part_of_exact_process_facts() {
-        let process = WorkerProcessId::new_v7();
+        let process = novarocks_cluster_types::testkit::worker_process_id();
         let data = RuntimeEndpoint::new("be", 9060).unwrap();
         assert_eq!(
             WorkerProcessDescriptor::try_new(

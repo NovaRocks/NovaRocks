@@ -31,3 +31,6 @@ pub use network::{AdvertiseEndpoint, CanonicalDnsName, ReferenceHost, RpcEndpoin
 pub use node_identity::{
     EmptyNodeVersion, InstallationNodeId, InvalidInstallationNodeId, NodeVersion,
 };
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;

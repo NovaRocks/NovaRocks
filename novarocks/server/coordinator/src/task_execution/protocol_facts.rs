@@ -903,7 +903,7 @@ mod tests {
             original.query_execution_id(),
             original.stage_id(),
             original.task_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         assert!(
             FrozenAttemptProtocol::from_tasks(

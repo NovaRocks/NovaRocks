@@ -2539,9 +2539,9 @@ pub(crate) fn pre_ready_identity_refusal_test_fixture_for_kind(
     use crate::execution_error::{
         ExecutionFailureInput, ExecutionFailureSite, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
     };
-    use novarocks_execution_types::{SafeDetail, TaskOperationId};
+    use novarocks_execution_types::SafeDetail;
     use novarocks_failure_types::{FailureClass, FailureFact};
-    let operation_id = TaskOperationId::new_v7();
+    let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let input = ExecutionFailureInput::new(
         FailureFact::new(
             FailureClass::Invariant,
@@ -2558,7 +2558,7 @@ pub(crate) fn pre_ready_identity_refusal_test_fixture_for_kind(
         &input,
         participation,
         operation_id,
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     )
     .unwrap();
     let mut failure = AttemptPreparationFailure::from_input(input.clone());
@@ -2576,15 +2576,14 @@ mod pre_ready_replacement_evidence_tests {
         use crate::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
-        use novarocks_cluster_types::CoordinatorProcessId;
         use novarocks_execution_types::{AttemptId, QueryId};
         use novarocks_execution_types::{ParticipationRef, SafeDetail, failure::FailureProjection};
         let execution =
             QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap();
         let participation = ParticipationRef::new(
             execution,
-            CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let (input, witness, failure) = pre_ready_identity_refusal_test_fixture(participation);
         assert_eq!(failure.input(), &input);
@@ -2608,7 +2607,7 @@ mod pre_ready_replacement_evidence_tests {
             PreReadyProcessReplacementWitness::try_new(
                 &input,
                 participation,
-                novarocks_execution_types::TaskOperationId::new_v7(),
+                novarocks_execution_types::testkit::task_operation_id(),
                 witness.replacement_process()
             )
             .is_err()
@@ -2654,8 +2653,8 @@ mod pre_ready_replacement_evidence_tests {
         .unwrap();
         let participation = ParticipationRef::new(
             execution,
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let (input, witness, failure) = pre_ready_identity_refusal_test_fixture_for_kind(
             participation,

@@ -127,7 +127,6 @@ fn typed_fetch_marker(
 #[cfg(test)]
 mod tests {
     use super::{proto, should_emit_typed_fetch_marker, typed_fetch_marker};
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::task_execution::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use proto::novarocks::fetch_result_response::Status as FetchStatus;
@@ -139,7 +138,7 @@ mod tests {
                 .expect("execution id"),
             StageId::new(3).expect("stage id"),
             TaskId::new(4).expect("task id"),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         );
         let marker = typed_fetch_marker(identity, FetchStatus::Error, 0, false, 0);
         assert!(marker.contains("query_hi=7 query_lo=9 attempt=2 stage=3 task=4"));

@@ -51,7 +51,6 @@ pub use pool_table::{ConstantPoolId, ConstantPools, ConstantReference, ConstantT
 mod semantic_key;
 pub use semantic_key::ConstantSemanticKey;
 mod collection_factory;
-mod diagnostic;
 mod selected_collections;
 mod selected_scalar;
 mod selected_scalar_read;
@@ -1233,27 +1232,6 @@ impl ConstantPool {
     }
 }
 impl ConstantValue {
-    /// Selected-value diagnostics only. Text is never semantic identity or SQL source.
-    pub fn format_diagnostic_observed(
-        &self,
-        phase: CompilePhase,
-        control: &dyn PureCompileControl,
-    ) -> Result<String, ConstantError> {
-        diagnostic::format(self, phase, control)
-    }
-
-    /// Stream selected text without retaining an intermediate String.
-    /// An inner fmt::Error is the caller writer's refusal; its journal remains
-    /// authoritative and receives no completion callback after refusal.
-    pub fn write_diagnostic_observed(
-        &self,
-        phase: CompilePhase,
-        control: &dyn PureCompileControl,
-        output: &mut dyn std::fmt::Write,
-    ) -> Result<std::fmt::Result, ConstantError> {
-        diagnostic::write(self, phase, control, output)
-    }
-
     pub fn pool(&self) -> &ConstantPool {
         &self.pool
     }
@@ -1303,10 +1281,29 @@ impl ConstantValue {
         control: &dyn PureCompileControl,
     ) -> Result<bool, ConstantError> {
         let mut work = CompileCheckpoints::try_new(control, phase)?;
-        let null = logical_null(&self.pool.0.data, self.ordinal as usize, &mut work)?;
+        let null = self.is_null_in(&mut work)?;
         work.finish()?;
         Ok(null)
     }
+
+    /// Check the selected value's logical nullness on the caller's meter.
+    pub fn is_null_in(&self, work: &mut CompileCheckpoints<'_>) -> Result<bool, ConstantError> {
+        logical_null(self.pool.data(), self.ordinal as usize, work)
+    }
+
+    /// Borrow the selected physical row after resolving dictionary and run encodings.
+    /// For SQL nullness, including the selected child of a union, use `is_null_in`.
+    pub fn resolve_selected_row_in(
+        &self,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<ResolvedConstantRow<'_>>, ConstantError> {
+        let source = Row {
+            data: self.pool.data(),
+            index: self.ordinal as usize,
+        };
+        Ok(resolve_row(source, work)?.map(ResolvedConstantRow))
+    }
+
     /// Exact payload bytes of this selected SQL value. NULL contributes zero;
     /// nested values count only their selected child payloads. Pool padding,
     /// offsets, headers, dictionary codes and unselected rows are excluded.
@@ -2090,6 +2087,27 @@ struct Row<'a> {
     data: &'a ArrayData,
     index: usize,
 }
+
+/// A read-only view of a checked constant's selected physical row.
+pub struct ResolvedConstantRow<'a>(Row<'a>);
+
+impl<'a> ResolvedConstantRow<'a> {
+    pub fn data_type(&self) -> &'a DataType {
+        self.0.data.data_type()
+    }
+
+    /// Borrow the selected primitive value's bytes at its actual carrier width.
+    pub fn primitive_bytes(&self) -> Result<&'a [u8], ConstantError> {
+        let width = self
+            .data_type()
+            .primitive_width()
+            .ok_or(ConstantError::Invalid(
+                "selected constant row has no primitive byte width",
+            ))?;
+        primitive_bytes(self.0, width)
+    }
+}
+
 fn dictionary_index(data: &ArrayData, index: usize) -> Result<usize, ConstantError> {
     let DataType::Dictionary(key, _) = data.data_type() else {
         return Err(ConstantError::Invalid("expected dictionary"));

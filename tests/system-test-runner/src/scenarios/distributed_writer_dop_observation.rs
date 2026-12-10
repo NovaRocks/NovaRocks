@@ -665,7 +665,6 @@ fn reader_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     fn binding() -> StatementExecutionBinding {
@@ -673,7 +672,7 @@ mod tests {
             "row-level-be".into(),
             "row-level-statement".into(),
             0,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
         )
         .unwrap()
@@ -732,7 +731,7 @@ mod tests {
         assert!(inventory(&log, Some(&binding), "1:2:1", 4).is_err());
         let wrong = log.replace(
             &binding.worker_process_id,
-            &WorkerProcessId::new_v7().to_string(),
+            &novarocks_cluster_types::testkit::worker_process_id().to_string(),
         );
         assert!(inventory(&wrong, Some(&binding), "1:2:1", 4).is_err());
     }

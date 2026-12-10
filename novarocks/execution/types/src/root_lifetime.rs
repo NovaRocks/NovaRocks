@@ -216,14 +216,13 @@ impl novarocks_failure_types::FailureProjection for RootLifetimeError {
 mod tests {
     use super::*;
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_cluster_types::WorkerProcessId;
     use std::num::NonZeroU64;
     fn task() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
     fn end() -> RootResultEnd {

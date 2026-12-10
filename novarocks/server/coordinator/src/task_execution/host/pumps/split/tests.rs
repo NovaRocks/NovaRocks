@@ -19,7 +19,6 @@ use super::*;
 use crate::query_execution::connector_domain::PlanNodeAssignmentState;
 use crate::query_execution::split_assignment::TaskUpdateTransportErrorKind;
 use crate::wake::CountingWake;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
 use novarocks_spi::connector::ConnectorReadWireEncoder;
 
@@ -80,7 +79,7 @@ fn fixture() -> (Arc<SplitDeliveryRecords>, AssignmentTarget, TaskIdentity) {
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
     );
     let target = AssignmentTarget {
         backend_idx: 0,
@@ -121,7 +120,7 @@ fn unknown_reattaches_same_canonical_delivery_and_reports_exact_selected_queue_d
         .unwrap();
     let pump = PayloadRef(NonZeroU64::new(11).unwrap());
     let delivery = publish(&records, pump);
-    let operation = TaskOperationId::new_v7();
+    let operation = novarocks_execution_types::testkit::task_operation_id();
     records.operation_released(delivery, operation).unwrap();
     records
         .operation_settled(

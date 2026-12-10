@@ -251,7 +251,6 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             AttemptInput, ExecutorFact, ObservationEvent, ObservationFact, ObservationFailure,
         },
     };
-    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_control_runtime::{
         actor::{ActorConfig, ActorStep},
         actor_turn::ActorRuntime,
@@ -602,7 +601,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
     }
     let participant = ParticipationRef::new(
         root.query_execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         root.worker_process_id(),
     );
     let credits =
@@ -707,7 +706,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
     let foreign = StreamKey {
         participation: ParticipationRef::new(
             root.query_execution_id(),
-            CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             root.worker_process_id(),
         ),
         ..key

@@ -177,7 +177,7 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
         let client = Client::for_endpoint(
             endpoint,
             RpcEndpointDomain::WorkerData,
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             runtime.clone(),
         );
         let (original_grpc, original_cache) = client

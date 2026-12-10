@@ -26,7 +26,7 @@
 fn original_method_run_progress_quotes_the_full_supported_count_and_rejects_mixed_runs() {
     use novarocks_workload_control::joint_admission::JointResource;
     let budget = TransportBudget::DEFAULT;
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let operations: Vec<_> = (0..budget.max_batch_items())
         .map(|task| cancel_intent(task as u32 + 1, backend))
         .collect();
@@ -83,7 +83,7 @@ fn original_method_run_progress_quotes_the_full_supported_count_and_rejects_mixe
 fn original_small_method_runs_invoice_the_actual_codec_without_a_composition_envelope() {
     use novarocks_workload_control::joint_admission::JointResource;
     let budget = TransportBudget::DEFAULT;
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let runs = [
         vec![
             cancel_intent(1, backend),
@@ -145,7 +145,7 @@ fn original_small_method_runs_invoice_the_actual_codec_without_a_composition_env
 fn original_dispatch_batch_drives_the_input_gate_before_dto_construction() {
     use super::action_input::{RpcApplyInputPlan, known_input_layouts_for_composition};
     use std::{alloc::Layout, num::NonZeroUsize};
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let batch = released_batch(
         backend,
         vec![cancel_intent(1, backend), cancel_intent(2, backend)],
@@ -179,7 +179,6 @@ fn original_dispatch_batch_drives_the_input_gate_before_dto_construction() {
 
 use std::collections::VecDeque;
 
-use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution::task_execution::{
     AbortCause, AbortParticipation, AdmissionTicketId, CancelReason, CancelTask, CreateTaskReceipt,
     CredentialDomainId, CredentialEpoch, CredentialUpdate, DomainVersion, EstablishParticipation,
@@ -288,12 +287,16 @@ fn status_at(identity: TaskIdentity, version: TaskStatusVersion) -> TaskStatus {
 }
 
 fn participation(backend: WorkerProcessId) -> ParticipationRef {
-    ParticipationRef::new(execution_id(), CoordinatorProcessId::new_v7(), backend)
+    ParticipationRef::new(
+        execution_id(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        backend,
+    )
 }
 
 fn cancel_intent(task: u32, backend: WorkerProcessId) -> OperationIntent {
     OperationIntent::CancelTask(CancelTask::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         identity(task, backend),
         CancelReason::UpstreamNoLongerNeeded,
     ))
@@ -301,7 +304,7 @@ fn cancel_intent(task: u32, backend: WorkerProcessId) -> OperationIntent {
 
 fn abort_intent(participation: ParticipationRef) -> OperationIntent {
     OperationIntent::AbortParticipation(AbortParticipation::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation,
         AbortCause::QueryFailed,
     ))
@@ -310,7 +313,7 @@ fn abort_intent(participation: ParticipationRef) -> OperationIntent {
 fn update_intent(task: u32, backend: WorkerProcessId, version: u64) -> OperationIntent {
     OperationIntent::UpdateTask(Arc::new(
         UpdateTask::try_new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             identity(task, backend),
             vec![TaskDomainUpdate::TaskDynamicFilter {
                 version: DomainVersion::new(version).expect("a positive domain version"),
@@ -327,7 +330,7 @@ fn update_intent(task: u32, backend: WorkerProcessId, version: u64) -> Operation
 fn renew_intent(backend: WorkerProcessId) -> OperationIntent {
     OperationIntent::UpdateParticipation(Arc::new(UpdateParticipation::RenewLease(
         RenewParticipationLease::new(
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             participation(backend),
             LeaseSequence::INITIAL.next().expect("no overflow"),
             LeaseValidFor::new(Duration::from_secs(5)).expect("a legal lease duration"),
@@ -355,14 +358,14 @@ fn released_batch(backend: WorkerProcessId, intents: Vec<OperationIntent>) -> Di
 
 #[test]
 fn an_establish_encodes_the_query_options_owned_by_its_intent() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let expected = proto::QueryOptions {
         node_query_memory_limit_bytes: Some(4096),
         pipeline_dop: 3,
         ..proto::QueryOptions::default()
     };
     let request = UpdateParticipation::Establish(EstablishParticipation::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation(backend),
         AdmissionTicketId::try_from_bytes([0x54; 16]).expect("the ticket is nonzero"),
         Arc::new(WireContent::new(
@@ -438,8 +441,8 @@ fn source_backs_the_rpc_clones_of_both_managed_catalog_assignments() {
             catalog::ParticipationCatalogAssignment { mode: Some(mode) },
         ));
         let request = EstablishParticipation::new(
-            TaskOperationId::new_v7(),
-            participation(WorkerProcessId::new_v7()),
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation(novarocks_cluster_types::testkit::worker_process_id()),
             AdmissionTicketId::try_from_bytes([0x54; 16]).unwrap(),
             binding,
             Arc::new(WireContent::new(
@@ -1710,7 +1713,7 @@ impl NovaRocksGrpc for TaskWirePeer {
         };
         let request = novarocks_task_codec::operation::decode_get_final_task_info(
             &request.into_inner(),
-            TaskOperationId::new_v7(),
+            novarocks_execution_types::testkit::task_operation_id(),
             FieldPath::root("get_final_task_info"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
@@ -2760,7 +2763,7 @@ async fn missing_one_input_capability_rejects_the_original_before_any_rpc() {
         // remains owned by this wrapper through physical retirement.
     }
 
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intents = (1..=3)
         .map(|id| cancel_intent(id, backend))
@@ -2870,7 +2873,7 @@ async fn missing_one_input_capability_rejects_the_original_before_any_rpc() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn actual_dispatch_freezes_more_inputs_than_the_original_change_body() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intents = (1..=3)
         .map(|id| cancel_intent(id, backend))
@@ -2917,7 +2920,7 @@ async fn actual_dispatch_freezes_more_inputs_than_the_original_change_body() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn canonical_reply_alias_survives_original_send_and_physical_exit() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intent = cancel_intent(1, backend);
     fixture
@@ -2964,7 +2967,7 @@ async fn canonical_reply_alias_survives_original_send_and_physical_exit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_sockets() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     assert_ne!(fixture.loopback.endpoint, fixture.loopback.control_endpoint);
     let operations = [update_intent(1, backend, 1), cancel_intent(1, backend)]
@@ -3035,7 +3038,7 @@ fn install_heartbeat_fixture(
     let trust = Arc::clone(runtime.native_trust());
     trust
         .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
-            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
         ))
         .unwrap();
     loopback.peer.state.lock().unwrap().heartbeat = Some(HeartbeatFixture { trust, descriptor });
@@ -3044,7 +3047,7 @@ fn install_heartbeat_fixture(
 #[tokio::test(flavor = "multi_thread")]
 async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descriptor() {
     use novarocks_query::api::HeartbeatOutcome;
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let loopback = Loopback::start().await;
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let descriptor = WorkerProcessDescriptor::try_new(
@@ -3140,7 +3143,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     let mut loopback = Loopback::start().await;
     let local_version = NodeVersion::try_new("local-release").unwrap();
     let foreign_version = NodeVersion::try_new("foreign-release").unwrap();
-    let process_id = WorkerProcessId::new_v7();
+    let process_id = novarocks_cluster_types::testkit::worker_process_id();
     let descriptor = WorkerProcessDescriptor::try_new(
         process_id,
         loopback.endpoint.clone(),
@@ -3286,14 +3289,14 @@ fn submit_batch(fixture: &SinkFixture, mut batch: DispatchBatch) {
 
 #[test]
 fn task_cancel_uses_the_process_control_reserve() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     assert_eq!(supervisor_lane(&batch), RpcTransportLane::Control);
 }
 
 #[test]
 fn mixed_operation_shapes_keep_order_across_method_batches() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intents = [
         update_intent(1, backend, 1),
         renew_intent(backend),
@@ -3363,7 +3366,7 @@ fn mixed_operation_shapes_keep_order_across_method_batches() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_later_control_run_does_not_restart_its_expired_submit_deadline() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intents = [update_intent(1, backend, 1), cancel_intent(1, backend)];
     let operations = intents
@@ -3419,7 +3422,7 @@ async fn a_later_control_run_does_not_restart_its_expired_submit_deadline() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn adjacent_control_items_with_different_waits_keep_each_submit_deadline() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intents = [
         update_intent(1, backend, 1),
@@ -3466,7 +3469,7 @@ async fn adjacent_control_items_with_different_waits_keep_each_submit_deadline()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn send_started_is_published_only_when_the_exact_rpc_future_is_polled() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intent = update_intent(1, backend, 1);
     let operation_id = intent.operation_id();
@@ -3526,7 +3529,7 @@ async fn send_started_is_published_only_when_the_exact_rpc_future_is_polled() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn submitting_after_original_role_drain_rejects_the_original_batch_without_a_send() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mut fixture = sink_fixture(Loopback::start().await, backend);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -3644,7 +3647,7 @@ async fn submitting_after_original_role_drain_rejects_the_original_batch_without
 #[test]
 fn dropping_an_accepted_send_settles_only_its_remaining_items_as_unknown() {
     let intake = TaskAckIntake::new(Arc::new(CountingWake::default()));
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intents = [update_intent(1, backend, 1), cancel_intent(2, backend)];
     let sent = intents
         .iter()
@@ -3686,7 +3689,7 @@ fn dropping_an_accepted_send_settles_only_its_remaining_items_as_unknown() {
 
 #[test]
 fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let transport = TransportBudget::new(
         2,
         1024,
@@ -3750,7 +3753,7 @@ fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_partial_batch_failure_is_settled_per_item_in_request_order() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let batch = released_batch(
         backend,
@@ -3805,7 +3808,7 @@ async fn a_partial_batch_failure_is_settled_per_item_in_request_order() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reordered_receipts_are_refused() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let batch = released_batch(
         backend,
@@ -3832,7 +3835,7 @@ async fn reordered_receipts_are_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_short_receipt_batch_is_refused() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let batch = released_batch(
         backend,
@@ -3858,7 +3861,7 @@ async fn a_short_receipt_batch_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn local_reply_preflight_failure_preserves_remote_effect_without_worker_verdict_or_replay() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     fixture
@@ -4068,7 +4071,7 @@ async fn goaway_loopback(
 }
 
 async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     // Dynamic-filter updates select ApplyTaskOperations/Submission. The
     // old cancellation fixture would exercise the separate Control lane.
     let intent = update_intent(1, backend, 1);
@@ -4183,7 +4186,7 @@ async fn real_network_protocol_error_goaway_keeps_typed_internal_rejected() -> a
 #[tokio::test(flavor = "multi_thread")]
 async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejected()
 -> anyhow::Result<()> {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mut fixture = sink_fixture(Loopback::start().await, backend);
     fixture
         .loopback
@@ -4232,7 +4235,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_transport_outcome_is_retryable_and_resends_the_identical_request() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intent = cancel_intent(1, backend);
     let batch = released_batch(backend, vec![intent.clone()]);
@@ -4265,7 +4268,7 @@ async fn an_unknown_transport_outcome_is_retryable_and_resends_the_identical_req
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_typed_rejection_is_not_retried() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     fixture
@@ -4285,8 +4288,8 @@ async fn a_typed_rejection_is_not_retried() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_process_mismatch_fails_the_attempt_without_sending() {
-    let frozen = WorkerProcessId::new_v7();
-    let replacement = WorkerProcessId::new_v7();
+    let frozen = novarocks_cluster_types::testkit::worker_process_id();
+    let replacement = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, frozen);
     let batch = released_batch(replacement, vec![cancel_intent(1, replacement)]);
 
@@ -4339,12 +4342,12 @@ async fn a_process_mismatch_fails_the_attempt_without_sending() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_observation_read_is_refused_before_the_wire() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let supervisor = fixture.sink.data_runtime.task_transport_supervisor();
     let before = supervisor.snapshot();
     let intent = OperationIntent::FetchTaskDynamicFilters(FetchTaskDynamicFilters::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         identity(1, backend),
         None,
     ));
@@ -4443,8 +4446,8 @@ fn reply_capacity_verdict_is_a_known_unapplied_worker_result() {
     use novarocks_attempt::input::{OperationReplyResult, SendGeneration};
     use novarocks_coordination_types::AttemptActionId;
 
-    let operation_id = TaskOperationId::new_v7();
-    let backend = WorkerProcessId::new_v7();
+    let operation_id = novarocks_execution_types::testkit::task_operation_id();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let sent = SentOperation {
         operation_id,
         kind: OperationKind::CreateTask,
@@ -4517,7 +4520,7 @@ fn covered_validation_request(participation: ParticipationRef) -> RevisionStatus
 #[test]
 fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
     use super::wire::{CoveredEventValidationError, validate_covered_event_participation};
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let exact_participation = participation(backend);
     let exact_task = identity(1, backend);
     let request = covered_validation_request(exact_participation);
@@ -4526,7 +4529,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
     for (query, process, expected) in [
         (
             exact_participation.query_execution_id(),
-            WorkerProcessId::new_v7(),
+            novarocks_cluster_types::testkit::worker_process_id(),
             CoveredEventValidationError::ProcessMismatch,
         ),
         (
@@ -4568,7 +4571,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
     }
     let foreign_coordinator = ParticipationRef::new(
         exact_participation.query_execution_id(),
-        CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
     );
     for fact in [
@@ -4597,7 +4600,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
 #[test]
 fn covered_generation_violations_are_protocol_rejections() {
     use super::wire::{CoveredEventValidationError, validate_covered_event_participation};
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let request = covered_validation_request(participation(backend));
     for fact in [
         CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
@@ -4653,7 +4656,7 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
     let fixture = RpcRoleFixture::new();
     let acks = TaskAckIntake::new(Arc::new(CountingWake::default()));
     let descriptor = test_descriptor(
-        WorkerProcessId::new_v7(),
+        novarocks_cluster_types::testkit::worker_process_id(),
         RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
         RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
     );
@@ -4745,14 +4748,14 @@ fn every_task_transport_collector_registers() {
 
 #[test]
 fn an_admission_request_and_receipt_keep_the_exact_participation_validity_and_epoch() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let participation = participation(backend);
     let valid_for = LeaseValidFor::new(Duration::from_secs(10)).expect("a legal validity");
     let admission_epoch_capability =
         novarocks_execution::task_execution::AdmissionEpochCapability::try_from_bytes([0x61; 16])
             .expect("nonzero epoch");
     let request = AcquireParticipationAdmissionTicket::new(
-        TaskOperationId::new_v7(),
+        novarocks_execution_types::testkit::task_operation_id(),
         participation,
         valid_for,
         admission_epoch_capability,
@@ -4825,7 +4828,7 @@ fn rpc_domain_failure_reaches_the_original_ack_without_proving_task_acceptance()
         fact,
         novarocks_execution_types::SafeDetail::new("producer representation boundary").unwrap(),
     );
-    let operation_id = TaskOperationId::new_v7();
+    let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let wire = codec::encode_receipt(
         operation_id,
         OperationResult::DomainFailure {
@@ -4859,7 +4862,7 @@ fn rpc_domain_failure_reaches_the_original_ack_without_proving_task_acceptance()
 
 #[test]
 fn an_applied_create_acknowledgement_carries_the_task_status() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mine = identity(1, backend);
     let status = TaskStatus::created(mine);
     let ack = proto::task_operation_verdict::Ack::CreateTask(
@@ -4927,7 +4930,7 @@ async fn an_applied_operation_whose_body_cannot_be_read_settles_as_a_refusal() {
     // coordinator cannot interpret must not settle as applied-with-nothing.
     // A lease renewal consumes its participation body, so a create body here is
     // a producer bug the coordinator must refuse rather than absorb.
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let batch = released_batch(backend, vec![renew_intent(backend)]);
     let task = identity(1, backend);
@@ -4986,7 +4989,7 @@ fn owner_failed_subscription_rejection_is_fatal_but_network_loss_can_resubscribe
 
 #[tokio::test]
 async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     fixture
         .loopback
@@ -5026,7 +5029,7 @@ async fn every_legal_abort_closing_outcome_keeps_its_participation_receipt() {
         ),
         (OperationOutcome::Gone, ParticipationState::Gone),
     ] {
-        let backend = WorkerProcessId::new_v7();
+        let backend = novarocks_cluster_types::testkit::worker_process_id();
         let participation = participation(backend);
         let fixture = sink_fixture(Loopback::start().await, backend);
         fixture
@@ -5058,7 +5061,7 @@ async fn every_legal_abort_closing_outcome_keeps_its_participation_receipt() {
 
 #[tokio::test]
 async fn a_legal_abort_closing_outcome_without_its_body_fails_closed() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     fixture
         .loopback
@@ -5085,7 +5088,7 @@ async fn a_legal_abort_closing_outcome_without_its_body_fails_closed() {
 /// refusal.
 #[tokio::test]
 async fn a_cancel_settles_on_its_outcome_and_ignores_its_status_body() {
-    let backend = WorkerProcessId::new_v7();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     let task = identity(1, backend);
