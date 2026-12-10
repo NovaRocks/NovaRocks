@@ -1338,7 +1338,6 @@ impl LiveParticipationCore {
                 now,
                 request_token.ok_or(CoreError::WrongIdentity)?,
                 command,
-                capacity,
                 &mut step,
             )?,
             ParticipationInput::ResumeTaskRead { request, task } => {
@@ -1363,13 +1362,7 @@ impl LiveParticipationCore {
                             &mut step,
                         );
                     } else {
-                        self.handle_command(
-                            now,
-                            request,
-                            command.into_command(task),
-                            capacity,
-                            &mut step,
-                        )?;
+                        self.handle_command(now, request, command.into_command(task), &mut step)?;
                     }
                 }
             }
@@ -2173,7 +2166,6 @@ impl LiveParticipationCore {
         now: MonotonicInstant,
         request: InputId,
         mut command: ParticipationCommand,
-        capacity: &mut impl AdmissionPort,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
         // Waiting is not a business read, including after Task/Participation

@@ -321,8 +321,8 @@ fn domain_members_and_quiesce_each_receive_a_bounded_fair_slice() {
     ));
     let second = m.fact(ParticipationInput::NextInternal);
     assert_eq!(
-        second.records_visited, 4,
-        "three class probes and one membership record"
+        second.records_visited, 5,
+        "three class probes, the dispatch step, and one live Task"
     );
     assert!(
         second

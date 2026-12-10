@@ -258,13 +258,14 @@ fn equal_wire_operations_for_different_tasks_start_two_original_loaders() {
     assert_eq!(loader_count(&a, task(1)), 1);
     assert_eq!(loader_count(&b, task(2)), 1);
     assert!(a.requests.is_empty() && b.requests.is_empty());
+    assert!(m.port.calls.is_empty());
+    let a = m.loaded(task(1));
+    let b = m.loaded(task(2));
     assert_eq!(
         m.port.calls.len(),
         2,
-        "wire operation equality cannot join different entities"
+        "each distinct Task reserves preparation"
     );
-    let a = m.loaded(task(1));
-    let b = m.loaded(task(2));
     assert_eq!(a.len(), 1);
     assert_eq!(b.len(), 1);
     assert_reply(
@@ -304,9 +305,10 @@ fn equal_wire_operations_for_the_same_task_keep_one_loader_and_two_original_repl
     );
     assert_eq!(loader_count(&a, task(1)), 1);
     assert_eq!(loader_count(&b, task(1)), 0);
-    assert_eq!(m.port.calls.len(), 1);
+    assert!(m.port.calls.is_empty());
     assert!(a.requests.is_empty() && b.requests.is_empty());
     let replies = m.loaded(task(1));
+    assert_eq!(m.port.calls.len(), 1);
     assert_eq!(
         replies.len(),
         2,
@@ -633,8 +635,9 @@ fn the_lifecycle_entry_cannot_execute_a_request_body_without_its_actual_request_
         },
     );
     assert_eq!(loader_count(&admitted, task(1)), 1);
-    assert_eq!(m.port.calls.len(), 1);
+    assert!(m.port.calls.is_empty());
     let replies = m.loaded(task(1));
+    assert_eq!(m.port.calls.len(), 1);
     assert_eq!(replies.len(), 1);
     assert_reply(
         &replies[0],
