@@ -1192,11 +1192,49 @@ fn cardinality_output_layout_rejects_unrepresentable_bigint_and_validity_before_
 }
 
 #[test]
-fn scalar_broadcast_differential_for_list_and_map_cardinality() {
-    use crate::builtin::array_invocation_test_support::assert_scalar_broadcast_equivalent;
+fn list_and_map_broadcast_copies_keep_their_host_receipt_until_the_last_alias_drops() {
+    use crate::builtin::array_invocation_test_support::Host;
+    use crate::selected_copy::{CopyIndices, CopyOperationError, take_copy_in};
+    use arrow_array::UInt64Array;
+
+    let indices = CopyIndices::UInt64(Arc::new(UInt64Array::from(vec![0; 7])));
     for source in [list(true), map(true, false)] {
         for row in [1, 2, 3] {
-            assert_scalar_broadcast_equivalent("cardinality", &[(&source, row)], false);
+            let scalar = source.slice(row, 1);
+            let refused = Host::with_limit(usize::MAX);
+            refused.arm_opaque(0, KernelFailure::ResourceExhausted);
+            assert!(matches!(
+                take_copy_in(
+                    scalar.clone(),
+                    indices.clone(),
+                    (),
+                    refused.clone(),
+                    &Control::default()
+                ),
+                Err(CopyOperationError::Control(
+                    KernelFailure::ResourceExhausted
+                ))
+            ));
+            refused.released();
+
+            let host = Host::with_limit(usize::MAX);
+            let copied = take_copy_in(
+                scalar,
+                indices.clone(),
+                (),
+                host.clone(),
+                &Control::default(),
+            )
+            .unwrap();
+            let copied_bytes = copied.new_buffer_stock();
+            let retained = host.opaque_bytes();
+            assert!(copied_bytes > 0);
+            assert!(retained >= copied_bytes);
+            let alias = copied.values().clone();
+            drop(copied);
+            assert_eq!(host.opaque_bytes(), retained);
+            drop(alias);
+            host.released();
         }
     }
 }
