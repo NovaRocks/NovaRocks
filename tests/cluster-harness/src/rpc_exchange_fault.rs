@@ -1712,11 +1712,29 @@ async fn recover_demand_cancel_after_failed_headers(
     // Keep this one original-handle observation for both the decision and the
     // retained failure diagnostic. The send error itself proves no reset.
     let reset = poll_fn(|cx| std::task::Poll::Ready(response.poll_reset(cx))).await;
-    if response.stream_id().as_u32() != downstream
-        || inbound.stream_id() != response.stream_id()
-        || !matches!(&reset, std::task::Poll::Ready(Ok(reason)) if *reason == h2::Reason::CANCEL)
-    {
-        return (false, reset);
+    let recovered = matches!(&reset, std::task::Poll::Ready(Ok(reason)) if *reason == h2::Reason::CANCEL)
+        && settle_demand_peer_cancel(
+            core,
+            downstream,
+            response.stream_id().as_u32(),
+            inbound,
+            sending,
+        )
+        .await;
+    (recovered, reset)
+}
+
+/// An authenticated Demand caller has abandoned the original unary stream.
+/// Require its own remote CANCEL or complete request EOF before retiring it.
+async fn settle_demand_peer_cancel(
+    core: &Core,
+    downstream: u32,
+    failed_output: u32,
+    inbound: &mut RecvStream,
+    sending: &mut SendStream<Bytes>,
+) -> bool {
+    if failed_output != downstream || inbound.stream_id().as_u32() != downstream {
+        return false;
     }
     match poll_fn(|cx| std::task::Poll::Ready(inbound.poll_data(cx))).await {
         std::task::Poll::Ready(None) => {}
@@ -1724,11 +1742,10 @@ async fn recover_demand_cancel_after_failed_headers(
             if error.is_reset()
                 && error.is_remote()
                 && error.reason() == Some(h2::Reason::CANCEL) => {}
-        _ => return (false, reset),
+        _ => return false,
     }
-    // The downstream caller already cancelled this unary demand RPC. Reset
-    // only its original upstream stream; no application ACK is invented and
-    // no selected Unit/custody/subscription obligation is discharged.
+    // The caller already cancelled. Reset the original upstream stream and
+    // leave every selected Unit, custody batch, and subscription untouched.
     sending.send_reset(h2::Reason::CANCEL);
     if let Some(capture) = core
         .state
@@ -1740,7 +1757,7 @@ async fn recover_demand_cancel_after_failed_headers(
         capture.peer_cancels = capture.peer_cancels.saturating_add(1);
     }
     core.changed.notify_waiters();
-    (true, reset)
+    true
 }
 
 pub(super) async fn forward(
@@ -2155,7 +2172,29 @@ pub(super) async fn forward(
                     return Err(forwarding_output_failure("response-headers", reset, error));
                 }
             };
-            copy_body(reply_body, output, buffers.clone()).await?;
+            let output_id = output.stream_id().as_u32();
+            if let Err(error) = copy_body(reply_body, output, buffers.clone()).await {
+                let cancelled = error.downcast_ref::<ForwardingOutputFailure>().is_some_and(
+                    |failure| matches!(
+                        failure.reset,
+                        CapacityResetObservation::Reason(reason) if reason == u32::from(h2::Reason::CANCEL)
+                    ),
+                );
+                if !(path == DEMAND
+                    && verified
+                    && cancelled
+                    && settle_demand_peer_cancel(
+                        &core,
+                        downstream,
+                        output_id,
+                        &mut inbound,
+                        &mut sending,
+                    )
+                    .await)
+                {
+                    return Err(error);
+                }
+            }
         }
         Ok::<_, anyhow::Error>(())
     };
@@ -5156,7 +5195,13 @@ mod tests {
         Ok(())
     }
 
-    async fn demand_failed_headers_wire(reason: h2::Reason) -> Result<()> {
+    #[derive(Clone, Copy)]
+    enum DemandOutputPhase {
+        Headers,
+        Trailers,
+    }
+
+    async fn demand_failure_wire(reason: h2::Reason, phase: DemandOutputPhase) -> Result<()> {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let stream = stream();
@@ -5171,7 +5216,7 @@ mod tests {
         };
         let payload = encoded(codec::encode_demand_request(
             std::slice::from_ref(&expected),
-            FieldPath::root("demand_failed_headers_fixture"),
+            FieldPath::root("demand_failed_output_fixture"),
         )?);
         let mut drivers = JoinSet::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -5203,10 +5248,19 @@ mod tests {
                     require_pair(&upstream_core, actual.pair, caller, 1)?;
                     assert_eq!(actual.entries, [expected]);
                     let _ = ready_tx.send(());
-                    headers_rx.await?;
-                    let mut output = response.send_response(Response::new(()), false)?;
-                    let actual_reset = poll_fn(|cx| output.poll_reset(cx)).await?;
-                    let _ = reset_tx.send(actual_reset);
+                    match phase {
+                        DemandOutputPhase::Headers => {
+                            headers_rx.await?;
+                            let mut output = response.send_response(Response::new(()), false)?;
+                            let actual_reset = poll_fn(|cx| output.poll_reset(cx)).await?;
+                            let _ = reset_tx.send(actual_reset);
+                        }
+                        DemandOutputPhase::Trailers => {
+                            let mut output = response.send_response(Response::new(()), false)?;
+                            headers_rx.await?;
+                            output.send_trailers(HeaderMap::new())?;
+                        }
+                    }
                     Ok::<_, anyhow::Error>(())
                 };
                 let healthy = async {
@@ -5261,7 +5315,7 @@ mod tests {
                     assert_eq!(request.uri().path(), "/healthy-downstream");
                     // This request follows RST in the same H2 byte stream. Its
                     // acceptance proves the original connection processed RST
-                    // before the real upstream response headers are released.
+                    // before the remaining upstream response is released.
                     let _ = headers_tx.send(());
                     response.send_response(Response::new(()), true)?;
                     while connection.accept().await.is_some() {}
@@ -5282,6 +5336,11 @@ mod tests {
             let (reply, mut send) = sender.send_request(request, false)?;
             send.send_data(payload, true)?;
             ready_rx.await?;
+            let mut reply = Some(reply);
+            let response = match phase {
+                DemandOutputPhase::Headers => None,
+                DemandOutputPhase::Trailers => Some(reply.take().unwrap().await?),
+            };
             send.send_reset(reason);
             let mut sender = sender.ready().await?;
             let (healthy, healthy_send) = sender.send_request(
@@ -5295,18 +5354,24 @@ mod tests {
                 assert_eq!(control.exchange_observation().peer_cancels, 1);
             } else {
                 let error =
-                    result.expect_err("a non-CANCEL reset cannot recover the failed header send");
+                    result.expect_err("a non-CANCEL reset cannot recover a failed response send");
                 let diagnostic = error
                     .downcast_ref::<ForwardingOutputFailure>()
-                    .context("non-CANCEL failed headers lost their original typed diagnostic")?;
-                assert_eq!(diagnostic.stage, "response-headers");
+                    .context("non-CANCEL response send lost its typed diagnostic")?;
+                let stage = match phase {
+                    DemandOutputPhase::Headers => "response-headers",
+                    DemandOutputPhase::Trailers => "response-trailers",
+                };
+                assert_eq!(diagnostic.stage, stage);
                 assert!(
                     matches!(diagnostic.reset, CapacityResetObservation::Reason(value)
                     if value == u32::from(reason))
                 );
                 assert_eq!(control.exchange_observation().peer_cancels, 0);
             }
-            assert_eq!(reset_rx.await?, h2::Reason::CANCEL);
+            if matches!(phase, DemandOutputPhase::Headers) {
+                assert_eq!(reset_rx.await?, h2::Reason::CANCEL);
+            }
             let mut up_successor = up_successor.ready().await?;
             let (healthy, up_healthy_send) = up_successor
                 .send_request(Request::builder().uri("/healthy-upstream").body(())?, true)?;
@@ -5318,13 +5383,14 @@ mod tests {
             drop(up_healthy_send);
             drop(up_successor);
             drop(healthy_send);
+            drop(response);
             drop(reply);
             drop(send);
             drop(sender);
             Ok::<_, anyhow::Error>(())
         })
         .await
-        .context("original demand failed-header fixture deadline")
+        .context("original demand failed-output fixture deadline")
         .and_then(|r| r);
         // Successful fixtures join their original actors and both connections.
         // Failure-only abort is still joined and never recorded as success.
@@ -5354,12 +5420,18 @@ mod tests {
     #[tokio::test]
     async fn demand_peer_cancel_after_failed_headers_joins_original_forward_and_both_connections()
     -> Result<()> {
-        demand_failed_headers_wire(h2::Reason::CANCEL).await
+        demand_failure_wire(h2::Reason::CANCEL, DemandOutputPhase::Headers).await
     }
 
     #[tokio::test]
     async fn demand_non_cancel_reset_keeps_the_original_header_failure() -> Result<()> {
-        demand_failed_headers_wire(h2::Reason::REFUSED_STREAM).await
+        demand_failure_wire(h2::Reason::REFUSED_STREAM, DemandOutputPhase::Headers).await
+    }
+
+    #[tokio::test]
+    async fn only_a_verified_demand_cancel_recovers_failed_trailers() -> Result<()> {
+        demand_failure_wire(h2::Reason::CANCEL, DemandOutputPhase::Trailers).await?;
+        demand_failure_wire(h2::Reason::REFUSED_STREAM, DemandOutputPhase::Trailers).await
     }
 
     #[derive(Clone, Copy)]
