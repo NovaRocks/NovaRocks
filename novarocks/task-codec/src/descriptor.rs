@@ -41,18 +41,6 @@ use crate::identity::{decode_task_identity, encode_task_identity};
 use crate::{duplicate, inconsistent, invalid, invalid_enum, missing, out_of_range};
 use novarocks_proto_codec::{FieldPath, ProtocolError};
 
-/// Largest number of destinations on one exchange edge.
-pub const MAX_EDGE_DESTINATIONS: usize = 4096;
-
-/// Largest number of frozen sources on one inbound exchange node.
-pub const MAX_INBOUND_SOURCES: usize = 4096;
-
-/// Largest number of outbound edges or inbound nodes on one task.
-pub const MAX_TOPOLOGY_ENTRIES: usize = 256;
-
-/// Largest number of split-bearing plan nodes on one task.
-pub const MAX_SPLIT_PLAN_NODES: usize = 1024;
-
 fn decode_partitioning(
     value: i32,
     path: FieldPath,
@@ -178,12 +166,6 @@ fn decode_edge(
             "exchange edge requires at least one destination",
         ));
     }
-    if src.destinations.len() > MAX_EDGE_DESTINATIONS {
-        return Err(out_of_range(
-            path.clone().field("destinations"),
-            "exchange edge destination count exceeds the hard limit",
-        ));
-    }
     let mut destinations = Vec::with_capacity(src.destinations.len());
     for (index, destination) in src.destinations.iter().enumerate() {
         destinations.push(decode_destination(
@@ -243,12 +225,6 @@ fn decode_inbound(
         return Err(missing(
             path.clone().field("sources"),
             "inbound exchange node requires at least one frozen source",
-        ));
-    }
-    if src.sources.len() > MAX_INBOUND_SOURCES {
-        return Err(out_of_range(
-            path.clone().field("sources"),
-            "inbound source count exceeds the hard limit",
         ));
     }
     let mut sources = Vec::with_capacity(src.sources.len());
@@ -339,18 +315,6 @@ pub fn decode_topology(
     src: &novarocks::TaskExchangeTopology,
     path: FieldPath,
 ) -> Result<ExchangeTopology, ProtocolError> {
-    if src.outbound.len() > MAX_TOPOLOGY_ENTRIES {
-        return Err(out_of_range(
-            path.clone().field("outbound"),
-            "outbound edge count exceeds the hard limit",
-        ));
-    }
-    if src.inbound.len() > MAX_TOPOLOGY_ENTRIES {
-        return Err(out_of_range(
-            path.clone().field("inbound"),
-            "inbound node count exceeds the hard limit",
-        ));
-    }
     let mut outbound = Vec::with_capacity(src.outbound.len());
     for (index, edge) in src.outbound.iter().enumerate() {
         outbound.push(decode_edge(
@@ -406,12 +370,6 @@ pub fn decode_task_descriptor(
         )
     })?;
 
-    if src.split_plan_nodes.len() > MAX_SPLIT_PLAN_NODES {
-        return Err(out_of_range(
-            path.clone().field("split_plan_nodes"),
-            "split plan node count exceeds the hard limit",
-        ));
-    }
     let mut split_plan_nodes = Vec::with_capacity(src.split_plan_nodes.len());
     for (index, node) in src.split_plan_nodes.iter().enumerate() {
         let node_path = path.clone().field("split_plan_nodes").index(index);

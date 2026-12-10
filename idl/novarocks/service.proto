@@ -864,7 +864,7 @@ message TaskExchangeEdge {
   uint32 edge_id = 1;             // nonzero, unique inside one topology
   int32 destination_node_id = 2;  // nonnegative; every destination must match
   ExchangePartitioning partitioning = 3;
-  repeated TaskExchangeDestination destinations = 4;  // 1..=4096
+  repeated TaskExchangeDestination destinations = 4;  // nonempty
   // This producer's exact position in the complete inbound producer union of
   // the target exchange node, and that union's size. The union spans every
   // edge feeding the node, so the count is not this edge's producer count.
@@ -888,8 +888,8 @@ message TaskPositionShardSourceDops {
 // sender count, so the two can never disagree.
 message TaskExchangeInbound {
   int32 destination_node_id = 1;          // nonnegative, unique inside one topology
-  repeated TaskExchangeSource sources = 2;  // 1..=4096, no duplicate task and no
-                                            // duplicate fragment instance id
+  // Nonempty, with unique source tasks and fragment instance ids.
+  repeated TaskExchangeSource sources = 2;
   // Required closed value: ordinary demand withdrawal cannot close MustDrain.
   ExchangeDeliveryRequirement delivery = 3;
   // Present only for a PositionShards input, which must drain every sender.
@@ -900,8 +900,8 @@ message TaskExchangeInbound {
 // is not an incremental domain: there is no operation in this protocol that
 // could change it.
 message TaskExchangeTopology {
-  repeated TaskExchangeEdge outbound = 1;   // <= 256
-  repeated TaskExchangeInbound inbound = 2; // <= 256
+  repeated TaskExchangeEdge outbound = 1;
+  repeated TaskExchangeInbound inbound = 2;
 }
 
 // The placement-independent half of one task creation. The FE encodes this
@@ -942,10 +942,10 @@ message TaskAssignment {
   // Scan ranges frozen into this task at creation, one entry per scan plan
   // node, in strictly ascending plan node order. Runtime split delivery is a
   // separate domain and never stands in for these.
-  repeated TaskScanRanges initial_scan_ranges = 2;  // <= 1024
+  repeated TaskScanRanges initial_scan_ranges = 2;
   // In static sink/route order, each entry names the outbound topology edge
   // whose destination set serves that sink or route.
-  repeated uint32 sink_edge_ids = 3;  // <= 256
+  repeated uint32 sink_edge_ids = 3;
 }
 
 // The initial scan ranges of one scan plan node.
@@ -965,7 +965,7 @@ message TaskDescriptor {
   // retries, or reaches a terminal state through it.
   novarocks.common.UniqueId task_key = 2;
   uint32 pipeline_dop = 3;               // nonzero
-  repeated int32 split_plan_nodes = 4;   // <= 1024, nonnegative, no duplicates
+  repeated int32 split_plan_nodes = 4;   // nonnegative, no duplicates
   TaskExchangeTopology topology = 5;
   reserved 6;
   reserved "fragment";
@@ -1303,7 +1303,7 @@ message TaskSplitPlanNodeReceipt {
 }
 
 message TaskSplitAssignmentReceipt {
-  repeated TaskSplitPlanNodeReceipt nodes = 1;  // <= 1024
+  repeated TaskSplitPlanNodeReceipt nodes = 1;
 }
 
 // The receipt of any scalar-versioned domain: task dynamic filter, catalog

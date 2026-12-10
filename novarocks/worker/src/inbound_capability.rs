@@ -30,6 +30,11 @@ use crate::{HostRejection, IngressRejection, authorize_inbound_frame};
 
 const CAPABILITY_LOCK: &str = "task inbound capability lock";
 
+#[cfg(test)]
+thread_local! {
+    static STREAM_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Refusals protect exact protocol identities and receiver-authored facts.
 #[derive(Debug)]
 enum InboundCapabilityFailure {
@@ -151,15 +156,8 @@ pub struct InboundRetentionSnapshot {
     pub metadata_bytes_estimate: Option<usize>,
 }
 fn retained_inbound_bytes_estimate(record: &RetainedInboundRecord) -> Option<usize> {
-    let inbound = record.inbound.capacity().checked_mul(std::mem::size_of::<
-        novarocks_execution_contract::ExchangeInbound,
-    >())?;
-    let sources = record.inbound.iter().try_fold(0usize, |total, node| {
-        total.checked_add(std::mem::size_of_val(node.sources()))
-    })?;
     std::mem::size_of::<RetainedInboundRecord>()
-        .checked_add(inbound)?
-        .checked_add(sources)?
+        .checked_add(record.inbound.metadata_bytes_estimate()?)?
         .checked_add(record.closes.as_deref().map_or(0, std::mem::size_of_val))
 }
 impl TaskInboundCapabilityState {
@@ -174,7 +172,7 @@ impl TaskInboundCapabilityState {
             key,
             RetainedInboundRecord {
                 destination: descriptor.identity(),
-                inbound: descriptor.topology().inbound().to_vec(),
+                inbound: Arc::clone(descriptor.topology().inbound_index()),
                 closes: None,
             },
         );
@@ -318,8 +316,8 @@ impl TaskInboundCapabilities {
     }
 
     /// Original record inventory, sampled without waiting for the owner lock.
-    /// Estimate coverage matches inbound_retention. Allocator, map nodes,
-    /// shared source allocations and Context fences are unmeasured.
+    /// Estimate coverage matches inbound_retention. Allocator overhead,
+    /// map spare capacity and Context fences are unmeasured.
     pub fn try_inbound_retention_snapshot(&self) -> Option<InboundRetentionSnapshot> {
         let state = self.state.try_lock().ok()?;
         Some(InboundRetentionSnapshot {
@@ -420,10 +418,11 @@ impl TaskInboundCapabilities {
         stream: ExchangeStreamIdentity,
     ) -> Result<InboundFrameAdmission, InboundFrameClaim> {
         let key = stream.destination_task_key();
-        let (destination, inbound) = if let Some(closed) = state.retained.get(&key) {
-            (closed.destination, closed.inbound.as_slice())
+        let retained = state.retained.get(&key);
+        let (destination, inbound) = if let Some(closed) = retained {
+            (closed.destination, &closed.inbound)
         } else if let Some(descriptor) = state.installed.get(&key) {
-            (descriptor.identity(), descriptor.topology().inbound())
+            (descriptor.identity(), descriptor.topology().inbound_index())
         } else {
             return Err(InboundFrameClaim::NotHeld);
         };
@@ -432,33 +431,39 @@ impl TaskInboundCapabilities {
                 "exchange stream names a different destination Task".into(),
             ));
         }
-        let node = inbound
-            .iter()
-            .find(|node| node.node_id() == stream.destination_node())
-            .ok_or_else(|| {
-                InboundFrameClaim::Refused("exchange stream destination node was not frozen".into())
-            })?;
-        if !node.sources().contains(&stream.source()) {
+        #[cfg(test)]
+        STREAM_LOOKUPS.with(|count| count.set(count.get() + 1));
+        let (node, first_close) = inbound.find(stream.destination_node()).ok_or_else(|| {
+            InboundFrameClaim::Refused("exchange stream destination node was not frozen".into())
+        })?;
+        #[cfg(test)]
+        STREAM_LOOKUPS.with(|count| count.set(count.get() + 1));
+        let source = node.source_by_kernel_key(stream.source().task_key());
+        if source != Some(stream.source()) {
             return Err(InboundFrameClaim::Refused(
                 "exchange stream source Task, kernel, or ordinal was not frozen".into(),
             ));
         }
-        let count = node.expected_sender_count().get();
-        match Self::claim_locked(
-            state,
-            key,
-            stream.destination_node(),
-            stream.source().task_key(),
-            stream.source().sender_ordinal(),
-            count,
-        ) {
-            InboundFrameClaim::Authorized => Ok(InboundFrameAdmission {
-                destination,
-                source: stream.source(),
-                sender_count: count,
-            }),
-            claim => Err(claim),
+        let sender_count = node.expected_sender_count().get();
+        if let Some(closed) = retained {
+            return Err(Self::claim_retained(
+                closed,
+                stream,
+                first_close,
+                sender_count,
+            ));
         }
+        if state
+            .aborted_executions
+            .contains(&destination.query_execution_id())
+        {
+            return Err(InboundFrameClaim::FailureStopped { sender_count });
+        }
+        Ok(InboundFrameAdmission {
+            destination,
+            source: stream.source(),
+            sender_count,
+        })
     }
 
     /// States whether this worker owns a destination and, if it does, whether
@@ -559,11 +564,7 @@ impl TaskInboundCapabilities {
         sender_count: u32,
     ) -> InboundFrameClaim {
         if let Some(closed) = state.retained.get(&destination_kernel_key) {
-            let Some(node) = closed
-                .inbound
-                .iter()
-                .find(|node| node.node_id() == destination_node_id)
-            else {
+            let Some((node, first_close)) = closed.inbound.find(destination_node_id) else {
                 return InboundFrameClaim::Refused(format!(
                     "retired task {} has no input node {:?}",
                     closed.destination, destination_node_id
@@ -589,19 +590,7 @@ impl TaskInboundCapabilities {
                 destination_node_id,
             )
             .expect("frozen inbound stream identity");
-            let Some(closes) = &closed.closes else {
-                return InboundFrameClaim::FailureStopped { sender_count };
-            };
-            let Ok(index) = closes.binary_search_by_key(&stream, |close| close.stream) else {
-                return InboundFrameClaim::Refused(
-                    "normally closed input omits its exact source close fact".into(),
-                );
-            };
-            let close = closes[index];
-            return InboundFrameClaim::NormallyClosed(NormalClosedInbound {
-                close,
-                sender_count: expected,
-            });
+            return Self::claim_retained(closed, stream, first_close, expected);
         }
         let Some(descriptor) = state.installed.get(&destination_kernel_key) else {
             return InboundFrameClaim::NotHeld;
@@ -627,6 +616,29 @@ impl TaskInboundCapabilities {
                 descriptor.identity()
             )),
         }
+    }
+
+    fn claim_retained(
+        closed: &RetainedInboundRecord,
+        stream: ExchangeStreamIdentity,
+        first_close: usize,
+        sender_count: u32,
+    ) -> InboundFrameClaim {
+        let Some(closes) = &closed.closes else {
+            return InboundFrameClaim::FailureStopped { sender_count };
+        };
+        let index = first_close + stream.source().sender_ordinal() as usize;
+        #[cfg(test)]
+        STREAM_LOOKUPS.with(|count| count.set(count.get() + 1));
+        let Some(&close) = closes.get(index).filter(|close| close.stream == stream) else {
+            return InboundFrameClaim::Refused(
+                "normally closed input omits its exact source close fact".into(),
+            );
+        };
+        InboundFrameClaim::NormallyClosed(NormalClosedInbound {
+            close,
+            sender_count,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -672,10 +684,11 @@ impl TaskInboundCapabilities {
                 holder: existing.identity(),
             }));
         }
-        state.installed.insert(key, descriptor);
-        if !state.installed[&key].topology().inbound().is_empty() {
+        if !descriptor.topology().inbound().is_empty() {
+            descriptor.topology().inbound_index().prepare();
             state.delivery_gates.insert(key, Arc::new(RwLock::new(())));
         }
+        state.installed.insert(key, descriptor);
         Ok(())
     }
 
@@ -812,7 +825,7 @@ impl TaskInboundCapabilities {
     /// composition must replace it with receiver-authored facts and the checked
     /// API below, with its pre-success validation, before MustDrain is enabled.
     pub fn close_normally(&self, descriptor: &TaskDescriptor, retire_receiver: impl FnOnce()) {
-        let mut closes = descriptor
+        let closes = descriptor
             .topology()
             .inbound()
             .iter()
@@ -831,8 +844,7 @@ impl TaskInboundCapabilities {
                     })
             })
             .collect::<Vec<_>>();
-        closes.sort_unstable_by_key(|close| close.stream);
-        self.close_normally_record(descriptor, closes.into_boxed_slice(), retire_receiver)
+        self.close_normally_record(descriptor, closes, retire_receiver)
             .expect("the same legacy normal-close author repeats its original withdrawal facts");
     }
 
@@ -848,7 +860,7 @@ impl TaskInboundCapabilities {
     ) -> Result<(), HostRejection> {
         closes.sort_unstable_by_key(|close| close.stream);
         Self::validate_normal_close_facts(descriptor, &closes)?;
-        self.close_normally_record(descriptor, closes.into_boxed_slice(), retire_receiver)
+        self.close_normally_record(descriptor, closes, retire_receiver)
     }
 
     /// Check the receiver author's exact, canonical facts before publishing
@@ -910,10 +922,18 @@ impl TaskInboundCapabilities {
     fn close_normally_record(
         &self,
         descriptor: &TaskDescriptor,
-        closes: Box<[ExchangeStreamClose]>,
+        mut closes: Vec<ExchangeStreamClose>,
         retire_receiver: impl FnOnce(),
     ) -> Result<(), HostRejection> {
         let key = descriptor.task_key();
+        let inbound = descriptor.topology().inbound_index();
+        closes.sort_by_cached_key(|close| {
+            let (_, first_close) = inbound
+                .find(close.stream.destination_node())
+                .expect("a validated close names a frozen node");
+            first_close + close.stream.source().sender_ordinal() as usize
+        });
+        let closes = closes.into_boxed_slice();
         let gate = self
             .state
             .lock()
@@ -926,8 +946,19 @@ impl TaskInboundCapabilities {
             .map(|gate| gate.write().expect("task inbound delivery gate"));
         {
             let state = self.state.lock().expect(CAPABILITY_LOCK);
+            if state.installed.get(&key).is_some_and(|held| {
+                held.identity() == descriptor.identity()
+                    && held.topology().inbound_index() != inbound
+            }) {
+                return Err(capability_rejection(
+                    InboundCapabilityFailure::InvalidCloseFacts {
+                        task: descriptor.identity(),
+                    },
+                ));
+            }
             if let Some(original) = state.retained.get(&key)
                 && (original.destination != descriptor.identity()
+                    || &original.inbound != inbound
                     || original
                         .closes
                         .as_deref()
@@ -954,13 +985,16 @@ impl TaskInboundCapabilities {
                 .contains(&descriptor.identity().query_execution_id())
             && !state.retained.contains_key(&key)
         {
-            state.installed.remove(&key);
-            if !descriptor.topology().inbound().is_empty() {
+            let original = state
+                .installed
+                .remove(&key)
+                .expect("checked installed task");
+            if !original.topology().inbound().is_empty() {
                 state.insert_retained(
                     key,
                     RetainedInboundRecord {
                         destination: descriptor.identity(),
-                        inbound: descriptor.topology().inbound().to_vec(),
+                        inbound: Arc::clone(original.topology().inbound_index()),
                         closes: Some(closes),
                     },
                 );
@@ -1477,6 +1511,182 @@ mod tests {
         let claimed = capabilities
             .with_claimed_stream(stream, |admission| Ok::<_, ()>(admission.sender_count()));
         assert_eq!(claimed, Ok(Ok(1)));
+    }
+
+    #[test]
+    fn wide_inbound_uses_the_same_index_and_exact_routes_after_normal_close() {
+        use super::STREAM_LOOKUPS;
+        use novarocks_execution_contract::{
+            ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeFrameSequence,
+            ExchangeStreamClose, ExchangeStreamIdentity,
+        };
+        use std::cell::Cell;
+
+        for width in [4_097, 8_194] {
+            let (base, _) = descriptor(502, UniqueId::new(51, 52));
+            let destination = base.identity();
+            let kernel = base.task_key();
+            let node = FragmentNodeId::new(7);
+            let source_worker = WorkerProcessId::new_v7();
+            let source = |ordinal| {
+                ExchangeSource::new(
+                    TaskIdentity::new(
+                        destination.query_execution_id(),
+                        StageId::new(2).unwrap(),
+                        TaskId::new(ordinal + 1).unwrap(),
+                        source_worker,
+                    ),
+                    UniqueId::new(42, i64::from(ordinal)),
+                    ordinal,
+                )
+            };
+            let strict = ExchangeInbound::try_new(
+                node,
+                (0..width).rev().map(source).collect(),
+                ExchangeDeliveryRequirement::MustDrain,
+            )
+            .unwrap();
+            let other_node = FragmentNodeId::new(93);
+            let other_input = ExchangeInbound::try_new(
+                other_node,
+                vec![source(0)],
+                ExchangeDeliveryRequirement::DemandDriven,
+            )
+            .unwrap();
+            let descriptor = Arc::new(
+                TaskDescriptor::try_new(
+                    destination,
+                    kernel,
+                    NonZeroUsize::new(1).unwrap(),
+                    Vec::new(),
+                    ExchangeTopology::try_new(Vec::new(), vec![other_input, strict]).unwrap(),
+                )
+                .unwrap(),
+            );
+            let stream = |sender, target| {
+                ExchangeStreamIdentity::try_new(sender, destination, kernel, target).unwrap()
+            };
+            let exact_source = source(0);
+            let exact = stream(exact_source, node);
+            let exact_close = ExchangeStreamClose {
+                stream: exact,
+                disposition: ExchangeCloseDisposition::Consumed {
+                    final_sequence: ExchangeFrameSequence::FIRST,
+                },
+            };
+
+            let capabilities = TaskInboundCapabilities::new();
+            capabilities.install(Arc::clone(&descriptor)).unwrap();
+            let installed_index = Arc::clone(descriptor.topology().inbound_index());
+
+            let check_refusals = || {
+                let foreign_task = TaskIdentity::new(
+                    exact_source.task().query_execution_id(),
+                    exact_source.task().stage_id(),
+                    exact_source.task().task_id(),
+                    WorkerProcessId::new_v7(),
+                );
+                let foreign_destination = TaskIdentity::new(
+                    destination.query_execution_id(),
+                    destination.stage_id(),
+                    destination.task_id(),
+                    WorkerProcessId::new_v7(),
+                );
+                for wrong in [
+                    ExchangeStreamIdentity::try_new(
+                        exact_source,
+                        foreign_destination,
+                        kernel,
+                        node,
+                    )
+                    .unwrap(),
+                    stream(
+                        ExchangeSource::new(foreign_task, exact_source.task_key(), 0),
+                        node,
+                    ),
+                    stream(
+                        ExchangeSource::new(exact_source.task(), UniqueId::new(77, 0), 0),
+                        node,
+                    ),
+                    stream(
+                        ExchangeSource::new(exact_source.task(), exact_source.task_key(), 1),
+                        node,
+                    ),
+                    stream(exact_source, FragmentNodeId::new(8)),
+                ] {
+                    assert!(matches!(
+                        capabilities.claim_stream(wrong),
+                        Err(InboundFrameClaim::Refused(_))
+                    ));
+                }
+                assert!(matches!(
+                    capabilities.claim_frame(kernel, node, exact_source.task_key(), 0, width + 1),
+                    InboundFrameClaim::Refused(_)
+                ));
+            };
+
+            // Observe the actual node and source lookups on the synchronous
+            // delivery route. The retained route adds one indexed close read.
+            let before = STREAM_LOOKUPS.with(Cell::get);
+            let open = capabilities.with_claimed_stream(exact, |admission| Ok::<_, ()>(admission));
+            let admission = open.unwrap().unwrap();
+            assert_eq!(admission.source(), exact_source);
+            assert_eq!(admission.sender_count(), width);
+            assert_eq!(STREAM_LOOKUPS.with(Cell::get) - before, 2);
+            check_refusals();
+
+            let mut closes = (0..width)
+                .rev()
+                .map(|ordinal| ExchangeStreamClose {
+                    stream: stream(source(ordinal), node),
+                    disposition: ExchangeCloseDisposition::Consumed {
+                        final_sequence: ExchangeFrameSequence::try_new(u64::from(ordinal) + 1)
+                            .unwrap(),
+                    },
+                })
+                .collect::<Vec<_>>();
+            closes.push(ExchangeStreamClose {
+                stream: stream(source(0), other_node),
+                disposition: ExchangeCloseDisposition::Withdrawn,
+            });
+            capabilities
+                .close_normally_with_facts(&descriptor, closes, || {})
+                .unwrap();
+            {
+                let state = capabilities.state.lock().unwrap();
+                assert!(Arc::ptr_eq(
+                    &installed_index,
+                    &state.retained[&kernel].inbound
+                ));
+            }
+            let before = STREAM_LOOKUPS.with(Cell::get);
+            let claim: Result<Result<(), ()>, _> = capabilities.with_claimed_stream(exact, |_| {
+                panic!("a normally closed stream cannot invoke its receiver")
+            });
+            let Err(InboundFrameClaim::NormallyClosed(closed)) = claim else {
+                panic!("the exact original close remains available")
+            };
+            assert_eq!(closed.close(), exact_close);
+            assert_eq!(closed.sender_count(), width);
+            assert_eq!(STREAM_LOOKUPS.with(Cell::get) - before, 3);
+            let Err(InboundFrameClaim::NormallyClosed(last)) =
+                capabilities.claim_stream(stream(source(width - 1), node))
+            else {
+                panic!("the final ordinal has its own close fact")
+            };
+            assert_eq!(
+                last.close().disposition,
+                ExchangeCloseDisposition::Consumed {
+                    final_sequence: ExchangeFrameSequence::try_new(u64::from(width)).unwrap()
+                }
+            );
+            assert!(matches!(
+                capabilities.claim_stream(stream(source(0), other_node)),
+                Err(InboundFrameClaim::NormallyClosed(closed))
+                    if closed.close().disposition == ExchangeCloseDisposition::Withdrawn
+            ));
+            check_refusals();
+        }
     }
 
     #[test]

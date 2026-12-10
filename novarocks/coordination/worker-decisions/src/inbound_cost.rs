@@ -17,17 +17,19 @@
 
 //! Shared retained Exchange route cost and neutral record layout.
 
+use novarocks_execution_contract::task_execution::descriptor::InboundExchangeIndex;
 use novarocks_execution_contract::{
     ExchangeInbound, ExchangeSource, ExchangeStreamClose, TaskDescriptor, TaskIdentity,
 };
 use std::mem::size_of;
+use std::sync::Arc;
 
-/// The bounded, payload-free remainder of an installed receiver that stopped.
+/// The payload-free remainder of an installed receiver that stopped.
 #[derive(Debug)]
 pub struct RetainedInboundRecord {
     pub destination: TaskIdentity,
-    pub inbound: Vec<ExchangeInbound>,
-    /// A failure fence retains only the exact roster.
+    pub inbound: Arc<InboundExchangeIndex>,
+    /// Folded by frozen node order, then sender ordinal; absent after failure.
     pub closes: Option<Box<[ExchangeStreamClose]>>,
 }
 

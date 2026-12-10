@@ -29,11 +29,12 @@
 //! typed facts, for owners that need to prove two values are the same; it is
 //! not a creation contract.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub use novarocks_connector_contract::CatalogHandle;
 
@@ -365,6 +366,12 @@ impl ExchangeSource {
     }
 }
 
+#[derive(Debug)]
+struct InboundSources {
+    by_task: HashSet<TaskIdentity>,
+    by_kernel_key: HashMap<UniqueId, usize>,
+}
+
 /// One inbound exchange node of a consumer task.
 ///
 /// The source set and the expected sender count are frozen together, so an
@@ -375,10 +382,12 @@ impl ExchangeSource {
 /// plan, and the receiver registry already refuses a mismatched registration;
 /// duplicating it here would create a second authority over the same fact
 /// without adding a check the pre-decode capability is allowed to make.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ExchangeInbound {
     node_id: FragmentNodeId,
     sources: Vec<ExchangeSource>,
+    sender_count: NonZeroU32,
+    source_index: OnceLock<Arc<InboundSources>>,
     delivery: crate::ExchangeDeliveryRequirement,
     position_shard_source_dops: Option<Vec<NonZeroU32>>,
 }
@@ -392,6 +401,10 @@ impl ExchangeInbound {
         if sources.is_empty() {
             return Err(DescriptorError::InboundWithoutSources(node_id));
         }
+        let sender_count = u32::try_from(sources.len())
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or(DescriptorError::InboundSenderCountOverflow(node_id))?;
         let mut by_task: Vec<TaskIdentity> = sources.iter().map(|source| source.task()).collect();
         by_task.sort_unstable();
         by_task.dedup();
@@ -409,17 +422,19 @@ impl ExchangeInbound {
             .map(|source| source.sender_ordinal())
             .collect::<Vec<_>>();
         ordinals.sort_unstable();
-        let expected = (0..sources.len() as u32).collect::<Vec<_>>();
-        if ordinals != expected {
+        let expected = 0..sender_count.get();
+        if !ordinals.iter().copied().eq(expected.clone()) {
             return Err(DescriptorError::InvalidInboundSenderOrdinals {
                 node: node_id,
-                expected,
+                expected: expected.collect(),
                 received: ordinals,
             });
         }
         Ok(Self {
             node_id,
             sources,
+            sender_count,
+            source_index: OnceLock::new(),
             delivery,
             position_shard_source_dops: None,
         })
@@ -460,28 +475,140 @@ impl ExchangeInbound {
 
     /// How many senders this node waits for, which is exactly the size of the
     /// frozen source set.
-    pub fn expected_sender_count(&self) -> NonZeroU32 {
-        NonZeroU32::new(self.sources.len() as u32).expect("a validated inbound has sources")
+    pub const fn expected_sender_count(&self) -> NonZeroU32 {
+        self.sender_count
+    }
+
+    fn source_index(&self) -> &InboundSources {
+        self.source_index.get_or_init(|| {
+            let mut by_task = HashSet::with_capacity(self.sources.len());
+            let mut by_kernel_key = HashMap::with_capacity(self.sources.len());
+            for (index, source) in self.sources.iter().enumerate() {
+                by_task.insert(source.task());
+                by_kernel_key.insert(source.task_key(), index);
+            }
+            Arc::new(InboundSources {
+                by_task,
+                by_kernel_key,
+            })
+        })
     }
 
     pub fn accepts_source(&self, source: TaskIdentity) -> bool {
-        self.sources.iter().any(|frozen| frozen.task() == source)
+        self.source_index().by_task.contains(&source)
     }
 
     /// Resolves the frozen source that an inbound frame's kernel key names.
     pub fn source_by_kernel_key(&self, key: UniqueId) -> Option<ExchangeSource> {
-        self.sources
-            .iter()
-            .copied()
-            .find(|frozen| frozen.task_key() == key)
+        let index = *self.source_index().by_kernel_key.get(&key)?;
+        Some(self.sources[index])
     }
 }
+
+impl PartialEq for ExchangeInbound {
+    fn eq(&self, other: &Self) -> bool {
+        self.node_id == other.node_id
+            && self.sources == other.sources
+            && self.delivery == other.delivery
+            && self.position_shard_source_dops == other.position_shard_source_dops
+    }
+}
+
+impl Eq for ExchangeInbound {}
+
+#[derive(Debug)]
+struct IndexedInboundNode {
+    node_index: usize,
+    first_close: usize,
+}
+
+/// The exact frozen inbound topology, shared by the installed receiver and
+/// its retained route. Its immutable lookup tables materialize at binding.
+#[derive(Debug, Default)]
+pub struct InboundExchangeIndex {
+    nodes: Vec<ExchangeInbound>,
+    by_node: OnceLock<HashMap<FragmentNodeId, IndexedInboundNode>>,
+}
+
+impl InboundExchangeIndex {
+    fn by_node(&self) -> &HashMap<FragmentNodeId, IndexedInboundNode> {
+        self.by_node.get_or_init(|| {
+            let mut first_close = 0usize;
+            self.nodes
+                .iter()
+                .enumerate()
+                .map(|(node_index, node)| {
+                    let indexed = IndexedInboundNode {
+                        node_index,
+                        first_close,
+                    };
+                    first_close = first_close
+                        .checked_add(node.sources().len())
+                        .expect("the allocated frozen source lists fit in address space");
+                    (node.node_id(), indexed)
+                })
+                .collect()
+        })
+    }
+
+    /// Materialize every index before the binding can receive a frame.
+    pub fn prepare(&self) {
+        self.by_node();
+        for node in &self.nodes {
+            node.source_index();
+        }
+    }
+
+    pub fn nodes(&self) -> &[ExchangeInbound] {
+        &self.nodes
+    }
+
+    /// Find a node and the starting slot for its retained closes. Slots
+    /// follow the frozen node order and each node's sender ordinals.
+    pub fn find(&self, node: FragmentNodeId) -> Option<(&ExchangeInbound, usize)> {
+        let index = self.by_node().get(&node)?;
+        Some((&self.nodes[index.node_index], index.first_close))
+    }
+
+    /// Inline storage and initialized entries, excluding allocator overhead.
+    pub fn metadata_bytes_estimate(&self) -> Option<usize> {
+        use std::mem::{size_of, size_of_val};
+        let source_index_entry = size_of::<(UniqueId, usize)>();
+        let mut bytes = size_of::<Self>().checked_add(size_of_val(self.nodes()))?;
+        bytes = bytes.checked_add(
+            self.by_node
+                .get()
+                .map_or(0, HashMap::len)
+                .checked_mul(size_of::<(FragmentNodeId, IndexedInboundNode)>())?,
+        )?;
+        for node in self.nodes() {
+            bytes = bytes
+                .checked_add(size_of_val(node.sources()))?
+                .checked_add(node.position_shard_source_dops().map_or(0, size_of_val))?;
+            if let Some(index) = node.source_index.get() {
+                bytes = bytes
+                    .checked_add(size_of::<InboundSources>())?
+                    .checked_add(index.by_task.len().checked_mul(size_of::<TaskIdentity>())?)?
+                    .checked_add(index.by_kernel_key.len().checked_mul(source_index_entry)?)?;
+            }
+        }
+        Some(bytes)
+    }
+}
+
+impl PartialEq for InboundExchangeIndex {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes
+    }
+}
+
+impl Eq for InboundExchangeIndex {}
 
 /// The complete, frozen push exchange topology of one task.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ExchangeTopology {
     outbound: Vec<ExchangeEdge>,
-    inbound: Vec<ExchangeInbound>,
+    inbound: Arc<InboundExchangeIndex>,
 }
 
 impl ExchangeTopology {
@@ -505,7 +632,13 @@ impl ExchangeTopology {
         if node_ids.len() != unique {
             return Err(DescriptorError::DuplicateInboundNode);
         }
-        Ok(Self { outbound, inbound })
+        Ok(Self {
+            outbound,
+            inbound: Arc::new(InboundExchangeIndex {
+                nodes: inbound,
+                by_node: OnceLock::new(),
+            }),
+        })
     }
 
     pub fn outbound(&self) -> &[ExchangeEdge] {
@@ -513,6 +646,10 @@ impl ExchangeTopology {
     }
 
     pub fn inbound(&self) -> &[ExchangeInbound] {
+        self.inbound.nodes()
+    }
+
+    pub fn inbound_index(&self) -> &Arc<InboundExchangeIndex> {
         &self.inbound
     }
 
@@ -526,7 +663,7 @@ impl ExchangeTopology {
     }
 
     pub fn inbound_node(&self, node_id: FragmentNodeId) -> Option<&ExchangeInbound> {
-        self.inbound.iter().find(|node| node.node_id() == node_id)
+        self.inbound.find(node_id).map(|(node, _)| node)
     }
 }
 
@@ -541,6 +678,7 @@ pub enum DescriptorError {
     EdgeDestinationNodeMismatch(ExchangeEdgeId),
     DuplicateEdgeDestination(ExchangeEdgeId),
     InboundWithoutSources(FragmentNodeId),
+    InboundSenderCountOverflow(FragmentNodeId),
     DuplicateInboundSource(FragmentNodeId),
     InvalidInboundSenderOrdinals {
         node: FragmentNodeId,
@@ -574,6 +712,10 @@ impl fmt::Display for DescriptorError {
             Self::InboundWithoutSources(node) => {
                 write!(formatter, "inbound exchange node {node:?} has no source")
             }
+            Self::InboundSenderCountOverflow(node) => write!(
+                formatter,
+                "inbound exchange node {node:?} exceeds the sender count representation"
+            ),
             Self::DuplicateInboundSource(node) => write!(
                 formatter,
                 "inbound exchange node {node:?} repeats a source task"
@@ -621,6 +763,7 @@ impl crate::failure::FailureProjection for DescriptorError {
             Self::DuplicateSplitPlanNode(_) => 1029,
             Self::InvalidPositionShardSourceDops(_) => 1030,
             Self::UnorderedCatalogHandles => 1031,
+            Self::InboundSenderCountOverflow(_) => 1035,
         };
         FailureFact::new(
             FailureClass::Invariant,
