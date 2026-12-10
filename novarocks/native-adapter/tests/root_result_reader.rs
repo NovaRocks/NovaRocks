@@ -1839,12 +1839,14 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
     drop(reply);
     assert!(fired.load(Ordering::Acquire));
     assert_eq!(fixture.root.snapshot().consumed_through, 1);
+    drop(subscription);
+    // Closing reads precedes the actual seal and notification work. The
+    // original Release establishes that both can retire after the reply exits.
+    release.lock().unwrap().take().unwrap().join().unwrap();
     assert!(
         fixture.root.physical_idle(),
         "original admission and metadata rolled back"
     );
-    drop(subscription);
-    release.lock().unwrap().take().unwrap().join().unwrap();
 }
 
 #[tokio::test]
