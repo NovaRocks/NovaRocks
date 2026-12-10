@@ -255,19 +255,25 @@ impl ParticipationHostRecord {
             self.retain_fence_wait(ticket);
             return Err(ParticipationIoHandoffError::ActorTurn(error));
         }
-        let ready = self
-            .observation_status_tasks()
-            .map(|count| count >= accepted_count && !self.observation_publication_pending());
-        match ready {
-            Ok(true) => {}
-            Ok(false) => {
-                self.retain_fence_wait(ticket);
-                return Ok(false);
-            }
+        let observed = match self.observation_status_tasks() {
+            Ok(observed) => observed,
             Err(error) => {
                 self.retain_fence_wait(ticket);
                 return Err(ParticipationIoHandoffError::Observation(error));
             }
+        };
+        if observed > accepted_count {
+            self.retain_fence_wait(ticket);
+            return Err(ParticipationIoHandoffError::Observation(
+                super::observation::ParticipationObservationError::IllegalQuiesceCount {
+                    observed,
+                    accepted: accepted_count,
+                },
+            ));
+        }
+        if observed < accepted_count || self.observation_publication_pending() {
+            self.retain_fence_wait(ticket);
+            return Ok(false);
         }
         let fence = match self
             .observation_effect_fact(&ticket.effect)

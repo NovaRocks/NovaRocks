@@ -61,6 +61,7 @@ pub(crate) enum ParticipationObservationError {
     Source(CoveredSubscriptionError),
     Notification(ReplyNotificationError),
     InvalidConvergenceVersion,
+    IllegalQuiesceCount { observed: u64, accepted: u64 },
     MissingProjection,
     Projection(ObservationProjectionError),
 }
@@ -95,6 +96,12 @@ impl std::fmt::Display for ParticipationObservationError {
             Self::InvalidConvergenceVersion => {
                 f.write_str("Participation observation convergence version is invalid")
             }
+            Self::IllegalQuiesceCount { observed, accepted } => {
+                write!(
+                    f,
+                    "Illegal fact: the Quiesce accepted count {accepted} is below the {observed} committed Task statuses"
+                )
+            }
             Self::MissingProjection => {
                 f.write_str("Participation observation projection is missing")
             }
@@ -119,6 +126,7 @@ impl std::error::Error for ParticipationObservationError {
             )
             | Self::WrongRequest
             | Self::InvalidConvergenceVersion
+            | Self::IllegalQuiesceCount { .. }
             | Self::MissingProjection => None,
         }
     }
