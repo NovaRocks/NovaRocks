@@ -126,16 +126,264 @@ fn default_cumulative_wait_millis(kind: OperationKind) -> u64 {
 }
 
 const CUMULATIVE_CREATION_WINDOW: u32 = 256;
+const CUMULATIVE_RECEIVER_STAGE: u32 = 1;
+const CUMULATIVE_SENDER_STAGE: u32 = 2;
+const CUMULATIVE_RECEIVER_NODE: i32 = 10;
+
+struct CumulativeLease {
+    next_renewal: Instant,
+    sequence: u64,
+}
+
+impl CumulativeLease {
+    fn new() -> Self {
+        Self {
+            next_renewal: Instant::now() + Duration::from_secs(10),
+            sequence: 0,
+        }
+    }
+
+    fn renew_if_due(
+        &mut self,
+        context: &mut ScenarioContext,
+        session: &RawBackendSession,
+        next_create: &str,
+    ) -> Result<()> {
+        if Instant::now() < self.next_renewal {
+            return Ok(());
+        }
+        let next = self
+            .sequence
+            .checked_add(1)
+            .context("raw lease sequence overflow")?;
+        let wait = default_cumulative_wait_millis(OperationKind::UpdateParticipation);
+        let renewal = format!(
+            "cumulative RenewLease sequence {next} on BE[{}] before {next_create} (max_wait_ms={wait})",
+            session.index,
+        );
+        context.action(format!("started {renewal}"));
+        let renew_started = Instant::now();
+        let renewed = session_control_with_wait(
+            session,
+            proto::task_control_operation::Control::RenewLease(
+                proto::RenewParticipationLeaseRequest {
+                    participation: Some(session.participation_under(session.coordinator, 1)),
+                    lease: Some(proto::ParticipationLeaseGrant {
+                        sequence: next,
+                        valid_for_millis: 30_000,
+                    }),
+                },
+            ),
+            wait,
+            &renewal,
+        )?;
+        ensure!(
+            outcome(&renewed)? == proto::TaskOperationOutcome::Accepted,
+            "{renewal} was refused: {renewed:?}"
+        );
+        let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+            receipt_verdict(&renewed)?.ack.as_ref()
+        else {
+            bail!("{renewal} omitted its Participation acknowledgement");
+        };
+        let lease = ack
+            .lease
+            .as_ref()
+            .with_context(|| format!("{renewal} omitted its lease"))?;
+        ensure!(
+            lease.sequence == next,
+            "{renewal} changed the accepted lease sequence"
+        );
+        context.action(format!(
+            "acknowledged {renewal} in {} ms with effective lease {} ms",
+            renew_started.elapsed().as_millis(),
+            lease.effective_valid_for_millis,
+        ));
+        self.sequence = next;
+        self.next_renewal = Instant::now() + Duration::from_secs(10);
+        Ok(())
+    }
+}
+
+struct CumulativeExchange<'a> {
+    receiver: &'a RawBackendSession,
+    receiver_lease: CumulativeLease,
+    receiver_count: u32,
+    endpoint: proto::QueryControlEndpoint,
+    sender_fragment: bytes::Bytes,
+    receiver_fragment: proto::FrozenFragment,
+    edge: u32,
+}
+
+impl<'a> CumulativeExchange<'a> {
+    fn new(context: &mut ScenarioContext, receiver: &'a RawBackendSession) -> Result<Self> {
+        use prost::Message;
+        let endpoint = context.handle().rpc_be_endpoint(receiver.index)?;
+        let physical_edge = 1;
+        let edge =
+            novarocks_execution_contract::task_execution::domain::ExchangeEdgeId::from_physical_ordinal(physical_edge)
+                .context("project the cumulative physical exchange edge")?
+                .get();
+        Ok(Self {
+            receiver,
+            receiver_lease: CumulativeLease::new(),
+            receiver_count: 0,
+            endpoint: proto::QueryControlEndpoint {
+                host: endpoint.host().into(),
+                port: u32::from(endpoint.port()),
+            },
+            sender_fragment: compiled_fragment(
+                CUMULATIVE_SENDER_STAGE,
+                1,
+                None,
+                RawSink::Stream { multicast: false },
+                &[],
+            )
+            .encode_to_vec()
+            .into(),
+            receiver_fragment: compiled_fragment(
+                CUMULATIVE_RECEIVER_STAGE,
+                1,
+                Some((physical_edge, false)),
+                RawSink::CountOnly,
+                &[],
+            ),
+            edge,
+        })
+    }
+
+    fn install_receiver(
+        &mut self,
+        context: &mut ScenarioContext,
+        sender: &RawBackendSession,
+        tasks: &std::ops::RangeInclusive<u32>,
+    ) -> Result<CumulativeExchangeRoute> {
+        let first = *tasks.start();
+        let last = *tasks.end();
+        let id = self.receiver_count + 1;
+        self.receiver_lease
+            .renew_if_due(context, self.receiver, &format!("receiver {id}"))?;
+        let mut receiver = RawCreate::values(self.receiver, id);
+        receiver.pipeline_dop = 1;
+        receiver.exchange_input = true;
+        let mut metadata = receiver.metadata();
+        let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
+        let destination = proto::TaskExchangeDestination {
+            task: descriptor.identity.clone(),
+            task_key: descriptor.task_key,
+            destination_node_id: CUMULATIVE_RECEIVER_NODE,
+            endpoint: Some(self.endpoint.clone()),
+        };
+        descriptor
+            .topology
+            .as_mut()
+            .expect("fixture topology")
+            .inbound[0]
+            .sources = tasks
+            .clone()
+            .map(|task_id| {
+                let task = RawCreate::values(sender, task_id);
+                proto::TaskExchangeSource {
+                    task: Some(proto::TaskIdentity {
+                        query_execution_id: task.participation.query_execution_id,
+                        stage_id: CUMULATIVE_SENDER_STAGE,
+                        task_id,
+                        worker_process_id: task.participation.worker_process_id.clone(),
+                    }),
+                    task_key: Some(task.task_key()),
+                    sender_ordinal: task_id - first,
+                }
+            })
+            .collect();
+        super::exchange_normal_close::install_prepared_exchange_task(
+            context,
+            self.receiver,
+            self.receiver_fragment.clone(),
+            metadata,
+        )
+        .with_context(|| {
+            format!(
+                "install BE[{}] receiver {id} for cumulative Tasks {first} through {last}",
+                self.receiver.index
+            )
+        })?;
+        self.receiver_count = id;
+        Ok(CumulativeExchangeRoute {
+            destination,
+            fragment: self.sender_fragment.clone(),
+            edge: self.edge,
+            first,
+            sender_count: last - first + 1,
+        })
+    }
+}
+
+struct CumulativeExchangeRoute {
+    destination: proto::TaskExchangeDestination,
+    fragment: bytes::Bytes,
+    edge: u32,
+    first: u32,
+    sender_count: u32,
+}
+
+impl CumulativeExchangeRoute {
+    fn sender_operation(&self, session: &RawBackendSession, task_id: u32) -> proto::TaskOperation {
+        use prost::Message;
+        let mut sender = RawCreate::values(session, task_id);
+        sender.pipeline_dop = 1;
+        sender.initial_domains.push(proto::TaskDomainUpdate {
+            domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
+                proto::OpenExchangeEdgesDomain {
+                    version: 1,
+                    edge_ids: vec![self.edge],
+                },
+            )),
+        });
+        let mut metadata = sender.metadata();
+        let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
+        descriptor
+            .identity
+            .as_mut()
+            .expect("fixture identity")
+            .stage_id = CUMULATIVE_SENDER_STAGE;
+        descriptor
+            .topology
+            .as_mut()
+            .expect("fixture topology")
+            .outbound = vec![proto::TaskExchangeEdge {
+            edge_id: self.edge,
+            destination_node_id: CUMULATIVE_RECEIVER_NODE,
+            partitioning: proto::ExchangePartitioning::Unpartitioned as i32,
+            destinations: vec![self.destination.clone()],
+            sender_ordinal: task_id - self.first,
+            sender_count: self.sender_count,
+        }];
+        metadata
+            .assignment
+            .as_mut()
+            .expect("fixture assignment")
+            .sink_edge_ids = vec![self.edge];
+        proto::TaskOperation {
+            envelope: Some(raw_operation_envelope(sender.max_wait_millis)),
+            operation: Some(proto::task_operation::Operation::CreateTask(
+                proto::CreateTaskRequest {
+                    frozen_fragment: self.fragment.clone(),
+                    creation_metadata: metadata.encode_to_vec().into(),
+                },
+            )),
+        }
+    }
+}
 
 fn create_cumulative_tasks(
     context: &mut ScenarioContext,
     session: &RawBackendSession,
     client: &super::rpc::RawUnaryClient,
     tasks: std::ops::RangeInclusive<u32>,
-    next_renewal: &mut Instant,
-    lease_sequence: &mut u64,
+    lease: &mut CumulativeLease,
+    exchange: &mut CumulativeExchange<'_>,
 ) -> Result<()> {
-    use proto::task_control_operation::Control;
+    let route = exchange.install_receiver(context, session, &tasks)?;
     let mut tasks = tasks;
     let mut batch_index = 0;
     while !tasks.is_empty() {
@@ -143,56 +391,14 @@ fn create_cumulative_tasks(
         let operations = tasks
             .by_ref()
             .take(novarocks_task_codec::operation::MAX_APPLY_BATCH_ITEMS)
-            .map(|task| RawCreate::values(session, task).operation())
+            .map(|task| route.sender_operation(session, task))
             .collect::<Vec<_>>();
         let batch_last = batch_first + u32::try_from(operations.len())? - 1;
-        if Instant::now() >= *next_renewal {
-            let next = lease_sequence
-                .checked_add(1)
-                .context("raw lease sequence overflow")?;
-            let wait = default_cumulative_wait_millis(OperationKind::UpdateParticipation);
-            let renewal = format!(
-                "cumulative RenewLease sequence {next} before Create tasks {batch_first}–{batch_last} (max_wait_ms={wait})"
-            );
-            context.action(format!("started {renewal}"));
-            let renew_started = Instant::now();
-            let renewed = session_control_with_wait(
-                session,
-                Control::RenewLease(proto::RenewParticipationLeaseRequest {
-                    participation: Some(session.participation_under(session.coordinator, 1)),
-                    lease: Some(proto::ParticipationLeaseGrant {
-                        sequence: next,
-                        valid_for_millis: 30_000,
-                    }),
-                }),
-                wait,
-                &renewal,
-            )?;
-            ensure!(
-                outcome(&renewed)? == proto::TaskOperationOutcome::Accepted,
-                "{renewal} was refused: {renewed:?}"
-            );
-            let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
-                receipt_verdict(&renewed)?.ack.as_ref()
-            else {
-                bail!("{renewal} omitted its Participation acknowledgement");
-            };
-            let lease = ack
-                .lease
-                .as_ref()
-                .with_context(|| format!("{renewal} omitted its lease"))?;
-            ensure!(
-                lease.sequence == next,
-                "{renewal} changed the accepted lease sequence"
-            );
-            context.action(format!(
-                "acknowledged {renewal} in {} ms with effective lease {} ms",
-                renew_started.elapsed().as_millis(),
-                lease.effective_valid_for_millis,
-            ));
-            *lease_sequence = next;
-            *next_renewal = Instant::now() + Duration::from_secs(10);
-        }
+        lease.renew_if_due(
+            context,
+            session,
+            &format!("Create Tasks {batch_first} through {batch_last}"),
+        )?;
         let operation_ids = operations
             .iter()
             .map(|op| {
@@ -254,8 +460,8 @@ fn create_paced_cumulative_tasks(
     client: &super::rpc::RawUnaryClient,
     first: u32,
     count: u32,
-    next_renewal: &mut Instant,
-    lease_sequence: &mut u64,
+    lease: &mut CumulativeLease,
+    exchange: &mut CumulativeExchange<'_>,
 ) -> Result<()> {
     context.action(format!(
         "start an independent pacing stream with at most {CUMULATIVE_CREATION_WINDOW} unfinished Tasks"
@@ -276,6 +482,7 @@ fn create_paced_cumulative_tasks(
                     session,
                     cumulative_subscription(session, 2, 0),
                     count,
+                    CUMULATIVE_SENDER_STAGE,
                     None,
                     &mut tasks,
                     Some(&mut pacing),
@@ -311,8 +518,8 @@ fn create_paced_cumulative_tasks(
                     session,
                     client,
                     start..=through,
-                    next_renewal,
-                    lease_sequence,
+                    lease,
+                    exchange,
                 )?;
                 wait_for_stopped(through)?;
             }
@@ -409,11 +616,12 @@ fn observe_cumulative_tasks(
     session: &RawBackendSession,
     request: proto::SubscribeTaskStatusRequest,
     expected: u32,
+    stage: u32,
     fence: Option<&proto::QuiesceParticipationAck>,
     tasks: &mut BTreeMap<u32, CumulativeTaskObservation>,
 ) -> Result<u64> {
     tokio::runtime::Runtime::new()?.block_on(read_cumulative_tasks(
-        session, request, expected, fence, tasks, None,
+        session, request, expected, stage, fence, tasks, None,
     ))
 }
 
@@ -421,6 +629,7 @@ async fn read_cumulative_tasks(
     session: &RawBackendSession,
     request: proto::SubscribeTaskStatusRequest,
     expected: u32,
+    stage: u32,
     fence: Option<&proto::QuiesceParticipationAck>,
     tasks: &mut BTreeMap<u32, CumulativeTaskObservation>,
     mut pacing: Option<&mut CumulativeTaskPacing>,
@@ -438,7 +647,7 @@ async fn read_cumulative_tasks(
             .context("missing cumulative Participation")?,
         FieldPath::root("cumulative_participation"),
     )?;
-    let require_stop = fence.is_some() || pacing.is_some();
+    let require_stop = stage == CUMULATIVE_RECEIVER_STAGE || fence.is_some() || pacing.is_some();
     let mut ready = tasks
         .values()
         .filter(|task| task.ready(require_stop))
@@ -501,7 +710,7 @@ async fn read_cumulative_tasks(
                             task.verify_participation(participation)?;
                             let id = task.task_id().get();
                             ensure!(
-                                task.stage_id().get() == 1 && (1..=expected).contains(&id),
+                                task.stage_id().get() == stage && (1..=expected).contains(&id),
                                 "cumulative stream named unexpected Task {task:?}"
                             );
                             Ok(id)
@@ -625,17 +834,30 @@ impl Scenario for CumulativeTaskCreation {
         context.action("establish the original cumulative Task Participation on BE[0]");
         let session = RawBackendSession::establish(context, 0)?;
         let count = if self.explicit { 32_769 } else { 4_096 };
-        let memory_before = self
-            .explicit
-            .then(|| super::result_delivery_support::observe_process_memory(context, 0))
-            .transpose()?;
+        let mut receiver_session = None;
         let result = (|| {
+            let memory_before = self
+                .explicit
+                .then(|| super::result_delivery_support::observe_process_memory(context, 0))
+                .transpose()?;
+            receiver_session = Some(
+                RawBackendSession::establish_declared(
+                    context,
+                    1,
+                    session.query_id,
+                    session.coordinator,
+                )
+                .context("establish the matching cumulative exchange Participation on BE[1]")?,
+            );
+            let receiver = receiver_session
+                .as_ref()
+                .expect("cumulative receiver Participation");
+            let mut exchange = CumulativeExchange::new(context, receiver)?;
             let mut connection =
                 RawUnaryConnection::connect_until(&session.connector, session.original_deadline)?;
             let client = connection.client();
             let creation = (|| {
-                let mut next_renewal = Instant::now() + Duration::from_secs(10);
-                let mut lease_sequence = 0;
+                let mut lease = CumulativeLease::new();
                 let mut observed = BTreeMap::new();
                 let mut resume = 0;
                 let mut request_bytes = None;
@@ -645,14 +867,21 @@ impl Scenario for CumulativeTaskCreation {
                         &session,
                         &client,
                         1..=10,
-                        &mut next_renewal,
-                        &mut lease_sequence,
+                        &mut lease,
+                        &mut exchange,
                     )?;
                     let request = cumulative_subscription(&session, 1, 0);
                     context
                         .action("observe the first ten cumulative Tasks with generation 1 and R=0");
-                    resume = observe_cumulative_tasks(&session, request, 10, None, &mut observed)
-                        .context(
+                    resume = observe_cumulative_tasks(
+                        &session,
+                        request,
+                        10,
+                        CUMULATIVE_SENDER_STAGE,
+                        None,
+                        &mut observed,
+                    )
+                    .context(
                         "apply the generation 1 Bookmark for the first ten cumulative Tasks",
                     )?;
                     context.action(format!(
@@ -668,15 +897,46 @@ impl Scenario for CumulativeTaskCreation {
                     &client,
                     first,
                     count,
-                    &mut next_renewal,
-                    &mut lease_sequence,
+                    &mut lease,
+                    &mut exchange,
                 )?;
                 Ok((observed, resume, request_bytes))
             })();
             drop(client);
             let (mut observed, resume, request_bytes) =
                 combine_raw_cleanup(creation, connection.close())?;
+            let mut receiver_facts = BTreeMap::new();
+            let drained = observe_cumulative_tasks(
+                receiver,
+                cumulative_subscription(receiver, 1, 0),
+                exchange.receiver_count,
+                CUMULATIVE_RECEIVER_STAGE,
+                None,
+                &mut receiver_facts,
+            )
+            .context("observe each cumulative exchange receiver finish after native EOF")?;
+            ensure!(
+                receiver_facts
+                    .values()
+                    .all(|task| task.status
+                        == Some(novarocks_execution_contract::TaskState::Finished)),
+                "a cumulative exchange receiver stopped without successful EOF"
+            );
+            context.action(format!(
+                "BE[1] drained {} exact exchange receiver rosters and stopped at covered revision {drained}",
+                exchange.receiver_count,
+            ));
             let quiesce_wait = default_cumulative_wait_millis(OperationKind::QuiesceParticipation);
+            let receiver_fence = quiesce_session_with_wait(
+                receiver,
+                quiesce_wait,
+                "cumulative BE[1] receiver Quiesce",
+            )?;
+            ensure!(
+                receiver_fence.fence_revision != 0
+                    && receiver_fence.accepted_count == u64::from(exchange.receiver_count),
+                "receiver Quiesce did not count its accepted exchange Tasks: {receiver_fence:?}"
+            );
             let fence_subject = format!(
                 "cumulative Quiesce after {count} accepted Tasks (max_wait_ms={quiesce_wait})"
             );
@@ -703,6 +963,7 @@ impl Scenario for CumulativeTaskCreation {
                 &session,
                 subscription,
                 count,
+                CUMULATIVE_SENDER_STAGE,
                 Some(&fence),
                 &mut observed,
             )
@@ -716,6 +977,7 @@ impl Scenario for CumulativeTaskCreation {
                     &session,
                     cumulative_subscription(&session, 4, 0),
                     count,
+                    CUMULATIVE_SENDER_STAGE,
                     Some(&fence),
                     &mut unbroken,
                 )
@@ -743,7 +1005,7 @@ impl Scenario for CumulativeTaskCreation {
                 .explicit
                 .then(|| super::result_delivery_support::observe_process_memory(context, 0))
                 .transpose()?;
-            Ok((fence.fence_revision, covered, memory))
+            Ok((fence.fence_revision, covered, memory_before, memory))
         })();
         let cleanup_quiesce_wait =
             default_cumulative_wait_millis(OperationKind::QuiesceParticipation);
@@ -752,17 +1014,26 @@ impl Scenario for CumulativeTaskCreation {
         context.action(format!(
             "start cumulative cleanup with Quiesce max_wait_ms={cleanup_quiesce_wait} and Release max_wait_ms={cleanup_release_wait}",
         ));
-        let cleanup = session
-            .release_when_ready_with_waits(context, cleanup_quiesce_wait, cleanup_release_wait)
-            .context("settle cumulative cleanup after the original scenario result")
-            .and_then(|receipt| {
-                ensure!(
-                    receipt == proto::ReleaseParticipationOutcome::Released,
-                    "cumulative session release did not settle: {receipt:?}"
-                );
-                Ok(())
-            });
-        let (fence, covered, memory_before_release) = combine_raw_cleanup(result, cleanup)?;
+        let mut release = |session: &RawBackendSession| {
+            let receipt = session
+                .release_when_ready_with_waits(context, cleanup_quiesce_wait, cleanup_release_wait)
+                .with_context(|| format!("settle cumulative cleanup on BE[{}]", session.index))?;
+            ensure!(
+                receipt == proto::ReleaseParticipationOutcome::Released,
+                "cumulative session on BE[{}] did not release: {receipt:?}",
+                session.index
+            );
+            context.action(format!(
+                "released cumulative Participation on BE[{}]",
+                session.index
+            ));
+            Ok(())
+        };
+        let sender_cleanup = release(&session);
+        let receiver_cleanup = receiver_session.as_ref().map_or(Ok(()), release);
+        let cleanup = combine_raw_cleanup(sender_cleanup, receiver_cleanup);
+        let (fence, covered, memory_before, memory_before_release) =
+            combine_raw_cleanup(result, cleanup)?;
         if self.explicit {
             let memory_after_release =
                 super::result_delivery_support::observe_process_memory(context, 0)?;
@@ -1798,6 +2069,32 @@ impl RawCreate {
     pub(super) fn operation(&self) -> proto::TaskOperation {
         use prost::Message;
 
+        let frozen = compiled_fragment(
+            1,
+            self.pipeline_dop,
+            self.exchange_input.then_some((1, false)),
+            self.sink,
+            &[],
+        );
+        proto::TaskOperation {
+            envelope: Some(raw_operation_envelope(self.max_wait_millis)),
+            operation: Some(proto::task_operation::Operation::CreateTask(
+                proto::CreateTaskRequest {
+                    frozen_fragment: frozen.encode_to_vec().into(),
+                    creation_metadata: self.metadata().encode_to_vec().into(),
+                },
+            )),
+        }
+    }
+
+    fn task_key(&self) -> common::UniqueId {
+        common::UniqueId {
+            hi: 0x5b,
+            lo: self.kernel_key_low,
+        }
+    }
+
+    fn metadata(&self) -> proto::CreationMetadata {
         let execution = self
             .participation
             .query_execution_id
@@ -1816,14 +2113,7 @@ impl RawCreate {
                 .clone()
                 .expect("a raw context carries its backend"),
         };
-        let frozen = compiled_fragment(
-            1,
-            self.pipeline_dop,
-            self.exchange_input.then_some((1, false)),
-            self.sink,
-            &[],
-        );
-        let metadata = proto::CreationMetadata {
+        proto::CreationMetadata {
             participation: Some(participation),
             descriptor: Some(proto::TaskDescriptor {
                 catalog_handles: Some(Default::default()),
@@ -1833,10 +2123,7 @@ impl RawCreate {
                     task_id: self.task_id,
                     worker_process_id: Some(backend),
                 }),
-                task_key: Some(common::UniqueId {
-                    hi: 0x5b,
-                    lo: self.kernel_key_low,
-                }),
+                task_key: Some(self.task_key()),
                 pipeline_dop: self.pipeline_dop,
                 split_plan_nodes: Vec::new(),
                 topology: Some(proto::TaskExchangeTopology {
@@ -1876,15 +2163,6 @@ impl RawCreate {
                 initial_scan_ranges: Vec::new(),
                 sink_edge_ids: Vec::new(),
             }),
-        };
-        proto::TaskOperation {
-            envelope: Some(raw_operation_envelope(self.max_wait_millis)),
-            operation: Some(proto::task_operation::Operation::CreateTask(
-                proto::CreateTaskRequest {
-                    frozen_fragment: frozen.encode_to_vec().into(),
-                    creation_metadata: metadata.encode_to_vec().into(),
-                },
-            )),
         }
     }
 }
