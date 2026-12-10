@@ -20,6 +20,7 @@
 mod call;
 mod control;
 mod counting_allocator;
+pub mod scalar;
 
 pub use call::*;
 pub use control::*;
