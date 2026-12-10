@@ -323,8 +323,14 @@ fn prepare_completion_rows(
     result: &Result<StatementActionValue, QueryServiceError>,
     owner: &GovernedQueryStatementOwner,
     projection: StatementCompletionProjection,
-) -> Result<Option<crate::api::OwnedLocalResult>, String> {
+) -> Result<Option<crate::api::OwnedLocalResult>, QueryServiceError> {
     use crate::session::StatementOutputShape;
+    let invalid = |message| {
+        QueryServiceError::new(
+            crate::session_error::QueryServiceErrorKind::Internal,
+            message,
+        )
+    };
     let shape = projection.shape;
     let completion = match result {
         Err(_) => return Ok(None),
@@ -340,7 +346,11 @@ fn prepare_completion_rows(
             return Ok(None);
         }
         Ok(StatementActionValue::Ok(completion)) => *completion,
-        _ => return Err("result carrier differs from its admitted static shape".into()),
+        _ => {
+            return Err(invalid(
+                "result carrier differs from its admitted static shape",
+            ));
+        }
     };
     match (projection.shape, completion) {
         (
@@ -348,41 +358,32 @@ fn prepare_completion_rows(
             StatementCommandCompletion::Empty,
         ) => Ok(None),
         (StatementOutputShape::Rows, StatementCommandCompletion::Rows(_)) => {
-            let count = completion.checked_row_value().map_err(str::to_string)?;
-            let field = shape
-                .command_row_field()
-                .ok_or("missing command row field")?;
+            let count = completion.checked_row_value().map_err(invalid)?;
             let window = owner
                 .result_window_alias()
-                .ok_or("command result has no original window")?;
-            let producer =
-                crate::api::LocalResultProducer::try_new(owner.scope(), window, projection.family)?;
-            producer
-                .produce(|| {
-                    crate::api::build_arrow_query_result(
-                        vec![field],
-                        vec![Arc::new(arrow::array::Int64Array::from(vec![count]))],
-                    )
-                })
-                .map(Some)
+                .ok_or_else(|| invalid("command result has no original window"))?;
+            let producer = crate::api::LocalResultProducer::try_new_with_error(
+                owner.scope(),
+                window,
+                projection.family,
+            )?;
+            producer.counted_result("rows", count).map(Some)
         }
-        _ => Err("command completion differs from its admitted static shape".into()),
+        _ => Err(invalid(
+            "command completion differs from its admitted static shape",
+        )),
     }
 }
 
 fn install_completion_projection(
     result: &mut Result<StatementActionValue, QueryServiceError>,
     rows: &mut Option<crate::api::OwnedLocalResult>,
-    prepared: Result<Option<crate::api::OwnedLocalResult>, String>,
+    prepared: Result<Option<crate::api::OwnedLocalResult>, QueryServiceError>,
     external_effect: Option<StatementExternalEffectDisposition>,
 ) {
     match prepared {
         Ok(prepared_rows) => *rows = prepared_rows,
-        Err(message) => {
-            let error = QueryServiceError::new(
-                crate::session_error::QueryServiceErrorKind::Internal,
-                message,
-            );
+        Err(error) => {
             let selected = Err(match external_effect {
                 Some(effect) => error.attach_external_effect_disposition(effect),
                 None => error,

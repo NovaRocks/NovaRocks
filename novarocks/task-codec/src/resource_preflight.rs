@@ -95,18 +95,146 @@ pub fn check_status_subscription(raw: &[u8]) -> Result<(), ResourcePreflightErro
     finish(scan_status_subscription(raw))
 }
 
+/// The V1 protobuf envelope permits unknown fields within its original size.
+pub const ROOT_READ_PROTOBUF_MAX_BYTES: usize =
+    novarocks_result_types::RootProfileV1::ENVELOPE_BYTES;
+pub const ROOT_REPLY_ENVELOPE_MAX_BYTES: usize =
+    novarocks_result_types::RootProfileV1::ENVELOPE_BYTES;
+pub const ROOT_REPLY_PROTOBUF_MAX_BYTES: usize =
+    novarocks_result_types::RootProfileV1::SEGMENT_BYTES + ROOT_REPLY_ENVELOPE_MAX_BYTES;
+
+/// V1 authoring sizes from service.proto and result.proto. The raw decoder
+/// accepts the existing envelope above, including noncanonical encodings.
+mod root_v1_known_fields {
+    use novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES;
+    use novarocks_result_types::RootProfileV1;
+
+    const fn varint_len(mut value: u64) -> usize {
+        let mut bytes = 1;
+        while value >= 128 {
+            value >>= 7;
+            bytes += 1;
+        }
+        bytes
+    }
+    const fn varint(field: u32, value: u64) -> usize {
+        varint_len((field as u64) << 3) + varint_len(value)
+    }
+    const fn delimited_header(field: u32, bytes: usize) -> usize {
+        varint_len(((field as u64) << 3) | 2) + varint_len(bytes as u64)
+    }
+    const fn delimited(field: u32, bytes: usize) -> usize {
+        delimited_header(field, bytes) + bytes
+    }
+
+    // Negative UniqueId limbs take the full signed int64 encoding.
+    const QUERY_ID: usize = varint(1, u64::MAX) + varint(2, u64::MAX);
+    const QUERY_EXECUTION_ID: usize = delimited(1, QUERY_ID) + varint(2, u64::MAX);
+    const WORKER_PROCESS_ID: usize = delimited(1, 16);
+    const TASK_IDENTITY: usize = delimited(1, QUERY_EXECUTION_ID)
+        + varint(2, u32::MAX as u64)
+        + varint(3, u32::MAX as u64)
+        + delimited(4, WORKER_PROCESS_ID);
+    const KIND: usize = varint(2, 5);
+    const IDENTITY_AND_KIND: usize = delimited(1, TASK_IDENTITY)
+        + varint(2, novarocks_result_types::RootProfileId::V1.get() as u64)
+        + delimited(3, KIND);
+
+    pub(super) const READ: usize =
+        IDENTITY_AND_KIND + varint(4, u64::MAX) + varint(5, u64::MAX) + varint(6, 1000);
+
+    const ACKNOWLEDGED: usize = varint(1, u64::MAX);
+    const END: usize = varint(1, u64::MAX) + varint(2, u64::MAX);
+    const DATA_BODY: usize = RootProfileV1::SEGMENT_BYTES;
+    const DATA: usize = varint(1, u64::MAX) + delimited(2, DATA_BODY) + delimited(3, END);
+    pub(super) const DATA_METADATA: usize =
+        IDENTITY_AND_KIND + delimited(4, ACKNOWLEDGED + delimited(6, DATA)) - DATA_BODY;
+
+    pub(super) const ACK_OR_CONTROL: usize =
+        IDENTITY_AND_KIND + delimited(4, ACKNOWLEDGED + varint(5, 1));
+    pub(super) const END_REPLY: usize =
+        IDENTITY_AND_KIND + delimited(4, ACKNOWLEDGED + delimited(7, END));
+    pub(super) const PREPARING: usize = IDENTITY_AND_KIND + delimited(5, varint(1, 1));
+
+    const RESOURCE: usize = varint(1, 6)
+        + varint(2, 6)
+        + varint(3, 3)
+        + varint(4, u64::MAX)
+        + varint(5, u64::MAX)
+        + varint(6, u64::MAX)
+        + varint(7, u64::MAX)
+        + varint(8, u64::MAX);
+    pub(super) const BUSY: usize = IDENTITY_AND_KIND + delimited(5, delimited(3, RESOURCE));
+
+    const REASON: usize = varint(1, u16::MAX as u64) + varint(2, u16::MAX as u64);
+    const ROW: usize = varint(1, u64::MAX) + varint(2, u64::MAX);
+    const REPRESENTATION: usize = varint(1, 2)
+        + delimited(2, REASON)
+        + varint(3, u64::MAX)
+        + varint(4, u64::MAX)
+        + varint(5, u64::MAX);
+    const FAILURE: usize = varint(1, 8)
+        + varint(2, 2)
+        + delimited(3, REASON)
+        + delimited(4, ROW)
+        + delimited(5, RESOURCE)
+        + delimited(6, REPRESENTATION);
+    pub(super) const REFUSED: usize = IDENTITY_AND_KIND
+        + delimited(
+            6,
+            delimited(1, FAILURE) + delimited(2, SAFE_DETAIL_MAX_BYTES),
+        );
+
+    const _: () = {
+        assert!(READ <= super::ROOT_READ_PROTOBUF_MAX_BYTES);
+        assert!(DATA_METADATA <= super::ROOT_REPLY_ENVELOPE_MAX_BYTES);
+        assert!(ACK_OR_CONTROL <= super::ROOT_REPLY_ENVELOPE_MAX_BYTES);
+        assert!(END_REPLY <= super::ROOT_REPLY_ENVELOPE_MAX_BYTES);
+        assert!(PREPARING <= super::ROOT_REPLY_ENVELOPE_MAX_BYTES);
+        assert!(BUSY <= super::ROOT_REPLY_ENVELOPE_MAX_BYTES);
+        assert!(REFUSED <= super::ROOT_REPLY_ENVELOPE_MAX_BYTES);
+    };
+}
+
 /// Bounds a root read before prost builds its fixed identity and kind.
 pub fn check_root_result_read(raw: &[u8]) -> Result<(), ResourcePreflightError> {
-    if raw.len() > novarocks_result_types::RootProfileV1::ENVELOPE_BYTES {
+    check_root_result_read_size(raw.len())
+}
+
+/// Shared with the request encoder, whose protobuf length excludes gRPC framing.
+pub fn check_root_result_read_size(protobuf_bytes: usize) -> Result<(), ResourcePreflightError> {
+    if protobuf_bytes > ROOT_READ_PROTOBUF_MAX_BYTES {
         return Err(ResourcePreflightError("root read exceeds fixed envelope"));
     }
     Ok(())
 }
+
+/// Shared by the raw decoder and the encoder of an already built reply.
+pub fn check_root_result_reply_sizes(
+    protobuf_bytes: usize,
+    body_bytes: usize,
+) -> Result<(), ResourcePreflightError> {
+    use novarocks_result_types::RootProfileV1;
+    if body_bytes > RootProfileV1::SEGMENT_BYTES {
+        return Err(ResourcePreflightError("root reply body exceeds segment"));
+    }
+    let metadata_bytes = protobuf_bytes
+        .checked_sub(body_bytes)
+        .ok_or(ResourcePreflightError(
+            "root reply body size is inconsistent",
+        ))?;
+    if metadata_bytes > ROOT_REPLY_ENVELOPE_MAX_BYTES {
+        return Err(ResourcePreflightError(
+            "root reply metadata exceeds fixed envelope",
+        ));
+    }
+    Ok(())
+}
+
 /// Flat body and fixed metadata are separate bounds. Count every occurrence,
 /// including repeated singular messages that prost merges.
 pub fn check_root_result_reply(raw: &[u8]) -> Result<(), ResourcePreflightError> {
-    use novarocks_result_types::RootProfileV1;
-    if raw.len() > RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BYTES {
+    if raw.len() > ROOT_REPLY_PROTOBUF_MAX_BYTES {
         return Err(ResourcePreflightError(
             "root reply exceeds segment and envelope",
         ));
@@ -129,9 +257,6 @@ pub fn check_root_result_reply(raw: &[u8]) -> Result<(), ResourcePreflightError>
                             body_bytes = body_bytes
                                 .checked_add(body.len())
                                 .ok_or_else(|| limit("root body size overflow"))?;
-                            if body_bytes > RootProfileV1::SEGMENT_BYTES {
-                                return Err(limit("root reply body exceeds segment"));
-                            }
                         }
                         Ok(())
                     })?;
@@ -141,12 +266,7 @@ pub fn check_root_result_reply(raw: &[u8]) -> Result<(), ResourcePreflightError>
         }
         Ok(())
     }))?;
-    if raw.len().saturating_sub(body_bytes) > RootProfileV1::ENVELOPE_BYTES {
-        return Err(ResourcePreflightError(
-            "root reply metadata exceeds fixed envelope",
-        ));
-    }
-    Ok(())
+    check_root_result_reply_sizes(raw.len(), body_bytes)
 }
 /// Root schema vocabulary has no live capability. Bound protobuf object
 /// expansion and depth before decoding the canonical semantic projection.
@@ -1375,6 +1495,162 @@ mod root_preflight_tests {
         out.push(n as u8);
         out.extend_from_slice(body);
     }
+    #[test]
+    fn v1_authoring_bounds_match_prost_for_each_reply_branch() {
+        use novarocks::fetch_root_result_response::Result as Reply;
+        use novarocks::root_read_deferred::Reason;
+        use novarocks::root_read_receipt::Outcome;
+        use novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES;
+        use novarocks_types::{
+            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
+        };
+
+        let from =
+            crate::identity::encode_task_identity(novarocks_execution_contract::TaskIdentity::new(
+                QueryExecutionId::new(
+                    QueryId::new(i64::MIN, i64::MIN),
+                    AttemptId::new(u64::MAX).unwrap(),
+                )
+                .unwrap(),
+                StageId::new(u32::MAX).unwrap(),
+                TaskId::new(u32::MAX).unwrap(),
+                WorkerProcessId::new_v7(),
+            ));
+        let kind = novarocks_proto_codec::root_result::encode_kind(
+            novarocks_result_types::RootOutputKind::InternalFacts(
+                novarocks_result_types::InternalResultDomain::DeleteVerificationV1,
+            ),
+        );
+        let read = novarocks::FetchRootResultRequest {
+            root_task: Some(from.clone()),
+            profile_id: 1,
+            output_kind: Some(kind),
+            wanted_sequence: Some(u64::MAX),
+            consumed_sequence: u64::MAX - 1,
+            max_wait_millis: 1000,
+        };
+        let raw = read.encode_to_vec();
+        assert_eq!(raw.len(), root_v1_known_fields::READ);
+        check_root_result_read(&raw).unwrap();
+        crate::root_result::decode_read(&read, novarocks_proto_codec::FieldPath::root("read"))
+            .unwrap();
+
+        let resource = novarocks::FailureResourceFacts {
+            request_scope: Some(6),
+            constraint_scope: Some(6),
+            dimension: 3,
+            requested: Some(u64::MAX),
+            required_growth: Some(u64::MAX),
+            limit: Some(u64::MAX),
+            live: Some(u64::MAX),
+            committed: Some(u64::MAX),
+        };
+        let failure = novarocks::FailureFact {
+            class: 8,
+            evidence: 2,
+            reason: Some(novarocks::FailureReason {
+                domain: u16::MAX.into(),
+                code: u16::MAX.into(),
+            }),
+            row_position: Some(novarocks::FailureRowPosition {
+                selected_ordinal: u64::MAX,
+                batch_row: u64::MAX,
+            }),
+            resource: Some(resource),
+            representation: Some(novarocks::FailureRepresentationFacts {
+                boundary: 2,
+                layout: Some(novarocks::FailureRepresentationLayout {
+                    domain: u16::MAX.into(),
+                    code: u16::MAX.into(),
+                }),
+                required: Some(u64::MAX),
+                extent_limit: Some(u64::MAX),
+                representable_prefix: Some(u64::MAX),
+            }),
+        };
+        let end = result::RootEnd {
+            sequence: u64::MAX,
+            output_rows: u64::MAX,
+        };
+        let reply = |outcome| {
+            Reply::Reply(novarocks::RootReadReceipt {
+                accepted_consumed_sequence: u64::MAX - 2,
+                outcome: Some(outcome),
+            })
+        };
+        let defer = |reason| {
+            Reply::Deferred(novarocks::RootReadDeferred {
+                reason: Some(reason),
+            })
+        };
+        for (variant, protobuf_bytes, body_bytes) in [
+            (
+                reply(Outcome::AckOnly(true)),
+                root_v1_known_fields::ACK_OR_CONTROL,
+                0,
+            ),
+            (
+                reply(Outcome::NotReady(true)),
+                root_v1_known_fields::ACK_OR_CONTROL,
+                0,
+            ),
+            (
+                reply(Outcome::Retired(true)),
+                root_v1_known_fields::ACK_OR_CONTROL,
+                0,
+            ),
+            (
+                reply(Outcome::AwaitTerminalControl(true)),
+                root_v1_known_fields::ACK_OR_CONTROL,
+                0,
+            ),
+            (reply(Outcome::End(end)), root_v1_known_fields::END_REPLY, 0),
+            (
+                defer(Reason::Preparing(true)),
+                root_v1_known_fields::PREPARING,
+                0,
+            ),
+            (
+                defer(Reason::ReadHoldersBusy(resource)),
+                root_v1_known_fields::BUSY,
+                0,
+            ),
+            (
+                defer(Reason::SendMetadataBusy(resource)),
+                root_v1_known_fields::BUSY,
+                0,
+            ),
+            (
+                Reply::Refused(novarocks::RootReadRefusal {
+                    fact: Some(failure),
+                    safe_detail: "x".repeat(SAFE_DETAIL_MAX_BYTES),
+                }),
+                root_v1_known_fields::REFUSED,
+                0,
+            ),
+            (
+                reply(Outcome::Data(result::RootData {
+                    sequence: u64::MAX - 1,
+                    body: vec![0; RootProfileV1::SEGMENT_BYTES].into(),
+                    end_after_data: Some(end),
+                })),
+                root_v1_known_fields::DATA_METADATA + RootProfileV1::SEGMENT_BYTES,
+                RootProfileV1::SEGMENT_BYTES,
+            ),
+        ] {
+            let response = novarocks::FetchRootResultResponse {
+                root_task: Some(from.clone()),
+                profile_id: 1,
+                output_kind: Some(kind),
+                result: Some(variant),
+            };
+            let raw = response.encode_to_vec();
+            assert_eq!(raw.len(), protobuf_bytes);
+            check_root_result_reply_sizes(protobuf_bytes, body_bytes).unwrap();
+            check_root_result_reply(&raw).unwrap();
+        }
+    }
+
     #[test]
     fn root_reply_distinguishes_payload_and_envelope() {
         let data = result::RootData {

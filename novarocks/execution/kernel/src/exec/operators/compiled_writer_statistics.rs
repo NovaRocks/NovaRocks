@@ -2277,7 +2277,7 @@ impl SourceKernel for CompiledGroupedUnpivot {
                 .start_typed(row.into_batch_projection(), constants, storage)?;
             self.started = true;
         }
-        let step = target.expansion.step_typed(
+        let step = target.expansion.step_writer_statistics(
             self.tracker.as_ref(),
             self.factory.as_ref(),
             &self.control,

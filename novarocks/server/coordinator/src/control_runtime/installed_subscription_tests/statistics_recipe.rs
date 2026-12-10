@@ -1007,6 +1007,8 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         plan,
         &program,
         DecodedConsumerRuntime {
+            #[cfg(novarocks_dev_controls)]
+            observation: None,
             computation: typed.computation.take(),
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),

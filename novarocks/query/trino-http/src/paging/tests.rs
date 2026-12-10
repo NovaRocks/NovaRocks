@@ -16,8 +16,9 @@
 // under the License.
 
 use super::{
-    PAGE_TARGET, PIPELINE_ENVELOPE_HEADROOM, PagePipeline, ResultSourceBacking, ResultWindowAlias,
-    StageTreeNode, StageTreeUnavailable, stage_json_bound, try_stage_tree,
+    AppendOutcome, PAGE_ENVELOPE_RESERVE_BYTES, PAGE_TARGET, PIPELINE_ENVELOPE_HEADROOM,
+    PageAppendError, PagePipeline, ResultSourceBacking, ResultWindowAlias, StageTreeNode,
+    StageTreeUnavailable, stage_json_bound, try_stage_tree,
 };
 use novarocks_result_types::BorrowedPayloadSpan;
 use novarocks_workload_control::{
@@ -125,7 +126,8 @@ fn shared_stage_is_encoded_once_after_full_reservation_and_replay_keeps_its_char
                 0,
                 &stages,
                 &window.replay_budget(),
-                PIPELINE_ENVELOPE_HEADROOM
+                PIPELINE_ENVELOPE_HEADROOM,
+                None,
             ),
             Err(StageTreeUnavailable::InsufficientCapacity)
         );
@@ -138,6 +140,7 @@ fn shared_stage_is_encoded_once_after_full_reservation_and_replay_keeps_its_char
             &stages,
             &window.replay_budget(),
             PIPELINE_ENVELOPE_HEADROOM,
+            None,
         )
         .unwrap();
         let node =
@@ -179,6 +182,7 @@ fn a_deep_output_chain_uses_the_same_iterative_encoder() {
             &stages,
             &window.replay_budget(),
             PIPELINE_ENVELOPE_HEADROOM,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -192,56 +196,109 @@ fn a_deep_output_chain_uses_the_same_iterative_encoder() {
     });
 }
 
+fn span_start(bytes: usize, data: &[u8], completes_row: bool) -> BorrowedPayloadSpan<'_> {
+    BorrowedPayloadSpan {
+        starts_row: NonZeroU32::new(bytes.try_into().unwrap()),
+        bytes: data,
+        completes_row,
+    }
+}
+
 #[test]
-fn lazy_rows_leave_headroom_then_grow_to_the_existing_row_limit_after_replay_exits() {
-    with_window((3 * PAGE_TARGET) as u64, |window| {
-        let source = ResultSourceBacking::Local { retained_bytes: 1 };
-        let mut pipeline = PagePipeline::new(window.clone(), 0, source).unwrap();
-        let limit = pipeline.row_limit();
-        pipeline
-            .append(BorrowedPayloadSpan {
-                starts_row: NonZeroU32::new(3),
-                bytes: b"[1]",
-                completes_row: true,
-            })
-            .unwrap();
+fn local_row_storage_waits_only_for_actual_published_exits() {
+    let budget = (3 * PAGE_TARGET) as u64;
+    with_window(budget, |window| {
+        let own_source = window.reserve_payload_bytes(17).unwrap();
+        let mut pipeline = PagePipeline::new(
+            window.clone(),
+            ResultSourceBacking::Local,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        )
+        .unwrap();
+        let limit = (budget - own_source.bytes() - PIPELINE_ENVELOPE_HEADROOM) as usize;
+        assert_eq!(
+            pipeline.append(span_start(3, b"[1]", true)).unwrap(),
+            AppendOutcome::Appended,
+        );
         assert_eq!(
             window.retained_payload_bytes(),
-            (PAGE_TARGET + 1) as u64 + PIPELINE_ENVELOPE_HEADROOM
+            own_source.bytes() + 3 + PAGE_ENVELOPE_RESERVE_BYTES as u64,
         );
         let tree = try_stage_tree(
             0,
             &[Stage::new("stage", &[])],
             &window.replay_budget(),
             pipeline.stage_tree_headroom(),
+            Some(&pipeline.published),
         )
         .unwrap();
-        assert!(!pipeline.prepare_row(Some(limit)).unwrap());
+        let next = span_start(limit, b"[", false);
+        assert_eq!(pipeline.append(next).unwrap(), AppendOutcome::PublishPrefix);
         assert!(pipeline.ready());
-        let (row_page, count) = pipeline.take_rows().unwrap();
-        assert_eq!(count, 1);
-        assert_eq!(row_page.as_ref(), b"[1]");
-        let frame = row_page.clone();
-        drop(row_page);
-        assert!(!pipeline.prepare_row(Some(limit)).unwrap());
-        drop(frame);
-        assert!(!pipeline.prepare_row(Some(limit)).unwrap());
-        assert!(matches!(
-            try_stage_tree(
-                0,
-                &[Stage::new("stage", &[])],
-                &window.replay_budget(),
-                pipeline.stage_tree_headroom(),
-            ),
-            Err(StageTreeUnavailable::InsufficientCapacity)
-        ));
-        drop(tree);
-        assert!(pipeline.prepare_row(Some(limit)).unwrap());
+        let first = pipeline.take_rows().unwrap();
+        assert_eq!(first.rows.as_ref(), b"[1]");
+        let data = first.rows.clone();
+        let super::EnvelopeFunding::Local { storage, receipt } = first.envelope else {
+            panic!("expected the original Local envelope backing");
+        };
+        let header = super::retain_bytes(storage.finish(), receipt);
+        drop(first.rows);
+        for retained in [Some(data), Some(header), Some(tree)] {
+            assert_eq!(
+                pipeline.append(next).unwrap(),
+                AppendOutcome::WaitForPublished
+            );
+            drop(retained);
+        }
+        assert_eq!(pipeline.append(next).unwrap(), AppendOutcome::Appended);
+        assert!(!pipeline.at_row_boundary());
         assert_eq!(
             window.retained_payload_bytes(),
-            (limit + 1) as u64 + PIPELINE_ENVELOPE_HEADROOM
+            (limit + PAGE_ENVELOPE_RESERVE_BYTES) as u64 + own_source.bytes(),
         );
         drop(pipeline);
-        assert_eq!(window.retained_payload_bytes(), 0);
+        assert_eq!(window.retained_payload_bytes(), own_source.bytes());
+    });
+}
+
+#[test]
+fn local_page_needs_the_complete_row_before_its_first_span() {
+    let budget = 128 * 1024;
+    with_window(budget, |window| {
+        let source = window.reserve_payload_bytes(1024).unwrap();
+        let mut pipeline = PagePipeline::new(
+            window.clone(),
+            ResultSourceBacking::Local,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        )
+        .unwrap();
+        let fits = (budget - source.bytes() - PIPELINE_ENVELOPE_HEADROOM) as usize;
+        assert!(matches!(
+            pipeline.append(span_start(fits + 1, b"[", false)),
+            Err(PageAppendError::Capacity)
+        ));
+        assert!(pipeline.at_row_boundary());
+        assert!(pipeline.take_rows().is_none());
+        assert_eq!(window.retained_payload_bytes(), source.bytes());
+
+        assert_eq!(
+            pipeline.append(span_start(5, b"[", false)).unwrap(),
+            AppendOutcome::Appended
+        );
+        assert!(pipeline.take_rows().is_none());
+        let charged = window.retained_payload_bytes();
+        let blocker = window.reserve_payload_bytes(budget - charged).unwrap();
+        assert_eq!(
+            pipeline
+                .append(BorrowedPayloadSpan {
+                    starts_row: None,
+                    bytes: b"2,3]",
+                    completes_row: true,
+                })
+                .unwrap(),
+            AppendOutcome::Appended
+        );
+        assert_eq!(pipeline.take_rows().unwrap().rows.as_ref(), b"[2,3]");
+        drop(blocker);
     });
 }

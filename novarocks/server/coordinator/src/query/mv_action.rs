@@ -432,17 +432,20 @@ impl MvCommandOriginal {
                             procedure_presentation: Some(family),
                             ..
                         } => {
-                            let producer = novarocks_query::api::LocalResultProducer::try_new(
-                                &self.root,
-                                self.origin.clone(),
-                                *family,
-                            )
-                            .map_err(service)?;
-                            let local = producer
-                                .produce(|| {
-                                    crate::table_maintenance::result::procedure_metrics_result(None)
-                                })
-                                .map_err(service)?;
+                            use crate::table_maintenance::result::{
+                                MaintenanceReportShape, PreparedMaintenanceReport,
+                            };
+                            let producer =
+                                novarocks_query::api::LocalResultProducer::try_new_with_error(
+                                    &self.root,
+                                    self.origin.clone(),
+                                    *family,
+                                )?;
+                            let local = PreparedMaintenanceReport::prepare(
+                                producer,
+                                MaintenanceReportShape::EmptyProcedure,
+                            )?
+                            .finish_procedure(None)?;
                             return Ok(StatementActionValue::Local(local));
                         }
                         MvCommandRequest::Refresh { .. } => match self.refresh_rows {

@@ -24,14 +24,17 @@
 
 use bytes::Buf;
 use novarocks_proto::novarocks as wire;
-use novarocks_result_types::RootProfileV1;
+pub(super) use novarocks_task_codec::resource_preflight::{
+    ROOT_READ_PROTOBUF_MAX_BYTES as ROOT_REQUEST_MAX_BYTES,
+    ROOT_REPLY_PROTOBUF_MAX_BYTES as ROOT_RESPONSE_MAX_BYTES,
+};
+use novarocks_task_codec::resource_preflight::{
+    check_root_result_read_size, check_root_result_reply,
+};
 use prost::Message;
 use tonic::Status;
 use tonic::codec::{BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 
-pub(super) const ROOT_REQUEST_MAX_BYTES: usize = RootProfileV1::ENVELOPE_BYTES;
-pub(super) const ROOT_RESPONSE_MAX_BYTES: usize =
-    RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BYTES;
 const GRPC_PREFIX_BYTES: usize = 5;
 const ROOT_INITIAL_BUFFER_BYTES: usize = ROOT_REQUEST_MAX_BYTES + GRPC_PREFIX_BYTES;
 const PREFLIGHT_REFUSAL: &str = "root response violates bounded wire resource shape";
@@ -77,11 +80,8 @@ impl Encoder for RootRequestEncoder {
     fn encode(&mut self, item: Self::Item, dst: &mut EncodeBuf<'_>) -> Result<(), Self::Error> {
         // Tonic adds its five-byte header before calling the encoder; its
         // max_encoding_message_size applies only to these protobuf bytes.
-        if item.encoded_len() > ROOT_REQUEST_MAX_BYTES {
-            return Err(Status::invalid_argument(
-                "root request exceeds its fixed wire envelope",
-            ));
-        }
+        check_root_result_read_size(item.encoded_len())
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
         item.encode(dst)
             .map_err(|_| Status::internal("root request protobuf encoding failed"))
     }
@@ -106,8 +106,7 @@ impl Decoder for RootResponseDecoder {
                 "root response decode buffer is not contiguous",
             ));
         }
-        novarocks_task_codec::resource_preflight::check_root_result_reply(raw)
-            .map_err(|_| protocol_status(PREFLIGHT_REFUSAL))?;
+        check_root_result_reply(raw).map_err(|_| protocol_status(PREFLIGHT_REFUSAL))?;
         Message::decode(src)
             .map(Some)
             .map_err(|_| protocol_status("invalid root response protobuf"))
@@ -124,6 +123,7 @@ impl Decoder for RootResponseDecoder {
 mod tests {
     use super::*;
     use bytes::{BufMut, Bytes};
+    use novarocks_result_types::RootProfileV1;
     use tonic::Code;
     use tonic::codegen::http::StatusCode;
 

@@ -1676,6 +1676,7 @@ impl IcebergWriteFragmentDecoder {
         Self(IcebergWriteCodec::new(adapter))
     }
 
+    #[cfg(test)]
     fn decode_private_wire(
         &self,
         payload: &[u8],
@@ -1849,31 +1850,36 @@ impl CompactFragmentCodec {
         let mut ledger =
             ConnectorDecodeLedger::new(crate::wire::write::fragment_decode_limits(payload.len()));
         let mut context = ConnectorDecodeContext::new(&self.header, &mut ledger);
-        let wire = crate::wire::write::decode_commit_fragment(payload, &mut context)?;
-        let (_, receipt) = reserve_decoded_fragment(&mut context, author)?;
-        let value = self
-            .values
-            .decode_commit_fragment_value(&wire, &mut context)?;
+        let wire = crate::wire::write::decode_fragment_prepaid(payload, &mut context, author)?;
+        let (value, _, receipt) =
+            decode_domain_fragment(&self.values, &wire, &mut context, author)?;
         Ok((value, receipt))
     }
 }
 
-fn reserve_decoded_fragment(
+fn decode_domain_fragment(
+    values: &IcebergWriteValueCodec,
+    wire: &crate::wire::write::ValidatedCommitFragmentWire,
     context: &mut ConnectorDecodeContext<'_>,
     author: &ConnectorPayloadRetentionGuard,
-) -> Result<(usize, ConnectorPayloadRetentionGuard), ConnectorCodecError> {
-    // Reserve for the decoded provider graph while the structural DTO is live.
+) -> Result<(IcebergCommitFragment, usize, ConnectorPayloadRetentionGuard), ConnectorCodecError> {
+    // Reserve separately for the provider graph while the shared structural
+    // DTO is live. The wire's container proof also covers its owned copies.
     let bytes = context
         .ledger()
         .retained_bytes()
+        .max(wire.backing_bytes())
         .max(std::mem::size_of::<IcebergCommitFragment>());
-    let receipt = author.reserve_owned_bytes(bytes).map_err(|error| {
-        ConnectorCodecError::from_domain(
-            ConnectorFieldPath::root("commit_fragment").field("iceberg"),
-            error,
-        )
-    })?;
-    Ok((bytes, receipt))
+    let (value, receipt) = author
+        .allocate_owned(bytes, || values.decode_commit_fragment_value(wire, context))
+        .map_err(|error| {
+            ConnectorCodecError::from_domain(
+                ConnectorFieldPath::root("commit_fragment").field("iceberg"),
+                error,
+            )
+        })?
+        .into_parts();
+    Ok((value?, bytes, receipt))
 }
 
 impl ConnectorWriteFragmentWireDecoder for IcebergWriteFragmentDecoder {
@@ -1890,16 +1896,16 @@ impl ConnectorWriteFragmentWireDecoder for IcebergWriteFragmentDecoder {
             envelope.payload().len(),
         ));
         let mut context = ConnectorDecodeContext::new(envelope.header(), &mut ledger);
-        let wire = self.decode_private_wire(envelope.payload(), &mut context)?;
-        let (bytes, receipt) = reserve_decoded_fragment(&mut context, author)?;
-        let value = self
-            .0
-            .values
-            .decode_commit_fragment_value(&wire, &mut context)?;
+        self.0
+            .validate_private_header(&context, ConnectorCodecCategory::CommitFragment)?;
+        let wire =
+            crate::wire::write::decode_fragment_prepaid(envelope.payload(), &mut context, author)?;
+        let (value, bytes, receipt) =
+            decode_domain_fragment(&self.0.values, &wire, &mut context, author)?;
         // Reuse the structural DTO to measure the exact compact encoding
         // without constructing another decoded graph. This is process-local
         // metadata and does not change the private wire artifact.
-        let value = value.with_compact_payload_bytes(projected_addition_len(wire.into_dto()));
+        let value = value.with_compact_payload_bytes(wire.measure_dto(projected_addition_len));
         Ok(self
             .0
             .adapter
@@ -3688,6 +3694,72 @@ mod tests {
         assert!(live.load(Ordering::Acquire) >= path.len());
         drop(decoded);
         assert_eq!(live.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn private_and_compact_decode_ask_before_prost_allocation() {
+        use novarocks_spi::connector::ConnectorPayloadByteBudget;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Refuse {
+            requests: AtomicUsize,
+        }
+        impl ConnectorPayloadByteBudget for Refuse {
+            fn reserve_bytes(
+                &self,
+                bytes: usize,
+            ) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
+                assert!(bytes >= 1024 * 1024, "the decoded path needs owned backing");
+                self.requests.fetch_add(1, Ordering::AcqRel);
+                Err(ConnectorError::new(
+                    ConnectorErrorKind::ResourceExhausted,
+                    "only the original encoded payload is funded",
+                ))
+            }
+        }
+
+        let facets = generation();
+        let fragment = IcebergCommitFragment::data_file(
+            IcebergDataFileArtifact::try_new(
+                format!("/wh/db/t/data/{}.parquet", "x".repeat(1024 * 1024)),
+                IcebergFileFormat::Parquet,
+                sample_partition(),
+                sample_metrics(1, 4096),
+                None,
+            )
+            .unwrap(),
+        );
+        let neutral = facets.adapter.wrap_commit_fragment(fragment);
+        let raw = facets
+            .fragment_encoder
+            .encode_commit_fragment(&neutral)
+            .unwrap();
+        let outer = parse_fragment(raw);
+        let immutable = outer.provider_payload();
+        let state = Arc::new(Refuse {
+            requests: AtomicUsize::new(0),
+        });
+        let author = ConnectorPayloadRetentionGuard::from_byte_budget(state.clone());
+        let replay = CompactFragmentCodec::for_adapter(&facets.adapter);
+        let prost_before = crate::wire::write::private_fragment_prost_calls();
+        for failure in [
+            facets
+                .fragment_decoder
+                .decode_commit_fragment_payload(immutable, &author)
+                .unwrap_err(),
+            replay.decode(immutable.payload(), &author).unwrap_err(),
+        ] {
+            assert!(
+                failure
+                    .to_string()
+                    .contains("only the original encoded payload is funded")
+            );
+        }
+        assert_eq!(state.requests.load(Ordering::Acquire), 2);
+        assert_eq!(
+            crate::wire::write::private_fragment_prost_calls(),
+            prost_before
+        );
     }
 
     fn unpartitioned() -> IcebergArtifactPartition {

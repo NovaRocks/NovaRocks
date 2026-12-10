@@ -1290,6 +1290,10 @@ impl CoordinatorQuerySession {
                 );
             }
         };
+        let producer = match local_command_producer(&input.request) {
+            Ok(producer) => producer,
+            Err(error) => return Ok(self.governed_typed_error(error, statement)),
+        };
         let execution_owner = statement
             .take_execution_owner()
             .expect("one original materialized view definition owner");
@@ -1301,11 +1305,12 @@ impl CoordinatorQuerySession {
             {
                 timing.start_control();
             }
-            let result =
-                crate::mv::domain::show_create::execute(binding, context, &source, node.span)
-                    .await
-                    .map(StatementResult::Query)
-                    .map_err(RoutedExecutionError::Application);
+            let result = crate::mv::domain::show_create::execute(
+                binding, context, &source, node.span, producer,
+            )
+            .await
+            .map(|result| StatementResult::Local(result, None))
+            .map_err(RoutedExecutionError::Application);
             Ok((result, execution_owner))
         }) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
@@ -1353,6 +1358,7 @@ impl CoordinatorQuerySession {
                     request.session().current_database(),
                     request.session().sql_semantics().statement_session(),
                     context.connector_context(),
+                    request,
                 )
                 .map_err(|error| error.with_analysis_source(&source))
             };
@@ -1665,6 +1671,11 @@ impl CoordinatorQuerySession {
             ));
         };
         let byte_author = crate::dml::add_files::registration_byte_author(window.clone());
+        use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
+        let result_producer = match local_command_producer(&input.request) {
+            Ok(producer) => producer,
+            Err(error) => return Ok(self.governed_typed_error(error, statement)),
+        };
         let planning_cancellation = input.cancellation.clone();
         let dispatch_cancellation = input.cancellation.clone();
         let mut worker = Box::pin(execute_prepared_dml_statement(
@@ -1687,13 +1698,25 @@ impl CoordinatorQuerySession {
                 )
             },
             move |prepared| {
+                let report = PreparedMaintenanceReport::prepare(
+                    result_producer,
+                    MaintenanceReportShape::AddFiles,
+                )
+                .map_err(RoutedExecutionError::Application)?;
                 let count = add_files_dml_result(
                     dml.execute_prepared_add_files(engine.as_ref(), prepared, byte_author),
                     &dispatch_cancellation,
                 )?;
-                crate::table_maintenance::result::add_files_result(count)
-                    .map(StatementResult::Query)
-                    .map_err(RoutedExecutionError::Engine)
+                let effect =
+                    novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted;
+                report
+                    .finish_add_files(count)
+                    .map(|result| StatementResult::Local(result, Some(effect)))
+                    .map_err(|error| {
+                        RoutedExecutionError::Application(
+                            error.attach_external_effect_disposition(effect),
+                        )
+                    })
             },
         )) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)

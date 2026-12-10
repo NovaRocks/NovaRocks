@@ -36,7 +36,7 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
 use super::table_finish_failure::{
-    FinishArrowOperation, FinishContractSite, FinishOutputBound, finish_arrow, finish_contract,
+    FinishArrowOperation, FinishContractSite, finish_arrow, finish_contract,
 };
 fn finish_connector(source: novarocks_spi::connector::ConnectorError) -> ExecutionFailure {
     crate::runtime::task::connector_failure::ConnectorCallFailure::new(
@@ -59,10 +59,8 @@ use arrow::compute::filter_record_batch;
 use arrow::datatypes::DataType;
 #[cfg(test)]
 use arrow::datatypes::{Field, Schema};
-use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 
-use novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 use novarocks_spi::connector::write_stack::{
     RootRowKind, RootWriteResultRowShape, WriteRowCountAccumulator, WriteTargetOrdinal,
     WriterRowKind, row_count_from_wire, row_count_to_wire, target_ordinal_from_wire,
@@ -79,6 +77,7 @@ use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
 use crate::exec::node::table_write_relation::{
     ConnectorCommitFragmentCarrierValidator, RootWriteResultRelationSchema,
     RootWriteResultRelationTemplate, WriterMultiplexRelationTemplate, WriterRelationPreparation,
+    fragment_batch_prefix,
 };
 #[cfg(novarocks_dev_controls)]
 use crate::exec::node::table_write_relation::{
@@ -419,6 +418,8 @@ enum FinishPhase {
     Finished,
 }
 
+const ROOT_FRAGMENT_BATCH_TARGET_BYTES: usize = 32 * 1024 * 1024;
+
 struct BufferedFragment {
     target: WriteTargetOrdinal,
     bytes: Vec<u8>,
@@ -526,66 +527,23 @@ impl PrefixOutputCursor {
             return Ok(None);
         }
 
-        // Select a bounded candidate before copying any Binary values. The
-        // conservative fixed allowance covers validity/offset buffers and IPC
-        // framing; an exact retained/logical/IPC check below is authoritative.
-        const FIXED_BATCH_ALLOWANCE: usize = 16 * 1024;
-        const PER_ROW_ALLOWANCE: usize = 256;
-        let mut selected = 0usize;
-        let mut selected_payload = 0usize;
-        for fragment in &self.fragments {
-            let next_payload = selected_payload
-                .checked_add(fragment.bytes.len())
-                .ok_or_else(|| {
-                    crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)
-                })?;
-            let next_rows = selected + 1;
-            let estimate = FIXED_BATCH_ALLOWANCE
-                .saturating_add(next_payload)
-                .saturating_add(next_rows.saturating_mul(PER_ROW_ALLOWANCE));
-            if estimate > MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES {
-                break;
-            }
-            selected = next_rows;
-            selected_payload = next_payload;
-        }
-        if selected == 0 {
-            return Err(ExecutionFailure::from_domain(FinishOutputBound {
-                required: None,
-                limit: MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
-            }));
-        }
-
-        // The conservative estimate should normally fit on the first attempt.
-        // Retrying with a smaller prefix keeps even unusual Arrow/IPC overhead
-        // bounded to one candidate batch instead of copying the complete set.
-        loop {
-            let batch = self.build_fragment_batch(selected)?;
-            let size = root_output_size(&batch, self.tracker.as_ref())?;
-            if size <= MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES {
-                let output = self.track_batch(batch)?;
-                for _ in 0..selected {
-                    let _released = self
-                        .fragments
-                        .pop_front()
-                        .expect("selected fragments remain buffered until output admission");
-                }
-                return Ok(Some(output));
-            }
-            if selected == 1 {
-                return Err(ExecutionFailure::from_domain(FinishOutputBound {
-                    required: Some(size),
-                    limit: MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
-                }));
-            }
-            selected = selected.div_ceil(2);
-        }
+        let schema = self.root_schema.arrow_schema_ref();
+        let (rows, payload) = fragment_batch_prefix(
+            schema.as_ref(),
+            self.fragments.iter().map(|fragment| fragment.bytes.len()),
+            ROOT_FRAGMENT_BATCH_TARGET_BYTES,
+            |error| finish_arrow(FinishArrowOperation::Fragment, error),
+        )?;
+        let batch = self.build_fragment_batch(rows, payload)?;
+        let output = self.track_batch(batch)?;
+        drop(self.fragments.drain(..rows));
+        Ok(Some(output))
     }
 
-    fn build_fragment_batch(&self, rows: usize) -> ExecutionResult<RecordBatch> {
+    fn build_fragment_batch(&self, rows: usize, payload: usize) -> ExecutionResult<RecordBatch> {
         let mut kinds = Vec::with_capacity(rows);
         let mut ordinals = Vec::with_capacity(rows);
-        let mut payloads = BinaryBuilder::new();
+        let mut payloads = BinaryBuilder::with_capacity(rows, payload);
         for fragment in self.fragments.iter().take(rows) {
             let target = target_ordinal_to_wire(fragment.target);
             validate_root_write_result_row(
@@ -598,7 +556,7 @@ impl PrefixOutputCursor {
             )
             .map_err(finish_connector)?;
             kinds.push(RootRowKind::PreparedFragment.to_wire());
-            ordinals.push(Some(target));
+            ordinals.push(target);
             payloads.append_value(&fragment.bytes);
         }
         let root_arrow = self.root_schema.arrow_schema_ref();
@@ -658,32 +616,6 @@ impl PrefixOutputCursor {
         }
         Ok(output)
     }
-}
-
-fn root_output_size(
-    batch: &RecordBatch,
-    tracker: Option<&Arc<MemTracker>>,
-) -> ExecutionResult<usize> {
-    let retained = batch.get_array_memory_size();
-    let logical = crate::exec::chunk::record_batch_bytes(batch);
-    let mut encoded = Vec::new();
-    {
-        let mut writer = StreamWriter::try_new(&mut encoded, &batch.schema())
-            .map_err(|error| finish_arrow(FinishArrowOperation::Encoding, error))?;
-        writer
-            .write(batch)
-            .map_err(|error| finish_arrow(FinishArrowOperation::Encoding, error))?;
-        writer
-            .finish()
-            .map_err(|error| finish_arrow(FinishArrowOperation::Encoding, error))?;
-    }
-    let _encoded_accounting = tracker
-        .map(|tracker| {
-            TrackedBytes::try_new(encoded.capacity(), Arc::clone(tracker))
-                .map_err(ExecutionFailure::from_domain)
-        })
-        .transpose()?;
-    Ok(retained.max(logical).max(encoded.len()))
 }
 
 type TableFinishStep = Transform<TableFinishOperator, HydrateInput>;

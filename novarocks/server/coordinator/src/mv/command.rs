@@ -437,15 +437,17 @@ impl MvCommandExecutor {
     pub fn try_execute_typed_call(
         &self,
         statement: &PreparedMaintenanceCall,
-        current_database: &str,
+        request: &RequestContext,
         connector_context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<Option<StatementResult>, String> {
+    ) -> Result<Option<StatementResult>, novarocks_query::api::CommandError> {
         #[cfg(novarocks_dev_controls)]
         if let Some(result) = crate::mv::domain::document_expiry::try_execute_document_expiry(
             &self.ports,
             statement,
             connector_context,
-        )? {
+        )
+        .map_err(novarocks_query::api::CommandError::from)?
+        {
             return Ok(Some(result));
         }
         #[cfg(novarocks_dev_controls)]
@@ -454,12 +456,13 @@ impl MvCommandExecutor {
             self.ports.readiness().as_ref(),
             self.refresh_service.product_service(),
             statement,
-            current_database,
+            request,
             connector_context.clone(),
-        );
+        )
+        .map_err(crate::query::procedure_command_error);
         #[cfg(not(novarocks_dev_controls))]
         {
-            let _ = (statement, current_database, connector_context);
+            let _ = (statement, request, connector_context);
             Ok(None)
         }
     }

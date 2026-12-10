@@ -874,7 +874,9 @@ mod tests {
                     ConnectorPayloadRetentionGuard::new((window.clone(), probe)),
                 )
                 .unwrap();
-                Ok(InternalDomainSlot::StatisticsFinished(vec![artifact]))
+                Ok(InternalDomainSlot::StatisticsFinished(
+                    vec![artifact].into(),
+                ))
             },
         );
         custody.state.lock().unwrap().job = Some(job);

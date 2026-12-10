@@ -15,228 +15,320 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Owned segmented local-result storage. Only a tail block can grow; a
-//! replacement copies at most 64 KiB, never the accumulated column. Buffer
-//! capacities are explicit and checked before reserve/copy, and Arrow receives
-//! compact buffers after the source conversion workspace has retired.
+//! Local result backing stays with the original budget through replacement
+//! and through the last Arrow buffer alias.
 
-const BLOCK_BYTES: usize = 64 * 1024;
+use super::LocalResultProducer;
+use super::local_owned::local_work_error;
+use crate::session_error::QueryServiceError;
+use arrow::buffer::Buffer;
+use novarocks_workload_control::{ResultPayloadBytes, WorkError};
+use std::{alloc::Layout, ptr::NonNull, sync::Arc};
 
-pub(super) struct LocalBuffer<T> {
-    blocks: Vec<Vec<T>>,
-    len: usize,
-    capacity: usize,
-    leading_metadata_bytes: usize,
+/// A typed collector whose backing is funded before allocation, including
+/// both allocations while replacing a live buffer. Arrow slices keep the
+/// original backing and receipt together.
+pub struct LocalResultBuffer<T> {
+    values: Vec<T>,
+    backing: Option<ResultPayloadBytes>,
 }
 
-impl<T: Copy> LocalBuffer<T> {
-    pub(super) fn new(leading_metadata_bytes: usize) -> Self {
+impl<T: arrow::datatypes::ArrowNativeType> LocalResultBuffer<T> {
+    pub fn new() -> Self {
         Self {
-            blocks: Vec::new(),
-            len: 0,
-            capacity: 0,
-            leading_metadata_bytes,
+            values: Vec::new(),
+            backing: None,
         }
     }
-    pub(super) fn len(&self) -> usize {
-        self.len
+
+    pub fn len(&self) -> usize {
+        self.values.len()
     }
-    pub(super) fn capacity_bytes(&self) -> usize {
-        self.capacity * size_of::<T>()
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
     }
-    fn tail_metadata_bytes(&self) -> usize {
-        if self.blocks.len() == 1 {
-            self.leading_metadata_bytes
+
+    pub fn reserve_exact(
+        &mut self,
+        producer: &LocalResultProducer,
+        additional: usize,
+    ) -> Result<(), QueryServiceError> {
+        let required = self
+            .values
+            .len()
+            .checked_add(additional)
+            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+        self.replace_capacity(producer, required)
+    }
+
+    fn replace_capacity(
+        &mut self,
+        producer: &LocalResultProducer,
+        capacity: usize,
+    ) -> Result<(), QueryServiceError> {
+        if self
+            .backing
+            .as_ref()
+            .is_some_and(|receipt| !producer.owns_backing(receipt))
+        {
+            return Err(super::local_owned::local_error(
+                "Local buffer belongs to another budget",
+            ));
+        }
+        if capacity <= self.values.capacity() {
+            return Ok(());
+        }
+        let extent = Layout::array::<T>(capacity)
+            .map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
+        let backing = producer.reserve(extent.size())?;
+        let mut replacement = Vec::new();
+        replacement
+            .try_reserve_exact(capacity)
+            .map_err(|_| local_work_error(WorkError::Capacity("Local result buffer allocation")))?;
+        replacement.extend_from_slice(&self.values);
+        self.values = replacement;
+        self.backing = Some(backing);
+        Ok(())
+    }
+
+    pub fn extend(
+        &mut self,
+        producer: &LocalResultProducer,
+        values: &[T],
+    ) -> Result<(), QueryServiceError> {
+        self.reserve_for_growth(producer, values.len())?;
+        self.append_prepared(values);
+        Ok(())
+    }
+
+    pub(super) fn reserve_for_growth(
+        &mut self,
+        producer: &LocalResultProducer,
+        additional: usize,
+    ) -> Result<(), QueryServiceError> {
+        producer.check()?;
+        if self
+            .backing
+            .as_ref()
+            .is_some_and(|receipt| !producer.owns_backing(receipt))
+        {
+            return Err(super::local_owned::local_error(
+                "Local buffer belongs to another budget",
+            ));
+        }
+        let required = self
+            .values
+            .len()
+            .checked_add(additional)
+            .ok_or_else(|| local_work_error(WorkError::ArithmeticOverflow))?;
+        if required > self.values.capacity() {
+            let target = self
+                .values
+                .capacity()
+                .saturating_mul(2)
+                .max(8)
+                .max(required);
+            if let Err(error) = self.replace_capacity(producer, target) {
+                if target == required
+                    || !matches!(
+                        error
+                            .failure_cause()
+                            .and_then(|cause| cause.downcast_ref::<WorkError>()),
+                        Some(WorkError::Capacity(_))
+                    )
+                {
+                    return Err(error);
+                }
+                self.replace_capacity(producer, required)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn append_prepared(&mut self, values: &[T]) {
+        assert!(values.len() <= self.values.capacity() - self.values.len());
+        self.values.extend_from_slice(values);
+    }
+
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.values.last_mut()
+    }
+
+    pub(super) fn remaining_capacity(&self) -> usize {
+        self.values.capacity() - self.values.len()
+    }
+
+    pub(super) fn as_slice(&self) -> &[T] {
+        &self.values
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.values
+    }
+
+    pub fn prepare_arrow(
+        &self,
+        producer: &LocalResultProducer,
+    ) -> Result<PreparedLocalArrow<T>, QueryServiceError> {
+        if self
+            .backing
+            .as_ref()
+            .is_some_and(|receipt| !producer.owns_backing(receipt))
+        {
+            return Err(super::local_owned::local_error(
+                "Local buffer belongs to another budget",
+            ));
+        }
+        let owner_bytes = if self.values.is_empty() {
+            None
         } else {
-            0
-        }
-    }
-    pub(super) fn maximum_tail_bytes(&self) -> usize {
-        self.blocks
-            .last()
-            .map_or(0, |block| block.capacity() * size_of::<T>())
-            .saturating_sub(self.tail_metadata_bytes())
-    }
-    pub(super) fn missing_bytes(&self, additional: usize) -> usize {
-        let free = self
-            .blocks
-            .last()
-            .map_or(0, |block| block.capacity() - block.len());
-        additional.saturating_sub(free) * size_of::<T>()
+            let layout =
+                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+                    ArrowBacking<T>,
+                >())
+                .map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
+            Some(producer.reserve(layout.size())?)
+        };
+        Ok(PreparedLocalArrow {
+            len: self.values.len(),
+            owner_bytes,
+            value: std::marker::PhantomData,
+        })
     }
 
-    /// Source plus the copied live tail fits the workspace: tail length is a
-    /// subset of the previously admitted cells, and incoming cells were
-    /// checked against the same whole logical bound before this call.
-    pub(super) fn compact_tail(&mut self, growth: &mut Growth) -> Result<(), String> {
-        let metadata = self.tail_metadata_bytes();
-        if let Some(tail) = self.blocks.last_mut()
-            && tail.capacity() > tail.len()
+    pub fn into_arrow(self, producer: &LocalResultProducer) -> Result<Buffer, QueryServiceError>
+    where
+        T: std::panic::RefUnwindSafe,
+    {
+        let prepared = self.prepare_arrow(producer)?;
+        self.into_prepared_arrow(producer, prepared)
+    }
+
+    pub fn into_prepared_arrow(
+        self,
+        producer: &LocalResultProducer,
+        prepared: PreparedLocalArrow<T>,
+    ) -> Result<Buffer, QueryServiceError>
+    where
+        T: std::panic::RefUnwindSafe,
+    {
+        if self.values.len() != prepared.len
+            || self
+                .backing
+                .as_ref()
+                .is_some_and(|receipt| !producer.owns_backing(receipt))
+            || prepared
+                .owner_bytes
+                .as_ref()
+                .is_some_and(|receipt| !producer.owns_backing(receipt))
         {
-            let old = tail.capacity();
-            growth.preflight_copy(tail.len() * size_of::<T>(), metadata)?;
-            let mut compact = Vec::new();
-            compact
-                .try_reserve_exact(tail.len())
-                .map_err(|_| allocation_error())?;
-            compact.extend_from_slice(tail);
-            *tail = compact;
-            self.capacity -= old - tail.capacity();
+            return Err(super::local_owned::local_error(
+                "Local buffer differs from its prepared Arrow backing",
+            ));
         }
-        Ok(())
-    }
-
-    pub(super) fn append(&mut self, mut values: &[T], growth: &mut Growth) -> Result<(), String> {
-        let maximum = BLOCK_BYTES / size_of::<T>();
-        while !values.is_empty() {
-            if self
-                .blocks
-                .last()
-                .is_none_or(|block| block.len() == maximum)
-            {
-                // Every completed block is full. At most one tail per column
-                // buffer has unused capacity; metadata therefore has a fixed
-                // bound from columns plus collector_bytes / BLOCK_BYTES.
-                if self.blocks.len() == self.blocks.capacity() {
-                    self.blocks
-                        .try_reserve_exact(1)
-                        .map_err(|_| allocation_error())?;
-                }
-                self.blocks.push(Vec::new());
-            }
-            let metadata = self.tail_metadata_bytes();
-            let tail = self.blocks.last_mut().expect("owned local buffer tail");
-            let append = values.len().min(maximum - tail.len());
-            let required = tail.len() + append;
-            if required > tail.capacity() {
-                let old = tail.capacity();
-                let desired = old.saturating_mul(2).max(8).max(required).min(maximum);
-                let capacity = growth.choose(old, required, desired, size_of::<T>());
-                growth.preflight_copy(old * size_of::<T>(), metadata)?;
-                // The old tail remains workspace until actual reserve exits.
-                // It is at most BLOCK_BYTES; its peak was admitted by the row.
-                tail.try_reserve_exact(capacity - tail.len())
-                    .map_err(|_| allocation_error())?;
-                self.capacity += tail.capacity() - old;
-                if tail.capacity() != capacity {
-                    return Err(
-                        "local result buffer allocator returned an unexpected capacity".into(),
-                    );
-                }
-            }
-            tail.extend_from_slice(&values[..append]);
-            self.len += append;
-            values = &values[append..];
-        }
-        Ok(())
-    }
-
-    pub(super) fn last_mut(&mut self) -> Option<&mut T> {
-        self.blocks.last_mut()?.last_mut()
-    }
-
-    pub(super) fn into_compact(self) -> Result<Vec<T>, String> {
-        if self.blocks.len() == 1 {
-            let mut block = self.blocks.into_iter().next().expect("one buffer block");
-            // Moving the tail preserves capacity within the collector bound;
-            // compacting is unnecessary when this is already one Arrow buffer.
-            block.truncate(self.len);
-            return Ok(block);
-        }
-        let mut compact = Vec::new();
-        compact
-            .try_reserve_exact(self.len)
-            .map_err(|_| allocation_error())?;
-        for block in self.blocks {
-            compact.extend_from_slice(&block);
-        }
-        Ok(compact)
+        let Some(owner_bytes) = prepared.owner_bytes else {
+            return Ok(Buffer::from_vec(Vec::<T>::new()));
+        };
+        let pointer = NonNull::from(self.values.as_slice()).cast::<u8>();
+        let bytes = size_of_val(self.values.as_slice());
+        let owner = Arc::new(ArrowBacking {
+            _values: self.values,
+            _backing: self.backing,
+            _owner_bytes: owner_bytes,
+        });
+        // The initialized range remains immutable and live through the
+        // allocation owner. Slices of Buffer retain the same allocation.
+        Ok(unsafe { Buffer::from_custom_allocation(pointer, bytes, owner) })
     }
 }
 
-/// All mandatory growth for the whole row is pre-admitted. Amortized slack
-/// may consume only the remaining collector bytes, without stealing another
-/// column's mandatory growth. This owner never obtains capacity mid-stream.
-pub(super) struct Growth {
-    extra_bytes: usize,
-    incoming_bytes: usize,
-    workspace_bytes: usize,
-    #[cfg(test)]
-    pub(super) maximum_copy_bytes: usize,
-}
-
-impl Growth {
-    pub(super) fn new(extra_bytes: usize, incoming_bytes: usize, workspace_bytes: usize) -> Self {
-        Self {
-            extra_bytes,
-            incoming_bytes,
-            workspace_bytes,
-            #[cfg(test)]
-            maximum_copy_bytes: 0,
-        }
-    }
-    pub(super) fn grant_extra(&mut self, extra_bytes: usize) {
-        self.extra_bytes = extra_bytes;
-    }
-    fn preflight_copy(&mut self, bytes: usize, fixed_metadata: usize) -> Result<(), String> {
-        // The leading offset/header bytes live in the root metadata share.
-        let payload = bytes.saturating_sub(fixed_metadata);
-        if payload
-            .checked_add(self.incoming_bytes)
-            .is_none_or(|n| n > self.workspace_bytes)
-        {
-            return Err("local result growth exceeds its conversion workspace bound".into());
-        }
-        #[cfg(test)]
-        {
-            self.maximum_copy_bytes = self.maximum_copy_bytes.max(payload);
-        }
-        Ok(())
-    }
-    fn choose(&mut self, old: usize, required: usize, desired: usize, unit: usize) -> usize {
-        let extra = (desired - required).min(self.extra_bytes / unit);
-        self.extra_bytes -= extra * unit;
-        debug_assert!(required > old);
-        required + extra
+impl<T: arrow::datatypes::ArrowNativeType> Default for LocalResultBuffer<T> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-fn allocation_error() -> String {
-    "local result buffer allocation failed".into()
+/// The original Local bytes for Arrow's ownership wrapper.
+pub struct PreparedLocalArrow<T> {
+    len: usize,
+    owner_bytes: Option<ResultPayloadBytes>,
+    value: std::marker::PhantomData<fn() -> T>,
+}
+
+struct ArrowBacking<T> {
+    _values: Vec<T>,
+    _backing: Option<ResultPayloadBytes>,
+    _owner_bytes: ResultPayloadBytes,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_result_types::ClientPresentationFamily;
+    use novarocks_workload_control::{
+        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
+        WorkloadConfig, WorkloadControl,
+    };
 
     #[test]
-    fn a_denied_growth_preserves_the_live_buffer_before_reserve_or_copy() {
-        let mut buffer = LocalBuffer::<u8>::new(0);
-        buffer.append(b"abc", &mut Growth::new(5, 3, 32)).unwrap();
-        assert_eq!(buffer.capacity_bytes(), 8);
-        let mut denied = Growth::new(8, 32, 32);
-        assert!(
-            buffer
-                .append(b"012345678", &mut denied)
-                .unwrap_err()
-                .contains("workspace")
-        );
-        assert_eq!(buffer.len(), 3);
-        assert_eq!(buffer.capacity_bytes(), 8);
-        assert_eq!(buffer.into_compact().unwrap(), b"abc");
-    }
-
-    #[test]
-    fn a_single_buffer_moves_to_arrow_without_allocating_another_payload() {
-        let mut buffer = LocalBuffer::<u8>::new(0);
-        buffer
-            .append(b"owned payload", &mut Growth::new(0, 13, 64))
+    fn funded_growth_requires_both_backings_and_arrow_aliases_share_the_receipt() {
+        let host = WorkloadControl::try_new(
+            WorkloadConfig::default(),
+            ResourceConfig {
+                total_bytes: 1024 * 1024,
+                control_bytes: 1024,
+                per_scope_bytes: 1024 * 1024 - 1024,
+            },
+        )
+        .unwrap();
+        let mut capacity = ResultCapacityConfig::V1;
+        capacity.all_objects_bytes[1] = 4096;
+        host.configure_result_capacity(capacity).unwrap();
+        host.mark_ready().unwrap();
+        let (root, window) = host
+            .root_admission()
+            .try_begin_root_with_result(
+                WorkRequest::new(WorkClass::Management),
+                ResultWindowClass::Local,
+            )
             .unwrap();
-        let original = buffer.blocks[0].as_ptr();
-        let bytes = buffer.into_compact().unwrap();
-        assert_eq!(bytes.as_ptr(), original);
-        let arrow = arrow::buffer::Buffer::from(bytes);
-        assert_eq!(arrow.as_ptr(), original);
-        assert_eq!(arrow.as_slice(), b"owned payload");
+        let window = window.retain_alias();
+        let producer = LocalResultProducer::try_new(
+            &root.owner.scope(),
+            window.clone(),
+            ClientPresentationFamily::TrinoJson(Default::default()),
+        )
+        .unwrap();
+        let mut buffer = LocalResultBuffer::<u8>::new();
+        buffer.reserve_exact(&producer, 16).unwrap();
+        buffer.extend(&producer, b"abcdef").unwrap();
+        let extra = window.reserve_payload_bytes(4096 - 39).unwrap();
+        assert_eq!(window.retained_payload_bytes(), 4096 - 23);
+        let error = buffer.reserve_exact(&producer, 18).unwrap_err();
+        assert!(matches!(
+            error
+                .failure_cause()
+                .and_then(|cause| cause.downcast_ref::<WorkError>()),
+            Some(WorkError::Capacity(_)),
+        ));
+        assert_eq!(window.retained_payload_bytes(), 4096 - 23);
+        assert_eq!(buffer.values.as_slice(), b"abcdef");
+        drop(extra);
+        buffer.reserve_exact(&producer, 18).unwrap();
+        assert_eq!(window.retained_payload_bytes(), 24);
+        let first = buffer.into_arrow(&producer).unwrap();
+        let held = window.retained_payload_bytes();
+        let a = first.slice_with_length(0, 3);
+        let b = first.slice_with_length(3, 3);
+        assert_eq!(a.as_slice(), b"abc");
+        assert_eq!(b.as_slice(), b"def");
+        assert_eq!(window.retained_payload_bytes(), held);
+        drop((a, b));
+        assert_eq!(window.retained_payload_bytes(), held);
+        drop(first);
+        assert_eq!(window.retained_payload_bytes(), 0);
+        root.owner.complete();
+        root.business.release();
     }
 }

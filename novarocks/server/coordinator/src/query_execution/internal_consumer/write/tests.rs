@@ -1395,6 +1395,8 @@ async fn run_arrival_order_with_summary_source(
         plan,
         seed,
         DecodedConsumerRuntime {
+            #[cfg(novarocks_dev_controls)]
+            observation: None,
             computation: typed.computation.take(),
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),

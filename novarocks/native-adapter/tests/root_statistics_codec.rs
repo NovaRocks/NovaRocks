@@ -27,7 +27,6 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_native_adapter::root_statistics_codec::*;
-use novarocks_spi::connector::MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES;
 
 thread_local! {
     static TRACK: Cell<bool> = const { Cell::new(false) };
@@ -271,7 +270,7 @@ fn every_short_header_and_invalid_declaration_rejects_without_allocation() {
         (8, 1025, StatisticsCodecError::FieldIds),
         (12, 0, StatisticsCodecError::BlobType),
         (12, 65537, StatisticsCodecError::BlobType),
-        (16, 16777217, StatisticsCodecError::BodyLimit),
+        (16, u32::MAX, StatisticsCodecError::RecordLength),
         (20, 1, StatisticsCodecError::Properties),
     ] {
         let mut bytes = valid;
@@ -294,8 +293,8 @@ fn one_byte_outputs_split_header_field_utf8_and_body_without_padding() {
 }
 
 #[test]
-fn sixteen_mib_body_crosses_segments_and_turns_without_record_materialization() {
-    let body = vec![0xa5; MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES];
+fn twenty_four_mib_body_crosses_segments_and_turns_without_record_materialization() {
+    let body = vec![0xa5; 24 << 20];
     let input = one(&[7], "b", Some(&body));
     let mut encoder = no_allocation(|| {
         StatisticsArtifactEncoder::try_new(input, StatisticsCodecTotals::default())
@@ -322,13 +321,12 @@ fn sixteen_mib_body_crosses_segments_and_turns_without_record_materialization() 
         assert!(turns < 1024);
     }
     assert_eq!(offset, body.len() + 29);
-    assert!(turns > 256);
+    assert!(turns > 384);
     assert_eq!(encoder.totals().body_bytes, body.len());
 }
 
 #[test]
 fn constructor_does_not_validate_rows_and_invalid_rows_emit_no_prefix() {
-    let large = vec![0; MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES + 1];
     let fields_1025 = vec![1; 1025];
     let long_blob = "x".repeat(65537);
     let cases = [
@@ -347,10 +345,6 @@ fn constructor_does_not_validate_rows_and_invalid_rows_emit_no_prefix() {
         (
             one(&[7], &long_blob, Some(b"")),
             StatisticsCodecError::BlobType,
-        ),
-        (
-            one(&[7], "x", Some(&large)),
-            StatisticsCodecError::BodyLimit,
         ),
         (one(&[7], "x", None), StatisticsCodecError::NullValue),
         (
@@ -407,34 +401,63 @@ fn adversarial_duplicate_probes_obey_work_quantum_before_any_emission() {
 }
 
 #[test]
-fn only_cumulative_metadata_limits_artifact_emission() {
-    let prior = StatisticsCodecTotals {
-        rows: 4096,
-        body_bytes: 128 * 1024 * 1024,
-        metadata_bytes: STATISTICS_METADATA_BYTES - 29,
-    };
-    let input = one(&[7], "x", Some(b"a"));
-    let mut encoder = no_allocation(|| StatisticsArtifactEncoder::try_new(input, prior)).unwrap();
-    let turn = no_allocation(|| encoder.step(&mut [0; 30])).unwrap();
-    assert_eq!(turn.status, StatisticsCodecStatus::InputComplete);
-    assert_eq!(turn.completed_rows, 1);
-    assert_eq!(
-        encoder.totals(),
-        StatisticsCodecTotals {
-            rows: prior.rows + 1,
-            body_bytes: prior.body_bytes + 1,
-            metadata_bytes: STATISTICS_METADATA_BYTES
+fn cumulative_metadata_across_batches_is_counted_without_rejecting_legal_artifacts() {
+    let label = "x".repeat(65_536);
+    let mut totals = StatisticsCodecTotals::default();
+    let mut output = [0; STATISTICS_TURN_BYTES];
+    for id in 1..=256 {
+        let input = one(&[id], &label, Some(b"a"));
+        let mut encoder =
+            no_allocation(|| StatisticsArtifactEncoder::try_new(input, totals)).unwrap();
+        let mut raw = Vec::new();
+        loop {
+            let turn = no_allocation(|| encoder.step(&mut output)).unwrap();
+            raw.extend_from_slice(&output[..turn.emitted_bytes]);
+            if turn.status == StatisticsCodecStatus::InputComplete {
+                assert_eq!(turn.completed_rows, 1);
+                break;
+            }
         }
-    );
-    let next = one(&[7], "x", Some(b""));
-    let mut encoder =
-        no_allocation(|| StatisticsArtifactEncoder::try_new(next, encoder.totals())).unwrap();
-    let mut output = [0xab; 64];
-    assert_eq!(
-        no_allocation(|| encoder.step(&mut output)),
-        Err(StatisticsCodecError::MetadataLimit)
-    );
-    assert_eq!(output, [0xab; 64]);
+        assert_eq!(raw.len(), STATISTICS_HEADER_BYTES + 4 + label.len() + 1);
+        assert_eq!(
+            &raw[STATISTICS_HEADER_BYTES..STATISTICS_HEADER_BYTES + 4],
+            &id.to_le_bytes()
+        );
+        assert_eq!(
+            &raw[STATISTICS_HEADER_BYTES + 4..raw.len() - 1],
+            label.as_bytes()
+        );
+        assert_eq!(raw.last(), Some(&b'a'));
+        totals = encoder.totals();
+    }
+    assert_eq!(totals.rows, 256);
+    assert_eq!(totals.body_bytes, 256);
+    assert_eq!(totals.metadata_bytes, (16 << 20) + 7168);
+}
+
+#[test]
+fn checked_totals_refuse_byte_count_overflow_before_emission() {
+    for prior in [
+        StatisticsCodecTotals {
+            body_bytes: usize::MAX,
+            ..Default::default()
+        },
+        StatisticsCodecTotals {
+            metadata_bytes: usize::MAX,
+            ..Default::default()
+        },
+    ] {
+        let input = one(&[7], "x", Some(b"a"));
+        let mut encoder =
+            no_allocation(|| StatisticsArtifactEncoder::try_new(input, prior)).unwrap();
+        let mut output = [0xab; 64];
+        assert_eq!(
+            no_allocation(|| encoder.step(&mut output)),
+            Err(StatisticsCodecError::ByteCountOverflow)
+        );
+        assert_eq!(output, [0xab; 64]);
+        assert_eq!(encoder.totals(), prior);
+    }
 }
 
 #[test]

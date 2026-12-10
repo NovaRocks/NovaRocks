@@ -42,6 +42,26 @@ pub struct ConnectorPayloadRetentionGuard {
     // An additional lifetime never changes or supplies the primary byte port.
     lifetime: Option<Arc<dyn Send + Sync>>,
 }
+
+/// Actual storage and the receipt for its backing. Storage is destroyed
+/// before the receipt, including on a failed handoff or unwind.
+#[derive(Debug)]
+pub struct ConnectorRetainedPayload<T> {
+    value: T,
+    receipt: ConnectorPayloadRetentionGuard,
+}
+
+impl<T> ConnectorRetainedPayload<T> {
+    pub fn value(&self) -> &T {
+        &self.value
+    }
+
+    /// Move into an existing storage owner that destroys the backing first.
+    pub fn into_parts(self) -> (T, ConnectorPayloadRetentionGuard) {
+        (self.value, self.receipt)
+    }
+}
+
 impl ConnectorPayloadRetentionGuard {
     /// Bind only the caller's original byte author. Cloning this capability
     /// reserves no bytes; each allocation must request its own real receipt.
@@ -69,6 +89,17 @@ impl ConnectorPayloadRetentionGuard {
                 "payload retention has no byte-budget authority",
             )),
         }
+    }
+    pub fn allocate_owned<T>(
+        &self,
+        bytes: usize,
+        allocate: impl FnOnce() -> T,
+    ) -> Result<ConnectorRetainedPayload<T>, ConnectorError> {
+        let receipt = self.reserve_owned_bytes(bytes)?;
+        Ok(ConnectorRetainedPayload {
+            value: allocate(),
+            receipt,
+        })
     }
     /// Retain an existing shared holder with its original owner semantics.
     pub fn from_shared<T: Send + Sync + 'static>(holder: Arc<T>) -> Self {

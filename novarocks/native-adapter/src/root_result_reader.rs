@@ -162,7 +162,7 @@ impl RpcRootResultReader {
         self
     }
 
-    /// Observe only first Data and actual EOS settled by the original root owner.
+    /// Observe first Data, actual EOS, and original accepted ACK-only requests.
     /// Control-only replies cannot spend this finite stream grant or mint EOS.
     #[cfg(novarocks_dev_controls)]
     fn observe_read(&self, request: &RootResultRead, response: &RpcRootReadResponse) {
@@ -188,7 +188,21 @@ impl RpcRootResultReader {
             return;
         }
         let marker = match response {
-            RpcRootReadResponse::Owned(reply) => root_reply_marker(reply.reply()),
+            RpcRootReadResponse::Owned(reply) => {
+                let reply = reply.reply();
+                if request.wanted().is_none()
+                    && request.consumed() > 0
+                    && reply.accepted_consumed >= request.consumed()
+                {
+                    observer.observe(&format!(
+                        "{} root={identity} requested={} accepted_consumed={}",
+                        novarocks_failpoint::observation_marker::ROOT_ACK_ACCEPTED,
+                        request.consumed(),
+                        reply.accepted_consumed,
+                    ));
+                }
+                root_reply_marker(reply)
+            }
             RpcRootReadResponse::Refused(_)
             | RpcRootReadResponse::AwaitTerminalControl { .. }
             | RpcRootReadResponse::Deferred(_) => None,

@@ -621,12 +621,13 @@ fn compose_worker_application_services(
     };
     let rpc_participation_host = Arc::new(rpc_participation_host);
     let inbound_capabilities = novarocks_worker::TaskInboundCapabilities::new();
-    let root_producer_pool = RootProducerPool::try_new(
-        root_producer_limits.threads(),
-        root_producer_limits.positions(),
-        root_producer_limits.stack_bytes(),
-        Arc::clone(&result_retained_budget),
+    let root_producer_service = memory_authority.root().create_lane_shards();
+    let root_producer_pool = RootProducerPool::start(
+        root_producer_limits,
+        &root_producer_service,
         execution_runtime.execution_health(),
+        #[cfg(test)]
+        Arc::clone(&result_retained_budget),
     )
     .map_err(|error| {
         WorkerApplicationError::new(
@@ -2117,6 +2118,35 @@ mod tests {
             error
                 .to_string()
                 .contains("cannot cover the frozen bounded root profile")
+        );
+        let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
+        let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
+        let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
+    }
+
+    #[test]
+    fn unallocatable_root_producer_pool_refuses_before_listener_binds() {
+        let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
+        let reservations: [TcpListener; 3] =
+            std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+        let [data_port, control_port, metrics_port] = reservations
+            .each_ref()
+            .map(|listener| listener.local_addr().unwrap().port());
+        drop(reservations);
+        let mut config = worker_config(data_port, data_port);
+        config.control_grpc_port = control_port;
+        config.advertise_control_endpoint.port = control_port;
+        config.metrics_http_port = metrics_port;
+        // The Rust layouts fit. The slot backing is still larger than the
+        // usable address space of the supported worker platforms.
+        config.root_producer_limits =
+            super::RootProducerLimits::try_new(1, usize::MAX / 1024, 1024 * 1024).unwrap();
+        let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
+        assert_eq!(error.kind(), WorkerApplicationErrorKind::Configuration);
+        assert!(
+            error
+                .to_string()
+                .contains("root producer slot allocation failed")
         );
         let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
         let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();

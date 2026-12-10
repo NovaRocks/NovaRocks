@@ -17,6 +17,7 @@
 
 //! Direct SQL borrows the same original Rewrite Domain and poll kernel.
 use super::*;
+use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::LocalResultProducer,
@@ -59,7 +60,7 @@ struct DirectRewriteAction {
     state: Option<RewriteActionState>,
     io: Option<Arc<MetadataIoAdmission>>,
     activity: Option<MaintenanceActivityPermit>,
-    local: Option<LocalResultProducer>,
+    local: Option<PreparedMaintenanceReport>,
     delivered: bool,
 }
 struct DirectResidual {
@@ -294,10 +295,15 @@ impl DirectRewriteAction {
                     trace_original_work_refusal("tm.direct.local", &e);
                     computation_service_error(TerminalError::from_original_cause(e))
                 })?;
-            self.local = Some(
-                LocalResultProducer::try_new(owner.scope(), grant.retain_alias(), self.family)
-                    .map_err(service)?,
-            );
+            let producer = LocalResultProducer::try_new_with_error(
+                owner.scope(),
+                grant.retain_alias(),
+                self.family,
+            )?;
+            self.local = Some(PreparedMaintenanceReport::prepare(
+                producer,
+                MaintenanceReportShape::Optimize,
+            )?);
             drop(grant);
         }
         let original = self
@@ -377,18 +383,16 @@ impl DirectRewriteAction {
                 )));
             }
         };
-        let producer = self
+        let report = self
             .local
             .take()
-            .ok_or_else(|| service("direct Rewrite has no positive Local producer"))?;
+            .ok_or_else(|| service("direct Rewrite has no prepared Local report"))?;
         self.delivered = true;
         drop(domain);
-        // Every Arrow/schema/result graph is formed only inside the original
-        // positively admitted Local factory, using the original result author.
         Poll::Ready(
-            produce_local(producer, outcome)
-                .map(StatementActionValue::Local)
-                .map_err(service),
+            report
+                .finish_optimize(outcome)
+                .map(StatementActionValue::Local),
         )
     }
     fn poll_exit(
@@ -473,18 +477,6 @@ impl GovernedStatementResidual for DirectResidual {
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.original.poll_exit(cx)
     }
-}
-
-fn produce_local(
-    producer: LocalResultProducer,
-    outcome: MaintenanceActionOutcome,
-) -> Result<novarocks_query::api::OwnedLocalResult, String> {
-    producer.produce(
-        || match crate::table_maintenance::result::optimize_result(outcome)? {
-            MaintenanceStatementResult::Query(result) => Ok(result),
-            MaintenanceStatementResult::Ok => Err("direct Rewrite has no local row result".into()),
-        },
-    )
 }
 
 #[cfg(test)]
@@ -679,23 +671,19 @@ mod tests {
     fn optimize_metric_rows_preserve_noop_zeroes_and_unknown_output() {
         use arrow::array::{Array, Int64Array, StringArray};
         for output in [Some(0), None] {
-            let MaintenanceStatementResult::Query(result) =
-                crate::table_maintenance::result::optimize_result(
-                    MaintenanceActionOutcome::RewriteDataFiles {
-                        target_snapshot_id: None,
-                        rewritten_data_files_count: 0,
-                        added_data_files_count: output,
-                        added_delete_files_count: None,
-                        rewritten_bytes_count: 0,
-                        failed_data_files_count: 0,
-                        removed_delete_files_count: 0,
-                        output_record_count: None,
-                    },
-                )
-                .unwrap()
-            else {
-                panic!("optimize is a metric rowset")
-            };
+            let result = crate::table_maintenance::result::optimize_result(
+                MaintenanceActionOutcome::RewriteDataFiles {
+                    target_snapshot_id: None,
+                    rewritten_data_files_count: 0,
+                    added_data_files_count: output,
+                    added_delete_files_count: None,
+                    rewritten_bytes_count: 0,
+                    failed_data_files_count: 0,
+                    removed_delete_files_count: 0,
+                    output_record_count: None,
+                },
+            )
+            .unwrap();
             assert_eq!(result.row_count(), 3);
             let batch = &result.batches[0];
             let names = batch
@@ -788,9 +776,10 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = produce_local(
-            producer,
-            MaintenanceActionOutcome::RewriteDataFiles {
+        let report =
+            PreparedMaintenanceReport::prepare(producer, MaintenanceReportShape::Optimize).unwrap();
+        let result = report
+            .finish_optimize(MaintenanceActionOutcome::RewriteDataFiles {
                 target_snapshot_id: None,
                 rewritten_data_files_count: 0,
                 added_data_files_count: None,
@@ -799,9 +788,8 @@ mod tests {
                 failed_data_files_count: 0,
                 removed_delete_files_count: 0,
                 output_record_count: None,
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         assert_eq!(result.row_count(), 3);
         assert_eq!(result.columns().len(), 2);
         drop((local, internal));

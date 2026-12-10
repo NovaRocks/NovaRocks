@@ -81,13 +81,6 @@ pub const ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG: &[u8] =
 
 pub use novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 
-/// Largest root-result payload the current GRPC envelope can carry.
-///
-/// Both RPC client and server configure a 64 MiB decoded-message ceiling.
-/// The payload stays below it by a fixed envelope reserve so protobuf tags,
-/// lengths, sequence and status fields cannot turn a legal payload into an
-/// oversized decoded message.
-pub const MAX_ROOT_RESULT_PAYLOAD_BYTES: u64 = (RPC_GRPC_DECODED_MESSAGE_MAX_BYTES - 1024) as u64;
 use crate::identity::{
     decode_admission_ticket_id, decode_participation_ref, decode_task_identity,
     decode_task_operation_id, encode_admission_ticket_id, encode_participation_ref,

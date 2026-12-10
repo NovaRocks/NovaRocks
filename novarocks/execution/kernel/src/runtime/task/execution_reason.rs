@@ -298,14 +298,14 @@ pub(crate) enum ExecutionReason {
     FinishArrowMemory = 286,
     FinishArrowOffset = 287,
     FinishArrowUnexpected = 288,
-    FinishOutputBound = 289,
+    // 289 is reserved for the retired TableFinish output bound.
     WriteRelationLayout = 290,
     WriteRelationBinding = 291,
     WriteRelationNotPrepared = 292,
     WriteRelationColumn = 293,
     WriterFrozenContract = 294,
     WriterRowCountDrift = 295,
-    WriterOutputBytes = 296,
+    // 296 is reserved for the retired writer row bound.
     WriterArrow = 297,
     WriterArrowMemory = 298,
     WriterArrowOffset = 299,

@@ -52,6 +52,38 @@ impl WriterDiagnostics {
             ));
         }
     }
+
+    pub(crate) fn observe_fragment_unit(
+        &self,
+        destination: TaskIdentity,
+        fragment: &[u8],
+        encoded: usize,
+        limit: usize,
+    ) {
+        use sha2::{Digest, Sha256};
+        if self.observer.is_active()
+            && self.task.worker_process_id() != destination.worker_process_id()
+        {
+            let digest = format!("{:x}", Sha256::digest(fragment));
+            let status = if encoded > limit {
+                "unit_too_large"
+            } else {
+                "fits"
+            };
+            let execution = self.task.query_execution_id();
+            self.observer.observe(&format!(
+                "{} execution_id={}:{}:{} task={} backend={} destination={} fragment_bytes={} encoded_bytes={encoded} limit={limit} digest={digest} status={status}",
+                novarocks_failpoint::observation_marker::WRITER_RESULTS_UNIT,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                self.task,
+                self.task.worker_process_id(),
+                destination.worker_process_id(),
+                fragment.len(),
+            ));
+        }
+    }
 }
 
 #[cfg(test)]

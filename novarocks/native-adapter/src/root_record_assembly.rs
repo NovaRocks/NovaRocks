@@ -20,7 +20,7 @@
 //! Internal-facts records may cross segment boundaries. A record that lies
 //! wholly inside one body is handed to its decoder without a copy. A record
 //! that crosses bodies is assembled only after its fixed header has been
-//! parsed and its declared length checked against the caller's bound; the
+//! parsed and its declarations checked against the domain format. The
 //! budgeted entry reserves the actual header and record backing before each
 //! allocation, including their old/new coexistence. End inside an unfinished
 //! record is refused. Taking a body into assembly is what lets
@@ -66,7 +66,10 @@ impl RootRecordDomain {
 pub enum RootRecordFramingError {
     Write(crate::root_write_commit_codec::WriteCommitCodecError),
     Statistics(crate::root_statistics_codec::StatisticsCodecError),
-    Capacity { requested: usize, limit: usize },
+    Allocation {
+        requested: usize,
+        source: std::collections::TryReserveError,
+    },
     Incomplete,
 }
 impl std::fmt::Display for RootRecordFramingError {
@@ -74,10 +77,12 @@ impl std::fmt::Display for RootRecordFramingError {
         match self {
             Self::Write(e) => e.fmt(f),
             Self::Statistics(e) => e.fmt(f),
-            Self::Capacity { requested, limit } => write!(
-                f,
-                "domain record declares {requested} bytes, beyond its {limit} byte assembly bound"
-            ),
+            Self::Allocation { requested, source } => {
+                write!(
+                    f,
+                    "cannot reserve {requested} record assembly bytes: {source}"
+                )
+            }
             Self::Incomplete => f.write_str("root stream ended inside an unfinished domain record"),
         }
     }
@@ -87,7 +92,8 @@ impl std::error::Error for RootRecordFramingError {
         match self {
             Self::Write(error) => Some(error),
             Self::Statistics(error) => Some(error),
-            Self::Capacity { .. } | Self::Incomplete => None,
+            Self::Allocation { source, .. } => Some(source),
+            Self::Incomplete => None,
         }
     }
 }
@@ -97,10 +103,20 @@ impl novarocks_execution_contract::failure::FailureProjection for RootRecordFram
         match self {
             Self::Write(e) => e.failure_fact(),
             Self::Statistics(e) => e.failure_fact(),
-            Self::Capacity { .. } => FailureFact::new(
+            Self::Allocation { requested, .. } => FailureFact::new(
                 FailureClass::Resource,
                 FailureReason::new(domain::RPC, std::num::NonZeroU16::new(221).unwrap()),
-            ),
+            )
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: Some(ResourceScope::Process),
+                dimension: ResourceDimension::Bytes,
+                requested: u64::try_from(*requested).ok(),
+                required_growth: u64::try_from(*requested).ok(),
+                limit: None,
+                live: None,
+                committed: None,
+            }),
             Self::Incomplete => FailureFact::new(
                 FailureClass::Data,
                 FailureReason::new(domain::RPC, std::num::NonZeroU16::new(222).unwrap()),
@@ -134,7 +150,6 @@ impl<E: std::error::Error + 'static> std::error::Error for RootRecordAssemblyErr
 #[derive(Debug)]
 pub struct RootRecordAssembly {
     domain: RootRecordDomain,
-    max_record_bytes: usize,
     partial: Vec<u8>,
     // Field order destroys actual partial backing before its receipt.
     partial_receipt: Option<ConnectorPayloadRetentionGuard>,
@@ -142,12 +157,10 @@ pub struct RootRecordAssembly {
 }
 
 impl RootRecordAssembly {
-    /// `max_record_bytes` validates the domain's declared record size only.
-    /// Actual Root bytes are authorized separately by `push_budgeted`.
-    pub fn new(domain: RootRecordDomain, max_record_bytes: usize) -> Self {
+    /// Actual Root bytes are authorized by `push_budgeted`.
+    pub fn new(domain: RootRecordDomain) -> Self {
         Self {
             domain,
-            max_record_bytes,
             partial: Vec::new(),
             partial_receipt: None,
             needed: None,
@@ -195,7 +208,13 @@ impl RootRecordAssembly {
         reserve: &mut impl FnMut(usize) -> Result<Option<ConnectorPayloadRetentionGuard>, E>,
     ) -> Result<(), RootRecordAssemblyError<E>> {
         let receipt = reserve(capacity).map_err(RootRecordAssemblyError::Sink)?;
-        let mut next = Vec::with_capacity(capacity);
+        let mut next = Vec::new();
+        next.try_reserve_exact(capacity).map_err(|source| {
+            RootRecordAssemblyError::Framing(RootRecordFramingError::Allocation {
+                requested: capacity,
+                source,
+            })
+        })?;
         next.extend_from_slice(&self.partial);
         let old = std::mem::replace(&mut self.partial, next);
         drop(old);
@@ -215,13 +234,20 @@ impl RootRecordAssembly {
             if self.partial.is_empty() && body.len() >= header {
                 // A whole record inside this body needs no copy.
                 let length = self
-                    .checked_length(&body[..header])
+                    .domain
+                    .record_bytes(&body[..header])
                     .map_err(RootRecordAssemblyError::Framing)?;
                 if body.len() >= length {
                     sink(&body[..length]).map_err(RootRecordAssemblyError::Sink)?;
                     body = &body[length..];
                     continue;
                 }
+                // The header is already borrowed in full. Fund only the
+                // backing that will assemble the cross-body record.
+                self.replace_partial(length, &mut reserve)?;
+                self.partial.extend_from_slice(body);
+                self.needed = Some(length);
+                break;
             }
             if self.partial.len() < header {
                 let take = (header - self.partial.len()).min(body.len());
@@ -240,7 +266,8 @@ impl RootRecordAssembly {
                 Some(needed) => needed,
                 None => {
                     let length = self
-                        .checked_length(&self.partial[..header])
+                        .domain
+                        .record_bytes(&self.partial[..header])
                         .map_err(RootRecordAssemblyError::Framing)?;
                     self.needed = Some(length);
                     length
@@ -269,16 +296,5 @@ impl RootRecordAssembly {
         } else {
             Err(RootRecordFramingError::Incomplete)
         }
-    }
-
-    fn checked_length(&self, prefix: &[u8]) -> Result<usize, RootRecordFramingError> {
-        let length = self.domain.record_bytes(prefix)?;
-        if length > self.max_record_bytes {
-            return Err(RootRecordFramingError::Capacity {
-                requested: length,
-                limit: self.max_record_bytes,
-            });
-        }
-        Ok(length)
     }
 }

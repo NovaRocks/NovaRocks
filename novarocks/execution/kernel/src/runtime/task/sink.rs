@@ -167,6 +167,10 @@ fn materialize_stream_branch(
         send_buffer,
     )
     .with_frozen_output(output_layout);
+    #[cfg(novarocks_dev_controls)]
+    let factory = factory.with_writer_results_observation(
+        branch.contract().role == novarocks_local_program::ProgramOutputRole::WriterResults,
+    );
     let factory = match partition_keys {
         Some(keys) => factory
             .with_compiled_partition_keys(keys)

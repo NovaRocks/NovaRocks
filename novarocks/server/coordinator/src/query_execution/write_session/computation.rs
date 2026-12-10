@@ -33,6 +33,8 @@ pub(crate) struct WriteComputationDecode {
     origin: Arc<()>,
     decoder: Arc<dyn ConnectorWriteFragmentWireDecoder>,
     receiving: WriteReceivingPort,
+    #[cfg(novarocks_dev_controls)]
+    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(test)]
     query_targets: Arc<[WriteTargetOrdinal]>,
     #[cfg(test)]
@@ -79,6 +81,29 @@ impl novarocks_failure_types::FailureProjection for OriginalFragmentCodecFailure
 }
 
 impl WriteComputationDecode {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn with_observation(
+        mut self,
+        observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    ) -> Self {
+        self.observation = observation;
+        self
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn observe_segment(
+        &self,
+        root: &RootWriteResultDecoder,
+        sequence: u64,
+        bytes: usize,
+    ) {
+        if let Some(observation) = &self.observation
+            && let Some((execution, _)) = root.relay_production_execution()
+        {
+            observation.observe_write_root_segment(execution, sequence, bytes);
+        }
+    }
+
     pub(crate) fn apply_body(
         &mut self,
         root: &mut RootWriteResultDecoder,
@@ -90,7 +115,18 @@ impl WriteComputationDecode {
             let fragment = self.decode_fragment(bytes, &author)?;
             self.receiving
                 .arrive(&query, target, fragment, &author)
-                .map_err(RootWriteDecodeFailure::source)
+                .map_err(RootWriteDecodeFailure::source)?;
+            #[cfg(novarocks_dev_controls)]
+            if let Some(observation) = &self.observation
+                && let Some((execution, _)) = root.relay_production_execution()
+            {
+                observation.observe_write_fragment_arrival(
+                    execution,
+                    root.relay_record_extent(),
+                    bytes,
+                );
+            }
+            Ok(())
         })
     }
 
@@ -161,13 +197,20 @@ impl WriteComputationDecode {
     ) -> Result<ConnectorCommitFragment, RootWriteDecodeFailure> {
         use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
         use prost::Message;
-        // The complete relay record stays borrowed during the copy. Reserve
-        // only Prost's actual outer carrier before decoding it.
-        let receipt = author
+        // The borrowed relay stays live. For Vec-backed bytes Prost also
+        // stages one temporary Bytes copy of a length-delimited field.
+        let scratch = author
             .reserve_owned_bytes(bytes.len())
             .map_err(RootWriteDecodeFailure::source)?;
+        let (raw, receipt) = author
+            .allocate_owned(bytes.len(), || {
+                write_dto::ConnectorCommitFragment::decode(bytes)
+            })
+            .map_err(RootWriteDecodeFailure::source)?
+            .into_parts();
+        drop(scratch);
         let path = FieldPath::root("prepared_write_fragment");
-        let raw = write_dto::ConnectorCommitFragment::decode(bytes).map_err(|error| {
+        let raw = raw.map_err(|error| {
             RootWriteDecodeFailure::source(ProtocolError::new(
                 path.clone(),
                 ProtocolErrorKind::InvalidValue,
@@ -368,6 +411,8 @@ impl ConnectorWriteSession {
             origin: Arc::clone(&self.decode_origin),
             decoder: self.write_stack_pin.fragment_decoder(),
             receiving: self.receiving_port(),
+            #[cfg(novarocks_dev_controls)]
+            observation: None,
             #[cfg(test)]
             query_targets: Arc::from(query_targets),
             #[cfg(test)]

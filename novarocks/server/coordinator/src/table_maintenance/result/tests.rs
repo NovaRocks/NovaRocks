@@ -79,3 +79,53 @@ fn explicit_maintenance_keeps_metric_schema_without_rows() {
     assert_eq!(names.value(1), "deleted_files_count");
     assert_eq!(values.values().as_ref(), &[9, 1]);
 }
+
+#[test]
+fn maximum_cleanup_shape_refunds_unused_backing_when_no_snapshot_exists() {
+    use novarocks_result_types::ClientPresentationFamily;
+    use novarocks_workload_control::{
+        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
+        WorkloadConfig, WorkloadControl,
+    };
+
+    let control = WorkloadControl::try_new(
+        WorkloadConfig::default(),
+        ResourceConfig {
+            total_bytes: 1024 * 1024,
+            control_bytes: 1024,
+            per_scope_bytes: 1024 * 1024 - 1024,
+        },
+    )
+    .unwrap();
+    control
+        .configure_result_capacity(ResultCapacityConfig::V1)
+        .unwrap();
+    control.mark_ready().unwrap();
+    let (root, grant) = control
+        .root_admission()
+        .try_begin_root_with_result(
+            WorkRequest::new(WorkClass::Management),
+            ResultWindowClass::Local,
+        )
+        .unwrap();
+    let window = grant.retain_alias();
+    let producer = LocalResultProducer::try_new_with_error(
+        &root.owner.scope(),
+        window.clone(),
+        ClientPresentationFamily::TrinoJson(Default::default()),
+    )
+    .unwrap();
+    let report =
+        PreparedMaintenanceReport::prepare(producer, MaintenanceReportShape::OrphanCleanup)
+            .unwrap();
+    let before = window.retained_payload_bytes();
+    let result = report.finish_procedure(None).unwrap();
+    assert_eq!(result.row_count(), 0);
+    assert_eq!(result.columns().len(), 2);
+    assert!(window.retained_payload_bytes() < before);
+    drop(result);
+    assert_eq!(window.retained_payload_bytes(), 0);
+    drop((grant, window));
+    root.owner.complete();
+    root.business.release();
+}

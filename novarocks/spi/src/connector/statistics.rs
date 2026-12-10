@@ -34,7 +34,7 @@ use super::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorMetadataMaintenanceIoProfile, ConnectorMutationOperationId,
     ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-    ConnectorTableHandle, ConnectorTableRequest, ExternalMutationEffect,
+    ConnectorRetainedPayload, ConnectorTableHandle, ConnectorTableRequest, ExternalMutationEffect,
     ExternalMutationFinalization, ExternalMutationOutcome, ProviderBindingEpoch,
 };
 
@@ -52,15 +52,8 @@ pub const MAX_CONNECTOR_STATISTICS_COLUMNS: usize = 1024;
 /// [`StatisticsMetric::RowCount`] metric.
 pub const MAX_CONNECTOR_STATISTICS_METRICS: usize = MAX_CONNECTOR_STATISTICS_COLUMNS * 5;
 
-/// One artifact body must fit an ordinary result packet.
-pub const MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES: usize = 16 * 1024 * 1024;
-
-/// Output budget for one Arrow batch carrying statistics artifact rows.
-///
-/// This must remain larger than one maximum-sized artifact plus its bounded
-/// identity, properties, Arrow offsets, and IPC framing. Otherwise a valid
-/// artifact could never make progress: Unpivot can split between rows, but it
-/// cannot split one artifact body across batches.
+/// Preferred Arrow grouping size for prepared statistics. A legal leading
+/// artifact can exceed this target and occupy one batch.
 pub const MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES: usize = 32 * 1024 * 1024;
 
 /// Opaque provider token that pins a table's data state. It is deliberately
@@ -242,21 +235,38 @@ impl StatisticsArtifactIdentity {
         blob_type: impl Into<Arc<str>>,
     ) -> Result<Self, ConnectorError> {
         let blob_type = blob_type.into();
-        if input_fields.is_empty()
-            || input_fields.len() > MAX_CONNECTOR_STATISTICS_COLUMNS
-            || input_fields.iter().any(|field_id| *field_id <= 0)
-        {
+        Self::validate_borrowed(input_fields.iter().copied(), &blob_type)?;
+        Ok(Self {
+            input_fields,
+            blob_type,
+            retention: None,
+        })
+    }
+
+    pub fn validate_borrowed(
+        input_fields: impl ExactSizeIterator<Item = i32>,
+        blob_type: &str,
+    ) -> Result<(), ConnectorError> {
+        let fields = input_fields.len();
+        if fields == 0 || fields > MAX_CONNECTOR_STATISTICS_COLUMNS {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics artifact input fields must be non-empty positive field IDs",
             ));
         }
-        if input_fields
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != input_fields.len()
-        {
+        let mut scratch = [0_i32; MAX_CONNECTOR_STATISTICS_COLUMNS];
+        let scratch = &mut scratch[..fields];
+        for (field, input) in scratch.iter_mut().zip(input_fields) {
+            *field = input;
+        }
+        if scratch.iter().any(|field| *field <= 0) {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "statistics artifact input fields must be non-empty positive field IDs",
+            ));
+        }
+        scratch.sort_unstable();
+        if scratch.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics artifact input fields must not repeat a field ID",
@@ -268,11 +278,7 @@ impl StatisticsArtifactIdentity {
                 "statistics artifact blob type is empty or exceeds the payload limit",
             ));
         }
-        Ok(Self {
-            input_fields,
-            blob_type,
-            retention: None,
-        })
+        Ok(())
     }
 
     pub fn input_fields(&self) -> &[i32] {
@@ -325,13 +331,75 @@ impl StatisticsArtifactDraft {
         body: Bytes,
         properties: BTreeMap<String, String>,
     ) -> Result<Self, ConnectorError> {
-        validate_artifact_parts(body.len(), &properties)?;
+        validate_artifact_properties(&properties)?;
         Ok(Self {
             identity: StatisticsArtifactIdentity::try_new(input_fields, blob_type)?,
             body,
             properties,
             retention: None,
         })
+    }
+
+    /// Adopt an already validated identity and its original owned fields.
+    pub fn from_identity(
+        identity: StatisticsArtifactIdentity,
+        body: Bytes,
+        properties: BTreeMap<String, String>,
+    ) -> Result<Self, ConnectorError> {
+        validate_artifact_properties(&properties)?;
+        Ok(Self {
+            identity,
+            body,
+            properties,
+            retention: None,
+        })
+    }
+
+    /// Backing for a copied body and its last-alias receipt owner.
+    pub fn copied_body_bytes(body: usize) -> Option<usize> {
+        // bytes::Bytes::from_owner boxes the reference count and owner.
+        let holder = std::alloc::Layout::new::<std::sync::atomic::AtomicUsize>()
+            .extend(std::alloc::Layout::new::<RetainedArtifactBody>())
+            .ok()?
+            .0
+            .pad_to_align()
+            .size();
+        body.checked_add(holder)
+    }
+
+    /// Each producer-funded allocation follows its own aliases. Retaining a
+    /// body slice doesn't keep an unrelated field array or property map paid.
+    pub fn from_retained_parts(
+        identity: ConnectorRetainedPayload<StatisticsArtifactIdentity>,
+        body: ConnectorRetainedPayload<Bytes>,
+        properties: Option<ConnectorRetainedPayload<BTreeMap<String, String>>>,
+    ) -> Result<Self, ConnectorError> {
+        let (mut identity, identity_receipt) = identity.into_parts();
+        let (body, body_receipt) = body.into_parts();
+        let (properties, retention) = match properties {
+            Some(properties) => {
+                let (map, receipt) = properties.into_parts();
+                (map, Some(receipt))
+            }
+            None => (BTreeMap::new(), None),
+        };
+        // Build the owner before any fallible validation, so a failure drops
+        // each actual backing before refunding its independent allocation.
+        identity.retention = Some(match identity.retention.take() {
+            Some(previous) => ConnectorPayloadRetentionGuard::new((previous, identity_receipt)),
+            None => identity_receipt,
+        });
+        let draft = Self {
+            identity,
+            body: Bytes::from_owner(RetainedArtifactBody {
+                body,
+                _guard: body_receipt,
+            }),
+            properties,
+            retention,
+        };
+        validate_artifact_properties(&draft.properties)?;
+        Ok(draft)
     }
 
     /// The inputs must already be covered by the caller's admitted holder.
@@ -389,16 +457,9 @@ impl StatisticsArtifactDraft {
     }
 }
 
-fn validate_artifact_parts(
-    body_len: usize,
+fn validate_artifact_properties(
     properties: &BTreeMap<String, String>,
 ) -> Result<(), ConnectorError> {
-    if body_len > MAX_CONNECTOR_STATISTICS_ARTIFACT_BODY_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "statistics artifact body exceeds the packet limit",
-        ));
-    }
     let property_bytes = properties.iter().try_fold(0usize, |total, (key, value)| {
         total
             .checked_add(key.len())
@@ -466,7 +527,7 @@ impl StatisticsArtifactParts {
     /// or body. Error meanings and ordering match the ordinary constructor.
     pub fn try_into_draft(self) -> Result<StatisticsArtifactDraft, ConnectorError> {
         let draft = self.draft;
-        validate_artifact_parts(draft.body.len(), &draft.properties)?;
+        validate_artifact_properties(&draft.properties)?;
         Ok(draft)
     }
 }

@@ -16,29 +16,28 @@
 // under the License.
 //! A process-owned finite CPU pool. Jobs own no pool Arc; registrations hold
 //! only Weak<Core>. Commit pins the real work until all once cleanup phases
-//! and the final work reference actually exit. The process credit covers the fixed Rust
-//! construction shapes below, not libc/TLS/guard pages or whole-process RSS.
+//! and the final work reference actually exit. Pool storage belongs to the
+//! worker service. Each Root funds the metadata retained by its own owners.
 use std::alloc::Layout;
-use std::cell::{Cell, UnsafeCell};
+use std::cell::Cell;
 use std::collections::VecDeque;
-use std::ffi::CString;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::Waker;
-use std::thread::{self, JoinHandle, Thread, ThreadId};
+use std::thread::{self, JoinHandle};
 
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
+#[cfg(test)]
 use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCredit};
 use novarocks_execution_contract::failure::FailureProjection;
 use novarocks_memory::LaneShards;
+#[cfg(test)]
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 
-const MAX_THREADS: usize = 64;
-const MAX_POSITIONS: usize = 4096;
 const MIN_STACK: usize = 1024 * 1024;
-const MAX_STACK: usize = 8 * MIN_STACK;
+const STACK_ALIGNMENT: usize = 64 * 1024;
 thread_local! {
     static CURRENT_POOL: Cell<usize> = const { Cell::new(0) };
 }
@@ -108,7 +107,7 @@ pub(crate) enum RootCleanupProgress {
     /// This one supplied cleanup obligation actually exited.
     Exited,
     /// This obligation has unknown exit; later independent phases still run.
-    /// The original job/slot/Resources remain retained permanently.
+    /// The original job, slot, and pool storage remain in fault custody.
     Unresolved,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -391,10 +390,12 @@ struct Slot {
 struct State {
     slots: Vec<Slot>,
     ready: VecDeque<Ticket>,
+    // Only vacant positions whose generation can advance belong here.
+    free: Vec<usize>,
     stopping: bool,
     failure: Option<RootProducerPoolFailure>,
-    worker_payloads: [Option<ManuallyDrop<PanicPayload>>; MAX_THREADS],
-    retained_resources: Option<Resources>,
+    worker_payloads: Vec<Option<ManuallyDrop<PanicPayload>>>,
+    _retained_handles: Vec<JoinHandle<()>>,
     custody: Option<Arc<Core>>,
 }
 impl State {
@@ -412,19 +413,11 @@ struct Core {
     changed: Condvar,
     health: Arc<ExecutionHealth>,
 }
-struct Resources {
-    handles: Vec<JoinHandle<()>>,
-    _credit: ResultWriteCredit,
-    _budget: Arc<ResultRetainedBudget>,
-}
 pub struct RootProducerPool {
     core: Arc<Core>,
-    resources: Mutex<Option<Resources>>,
-    // A service reference carries no retained credit. Fixture admission must
-    // not acquire the resources mutex that shutdown holds across worker joins.
+    handles: Mutex<Vec<JoinHandle<()>>>,
     #[cfg(test)]
     fixture_budget: Arc<ResultRetainedBudget>,
-    reserved_bytes: usize,
 }
 pub(crate) struct RootProducerReservation {
     core: Weak<Core>,
@@ -597,100 +590,41 @@ impl novarocks_execution_contract::failure::FailureProjection for RootProducerCo
     }
 }
 
-fn add(total: &mut usize, bytes: usize) -> Result<(), String> {
-    *total = total
-        .checked_add(bytes)
-        .ok_or("root producer pool layout overflow")?;
-    Ok(())
-}
-fn array<T>(count: usize) -> Result<usize, String> {
+fn array_bytes<T>(count: usize) -> Result<usize, String> {
     Layout::array::<T>(count)
         .map(|layout| layout.size())
         .map_err(|_| "root producer pool array layout overflow".into())
 }
-fn arc_layout<T>() -> Result<usize, String> {
-    Layout::new::<[usize; 2]>()
-        .extend(Layout::new::<T>())
-        .map(|(layout, _)| layout.pad_to_align().size())
-        .map_err(|_| "root producer pool Arc layout overflow".into())
-}
-/// Exact requested Arc<Core> allocation under pinned Rust 1.92: repr(C)
-/// ArcInner's two AtomicUsize counters followed by the aligned Core value.
-/// Weak handles retain this entire allocation after Core's fields have dropped;
-/// they do not retain the slots/queue heap backings, jobs or worker stacks.
-/// Every registration/callback owner independently pregrants this upper tail
-/// before registration and retains its guard until its last actual token Drop.
-/// It is allocation provenance only, not a second budget or whole-source proof.
+
+/// Exact requested Arc<Core> layout: repr(C) ArcInner has two AtomicUsize
+/// counters followed by the aligned Core value. Weak handles keep this
+/// allocation after the live Core fields and their heap backings have dropped.
 pub(crate) fn weak_core_backing_bytes() -> usize {
-    arc_layout::<Core>().expect("fixed root producer Core Arc layout fits usize")
+    Layout::new::<[usize; 2]>()
+        .extend(Layout::new::<Core>())
+        .expect("fixed root producer Core Arc layout fits usize")
+        .0
+        .pad_to_align()
+        .size()
 }
 
-fn construction_bytes(threads: usize, positions: usize, stack: usize) -> Result<usize, String> {
-    // Source-audited Rust 1.92 std::thread::spawn_unchecked_ + Unix Thread::new:
-    // ThreadInner Arc (unnamed CString option, id, Darwin's pointer+i8 Parker
-    // upper bound also covers Linux's u32 Parker), Packet<()> Arc, main Box
-    // (Core Arc, Thread, Packet Arc, empty ChildSpawnHooks), Unix ThreadData Box.
-    // Stable 1.92 cannot install unstable spawn hooks. No thread name is set.
-    // These are Layout upper bounds for requested Rust allocations. Darwin's
-    // dispatch semaphore and libc TLS/stack cache are external platform facts.
-    // Unix may raise stack to TLS minimum/round pages: only requested stack is
-    // proved here. Host acceptance must separately verify its platform envelope.
-    let mut total = arc_layout::<RootProducerPool>()?;
-    // Darwin std 1.92 lazily Box-pins pthread primitives: two mutexes
-    // (signature + 56 bytes each) and one condvar (signature + 40 bytes).
-    // Initialize them serially before workers/publication to exclude duplicate
-    // OnceBox candidates. Linux uses inline futex primitives instead.
-    #[cfg(target_vendor = "apple")]
-    {
-        add(&mut total, array::<(isize, [u8; 56])>(2)?)?;
-        add(&mut total, Layout::new::<(isize, [u8; 40])>().size())?;
-    }
-    add(&mut total, arc_layout::<Core>()?)?;
-    add(&mut total, array::<Slot>(positions)?)?;
-    add(&mut total, array::<Ticket>(positions)?)?;
-    add(&mut total, array::<JoinHandle<()>>(threads)?)?;
-    add(&mut total, array::<RootProducerRegistration>(positions)?)?;
-    add(
-        &mut total,
-        Layout::new::<Weak<ResultRetainedBudget>>().size(),
-    )?;
-    let mut per_thread = stack;
-    add(
-        &mut per_thread,
-        arc_layout::<(Option<CString>, ThreadId, (usize, i8))>()?,
-    )?;
-    add(
-        &mut per_thread,
-        arc_layout::<(Option<Arc<()>>, UnsafeCell<Option<thread::Result<()>>>)>()?,
-    )?;
-    add(
-        &mut per_thread,
-        Layout::new::<(
-            Arc<Core>,
-            Thread,
-            Arc<()>,
-            Option<Arc<()>>,
-            Vec<Box<dyn FnOnce() + Send>>,
-        )>()
-        .size(),
-    )?;
-    add(
-        &mut per_thread,
-        Layout::new::<(Option<Box<str>>, Box<dyn FnOnce()>)>().size(),
-    )?;
-    // Each worker can concurrently hold one popped ticket and one Arc clone.
-    add(
-        &mut per_thread,
-        Layout::new::<(Ticket, Arc<dyn RootProducerJob>)>().size(),
-    )?;
-    add(
-        &mut total,
-        per_thread
-            .checked_mul(threads)
-            .ok_or("root producer thread layout overflow")?,
-    )?;
-    Ok(total)
+fn validate_construction_layout(threads: usize, positions: usize) -> Result<(), String> {
+    // Slots contain the per-position registration state. OS thread stacks
+    // are mapped separately from these service-owned heap backings.
+    let sizes = [
+        array_bytes::<Slot>(positions)?,
+        array_bytes::<Ticket>(positions)?,
+        array_bytes::<usize>(positions)?,
+        array_bytes::<JoinHandle<()>>(threads)?,
+        array_bytes::<Option<ManuallyDrop<PanicPayload>>>(threads)?,
+    ];
+    sizes
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .ok_or("root producer pool layout overflow")?;
+    Ok(())
 }
+
 /// Validated local CPU resources, independent of task transport capacity.
 /// This does not advertise result transport or product support.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -698,25 +632,26 @@ pub struct RootProducerLimits {
     threads: NonZeroUsize,
     positions: NonZeroUsize,
     stack_bytes: usize,
+    aligned_stack_bytes: usize,
 }
 impl RootProducerLimits {
     pub fn try_new(threads: usize, positions: usize, stack_bytes: usize) -> Result<Self, String> {
         let threads = NonZeroUsize::new(threads).ok_or("root producer threads must be positive")?;
         let positions =
             NonZeroUsize::new(positions).ok_or("root producer positions must be positive")?;
-        if threads.get() > MAX_THREADS
-            || positions.get() > MAX_POSITIONS
-            || !(MIN_STACK..=MAX_STACK).contains(&stack_bytes)
-        {
-            return Err(
-                "root producer pool requires threads<=64, positions<=4096 and stack in 1..=8 MiB"
-                    .into(),
-            );
+        if stack_bytes < MIN_STACK {
+            return Err("root producer stack must be at least 1 MiB".into());
         }
+        // Cover the audited Darwin 16 KiB and Linux <=64 KiB page rounding.
+        let aligned_stack_bytes = stack_bytes
+            .checked_next_multiple_of(STACK_ALIGNMENT)
+            .ok_or("root producer stack layout overflow")?;
+        validate_construction_layout(threads.get(), positions.get())?;
         Ok(Self {
             threads,
             positions,
             stack_bytes,
+            aligned_stack_bytes,
         })
     }
     pub fn threads(self) -> NonZeroUsize {
@@ -729,12 +664,40 @@ impl RootProducerLimits {
         self.stack_bytes
     }
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The original Root producer pool owns and joins its workers; see ADR-0218."
+)]
+fn spawn_worker(worker: Arc<Core>, stack_bytes: usize) -> std::io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .stack_size(stack_bytes)
+        .spawn(move || {
+            novarocks_memory::attribution::roles::enter_registered_thread_role("root_producer");
+            run(worker);
+        })
+}
+
 impl RootProducerPool {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "The original Root producer pool owns and joins its workers; see ADR-0218."
-    )]
-    pub fn try_new(
+    pub(crate) fn start(
+        limits: RootProducerLimits,
+        service: &LaneShards,
+        health: Arc<ExecutionHealth>,
+        #[cfg(test)] fixture_budget: Arc<ResultRetainedBudget>,
+    ) -> Result<Arc<Self>, String> {
+        service.run_service(|| {
+            Self::start_with_spawn(
+                limits,
+                health,
+                #[cfg(test)]
+                fixture_budget,
+                spawn_worker,
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_new(
         threads: NonZeroUsize,
         positions: NonZeroUsize,
         stack_bytes: usize,
@@ -742,32 +705,23 @@ impl RootProducerPool {
         health: Arc<ExecutionHealth>,
     ) -> Result<Arc<Self>, String> {
         let limits = RootProducerLimits::try_new(threads.get(), positions.get(), stack_bytes)?;
-        let threads = limits.threads().get();
-        let positions = limits.positions().get();
+        Self::start_with_spawn(limits, health, budget, spawn_worker)
+    }
+
+    fn start_with_spawn(
+        limits: RootProducerLimits,
+        health: Arc<ExecutionHealth>,
+        #[cfg(test)] fixture_budget: Arc<ResultRetainedBudget>,
+        mut spawn: impl FnMut(Arc<Core>, usize) -> std::io::Result<JoinHandle<()>>,
+    ) -> Result<Arc<Self>, String> {
         if !cfg!(all(
             target_pointer_width = "64",
             any(target_vendor = "apple", target_os = "linux")
         )) {
             return Err("root producer pool layout audit requires 64-bit Darwin or Linux".into());
         }
-        // Supply a 64 KiB-aligned stack request, covering the audited Darwin
-        // 16 KiB and Linux <=64 KiB page rounding without post-grant growth.
-        let stack_bytes = stack_bytes
-            .checked_add(65535)
-            .ok_or("root producer stack layout overflow")?
-            & !65535;
-        let reserved_bytes = construction_bytes(threads, positions, stack_bytes)?;
-        let credit = match budget
-            .try_reserve_process(reserved_bytes)
-            .map_err(|cause| cause.to_string())?
-        {
-            ResultWriteAdmission::Granted(credit) => credit,
-            ResultWriteAdmission::Blocked => {
-                return Err("root producer pool process capacity is exhausted".into());
-            }
-        };
-        // try_reserve_exact on these Rust 1.92 RawVec owners allocates the
-        // requested Layout; there is no growth after accepting registrations.
+        let threads = limits.threads().get();
+        let positions = limits.positions().get();
         let mut slots = Vec::new();
         slots
             .try_reserve_exact(positions)
@@ -777,18 +731,29 @@ impl RootProducerPool {
         ready
             .try_reserve_exact(positions)
             .map_err(|_| "root producer queue allocation failed")?;
+        let mut free = Vec::new();
+        free.try_reserve_exact(positions)
+            .map_err(|_| "root producer free index allocation failed")?;
+        free.extend((0..positions).rev());
         let mut handles = Vec::new();
         handles
             .try_reserve_exact(threads)
             .map_err(|_| "root producer handle allocation failed")?;
+        let mut worker_payloads = Vec::new();
+        worker_payloads
+            .try_reserve_exact(threads)
+            .map_err(|_| "root producer panic slot allocation failed")?;
+        worker_payloads.resize_with(threads, || None);
+
         let core = Arc::new(Core {
             state: Mutex::new(State {
                 slots,
                 ready,
+                free,
                 stopping: false,
                 failure: None,
-                worker_payloads: std::array::from_fn(|_| None),
-                retained_resources: None,
+                worker_payloads,
+                _retained_handles: Vec::new(),
                 custody: None,
             }),
             changed: Condvar::new(),
@@ -796,65 +761,28 @@ impl RootProducerPool {
         });
         drop(core.state.lock().expect("root producer initial state lock"));
         core.changed.notify_all();
-        for _ in 0..threads {
-            let worker = Arc::clone(&core);
-            match thread::Builder::new()
-                .stack_size(stack_bytes)
-                .spawn(move || {
-                    novarocks_memory::attribution::roles::enter_registered_thread_role(
-                        "root_producer",
-                    );
-                    run(worker)
-                }) {
-                Ok(handle) => handles.push(handle),
-                Err(error) => {
-                    stop(&core);
-                    let mut unknown = false;
-                    for (index, handle) in handles.drain(..).enumerate() {
-                        if let Err(payload) = handle.join() {
-                            unknown = true;
-                            core.state
-                                .lock()
-                                .expect("root producer pool lock")
-                                .worker_payloads[index] = Some(ManuallyDrop::new(payload));
-                        }
-                    }
-                    if unknown {
-                        let mut state = core.state.lock().expect("root producer pool lock");
-                        state.record_failure(&core.health, RootProducerPoolFailure::Worker);
-                        state.retained_resources = Some(Resources {
-                            handles,
-                            _credit: credit,
-                            _budget: budget,
-                        });
-                        state.custody = Some(Arc::clone(&core));
-                    } else {
-                        drop(core);
-                        drop(credit);
-                    }
-                    return Err(format!("root producer thread spawn failed: {error}"));
-                }
-            }
-        }
         let pool = Arc::new(Self {
             core,
+            handles: Mutex::new(handles),
             #[cfg(test)]
-            fixture_budget: Arc::clone(&budget),
-            resources: Mutex::new(Some(Resources {
-                handles,
-                _credit: credit,
-                _budget: budget,
-            })),
-            reserved_bytes,
+            fixture_budget,
         });
-        drop(
-            pool.resources
-                .lock()
-                .expect("root producer initial resources lock"),
-        );
+        let mut handles = pool
+            .handles
+            .lock()
+            .expect("root producer initial handles lock");
+        for _ in 0..threads {
+            // On a partial startup failure the guard drops first, then the
+            // pool stops and joins the workers whose handles it already owns.
+            let handle = spawn(Arc::clone(&pool.core), limits.aligned_stack_bytes)
+                .map_err(|error| format!("root producer thread spawn failed: {error}"))?;
+            handles.push(handle);
+        }
+        drop(handles);
         Ok(pool)
     }
 }
+
 pub(crate) fn root_exit_metadata_bytes(
     plan: RootCleanupPlan,
 ) -> Result<usize, std::alloc::LayoutError> {
@@ -949,15 +877,16 @@ impl RootProducerPool {
                 RootProducerControlFailure::Unavailable,
             ));
         }
-        let limit = state.slots.len();
-        let (index, slot) = state
-            .slots
-            .iter_mut()
-            .enumerate()
-            .find(|(_, slot)| slot.phase == Phase::Free && slot.generation != u64::MAX)
-            .ok_or(RootProducerReserveFailure::Control(
-                RootProducerControlFailure::Positions { limit },
-            ))?;
+        let Some(index) = state.free.pop() else {
+            return Err(RootProducerReserveFailure::Control(
+                RootProducerControlFailure::Positions {
+                    limit: state.slots.len(),
+                },
+            ));
+        };
+        let slot = &mut state.slots[index];
+        debug_assert_eq!(slot.phase, Phase::Free);
+        debug_assert_ne!(slot.generation, u64::MAX);
         let generation = slot.generation + 1;
         let ticket = Ticket { index, generation };
         let exit = RootProducerExitObservation(Arc::new(ExitCell {
@@ -1019,25 +948,23 @@ impl RootProducerPool {
             .expect("root producer pool lock")
             .failure
     }
-    pub fn reserved_bytes(&self) -> usize {
-        self.reserved_bytes
-    }
     pub fn shutdown(&self) -> Result<(), String> {
         if on_worker(&self.core) {
             return Err("root producer worker cannot join its own pool".into());
         }
         stop(&self.core);
-        let mut resources = self.resources.lock().expect("root producer resources lock");
-        if let Some(resources) = resources.as_mut() {
-            for (index, handle) in resources.handles.drain(..).enumerate() {
-                if let Err(payload) = handle.join() {
-                    let mut state = self.core.state.lock().expect("root producer pool lock");
-                    state.record_failure(&self.core.health, RootProducerPoolFailure::Worker);
-                    state.worker_payloads[index] = Some(ManuallyDrop::new(payload));
-                }
-            }
-        }
+        let mut handles = self.handles.lock().expect("root producer handles lock");
+        join_workers(&self.core, &mut handles);
         self.poll_failure().map_or(Ok(()), |e| Err(e.to_string()))
+    }
+}
+fn join_workers(core: &Arc<Core>, handles: &mut Vec<JoinHandle<()>>) {
+    for (index, handle) in handles.drain(..).enumerate() {
+        if let Err(payload) = handle.join() {
+            let mut state = core.state.lock().expect("root producer pool lock");
+            state.record_failure(&core.health, RootProducerPoolFailure::Worker);
+            state.worker_payloads[index] = Some(ManuallyDrop::new(payload));
+        }
     }
 }
 fn on_worker(core: &Arc<Core>) -> bool {
@@ -1050,16 +977,12 @@ impl Drop for RootProducerPool {
         } else {
             let _ = self.shutdown();
         }
-        let resources = self
-            .resources
-            .get_mut()
-            .expect("root producer resources lock")
-            .take();
         let mut state = self.core.state.lock().expect("root producer pool lock");
         if state.slots.iter().any(|s| s.phase != Phase::Free)
             || state.worker_payloads.iter().any(Option::is_some)
         {
-            state.retained_resources = resources;
+            state._retained_handles =
+                std::mem::take(self.handles.get_mut().expect("root producer handles lock"));
             state.custody = Some(Arc::clone(&self.core));
         }
     }
@@ -1282,6 +1205,9 @@ fn settle_exit(
                 generation,
                 ..Slot::default()
             };
+            if generation != u64::MAX {
+                state.free.push(ticket.index);
+            }
         }
     }
     core.changed.notify_all();
@@ -1644,15 +1570,19 @@ mod tests {
         pool: &RootProducerPool,
         job: &Arc<dyn RootProducerJob>,
     ) -> RootProducerRegistration {
-        let budget = pool
-            .resources
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            ._budget
-            .clone();
-        install(pool, &budget, EXIT, job.clone())
+        install(pool, &pool.fixture_budget, EXIT, job.clone())
+    }
+    fn assert_retained_bytes(budget: &Arc<ResultRetainedBudget>, retained: usize) {
+        assert!(matches!(
+            budget.try_reserve_process(BUDGET - retained).unwrap(),
+            ResultWriteAdmission::Granted(_)
+        ));
+        if retained > 0 {
+            assert!(matches!(
+                budget.try_reserve_process(BUDGET - retained + 1).unwrap(),
+                ResultWriteAdmission::Blocked
+            ));
+        }
     }
     fn wait_drained(pool: &RootProducerPool) {
         let state = pool.core.state.lock().unwrap();
@@ -2459,13 +2389,7 @@ mod tests {
                 let metadata = root_exit_metadata_bytes(PLAN).unwrap()
                     + root_exit_metadata_bytes(EXIT).unwrap();
                 drop(pool);
-                assert!(
-                    matches!(
-                        budget.try_reserve_process(BUDGET - metadata).unwrap(),
-                        ResultWriteAdmission::Blocked
-                    ),
-                    "original pool credit, beyond exact live Root metadata, remains charged"
-                );
+                assert_retained_bytes(&budget, metadata);
                 assert_eq!(health.failure(), Some(original_fault));
             }
         }
@@ -2717,38 +2641,108 @@ mod tests {
     }
 
     #[test]
-    fn local_configuration_and_process_capacity_reject_before_pool_allocations() {
-        let budget = ResultRetainedBudget::new(NonZeroUsize::new(1).unwrap());
+    fn local_configuration_rejects_invalid_pool_layouts() {
+        for (threads, positions, stack) in [
+            (0, 1, MIN_STACK),
+            (1, 0, MIN_STACK),
+            (usize::MAX, 1, MIN_STACK),
+            (1, usize::MAX, MIN_STACK),
+            (1, 1, MIN_STACK - 1),
+            (1, 1, usize::MAX),
+        ] {
+            assert!(RootProducerLimits::try_new(threads, positions, stack).is_err());
+        }
+    }
+
+    #[test]
+    fn larger_worker_layouts_complete_work_without_charging_result_retention() {
+        let memory = crate::worker_test_support::test_memory_authority();
+        let service = memory.root().create_lane_shards();
         for (threads, positions, stack) in [
             (65, 1, MIN_STACK),
             (1, 4097, MIN_STACK),
-            (1, 1, MIN_STACK - 1),
-            (1, 1, MAX_STACK + 1),
-            (1, 1, MIN_STACK),
+            (1, 1, 8 * MIN_STACK + 1),
         ] {
-            assert!(
-                RootProducerPool::try_new(
-                    NonZeroUsize::new(threads).unwrap(),
-                    NonZeroUsize::new(positions).unwrap(),
-                    stack,
-                    Arc::clone(&budget),
-                    Arc::new(ExecutionHealth::new()),
-                )
-                .is_err()
+            let limits = RootProducerLimits::try_new(threads, positions, stack).unwrap();
+            assert_eq!(limits.stack_bytes(), stack);
+            assert_eq!(
+                limits.aligned_stack_bytes,
+                stack.next_multiple_of(STACK_ALIGNMENT)
             );
+            let budget = ResultRetainedBudget::new(NonZeroUsize::new(BUDGET).unwrap());
+            let ResultWriteAdmission::Granted(held) = budget.try_reserve_process(BUDGET).unwrap()
+            else {
+                panic!("fresh result budget must be fully available");
+            };
+            let pool = RootProducerPool::start(
+                limits,
+                &service,
+                Arc::new(ExecutionHealth::new()),
+                budget.clone(),
+            )
+            .unwrap();
+            assert_retained_bytes(&budget, BUDGET);
+            drop(held);
+            assert_retained_bytes(&budget, 0);
+            assert_eq!(pool.handles.lock().unwrap().len(), threads);
+            {
+                let state = pool.core.state.lock().unwrap();
+                assert_eq!(state.slots.len(), positions);
+                assert_eq!(state.ready.capacity(), positions);
+                assert_eq!(state.free.len(), positions);
+                assert_eq!(state.worker_payloads.len(), threads);
+            }
+            let (sender, receiver) = mpsc::channel();
+            let job = Arc::new(FakeJob {
+                turn: Box::new(move || {
+                    sender.send(()).unwrap();
+                    RootProducerTurn::Complete
+                }),
+                cancel: Box::new(|| {}),
+                exit: Box::new(|| {}),
+            });
+            let registration = install(&pool, &budget, EXIT, job);
+            let exit = registration.exit_observation();
+            registration.wake().unwrap();
+            receiver.recv_timeout(WAIT).unwrap();
+            wait_drained(&pool);
+            pool.shutdown().unwrap();
+            assert!(pool.handles.lock().unwrap().is_empty());
+            assert_eq!(exit.status(), RootProducerExitStatus::Exited);
+            drop(registration);
+            drop(exit);
+            assert_retained_bytes(&budget, 0);
         }
-        assert!(matches!(
-            budget.try_reserve_process(1).unwrap(),
-            ResultWriteAdmission::Granted(_)
-        ));
-        let (pool, _) = pool(3);
-        assert!(pool.reserved_bytes() > MIN_STACK);
-        {
-            let state = pool.core.state.lock().unwrap();
-            assert_eq!(state.slots.capacity(), 3);
-            assert_eq!(state.ready.capacity(), 3);
-        }
-        pool.shutdown().unwrap();
+    }
+
+    #[test]
+    fn partial_spawn_failure_stops_and_joins_the_already_started_workers() {
+        let budget = ResultRetainedBudget::new(NonZeroUsize::new(BUDGET).unwrap());
+        let health = Arc::new(ExecutionHealth::new());
+        let observed_exit = Arc::new(AtomicUsize::new(0));
+        let mut attempts = 0;
+        let started = RootProducerPool::start_with_spawn(
+            RootProducerLimits::try_new(3, 1, MIN_STACK).unwrap(),
+            health.clone(),
+            budget.clone(),
+            |core, _| {
+                attempts += 1;
+                if attempts == 3 {
+                    return Err(std::io::Error::other("injected spawn failure"));
+                }
+                let observed_exit = observed_exit.clone();
+                Ok(thread::spawn(move || {
+                    run(core);
+                    observed_exit.fetch_add(1, Ordering::SeqCst);
+                }))
+            },
+        );
+        let error = started.err().expect("partial spawn must refuse startup");
+        assert!(error.contains("injected spawn failure"));
+        assert_eq!(attempts, 3);
+        assert_eq!(observed_exit.load(Ordering::SeqCst), 2);
+        assert!(health.is_healthy());
+        assert_retained_bytes(&budget, 0);
     }
 
     #[test]
@@ -2778,19 +2772,14 @@ mod tests {
             "Weak retains the Arc allocation without retaining Core's live value"
         );
         assert!(wake.wake_active().is_err());
-        // The pool credit has returned. The still-live wake retains exactly
-        // its original Root metadata grant, separately from fixed pool backing.
-        assert!(matches!(
-            budget
-                .try_reserve_process(BUDGET - root_exit_metadata_bytes(EXIT).unwrap())
-                .unwrap(),
-            ResultWriteAdmission::Granted(_)
-        ));
+        // The still-live wake retains the Root metadata grant.
+        assert_retained_bytes(&budget, root_exit_metadata_bytes(EXIT).unwrap());
         let callback_alias = wake.clone();
         drop(wake);
         assert_eq!(callback_alias.core.as_ptr(), pointer);
         assert!(callback_alias.wake_active().is_err());
         drop(callback_alias);
+        assert_retained_bytes(&budget, 0);
     }
 
     #[test]
@@ -2852,7 +2841,7 @@ mod tests {
         }
     }
     #[test]
-    fn real_last_work_drop_panic_never_becomes_positive_exit_or_releases_pool_credit() {
+    fn real_last_work_drop_panic_keeps_the_root_metadata_grant() {
         for secondary in [false, true] {
             let (pool, budget) = pool(1);
             let phases = Arc::new(AtomicUsize::new(0));
@@ -2886,12 +2875,7 @@ mod tests {
             );
             drop(registration);
             drop(pool);
-            assert!(matches!(
-                budget
-                    .try_reserve_process(BUDGET - root_exit_metadata_bytes(EXIT).unwrap())
-                    .unwrap(),
-                ResultWriteAdmission::Blocked
-            ));
+            assert_retained_bytes(&budget, root_exit_metadata_bytes(EXIT).unwrap());
         }
     }
     #[test]
@@ -2910,7 +2894,15 @@ mod tests {
 
     #[test]
     fn actual_exit_then_slot_reuse_rejects_old_generation_wakes() {
-        let (pool, budget) = pool(1);
+        const POSITIONS: usize = 4097;
+        let (pool, budget) = pool(POSITIONS);
+        let held: Vec<_> = (0..POSITIONS - 1)
+            .map(|index| {
+                let reserved = reserve(&pool, &budget, EXIT).unwrap();
+                assert_eq!(reserved.ticket.index, index);
+                reserved
+            })
+            .collect();
         let first = install(
             &pool,
             &budget,
@@ -2921,6 +2913,14 @@ mod tests {
                 exit: Box::new(|| {}),
             }),
         );
+        assert_eq!(first.ticket.index, POSITIONS - 1);
+        assert!(pool.core.state.lock().unwrap().free.is_empty());
+        assert!(matches!(
+            reserve(&pool, &budget, EXIT),
+            Err(RootProducerReserveFailure::Control(
+                RootProducerControlFailure::Positions { limit: POSITIONS }
+            ))
+        ));
         let exit = first.exit_observation();
         let stale = first.wake_handle();
         first.wake().unwrap();
@@ -2929,9 +2929,9 @@ mod tests {
             let (state, _) = pool
                 .core
                 .changed
-                .wait_timeout_while(state, WAIT, |s| s.slots[0].phase != Phase::Free)
+                .wait_timeout_while(state, WAIT, |s| s.free.is_empty())
                 .unwrap();
-            assert_eq!(state.slots[0].phase, Phase::Free);
+            assert_eq!(state.free.as_slice(), &[POSITIONS - 1]);
         }
         assert_eq!(exit.status(), RootProducerExitStatus::Exited);
         let turns = Arc::new(AtomicUsize::new(0));
@@ -2949,6 +2949,8 @@ mod tests {
                 exit: Box::new(|| {}),
             }),
         );
+        assert_eq!(second.ticket.index, first.ticket.index);
+        assert_eq!(second.ticket.generation, first.ticket.generation + 1);
         assert_eq!(
             stale.wake(),
             Err(RootProducerControlFailure::RegistrationExpired)
@@ -2959,12 +2961,32 @@ mod tests {
         );
         drop(first);
         assert_eq!(turns.load(Ordering::SeqCst), 0);
+        drop(held);
         drop(second);
         pool.shutdown().unwrap();
         assert_eq!(turns.load(Ordering::SeqCst), 0);
     }
+
     #[test]
-    fn shutdown_cancels_live_turn_then_joins_before_owner_credit_release() {
+    fn exhausted_generation_never_returns_to_the_free_index() {
+        let (pool, budget) = pool(1);
+        pool.core.state.lock().unwrap().slots[0].generation = u64::MAX - 1;
+        let final_registration = reserve(&pool, &budget, EXIT).unwrap();
+        assert_eq!(final_registration.ticket.generation, u64::MAX);
+        drop(final_registration);
+        assert!(pool.core.state.lock().unwrap().free.is_empty());
+        assert!(matches!(
+            reserve(&pool, &budget, EXIT),
+            Err(RootProducerReserveFailure::Control(
+                RootProducerControlFailure::Positions { limit: 1 }
+            ))
+        ));
+        pool.shutdown().unwrap();
+        assert_retained_bytes(&budget, 0);
+    }
+
+    #[test]
+    fn shutdown_cancels_live_turn_and_joins_before_disposing_service_storage() {
         let (pool, budget) = pool(2);
         let gate = Arc::new(Gate::default());
         let _release_on_exit = ReleaseGate(Arc::clone(&gate));
@@ -3015,12 +3037,8 @@ mod tests {
             done_receiver.try_recv().is_err(),
             "join must await the still-running turn"
         );
-        assert!(matches!(
-            budget
-                .try_reserve_process(BUDGET - root_exit_metadata_bytes(EXIT).unwrap())
-                .unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
+        let metadata = root_exit_metadata_bytes(EXIT).unwrap();
+        assert_retained_bytes(&budget, metadata);
         gate.release();
         cancelled_receiver.recv_timeout(WAIT).unwrap();
         exit_receiver.recv_timeout(WAIT).unwrap();
@@ -3033,24 +3051,13 @@ mod tests {
                 RootProducerControlFailure::Stopping
             ))
         ));
-        assert!(
-            matches!(
-                budget
-                    .try_reserve_process(BUDGET - root_exit_metadata_bytes(EXIT).unwrap())
-                    .unwrap(),
-                ResultWriteAdmission::Blocked
-            ),
-            "shutdown leaves actual fixed pool backings alive"
-        );
+        assert_retained_bytes(&budget, metadata);
         let weak_core = registration.core.clone();
         drop(pool);
         assert!(weak_core.upgrade().is_none());
-        assert!(matches!(
-            budget
-                .try_reserve_process(BUDGET - root_exit_metadata_bytes(EXIT).unwrap())
-                .unwrap(),
-            ResultWriteAdmission::Granted(_)
-        ));
+        assert_retained_bytes(&budget, metadata);
+        drop(registration);
+        assert_retained_bytes(&budget, 0);
     }
 
     #[test]
@@ -3231,6 +3238,7 @@ mod tests {
                 let slot = &state.slots[original_ticket.index];
                 assert_eq!(slot.generation, original_ticket.generation);
                 assert_eq!(slot.phase, Phase::Unresolved);
+                assert!(!state.free.contains(&original_ticket.index));
                 assert!(slot.execution_failed);
                 assert!(Arc::ptr_eq(
                     slot.job.as_ref().unwrap(),
@@ -3257,13 +3265,7 @@ mod tests {
             assert!(actual_work.upgrade().is_some());
             let metadata =
                 root_exit_metadata_bytes(PLAN).unwrap() + root_exit_metadata_bytes(EXIT).unwrap();
-            assert!(
-                matches!(
-                    budget.try_reserve_process(BUDGET - metadata).unwrap(),
-                    ResultWriteAdmission::Blocked
-                ),
-                "the original unresolved pool Resources credit is not refunded"
-            );
+            assert_retained_bytes(&budget, metadata);
             assert_eq!(health.failure(), Some(original_fault));
             assert_eq!(dropped.load(Ordering::SeqCst), 0);
         }

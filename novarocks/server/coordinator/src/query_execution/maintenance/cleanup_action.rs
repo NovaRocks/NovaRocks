@@ -18,6 +18,7 @@
 //! SQL cleanup borrows the original Root, local result ticket and Product.
 use super::{RequestScopedMaintenanceEngine, io_admission::MetadataIoAdmission};
 use crate::query_execution::kernels::MaintenanceExecutionKernel;
+use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
@@ -90,7 +91,7 @@ struct State {
     io: Option<Arc<MetadataIoAdmission>>,
     cpu: Option<Arc<dyn ProviderMetadataCpuPort>>,
     origin: Option<ResultWindowAlias>,
-    local: Option<LocalResultProducer>,
+    local: Option<PreparedMaintenanceReport>,
     wake: Arc<Wake>,
     future: Option<ProductF>,
     result: Option<Result<MaintenanceActionOutcome, TerminalError>>,
@@ -241,10 +242,12 @@ impl State {
             let window = owner
                 .result_window_alias()
                 .ok_or_else(|| service("cleanup original Local result window is absent"))?;
-            self.local = Some(
-                LocalResultProducer::try_new(owner.scope(), window, self.family)
-                    .map_err(service)?,
-            );
+            let producer =
+                LocalResultProducer::try_new_with_error(owner.scope(), window, self.family)?;
+            self.local = Some(PreparedMaintenanceReport::prepare(
+                producer,
+                MaintenanceReportShape::OrphanCleanup,
+            )?);
         }
         let work = owner
             .execution_owner_slot()
@@ -344,14 +347,23 @@ impl State {
                 None => error,
             }
         })?;
-        let producer = self
+        let report = self
             .local
             .take()
-            .ok_or_else(|| service("cleanup positive Local producer is absent"))?;
+            .ok_or_else(|| service("cleanup prepared Local report is absent"))?;
+        let MaintenanceActionOutcome::Procedure { metrics } = outcome else {
+            return Poll::Ready(Err(service("cleanup result author returned no rows")));
+        };
         Poll::Ready(
-            produce_local(producer, outcome)
+            report
+                .finish_procedure(metrics)
                 .map(StatementActionValue::Local)
-                .map_err(service),
+                .map_err(|error| match disposition {
+                    Some(disposition) => error.attach_external_effect_disposition(
+                        crate::query::external_effect_from_lake(disposition),
+                    ),
+                    None => error,
+                }),
         )
     }
 
@@ -677,18 +689,6 @@ fn source_terminal(
     terminal
 }
 
-fn produce_local(
-    producer: LocalResultProducer,
-    outcome: MaintenanceActionOutcome,
-) -> Result<novarocks_query::api::OwnedLocalResult, String> {
-    producer.produce(|| {
-        let MaintenanceActionOutcome::Procedure { metrics } = outcome else {
-            return Err("cleanup result author returned no rows".into());
-        };
-        crate::table_maintenance::result::procedure_metrics_result(metrics)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,14 +754,18 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = produce_local(
-            producer,
-            MaintenanceActionOutcome::Procedure {
-                metrics: Some(ProcedureMetrics::from_counts([("deleted_files_count", 1)]).unwrap()),
-            },
-        )
-        .unwrap();
-        assert_eq!(result.row_count(), 1);
+        let report =
+            PreparedMaintenanceReport::prepare(producer, MaintenanceReportShape::OrphanCleanup)
+                .unwrap();
+        let result = report
+            .finish_procedure(Some(
+                ProcedureMetrics::from_counts(
+                    crate::table_maintenance::result::ORPHAN_METRIC_NAMES.map(|name| (name, 1)),
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(result.row_count(), 5);
         assert_eq!(result.columns().len(), 2);
         drop(local);
         drop(result);

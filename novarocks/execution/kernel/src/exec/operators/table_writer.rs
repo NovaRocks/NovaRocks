@@ -25,11 +25,11 @@
 //! only the writer its actor owns.
 //!
 //! While open or draining, ordinary partial aggregation may emit zero or more
-//! byte-bounded sparse `AGGREGATE_PARTIAL` batches. Only after both children
+//! sparse `AGGREGATE_PARTIAL` batches grouped by their Arrow backing. Only after both children
 //! finish successfully does the operator emit exactly one `ROW_COUNT` row and
 //! zero or more `COMMIT_FRAGMENT` rows. Canonical fragment bytes are produced
-//! by the encoder port, never by this layer, and each fragment is charged
-//! against the frozen single-fragment budget at egress.
+//! by the encoder port, and each fragment carries the original memory charge
+//! until its output has been handed off.
 //!
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 
@@ -108,18 +108,20 @@ use std::sync::{Arc, Mutex};
 use arrow::array::{
     Array, ArrayRef, BinaryArray, BinaryBuilder, Int8Array, Int32Array, Int64Array, new_null_array,
 };
-use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 
+use novarocks_functions::selected_copy::null_array_buffer_capacity;
 use novarocks_spi::connector::ConnectorRequestContext;
 use novarocks_spi::connector::write_stack::{
-    ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterHandle, WriteTargetOrdinal,
+    ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterHandle,
+    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriteTargetOrdinal,
     WriterRowKind, row_count_to_wire, target_ordinal_to_wire,
 };
 
 use crate::exec::chunk::{Chunk, record_batch_additional_bytes, record_batch_bytes};
 use crate::exec::node::table_write_relation::{
     ConnectorCommitFragmentEncoder, WriterMultiplexRelationTemplate, WriterRelationPreparation,
+    fragment_batch_prefix, validate_fragment_extent,
 };
 #[cfg(novarocks_dev_controls)]
 use crate::exec::node::table_write_relation::{
@@ -144,11 +146,8 @@ use crate::runtime::observable::ObserverSubscription;
 use crate::runtime::profile::OperatorProfiles;
 use crate::runtime::runtime_state::RuntimeState;
 
-/// Hard ceiling for one indivisible writer-relation row. The runtime exchange
-/// batching setting is only a flush target: just like `DataStreamSink`, a
-/// single row may exceed that target, but it must remain safely below the
-/// 64 MiB gRPC message limit.
-const MAX_WRITER_MULTIPLEX_ROW_BYTES: usize = 16 * 1024 * 1024;
+/// Default grouping target when no execution runtime supplies one.
+const DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 #[cfg(test)]
@@ -395,7 +394,7 @@ impl TableWriterOperatorFactory {
             partial_batches: 0,
             partial_channels: 0,
             sparse_partial_rows: 0,
-            target_multiplex_batch_bytes: MAX_WRITER_MULTIPLEX_ROW_BYTES,
+            target_multiplex_batch_bytes: DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES,
             readiness_observable,
             _writer_subscription: writer_subscription,
             input: None,
@@ -517,6 +516,7 @@ fn encode_writer_completion(
                 error,
             )
         })?;
+        validate_fragment_extent(bytes.len()).map_err(writer_arrow)?;
         let accounting = tracker
             .as_ref()
             .map(|tracker| TrackedBytes::try_new(bytes.capacity(), Arc::clone(tracker)))
@@ -659,8 +659,8 @@ impl OperatorLifecycle for TableWriterOperator {
         self.target_multiplex_batch_bytes = state
             .execution_runtime()
             .map(|runtime| runtime.config().exchange_max_transmit_batched_bytes)
-            .unwrap_or(MAX_WRITER_MULTIPLEX_ROW_BYTES)
-            .clamp(1, MAX_WRITER_MULTIPLEX_ROW_BYTES);
+            .unwrap_or(DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES)
+            .max(1);
         if let Some(partial) = self.partial_aggregate.as_mut()
             && let Err(error) = partial.bind_runtime_state(state)
         {
@@ -1082,16 +1082,7 @@ impl TableWriterOperator {
         let output = if self.state == TableWriterState::Producing {
             let output = if !self.emitted_row_count {
                 self.emitted_row_count = true;
-                let output = self.build_prefix_output(Some(self.physical_rows), &[])?;
-                let bytes = self.output_size(&output)?;
-                if bytes > MAX_WRITER_MULTIPLEX_ROW_BYTES {
-                    return Err(WriterFailure::OutputBytes {
-                        bytes,
-                        limit: MAX_WRITER_MULTIPLEX_ROW_BYTES,
-                    }
-                    .into());
-                }
-                Some(output)
+                Some(self.build_count_output(self.physical_rows)?)
             } else if self
                 .writer_completion
                 .as_ref()
@@ -1205,99 +1196,66 @@ impl TableWriterOperator {
             })
     }
 
-    fn build_prefix_output(
-        &self,
-        row_count: Option<u64>,
-        fragments: &[&[u8]],
-    ) -> ExecutionResult<Chunk> {
-        let target = target_ordinal_to_wire(self.target);
-        let rows = usize::from(row_count.is_some()) + fragments.len();
-        let mut kinds = Vec::with_capacity(rows);
-        let mut ordinals = Vec::with_capacity(rows);
-        let mut row_counts = Vec::with_capacity(rows);
-        let mut payloads = BinaryBuilder::new();
-        if let Some(row_count) = row_count {
-            kinds.push(WriterRowKind::RowCount.to_wire());
-            ordinals.push(target);
-            row_counts.push(Some(
-                row_count_to_wire(row_count).map_err(writer_connector)?,
-            ));
-            payloads.append_null();
-        }
-        for fragment in fragments {
-            kinds.push(WriterRowKind::CommitFragment.to_wire());
-            ordinals.push(target);
-            row_counts.push(None);
-            payloads.append_value(fragment);
-        }
+    fn build_count_output(&self, rows: u64) -> ExecutionResult<Chunk> {
+        let schema = self.relation.schema()?.chunk_schema().arrow_schema_ref();
+        let count = row_count_to_wire(rows).map_err(writer_connector)?;
         let mut columns: Vec<ArrayRef> = vec![
-            Arc::new(Int8Array::from(kinds)),
-            Arc::new(Int32Array::from(ordinals)),
-            Arc::new(Int64Array::from(row_counts)),
-            Arc::new(payloads.finish()),
+            Arc::new(Int8Array::from(vec![WriterRowKind::RowCount.to_wire()])),
+            Arc::new(Int32Array::from(vec![target_ordinal_to_wire(self.target)])),
+            Arc::new(Int64Array::from(vec![count])),
         ];
         columns.extend(
-            self.relation
-                .schema()?
-                .contract()
-                .auxiliary_channels()
+            schema
+                .fields()
                 .iter()
-                .map(|channel| new_null_array(channel.data_type(), rows)),
+                .skip(WRITE_RELATION_FRAGMENT_INDEX)
+                .map(|field| new_null_array(field.data_type(), 1)),
         );
-        self.track_output(
-            RecordBatch::try_new(
-                self.relation.schema()?.chunk_schema().arrow_schema_ref(),
-                columns,
-            )
-            .map_err(writer_arrow)?,
-        )
+        self.track_output(RecordBatch::try_new(schema, columns).map_err(writer_arrow)?)
     }
 
     fn take_fragment_output(&mut self) -> ExecutionResult<Chunk> {
-        let available = self
-            .writer_completion
-            .as_ref()
-            .map(|completion| completion.fragments.len())
-            .unwrap_or(0);
-        let mut low = 1usize;
-        let mut high = available;
-        let mut best = None;
-        while low <= high {
-            let middle = low + (high - low) / 2;
-            let refs = self
-                .writer_completion
-                .as_ref()
-                .expect("writer completion")
+        let schema = self.relation.schema()?.chunk_schema().arrow_schema_ref();
+        let completion = self.writer_completion.as_ref().expect("writer completion");
+        let (rows, payload) = fragment_batch_prefix(
+            schema.as_ref(),
+            completion
                 .fragments
                 .iter()
-                .take(middle)
-                .map(|fragment| fragment.bytes.as_slice())
-                .collect::<Vec<_>>();
-            let candidate = self.build_prefix_output(None, &refs)?;
-            let bytes = self.output_size(&candidate)?;
-            if bytes <= self.target_multiplex_batch_bytes
-                || (middle == 1 && bytes <= MAX_WRITER_MULTIPLEX_ROW_BYTES)
-            {
-                best = Some((middle, candidate));
-                if bytes > self.target_multiplex_batch_bytes {
-                    break;
-                }
-                low = middle + 1;
-            } else if middle == 1 {
-                return Err(WriterFailure::OutputBytes {
-                    bytes,
-                    limit: MAX_WRITER_MULTIPLEX_ROW_BYTES,
-                }
-                .into());
-            } else {
-                high = middle - 1;
-            }
+                .map(|fragment| fragment.bytes.len()),
+            self.target_multiplex_batch_bytes,
+            writer_arrow,
+        )?;
+        let mut fragments = BinaryBuilder::with_capacity(rows, payload);
+        for fragment in completion.fragments.iter().take(rows) {
+            fragments.append_value(&fragment.bytes);
         }
-        let (count, output) = best.expect("one fragment was validated or rejected");
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int8Array::from(vec![
+                WriterRowKind::CommitFragment.to_wire();
+                rows
+            ])),
+            Arc::new(Int32Array::from(vec![
+                target_ordinal_to_wire(self.target);
+                rows
+            ])),
+            new_null_array(
+                schema.field(WRITE_RELATION_ROW_COUNT_INDEX).data_type(),
+                rows,
+            ),
+            Arc::new(fragments.finish()),
+        ];
+        columns.extend(
+            schema
+                .fields()
+                .iter()
+                .skip(WRITE_RELATION_FRAGMENT_INDEX + 1)
+                .map(|field| new_null_array(field.data_type(), rows)),
+        );
+        let output =
+            self.track_output(RecordBatch::try_new(schema, columns).map_err(writer_arrow)?)?;
         let completion = self.writer_completion.as_mut().expect("writer completion");
-        for _ in 0..count {
-            completion.fragments.pop_front();
-        }
+        drop(completion.fragments.drain(..rows));
         Ok(output)
     }
 
@@ -1310,55 +1268,55 @@ impl TableWriterOperator {
                 self.advance_partial_row();
                 continue;
             };
-            let candidates = self
-                .relation
-                .schema()?
-                .contract()
-                .auxiliary_channels()
+            let relation = self.relation.schema()?;
+            let schema = relation.chunk_schema().arrow_schema_ref();
+            let channels = relation.contract().auxiliary_channels();
+            let aggregate = self
+                .aggregate_output
+                .as_ref()
+                .expect("pending partial output");
+            let null_bytes = |ty: &arrow::datatypes::DataType| {
+                null_array_buffer_capacity(ty, 1).map_err(ExecutionFailure::from_domain)
+            };
+            let padding = channels
                 .iter()
-                .enumerate()
-                .skip(first)
-                .filter_map(|(index, channel)| {
-                    let aggregate = self.aggregate_output.as_ref()?;
-                    let array = aggregate
-                        .column_by_slot_id(novarocks_types::SlotId::new(channel.slot_id()))
-                        .ok()?;
-                    (array.len() > self.aggregate_output_row
-                        && !array.is_null(self.aggregate_output_row))
-                    .then_some(index)
-                })
-                .collect::<Vec<_>>();
-            let mut low = 1usize;
-            let mut high = candidates.len();
-            let mut best_count = None;
-            let mut best_bytes = 0;
-            while low <= high {
-                let middle = low + (high - low) / 2;
-                let candidate = self.build_partial_output(&candidates[..middle])?;
-                let bytes = self.output_size(&candidate)?;
-                drop(candidate);
-                if bytes <= self.target_multiplex_batch_bytes
-                    || (middle == 1 && bytes <= MAX_WRITER_MULTIPLEX_ROW_BYTES)
+                .map(|channel| null_bytes(channel.data_type()))
+                .collect::<ExecutionResult<Vec<_>>>()?;
+            let base = size_of::<i8>() as u128
+                + size_of::<i32>() as u128
+                + null_bytes(schema.field(WRITE_RELATION_ROW_COUNT_INDEX).data_type())? as u128
+                + null_bytes(schema.field(WRITE_RELATION_FRAGMENT_INDEX).data_type())? as u128;
+            let mut bytes = base + padding.iter().map(|&bytes| bytes as u128).sum::<u128>();
+            let mut selected_bytes = base;
+            let mut selected = Vec::new();
+            let mut best = 0;
+            for (index, (channel, padding)) in channels.iter().zip(padding).enumerate().skip(first)
+            {
+                let array =
+                    aggregate.column_by_slot_id(novarocks_types::SlotId::new(channel.slot_id()))?;
+                if array.is_null(self.aggregate_output_row) {
+                    continue;
+                }
+                let data_bytes = array.get_buffer_memory_size() as u128;
+                bytes = bytes - padding as u128 + data_bytes;
+                selected_bytes += data_bytes;
+                selected.push(index);
+                if bytes <= self.target_multiplex_batch_bytes as u128 || selected.len() == 1 {
+                    best = selected.len();
+                }
+                // Remaining null columns can be smaller when populated.
+                // The selected source backings can only grow from here.
+                if selected_bytes > self.target_multiplex_batch_bytes as u128
+                    || selected.len() == 1 && bytes > self.target_multiplex_batch_bytes as u128
                 {
-                    best_count = Some(middle);
-                    best_bytes = bytes;
-                    if bytes > self.target_multiplex_batch_bytes {
-                        break;
-                    }
-                    low = middle + 1;
-                } else if middle == 1 {
-                    return Err(WriterFailure::OutputBytes {
-                        bytes,
-                        limit: MAX_WRITER_MULTIPLEX_ROW_BYTES,
-                    }
-                    .into());
-                } else {
-                    high = middle - 1;
+                    break;
                 }
             }
-            let count = best_count.expect("one partial value was validated or rejected");
-            let output = self.build_partial_output(&candidates[..count])?;
-            self.next_auxiliary = candidates[count - 1] + 1;
+            let selected = &selected[..best];
+            let count = selected.len();
+            let output = self.build_partial_output(selected)?;
+            let best_bytes = output.logical_bytes();
+            self.next_auxiliary = selected[count - 1] + 1;
             self.partial_rows = self.partial_rows.saturating_add(1);
             self.partial_bytes = self.partial_bytes.saturating_add(best_bytes);
             self.partial_batches = self.partial_batches.saturating_add(1);
@@ -1403,14 +1361,15 @@ impl TableWriterOperator {
             .aggregate_output
             .as_ref()
             .ok_or_else(|| writer_contract("writer partial aggregate output is missing"))?;
+        let schema = self.relation.schema()?.chunk_schema().arrow_schema_ref();
         let target = target_ordinal_to_wire(self.target);
         let mut columns: Vec<ArrayRef> = vec![
             Arc::new(Int8Array::from(vec![
                 WriterRowKind::AggregatePartial.to_wire(),
             ])),
             Arc::new(Int32Array::from(vec![target])),
-            Arc::new(Int64Array::from(vec![None])),
-            Arc::new(BinaryArray::from(vec![None::<&[u8]>])),
+            new_null_array(schema.field(WRITE_RELATION_ROW_COUNT_INDEX).data_type(), 1),
+            new_null_array(schema.field(WRITE_RELATION_FRAGMENT_INDEX).data_type(), 1),
         ];
         for (index, channel) in self
             .relation
@@ -1450,25 +1409,6 @@ impl TableWriterOperator {
                 .map_err(ExecutionFailure::from_domain)?;
         }
         Ok(chunk)
-    }
-
-    fn output_size(&self, chunk: &Chunk) -> ExecutionResult<usize> {
-        let mut encoded = Vec::new();
-        {
-            let mut writer =
-                StreamWriter::try_new(&mut encoded, &chunk.schema()).map_err(writer_arrow)?;
-            writer.write(chunk.record_batch()).map_err(writer_arrow)?;
-            writer.finish().map_err(writer_arrow)?;
-        }
-        let _accounting = self
-            .pending_output_tracker
-            .as_ref()
-            .map(|tracker| TrackedBytes::try_new(encoded.capacity(), Arc::clone(tracker)))
-            .transpose()?;
-        Ok(chunk
-            .estimated_bytes()
-            .max(chunk.logical_bytes())
-            .max(encoded.len()))
     }
 
     fn fail_attempt(&mut self) {
@@ -1715,7 +1655,7 @@ pub(crate) mod tests {
     }
 
     fn test_runtime_state_with_mem(mem_tracker: Option<Arc<MemTracker>>) -> RuntimeState {
-        test_runtime_state_with_packet_budget(MAX_WRITER_MULTIPLEX_ROW_BYTES, mem_tracker)
+        test_runtime_state_with_packet_budget(DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES, mem_tracker)
     }
 
     fn test_runtime_state_with_packet_budget(
@@ -3737,7 +3677,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_oversized_partial_value_fails_the_attempt_without_success_output() {
+    fn a_large_partial_value_follows_the_actual_output_budget() {
+        drive_large_partial(false);
+        drive_large_partial(true);
+    }
+
+    fn drive_large_partial(refuse: bool) {
         const PACKET_BYTES: usize = 64 * 1024;
 
         let stats = Arc::new(WriteExecutionStats::default());
@@ -3771,7 +3716,7 @@ pub(crate) mod tests {
             DataType::Binary,
             true,
         )]));
-        let value = vec![7u8; MAX_WRITER_MULTIPLEX_ROW_BYTES];
+        let value = vec![7u8; DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES];
         let batch = RecordBatch::try_new(
             Arc::clone(&schema),
             vec![Arc::new(BinaryArray::from(vec![Some(value.as_slice())]))],
@@ -3781,9 +3726,12 @@ pub(crate) mod tests {
         let chunk_schema =
             ChunkSchema::try_ref_from_schema_and_slot_ids(schema.as_ref(), &[slot_id])
                 .expect("oversized partial schema");
-        let partial = Chunk::new_with_chunk_schema(batch, chunk_schema);
-
-        let state = test_runtime_state_with_packet_budget(PACKET_BYTES, None);
+        let mut partial = Chunk::new_with_chunk_schema(batch, chunk_schema);
+        let memory = MemTracker::new_root("large writer partial");
+        partial
+            .try_transfer_to(&memory)
+            .expect("charge source backing");
+        let state = test_runtime_state_with_packet_budget(PACKET_BYTES, Some(memory.clone()));
         let factory = writer_factory(&node, &state);
         let mut operator = factory.create_operator(1, 0);
         operator
@@ -3800,23 +3748,44 @@ pub(crate) mod tests {
             || stats.opened.load(Ordering::Relaxed) == 1,
             Duration::from_secs(5)
         ));
+        accept_input(
+            &mut operator,
+            &state,
+            RawInput::for_test(input_chunk(vec![1])),
+        )
+        .expect("input reaches writer and partial producer");
+        if !refuse {
+            let output = next_running_output(&mut operator, &state)
+                .output
+                .expect("complete sparse partial row");
+            assert_eq!(output.len(), 1);
+            let partial = output.column_by_slot_id(slot_id).unwrap();
+            let partial = partial.as_any().downcast_ref::<BinaryArray>().unwrap();
+            assert_eq!(partial.value(0), value);
+            drop(output);
+            operator.cancel();
+            assert!(poll_until(
+                || exits_ready(&mut operator),
+                Duration::from_secs(5)
+            ));
+            drop(operator);
+            assert_eq!(memory.current(), 0);
+            return;
+        }
+
+        let limit = memory.current() + (64 * 1024);
+        memory.install_limit_once(limit).unwrap();
         let error = failure(
             &mut operator,
             &state,
-            crate::runtime::task::PipelineOperation::Push,
+            crate::runtime::task::PipelineOperation::Pull,
         );
         use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension};
         let fact = error.failure_fact();
         assert_eq!(fact.class(), FailureClass::Resource);
-        assert_eq!(
-            fact.reason(),
-            crate::runtime::task::ExecutionReason::WriterOutputBytes.reason()
-        );
-        let resource = fact.resource().expect("original output budget facts");
+        let resource = fact.resource().expect("original memory budget facts");
         assert_eq!(resource.dimension, ResourceDimension::Bytes);
-        assert_eq!(resource.limit, Some(MAX_WRITER_MULTIPLEX_ROW_BYTES as u64));
-        assert!(resource.requested.unwrap() > MAX_WRITER_MULTIPLEX_ROW_BYTES as u64);
-        assert_eq!(resource.committed, None);
+        assert_eq!(resource.limit, Some(limit as u64));
         assert!(
             operator
                 .drive_for_test(&state)
@@ -3828,6 +3797,12 @@ pub(crate) mod tests {
             || stats.aborted.load(Ordering::Relaxed) == 1,
             Duration::from_secs(5)
         ));
+        assert!(poll_until(
+            || exits_ready(&mut operator),
+            Duration::from_secs(5)
+        ));
+        drop(operator);
+        assert_eq!(memory.current(), 0);
     }
 
     #[test]
@@ -3846,7 +3821,7 @@ pub(crate) mod tests {
         require_multiple_channels_per_batch: bool,
     ) {
         const CHANNELS: usize = 1_024;
-        const PACKET_BYTES: usize = 320 * 1024;
+        const PACKET_BYTES: usize = 96 * 1024;
 
         let stats = Arc::new(WriteExecutionStats::default());
         let execution = Arc::new(TestWriteExecution::new(Arc::clone(&stats)).with_fragments(0, 0));
@@ -3936,12 +3911,8 @@ pub(crate) mod tests {
             output_batches += 1;
             assert_eq!(output.len(), 1);
             assert!(
-                operator
-                    .kernel_for_test()
-                    .output_size(&output)
-                    .expect("encoded output size")
-                    <= PACKET_BYTES,
-                "every sparse batch must honor the runtime packet budget"
+                output.logical_bytes() <= PACKET_BYTES,
+                "every sparse batch in this fixture fits the grouping target"
             );
             let prefix = TableWriteRelationColumns::try_from_relation(&output).expect("prefix");
             assert_eq!(
@@ -4013,8 +3984,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn table_writer_returns_a_fragment_larger_than_one_mib() {
-        let size = 1024 * 1024 + 1;
+    fn table_writer_emits_a_fragment_above_the_grouping_target_by_itself() {
+        let size = DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES + 1;
         let stats = Arc::new(WriteExecutionStats::default());
         let execution =
             Arc::new(TestWriteExecution::new(Arc::clone(&stats)).with_fragments(1, size));
@@ -4024,9 +3995,37 @@ pub(crate) mod tests {
         bind(&mut operator, &state);
         operator.finish_for_test(&state).expect("request finish");
         let chunks = wait_for_output(&mut operator, &state).expect("writer output");
+        assert_eq!(chunks.iter().map(Chunk::len).collect::<Vec<_>>(), [1, 1]);
         let columns = TableWriteRelationColumns::try_from_relation(&chunks[1]).expect("columns");
         assert_eq!(columns.fragments.value(0).len(), size);
         assert_eq!(stats.aborted.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn fragment_prefix_splits_at_the_binary_offset_and_refuses_an_unrepresentable_value() {
+        use novarocks_failure_types::{FailureClass, FailureProjection};
+
+        let schema = novarocks_spi::connector::write_stack::writer_output_schema();
+        let limit = i32::MAX as usize;
+        let half = limit / 2;
+        let lengths = [half, half, 2];
+        assert_eq!(
+            fragment_batch_prefix(&schema, lengths.into_iter(), usize::MAX, writer_arrow).unwrap(),
+            (2, limit - 1),
+        );
+        let failure =
+            fragment_batch_prefix(&schema, [limit + 1].into_iter(), usize::MAX, writer_arrow)
+                .unwrap_err();
+        let fact = failure.failure_fact();
+        assert_eq!(fact.class(), FailureClass::Representation);
+        assert_eq!(
+            fact.reason(),
+            crate::runtime::task::ExecutionReason::WriterArrowOffset.reason()
+        );
+        assert_eq!(
+            fact.representation().unwrap().required,
+            Some((limit + 1) as u64)
+        );
     }
 
     #[test]

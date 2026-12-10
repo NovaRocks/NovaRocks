@@ -347,6 +347,7 @@ const ROOT_READINESS_CAPACITY: usize =
 struct RootInputAuthorityInner {
     task: TaskIdentity,
     required_bytes: usize,
+    original_backing_bytes: usize,
     health: Arc<crate::runtime::execution_health::ExecutionHealth>,
     state: std::sync::Mutex<RootInputPosition>,
     records: [std::sync::Mutex<RootInputExitRecord>; ROOT_EXIT_RECORDS],
@@ -1040,7 +1041,8 @@ impl RootInputAuthority {
         owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
     ) -> Result<Self, TaskIoError> {
         let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
-        let required_bytes = geometry.root_original_input_backing_capacity_bytes as usize
+        let original_backing_bytes = geometry.root_original_input_backing_capacity_bytes as usize;
+        let required_bytes = original_backing_bytes
             + if spec.contract.kind() == novarocks_result_types::RootOutputKind::CountOnly {
                 0
             } else {
@@ -1061,6 +1063,7 @@ impl RootInputAuthority {
             inner: Arc::new(RootInputAuthorityInner {
                 task: spec.task,
                 required_bytes,
+                original_backing_bytes,
                 health,
                 state: std::sync::Mutex::new(RootInputPosition::default()),
                 records: std::array::from_fn(|_| {
@@ -1296,6 +1299,10 @@ impl RootInputPermit {
             .as_ref()
             .expect("input retains its credit")
             .bytes()
+    }
+    /// Only this share of the retained grant owns the original Arrow backing.
+    pub fn original_backing_bytes(&self) -> usize {
+        self.issuer.original_backing_bytes
     }
     pub fn task(&self) -> TaskIdentity {
         self.issuer.task

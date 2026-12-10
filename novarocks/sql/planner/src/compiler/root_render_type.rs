@@ -430,12 +430,7 @@ pub fn render_field_for_declaration(
 ) -> Result<RenderField, String> {
     let value = declaration.value_type();
     let layout = declaration.data_type();
-    let mut bounds = Bounds {
-        backing: 0,
-        wire: 0,
-        nodes: 0,
-    };
-    preflight(value, layout, true, 1, &mut bounds)?;
+    render_field_backing_for_declaration(declaration)?;
     let render = build(value, layout)?;
     if !novarocks_type_contract::result_render_type::render_field_matches_declaration(
         &render,
@@ -444,6 +439,24 @@ pub fn render_field_for_declaration(
         return Err(invalid());
     }
     Ok(render)
+}
+
+pub fn render_field_backing_for_declaration(
+    declaration: &novarocks_type_contract::FunctionValueType,
+) -> Result<usize, String> {
+    let mut bounds = Bounds {
+        backing: 0,
+        wire: 0,
+        nodes: 0,
+    };
+    preflight(
+        declaration.value_type(),
+        declaration.data_type(),
+        true,
+        1,
+        &mut bounds,
+    )?;
+    Ok(bounds.backing)
 }
 
 fn build(value: &ValueTypeRef, layout: &D) -> Result<RenderField, String> {

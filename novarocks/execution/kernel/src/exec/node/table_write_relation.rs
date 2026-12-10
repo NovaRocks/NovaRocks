@@ -22,8 +22,8 @@
 //! kind-versus-nullability invariants — are defined once in
 //! `novarocks_spi::connector::write_stack::relation`, because the SQL planner,
 //! the execution engine, the backend, and the coordinator must all agree on them.
-//! This module adds only what is execution-local: the `SlotId` each column
-//! carries inside a [`Chunk`], and the two narrow ports below.
+//! This module adds the execution-local slot binding, fragment batch layout,
+//! and the two narrow codec ports below.
 //!
 //! `novarocks-execution` depends only on `novarocks-types` and `novarocks-spi`,
 //! and its dependency closure is forbidden from ever reaching the generated
@@ -33,7 +33,15 @@
 //!
 //! [`Chunk`]: crate::exec::chunk::Chunk
 
+use std::mem::size_of;
+
+use arrow::datatypes::Schema;
+use arrow::error::ArrowError;
+use novarocks_functions::selected_copy::null_array_buffer_capacity;
 use novarocks_spi::connector::ConnectorError;
+use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+
+use crate::exec::pipeline::operator::ConstructionFailure;
 use novarocks_spi::connector::write_stack::{
     ConnectorCommitFragment, ROOT_WRITE_RESULT_COLUMN_COUNT, RootWriteResultSchema,
     WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_INDEX,
@@ -145,6 +153,92 @@ const _: () = {
     assert!(WRITE_RELATION_ROW_COUNT_INDEX == 2);
     assert!(WRITE_RELATION_FRAGMENT_INDEX == 3);
 };
+
+/// One fragment must fit Arrow's signed Binary offset. The same check also
+/// proves that the value length fits the protocol's unsigned 32-bit extent.
+pub(crate) fn validate_fragment_extent(bytes: usize) -> Result<(), ArrowError> {
+    i32::try_from(bytes)
+        .map(|_| ())
+        .map_err(|_| ArrowError::OffsetOverflowError(bytes))
+}
+
+fn fragment_batch_layout_overflow() -> ExecutionFailure {
+    ConstructionFailure::Resource(LayoutResourceError::Arithmetic).into()
+}
+
+fn fragment_batch_bytes(schema: &Schema, rows: usize, payload: usize) -> ExecutionResult<usize> {
+    // Kind and target are dense, and every fragment has a value. Row count
+    // and all trailing columns are emitted as Arrow null arrays.
+    let fixed = rows
+        .checked_mul(size_of::<i8>() + size_of::<i32>() + size_of::<i32>())
+        .and_then(|bytes| bytes.checked_add(size_of::<i32>()))
+        .and_then(|bytes| bytes.checked_add(payload))
+        .ok_or_else(fragment_batch_layout_overflow)?;
+    schema
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            *index == WRITE_RELATION_ROW_COUNT_INDEX || *index >= WRITE_RELATION_COLUMN_COUNT
+        })
+        .try_fold(fixed, |bytes, (_, field)| {
+            let nulls = null_array_buffer_capacity(field.data_type(), rows)
+                .map_err(ExecutionFailure::from_domain)?;
+            bytes
+                .checked_add(nulls)
+                .ok_or_else(fragment_batch_layout_overflow)
+        })
+}
+
+/// Pick the longest representable prefix before building any output arrays.
+/// An indivisible first fragment can exceed the grouping target.
+pub(crate) fn fragment_batch_prefix(
+    schema: &Schema,
+    mut lengths: impl Iterator<Item = usize> + Clone,
+    target_bytes: usize,
+    offset_failure: impl FnOnce(ArrowError) -> ExecutionFailure,
+) -> ExecutionResult<(usize, usize)> {
+    let Some(first) = lengths.next() else {
+        return Ok((0, 0));
+    };
+    validate_fragment_extent(first).map_err(offset_failure)?;
+
+    let mut upper = 1;
+    let mut upper_payload = first;
+    for len in lengths.clone() {
+        let Some(payload) = upper_payload.checked_add(len) else {
+            break;
+        };
+        if payload > i32::MAX as usize || payload > target_bytes {
+            break;
+        }
+        upper += 1;
+        upper_payload = payload;
+    }
+    let upper_bytes = fragment_batch_bytes(schema, upper, upper_payload)?;
+    if upper == 1 || upper_bytes <= target_bytes {
+        return Ok((upper, upper_payload));
+    }
+
+    // Search the monotonically growing layout. Keep the iterator at the
+    // accepted prefix so each probe scans only the unresolved lengths.
+    let mut rows = 1;
+    let mut payload = first;
+    upper -= 1;
+    while rows < upper {
+        let next = rows + (upper - rows).div_ceil(2);
+        let mut tail = lengths.clone();
+        let next_payload = payload + tail.by_ref().take(next - rows).sum::<usize>();
+        if fragment_batch_bytes(schema, next, next_payload)? <= target_bytes {
+            rows = next;
+            payload = next_payload;
+            lengths = tail;
+        } else {
+            upper = next - 1;
+        }
+    }
+    Ok((rows, payload))
+}
 
 /// Execution-local slot binding of a plan-frozen writer multiplex schema.
 /// Auxiliary fields remain generic Arrow slots.

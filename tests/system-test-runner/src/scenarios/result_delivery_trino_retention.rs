@@ -85,7 +85,7 @@ impl Scenario for RetainedRoot {
         }
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        Ok(ScenarioLaunchConfig {
+        let mut launch = ScenarioLaunchConfig {
             rpc_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
@@ -94,7 +94,19 @@ impl Scenario for RetainedRoot {
                 backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
             },
             ..ScenarioLaunchConfig::default()
-        })
+        };
+        if self.mode == ProtocolMode::MinimumNewRow {
+            use novarocks_cluster_harness::{RoleFile, RoleTarget};
+            for index in 0..WORKERS {
+                launch.config_overlay.set(
+                    RoleTarget::Be(index),
+                    RoleFile::Sidecar,
+                    "novarocks.runtime.root-result-producer-positions",
+                    "4097".to_owned(),
+                );
+            }
+        }
+        Ok(launch)
     }
     fn test_session_plan(
         &self,
@@ -367,6 +379,36 @@ impl Scenario for RetainedRoot {
                 .handle()
                 .drain_query_lifecycle_statement_binding(observation, deadline)
         });
+        let accepted_end_ack = if self.mode == ProtocolMode::MinimumNewRow && verified.is_ok() {
+            (|| -> Result<()> {
+                use novarocks_failpoint::observation_marker::ROOT_ACK_ACCEPTED;
+                let identity = released
+                    .as_ref()
+                    .context("original Root identity is absent")?;
+                let log = context
+                    .handle()
+                    .be_current_log_contents(identity.backend_index)?;
+                let identity_field = format!("root={}", identity.root);
+                let receipt = log
+                    .lines()
+                    .find(|line| {
+                        line.contains(ROOT_ACK_ACCEPTED)
+                            && line
+                                .split_ascii_whitespace()
+                                .any(|field| field == identity_field)
+                            && line
+                                .split_ascii_whitespace()
+                                .any(|field| field == "accepted_consumed=3")
+                    })
+                    .context(
+                        "normal Coordinator never received an accepted ACK for the observed End",
+                    )?;
+                evidence["accepted_end_ack"] = json!(receipt);
+                Ok(())
+            })()
+        } else {
+            Ok(())
+        };
         let before_shutdown = serde_json::to_value(control.observation());
         let shutdown = context.shutdown();
         let before_serialized = before_shutdown
@@ -377,7 +419,7 @@ impl Scenario for RetainedRoot {
         let proxy = control.observation();
         evidence["proxy_after_shutdown"] = serde_json::to_value(&proxy)?;
         let owners = check_joined_proxy(&proxy, self.mode);
-        let owners = combine(owners, before_serialized);
+        let owners = combine(combine(owners, before_serialized), accepted_end_ack);
         let recorded = write(context, &evidence);
         let result = combine(
             combine(

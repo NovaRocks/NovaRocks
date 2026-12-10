@@ -121,11 +121,9 @@ NovaRocks 在发送端按桶加槽后继续沿用既有两级 hash。
    BE writer 和 finish 内存跟踪及 FE Internal 结果窗口准入。FE 对复制的载体和 Provider 解码图分别取得
    原作者的回执，解码对象真实退出后归还。写集规模、单片段、Iceberg 片段内部结构以及统计产物的固定
    条数与总量额度退出。格式、身份、字段类型与结构有效性继续验证，写入和 ANALYZE 共用统计产物规则。
-8. **分帧和其他所有权独立保留。** TableFinish 输出批与 FE 根结果记录组装各有 32 MiB 分帧边界。
-   TableWriter multiplex 行有独立的 16 MiB 分帧界限，统计产物单体与批也有原载体限制。
-   这些界限随各自的传输及结果表示一起治理，超出时由原边界报告类型化失败。writer handle、写入
-   schema、目标数、辅助通道和 tablet `WriteCommitEvidenceLimits` 的容量分析留给相应载体 owner。
-   提交 operation 账本与 CTAS/MV 回执附件持有自己的进程内事实，退出可晚于写集回执。
+8. **写入记录的批与传输。** TableWriter 和 TableFinish 按真实 Arrow 布局选择有序前缀，合法首行可以超过组批目标。
+   WriterResults exchange 按实际编码单元与发送、接收授予裁决。FE 沿原 Internal 窗口预付跨段 PWC1 和私有解码的 backing。
+   完整到达原写会话的文件进入原发布与可确认的清理账本。尚未到达的封存对象保留回收未决。
 
 ## 接受的妥协（诚实记录）
 
