@@ -802,9 +802,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    normal-close retention have no count/byte admission caps or early eviction.
    Process drain retires retained metadata without waiting for that horizon;
    it still joins every actual request, host action and physical holder.
-   Task status observation uses covered subscriptions with a mandatory
-   nonzero generation (`novarocks/native-adapter/src/task_protocol.rs`);
-   cursor-only generation-zero requests are refused.
+   Task status observation uses one covered stream per Participation. Each
+   subscription carries a nonzero generation and a source resume revision.
+   See [ADR-0315](docs/adr/ADR-0315-resume-task-observation-by-source-revision.md).
 5. Runtime-filter contributions and an operator's own counters ride
    `ReleaseParticipationAck`: release is the backend's own statement that every
    local task is a terminal record, and the Frontend Application drives it for every

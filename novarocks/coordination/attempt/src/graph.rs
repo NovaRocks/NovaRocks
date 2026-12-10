@@ -113,6 +113,7 @@ pub struct TaskGraph {
     tasks: BTreeMap<TaskId, TaskNode>,
     stages: BTreeMap<StageId, StageNode>,
     edges: BTreeMap<ExchangeEdgeId, EdgeNode>,
+    outbound: BTreeMap<TaskIdentity, Vec<ExchangeEdgeId>>,
     producer_stages: BTreeMap<StageId, BTreeSet<StageId>>,
     participations: BTreeSet<ParticipationRef>,
     seeds: BTreeMap<TaskId, FrozenCreation>,
@@ -199,6 +200,7 @@ impl TaskGraph {
             ));
         }
         let mut edges = BTreeMap::new();
+        let mut outbound = BTreeMap::<TaskIdentity, Vec<ExchangeEdgeId>>::new();
         let mut producer_stages = BTreeMap::<StageId, BTreeSet<StageId>>::new();
         for (key, edge) in input.edges {
             if edge.producers.is_empty() || edge.destinations.is_empty() {
@@ -231,6 +233,9 @@ impl TaskGraph {
                     }
                 }
             }
+            for &producer in &edge.producers {
+                outbound.entry(producer).or_default().push(key);
+            }
             producer_stages
                 .entry(edge.consumer_stage)
                 .or_default()
@@ -254,6 +259,7 @@ impl TaskGraph {
             tasks,
             stages,
             edges,
+            outbound,
             producer_stages,
             participations,
             seeds,
@@ -270,6 +276,9 @@ impl TaskGraph {
     }
     pub fn task(&self, id: TaskId) -> Option<&TaskNode> {
         self.tasks.get(&id)
+    }
+    pub(crate) fn outbound(&self, identity: TaskIdentity) -> &[ExchangeEdgeId] {
+        self.outbound.get(&identity).map_or(&[], Vec::as_slice)
     }
     pub fn tasks(&self) -> impl ExactSizeIterator<Item = &TaskNode> {
         self.tasks.values()

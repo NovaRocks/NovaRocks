@@ -273,6 +273,19 @@ async fn encode_and_send(
         return BodyOutcome::LocalFailure(novarocks_workload_control::WorkError::Conflict);
     }
     let request = requests.pop().expect("one same-method original run");
+    let control = matches!(&request.request, wire::EncodedMethodRequest::Control(_));
+    let method = wire::apply_method(control);
+    let response_max = captures.client.method_message_limits(method).1;
+    if request.request.response_max_bytes() != response_max as u64 {
+        for item in pending {
+            local_refusal(
+                &captures.reports,
+                item,
+                OperationOutcome::InvalidStateOrRequest,
+            );
+        }
+        return BodyOutcome::LocalFailure(novarocks_workload_control::WorkError::Conflict);
+    }
     let actual = match &request.request {
         wire::EncodedMethodRequest::Ordinary(value) => prost::Message::encoded_len(value),
         wire::EncodedMethodRequest::Control(value) => prost::Message::encoded_len(value),
@@ -310,14 +323,10 @@ async fn encode_and_send(
         wire::EncodedMethodRequest::Ordinary(value) => value.operations.len(),
         wire::EncodedMethodRequest::Control(value) => value.operations.len(),
     };
-    let control = matches!(&request.request, wire::EncodedMethodRequest::Control(_));
     let reply_plan =
         novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
             original_count,
-            captures
-                .transport
-                .message_limits()
-                .response_max_bytes(control),
+            response_max,
         )
         .expect("the same original reply layout was registered before admission");
     let result = super::execute::send_operations_in(

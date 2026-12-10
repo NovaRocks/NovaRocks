@@ -185,15 +185,15 @@ use novarocks_execution::task_execution::{
     FetchTaskDynamicFilters, LeaseSequence, LeaseValidFor, ParticipationConvergenceReceipt,
     ParticipationConvergenceState, ParticipationConvergenceVersion, ParticipationReceipt,
     ParticipationState, QuiesceParticipationReceipt, RenewParticipationLease,
-    TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion, TaskDomainUpdate,
-    TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion, UpdateTask,
+    TaskConvergenceReceipt, TaskConvergenceVersion, TaskDomainUpdate, TaskOutputFacts, TaskState,
+    TaskStatus, TaskStatusVersion, UpdateTask,
 };
 use novarocks_proto::{catalog, filter};
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::domain::{WireContent, WireCredential};
 use novarocks_task_codec::operation::{
-    CoveredCatchUpComplete, CoveredObservationBookmark, decode_covered_subscribe_task_status,
-    encode_covered_status_event, encode_operation_outcome, encode_participation_ack,
+    CoveredCatchUpComplete, CoveredObservationBookmark, decode_revision_status_subscription,
+    encode_operation_outcome, encode_participation_ack, encode_revision_status_event,
 };
 use novarocks_task_codec::operation::{
     ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
@@ -601,6 +601,7 @@ struct SingleRootLifecycle {
     participation: Option<ParticipationRef>,
     ticket_issued: bool,
     revision: u64,
+    generation: Option<NonZeroU64>,
     running_revision: Option<u64>,
     status_revision: Option<u64>,
     task_revision: Option<u64>,
@@ -752,7 +753,7 @@ impl SingleRootLifecycle {
         fact: CoveredStatusStreamFact,
         source_revision: Option<u64>,
     ) -> proto::TaskStatusStreamEvent {
-        encode_covered_status_event(&CoveredStatusStreamEvent {
+        encode_revision_status_event(&CoveredStatusStreamEvent {
             fact,
             source_revision,
         })
@@ -977,6 +978,7 @@ impl TaskWirePeer {
             .expect("enabled fixed single-root script");
         let mut receipts = Vec::with_capacity(request.operations.len());
         for (wire, operation) in request.operations.iter().zip(decoded) {
+            let original_revision = script.revision;
             let mut finish = false;
             let mut fence = false;
             let mut release = false;
@@ -1123,22 +1125,23 @@ impl TaskWirePeer {
                         // Freeze the actual first decision, including its
                         // state and accepted membership. Later close state
                         // cannot rewrite an ACK or catch-up snapshot.
-                        script.quiesce = Some(QuiesceParticipationReceipt::new(
+                        let revision = script.next_revision();
+                        script.quiesce_revision = Some(revision);
+                        script.quiesce = Some(QuiesceParticipationReceipt::new_with_fence(
                             quiesce.participation(),
-                            1, // The production first immutable QuiesceDecision fence is 1.
-                            script.created_tasks(),
+                            NonZeroU64::new(revision).unwrap(),
+                            script.created_tasks().len() as u64,
                             if script.abort_cause.is_some() {
                                 ParticipationState::Aborting
                             } else {
                                 ParticipationState::Quiescing
                             },
                         ));
-                        script.quiesce_revision = Some(script.next_revision());
                     } else {
                         outcome = OperationOutcome::Idempotent;
                     }
                     Some(proto::task_operation_verdict::Ack::QuiesceParticipation(
-                        codec::encode_quiesce_ack(script.quiesce_receipt())
+                        codec::encode_revision_quiesce_ack(script.quiesce_receipt())
                             .expect("the exact single-root admission fence encodes"),
                     ))
                 }
@@ -1264,8 +1267,17 @@ impl TaskWirePeer {
                     script.participation_revision,
                 );
                 Self::queue_single_root_frame(held, frame)?;
-                // Real server EOF after the queued original strong fact. This
-                // is not an FE SubscriptionExited or actual-exit input.
+            }
+            if script.revision > original_revision
+                && let Some(generation) = script.generation
+            {
+                Self::queue_single_root_frame(
+                    held,
+                    revision_bookmark(generation, script.revision),
+                )?;
+            }
+            if release {
+                // Real server EOF after the ordered facts and Bookmark.
                 held.clear();
             }
             receipts.push(proto::TaskOperationReceipt {
@@ -1318,7 +1330,7 @@ impl TaskWirePeer {
         if three_tasks {
             return self.subscribe_three_task_root(request, close_after_initial);
         }
-        let decoded = decode_covered_subscribe_task_status(
+        let decoded = decode_revision_status_subscription(
             &request,
             FieldPath::root("single_root_subscription"),
         )
@@ -1333,88 +1345,44 @@ impl TaskWirePeer {
             .as_mut()
             .expect("enabled fixed single-root script");
         script.bind_participation(decoded.participation)?;
-        if decoded
-            .required_identities
-            .iter()
-            .any(|task| *task != script.root)
-            || decoded
-                .status_cursors
-                .iter()
-                .any(|cursor| cursor.identity() != script.root)
-            || decoded
-                .task_convergence_cursors
-                .iter()
-                .any(|cursor| cursor.identity() != script.root)
-            || held.iter().any(|sender| !sender.is_closed())
-        {
+        let resume = decoded.resume_revision;
+        if resume > script.revision || held.iter().any(|sender| !sender.is_closed()) {
             return Err(Status::failed_precondition(
-                "single-root subscription has a foreign task or live predecessor",
-            ));
-        }
-        let status_version = decoded
-            .status_cursors
-            .iter()
-            .find_map(|cursor| cursor.current_version());
-        let task_version = decoded
-            .task_convergence_cursors
-            .iter()
-            .find_map(|cursor| cursor.current_version());
-        let participation_version = decoded
-            .participation_cursor
-            .and_then(|cursor| cursor.current_version());
-        if status_version
-            .is_some_and(|version| !script.created || version > script.current_status().version())
-            || task_version.is_some_and(|version| {
-                script.task_revision.is_none() || version > TaskConvergenceVersion::FIRST
-            })
-            || participation_version.is_some_and(|version| {
-                !script.released || version > ParticipationConvergenceVersion::FIRST
-            })
-            || decoded
-                .quiesce_cursor
-                .and_then(|cursor| cursor.fence_version)
-                .is_some_and(|version| script.quiesce.is_none() || version.get() > 1)
-        {
-            return Err(Status::failed_precondition(
-                "single-root subscription cursor is ahead of its retained fact",
+                "single-root subscription has a future revision or live predecessor",
             ));
         }
         held.clear();
-        // Initial facts carry no live source revision. The exact original
-        // catch-up cut below separates snapshot replay from later live frames.
-        if script.created {
-            let status = if status_version == Some(script.current_status().version()) {
-                CoveredStatusStreamFact::StatusUnchanged(script.root)
-            } else {
-                CoveredStatusStreamFact::Status(script.current_status())
-            };
+        script.generation = Some(decoded.generation);
+        if script
+            .status_revision
+            .or(script.running_revision)
+            .is_some_and(|revision| revision > resume)
+        {
             sender
-                .try_send(Ok(script.frame(status, None)))
-                .expect("fixed snapshot fits");
-            if script.task_revision.is_some() {
-                let task = if task_version == Some(TaskConvergenceVersion::FIRST) {
-                    CoveredStatusStreamFact::TaskConvergenceUnchanged(script.root)
-                } else {
-                    CoveredStatusStreamFact::TaskConvergence(
-                        TaskConvergenceReceipt::actual_stopped(
-                            script.root,
-                            TaskConvergenceVersion::FIRST,
-                            novarocks_execution_contract::TaskExecutionCounters::default(),
-                        ),
-                    )
-                };
-                sender
-                    .try_send(Ok(script.frame(task, None)))
-                    .expect("fixed snapshot fits");
-            }
-        } else if !decoded.required_identities.is_empty() || !decoded.status_cursors.is_empty() {
-            sender
-                .try_send(Ok(
-                    script.frame(CoveredStatusStreamFact::Unknown(script.root), None)
-                ))
-                .expect("fixed absence snapshot fits");
+                .try_send(Ok(script.frame(
+                    CoveredStatusStreamFact::Status(script.current_status()),
+                    None,
+                )))
+                .expect("fixed status snapshot fits");
         }
-        if script.quiesce.is_some() {
+        if script
+            .task_revision
+            .is_some_and(|revision| revision > resume)
+        {
+            let task =
+                CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+                    script.root,
+                    TaskConvergenceVersion::FIRST,
+                    novarocks_execution_contract::TaskExecutionCounters::default(),
+                ));
+            sender
+                .try_send(Ok(script.frame(task, None)))
+                .expect("fixed Task convergence snapshot fits");
+        }
+        if script
+            .quiesce_revision
+            .is_some_and(|revision| revision > resume)
+        {
             sender
                 .try_send(Ok(script.frame(
                     CoveredStatusStreamFact::Quiesce(script.quiesce_receipt().clone()),
@@ -1422,7 +1390,9 @@ impl TaskWirePeer {
                 )))
                 .expect("fixed fence snapshot fits");
         }
-        if script.released && participation_version != Some(ParticipationConvergenceVersion::FIRST)
+        if script
+            .participation_revision
+            .is_some_and(|revision| revision > resume)
         {
             sender
                 .try_send(Ok(script.frame(
@@ -1442,6 +1412,9 @@ impl TaskWirePeer {
                 None,
             )))
             .expect("fixed catch-up cut fits the original channel");
+        sender
+            .try_send(Ok(revision_bookmark(decoded.generation, script.revision)))
+            .expect("fixed Bookmark fits the original channel");
         if !script.released && !close_after_initial {
             held.push(sender);
         }
@@ -1587,8 +1560,8 @@ impl NovaRocksGrpc for TaskWirePeer {
             return Err(Self::rejected("wrong endpoint domain"));
         }
         self.state.lock().expect("peer state").control_requests += 1;
+        let request = request.into_inner();
         let operations = request
-            .into_inner()
             .operations
             .into_iter()
             .map(|operation| {
@@ -1638,6 +1611,7 @@ impl NovaRocksGrpc for TaskWirePeer {
             })
             .collect();
         self.apply_operations(Request::new(proto::ApplyTaskOperationsRequest {
+            response_max_bytes: request.response_max_bytes,
             operations,
         }))
         .await
@@ -2223,6 +2197,7 @@ impl Loopback {
             participation: None,
             ticket_issued: false,
             revision: 0,
+            generation: None,
             running_revision: None,
             status_revision: None,
             task_revision: None,
@@ -2397,6 +2372,12 @@ impl Loopback {
         script.assign_terminal_revisions();
         for frame in script.terminal_frames() {
             TaskWirePeer::queue_single_root_frame(held, frame)?;
+        }
+        if let Some(generation) = script.generation {
+            TaskWirePeer::queue_single_root_frame(
+                held,
+                revision_bookmark(generation, script.revision),
+            )?;
         }
         Ok(())
     }
@@ -3020,6 +3001,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
     .unwrap();
     let error = data
         .apply_task_control_operations(proto::ApplyTaskControlOperationsRequest {
+            response_max_bytes: 0,
             operations: Vec::new(),
         })
         .await
@@ -3036,6 +3018,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
     .unwrap();
     let error = control
         .apply_task_operations(proto::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: Vec::new(),
         })
         .await
@@ -3712,8 +3695,6 @@ fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
         256 * 1024 * 1024,
         4,
         512 * 1024 * 1024,
-        1,
-        2,
         Duration::from_secs(1),
     )
     .expect("one ordinary and one control batch fit");
@@ -4092,6 +4073,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
     // old cancellation fixture would exercise the separate Control lane.
     let intent = update_intent(1, backend, 1);
     let wire = proto::ApplyTaskOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![encode_operation(&intent).map_err(anyhow::Error::msg)?],
     };
     let encoded = prost::Message::encode_to_vec(&wire);
@@ -4211,6 +4193,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
             "h2 protocol error: http2 error",
         ));
     let request = proto::ApplyTaskOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![
             encode_operation(&update_intent(1, backend, 1)).map_err(anyhow::Error::msg)?,
         ],
@@ -4430,7 +4413,6 @@ fn the_transport_status_classification_is_exact() {
         tonic::Code::PermissionDenied,
         tonic::Code::FailedPrecondition,
         tonic::Code::Aborted,
-        tonic::Code::OutOfRange,
         tonic::Code::Unimplemented,
         tonic::Code::Internal,
         tonic::Code::DataLoss,
@@ -4442,6 +4424,10 @@ fn the_transport_status_classification_is_exact() {
             "{code:?} must not be resent"
         );
     }
+    assert_eq!(
+        classify_apply_status(&Status::out_of_range("actual frame exceeds response limit")),
+        OperationDispatchResult::ApplyReplyContractViolation,
+    );
     assert!(matches!(
         classify_channel_error(&ChannelAcquisitionError::fatal("bad material")),
         OperationDispatchResult::NonWorkerRejected
@@ -4452,9 +4438,65 @@ fn the_transport_status_classification_is_exact() {
     ));
 }
 
+#[test]
+fn reply_capacity_verdict_is_a_known_unapplied_worker_result() {
+    use novarocks_attempt::input::{OperationReplyResult, SendGeneration};
+    use novarocks_coordination_types::AttemptActionId;
+
+    let operation_id = TaskOperationId::new_v7();
+    let backend = WorkerProcessId::new_v7();
+    let sent = SentOperation {
+        operation_id,
+        kind: OperationKind::CreateTask,
+        establish_participation: None,
+        lease_renewal: false,
+        address: AckAddress::Task(identity(1, backend)),
+    };
+    let response = proto::ApplyTaskOperationsResponse {
+        receipts: vec![codec::encode_reply_capacity_refusal(operation_id)],
+    };
+    let headers = decode_operation_receipts(&response, &[operation_id]).unwrap();
+    let ack = project_acknowledgement(&sent, &headers[0], &response.receipts[0]).acknowledgement;
+    assert!(!ack.is_applied());
+    assert_eq!(
+        ack.worker_outcome(),
+        Some(OperationOutcome::ReplyCapacityExceeded)
+    );
+    assert_eq!(
+        crate::task_execution::operation::coordinator_action(ack.dispatch_result()),
+        crate::task_execution::operation::CoordinatorAction::FailAttempt,
+    );
+    let original = ack
+        .attempt_observation(
+            operation_id,
+            SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(
+        original.reply.result,
+        OperationReplyResult::Worker(ref result)
+            if result.outcome() == OperationOutcome::ReplyCapacityExceeded
+    ));
+}
+
 // -----------------------------------------------------------------------
 // The status subscription
 // -----------------------------------------------------------------------
+
+fn revision_bookmark(generation: NonZeroU64, revision: u64) -> proto::TaskStatusStreamEvent {
+    encode_revision_status_event(&CoveredStatusStreamEvent {
+        fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
+            generation: generation.get(),
+            sequence: revision + 1,
+            covered_prefix: revision,
+            source_cut: revision,
+        }),
+        source_revision: None,
+    })
+    .unwrap()
+}
 
 fn convergence_receipt(participation: ParticipationRef) -> ParticipationConvergenceReceipt {
     ParticipationConvergenceReceipt::new(
@@ -4464,72 +4506,21 @@ fn convergence_receipt(participation: ParticipationRef) -> ParticipationConverge
     )
 }
 
-#[test]
-fn covered_unchanged_requires_the_exact_requested_identity() {
-    use super::wire::{CoveredRequestedVersions, validate_covered_event_participation};
-    let backend = WorkerProcessId::new_v7();
-    let participation = participation(backend);
-    let requested = identity(1, backend);
-    let other = identity(2, backend);
-    let request = DecodedCoveredSubscription {
+fn covered_validation_request(participation: ParticipationRef) -> RevisionStatusSubscription {
+    RevisionStatusSubscription {
         participation,
         generation: NonZeroU64::new(3).unwrap(),
-        status_cursors: vec![TaskStatusCursor::at(requested, TaskStatusVersion::FIRST)],
-        task_convergence_cursors: vec![TaskConvergenceCursor::at(
-            requested,
-            TaskConvergenceVersion::FIRST,
-        )],
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: vec![requested, other],
-    };
-    for fact in [
-        CoveredStatusStreamFact::StatusUnchanged(other),
-        CoveredStatusStreamFact::TaskConvergenceUnchanged(other),
-    ] {
-        let event = CoveredStatusStreamEvent {
-            fact,
-            source_revision: None,
-        };
-        assert!(
-            validate_covered_event_participation(
-                &request,
-                &CoveredRequestedVersions::from_request(&request),
-                &event
-            )
-            .is_err()
-        );
-    }
-}
-
-fn covered_validation_request(
-    participation: ParticipationRef,
-    task: TaskIdentity,
-) -> DecodedCoveredSubscription {
-    DecodedCoveredSubscription {
-        participation,
-        generation: NonZeroU64::new(3).unwrap(),
-        status_cursors: vec![TaskStatusCursor::at(task, TaskStatusVersion::FIRST)],
-        task_convergence_cursors: vec![TaskConvergenceCursor::at(
-            task,
-            TaskConvergenceVersion::FIRST,
-        )],
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: vec![task],
+        resume_revision: 0,
     }
 }
 
 #[test]
 fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
-    use super::wire::{
-        CoveredEventValidationError, CoveredRequestedVersions, validate_covered_event_participation,
-    };
+    use super::wire::{CoveredEventValidationError, validate_covered_event_participation};
     let backend = WorkerProcessId::new_v7();
     let exact_participation = participation(backend);
     let exact_task = identity(1, backend);
-    let request = covered_validation_request(exact_participation, exact_task);
-    let requested_versions = CoveredRequestedVersions::from_request(&request);
+    let request = covered_validation_request(exact_participation);
     let other_query =
         QueryExecutionId::new(QueryId::new(91, 92), AttemptId::new(1).unwrap()).unwrap();
     for (query, process, expected) in [
@@ -4550,10 +4541,6 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
             ParticipationRef::new(query, exact_participation.coordinator_process_id(), process);
         let facts = [
             CoveredStatusStreamFact::Status(status_at(foreign_task, TaskStatusVersion::FIRST)),
-            CoveredStatusStreamFact::Gone(foreign_task),
-            CoveredStatusStreamFact::Unknown(foreign_task),
-            CoveredStatusStreamFact::StatusUnchanged(foreign_task),
-            CoveredStatusStreamFact::TaskConvergenceUnchanged(foreign_task),
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 foreign_task,
                 TaskConvergenceVersion::FIRST,
@@ -4562,17 +4549,10 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
             CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
                 foreign_participation,
             )),
-            CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new(
+            CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
                 foreign_participation,
+                NonZeroU64::MIN,
                 1,
-                vec![exact_task],
-                ParticipationState::Quiescing,
-            )),
-            // A correct Participation cannot launder a foreign accepted member.
-            CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new(
-                exact_participation,
-                1,
-                vec![foreign_task],
                 ParticipationState::Quiescing,
             )),
         ];
@@ -4581,7 +4561,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
                 fact,
                 source_revision: None,
             };
-            let error = validate_covered_event_participation(&request, &requested_versions, &event)
+            let error = validate_covered_event_participation(&request, &event)
                 .expect_err("foreign identity must be rejected");
             assert_eq!(error, expected, "{event:?}");
         }
@@ -4593,17 +4573,16 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
     );
     for fact in [
         CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(foreign_coordinator)),
-        CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new(
+        CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
             foreign_coordinator,
+            NonZeroU64::MIN,
             1,
-            vec![exact_task],
             ParticipationState::Quiescing,
         )),
     ] {
         assert_eq!(
             validate_covered_event_participation(
                 &request,
-                &requested_versions,
                 &CoveredStatusStreamEvent {
                     fact,
                     source_revision: None
@@ -4616,16 +4595,11 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
 }
 
 #[test]
-fn covered_version_and_generation_violations_remain_protocol_rejections() {
-    use super::wire::{
-        CoveredEventValidationError, CoveredRequestedVersions, validate_covered_event_participation,
-    };
+fn covered_generation_violations_are_protocol_rejections() {
+    use super::wire::{CoveredEventValidationError, validate_covered_event_participation};
     let backend = WorkerProcessId::new_v7();
-    let request = covered_validation_request(participation(backend), identity(1, backend));
-    let versions = CoveredRequestedVersions::from_request(&request);
+    let request = covered_validation_request(participation(backend));
     for fact in [
-        CoveredStatusStreamFact::StatusUnchanged(identity(2, backend)),
-        CoveredStatusStreamFact::TaskConvergenceUnchanged(identity(2, backend)),
         CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
             generation: 4,
             initial_cut: 1,
@@ -4643,15 +4617,13 @@ fn covered_version_and_generation_violations_remain_protocol_rejections() {
         };
         assert!(
             matches!(
-                validate_covered_event_participation(&request, &versions, &event).unwrap_err(),
+                validate_covered_event_participation(&request, &event).unwrap_err(),
                 CoveredEventValidationError::Protocol(_)
             ),
             "{event:?}"
         );
     }
     for fact in [
-        CoveredStatusStreamFact::StatusUnchanged(identity(1, backend)),
-        CoveredStatusStreamFact::TaskConvergenceUnchanged(identity(1, backend)),
         CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
             generation: 3,
             initial_cut: 1,
@@ -4667,7 +4639,7 @@ fn covered_version_and_generation_violations_remain_protocol_rejections() {
             fact,
             source_revision: None,
         };
-        validate_covered_event_participation(&request, &versions, &event)
+        validate_covered_event_participation(&request, &event)
             .expect("exact version and generation remain valid");
     }
 }
@@ -4720,8 +4692,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
         256 * 1024 * 1024,
         4,
         512 * 1024 * 1024,
-        1,
-        2,
         Duration::from_secs(1),
     )
     .unwrap();

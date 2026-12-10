@@ -526,14 +526,19 @@ impl Aborts {
             row.failed_closed = true;
             result.settlement = settlement(row.request, guard, AbortIssueSettlement::FailedClosed);
             result.domain = Err(
-                if reply.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
+                if matches!(
+                    reply.worker_outcome(),
+                    Some(OperationOutcome::OwnerFailed | OperationOutcome::ReplyCapacityExceeded)
+                ) {
                     TaskExecutionError::OperationFailed {
                         task: None,
                         create_rejected_without_custody: false,
                         participation,
                         operation_id: operation,
                         kind: OperationKind::AbortParticipation,
-                        rejection: reply.worker_header().expect("original OwnerFailed verdict"),
+                        rejection: reply
+                            .worker_header()
+                            .expect("original Worker failure verdict"),
                     }
                 } else if reply.worker_outcome().is_none() {
                     crate::error::dispatch_rejection(reply, OperationKind::AbortParticipation)

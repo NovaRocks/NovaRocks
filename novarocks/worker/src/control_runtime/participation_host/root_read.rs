@@ -101,6 +101,7 @@ pub(super) struct DeferredRootRequest {
     pub(super) binding_refusal: Option<super::requests::TaskRequestBindPartial>,
     pub(super) direct_outer: Option<novarocks_control_runtime::obligation::ReservationObligation>,
 }
+#[derive(Default)]
 struct RootSlot {
     // Installation transfers this original channel; task_retired separately
     // proves that its Task causal prefix may be bypassed for EOF replay.
@@ -115,18 +116,17 @@ struct RootSlot {
     cut_notified_again: bool,
 }
 pub(in crate::control_runtime) struct RootReadState {
-    max_roots: usize,
     per_root: usize,
     roots: BTreeMap<TaskIdentity, RootSlot>,
     cut_ready: novarocks_control_runtime_core::fair_queue::FairWorkQueue<TaskIdentity, ()>,
 }
 impl RootReadState {
-    pub(in crate::control_runtime) fn new(max_roots: usize, per_root: usize) -> Self {
+    pub(in crate::control_runtime) fn new(per_root: usize) -> Self {
         Self {
-            max_roots,
             per_root,
             roots: BTreeMap::new(),
-            cut_ready: novarocks_control_runtime_core::fair_queue::FairWorkQueue::new(max_roots, 1),
+            cut_ready:
+                novarocks_control_runtime_core::fair_queue::FairWorkQueue::with_per_group_limit(1),
         }
     }
     pub(super) fn reserve(
@@ -134,28 +134,7 @@ impl RootReadState {
         task: TaskIdentity,
         work: ScopedWorkRef,
     ) -> Result<(), RootReadError> {
-        if !self.roots.contains_key(&task) {
-            if self.roots.len() >= self.max_roots {
-                return Err(root_position_capacity(
-                    self.max_roots,
-                    self.roots.len(),
-                    novarocks_execution_contract::failure::ResourceScope::Query,
-                ));
-            }
-            self.roots.insert(
-                task,
-                RootSlot {
-                    retained: None,
-                    task_retired: false,
-                    readers: BTreeSet::new(),
-                    cut_waiters: BTreeSet::new(),
-                    cut_after: None,
-                    cut_until: None,
-                    cut_notified_again: false,
-                },
-            );
-        }
-        let row = self.roots.get_mut(&task).expect("same original Root slot");
+        let row = self.roots.entry(task).or_default();
         if row.readers.len() >= self.per_root {
             return Err(root_position_capacity(
                 self.per_root,
@@ -294,31 +273,7 @@ impl RootReadState {
         if root.participation() != participation || !root.matches_scope(scope) {
             return Err((RootReadError::WrongOwner, root));
         }
-        if !self.roots.contains_key(&task) {
-            if self.roots.len() >= self.max_roots {
-                return Err((
-                    root_position_capacity(
-                        self.max_roots,
-                        self.roots.len(),
-                        novarocks_execution_contract::failure::ResourceScope::Query,
-                    ),
-                    root,
-                ));
-            }
-            self.roots.insert(
-                task,
-                RootSlot {
-                    retained: None,
-                    task_retired: false,
-                    readers: BTreeSet::new(),
-                    cut_waiters: BTreeSet::new(),
-                    cut_after: None,
-                    cut_until: None,
-                    cut_notified_again: false,
-                },
-            );
-        }
-        let row = self.roots.get_mut(&task).expect("same actual retired Root");
+        let row = self.roots.entry(task).or_default();
         if row.retained.is_some() {
             return Err((RootReadError::WrongOwner, root));
         }

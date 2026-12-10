@@ -80,8 +80,6 @@ impl QualificationFixture {
             TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
             4,
             TransportBudget::DEFAULT.max_backend_queued_bytes(),
-            1,
-            2,
             Duration::from_secs(1),
         )
         .unwrap();

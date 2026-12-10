@@ -60,9 +60,9 @@ pub struct WorkerNodeMetricsSnapshot {
     pub participations: u64,
 }
 impl WorkerNodeMetricsSnapshot {
-    pub(super) fn sample(ledger: &RuntimeLedger, participations: usize) -> Self {
+    pub(super) fn sample(ledger: &RuntimeLedger, participations: usize, active_tasks: u64) -> Self {
         Self {
-            active_tasks: ledger.used(Dimension::ActiveTasks.id()),
+            active_tasks,
             preparing_tasks: ledger.used(Dimension::PreparingTasks.id()),
             preparing_bytes: ledger.used(Dimension::PreparingBytes.id()),
             requests: ledger.used(Dimension::Requests.id()),
@@ -169,12 +169,12 @@ impl WorkerExecutionQuiescenceSnapshot {
         ledger: &RuntimeLedger,
         participations_with_execution_custody: u64,
         participation_records: usize,
+        active_tasks: u64,
         root: crate::root_result_channel::RootOwnershipSnapshot,
     ) -> Option<Self> {
         let charges = ledger
             .try_capacity_usage(
                 [
-                    Dimension::ActiveTasks.id(),
                     Dimension::PreparingTasks.id(),
                     Dimension::PreparingBytes.id(),
                     Dimension::Requests.id(),
@@ -183,10 +183,10 @@ impl WorkerExecutionQuiescenceSnapshot {
             )
             .ok()??;
         Some(Self {
-            active_tasks: charges.used[0],
-            preparing_tasks: charges.used[1],
-            preparing_bytes: charges.used[2],
-            requests: charges.used[3],
+            active_tasks,
+            preparing_tasks: charges.used[0],
+            preparing_bytes: charges.used[1],
+            requests: charges.used[2],
             participation_records: u64::try_from(participation_records).ok()?,
             participations_with_execution_custody,
             root_producers_running: u64::try_from(root.producers_running).ok()?,

@@ -30,8 +30,8 @@ use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::{
     operation::{
         DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
-        encode_participation_ack, encode_participation_admission_ticket_ack, encode_quiesce_ack,
-        encode_receipt, encode_release_ack,
+        encode_participation_ack, encode_participation_admission_ticket_ack, encode_receipt,
+        encode_release_ack, encode_revision_quiesce_ack,
     },
     status::encode_task_status,
 };
@@ -489,6 +489,26 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             }
         }
     }
+    fn release_reply_bound(
+        &self,
+        participation: ParticipationRef,
+    ) -> novarocks_task_codec::operation::wire_size::SizeResult {
+        use novarocks_task_codec::operation::wire_size::{
+            release_ack_body_bound, release_operation_reply_bound,
+        };
+        let telemetry = match self.control.sealed_release_evidence(participation) {
+            Some(evidence) => evidence
+                .runtime_filter()
+                .map(|original| original.encoded_len()),
+            None => self.participation_host.release_telemetry_bound(
+                participation,
+                self.control
+                    .release_filter_declaration_frozen(participation),
+            )?,
+        };
+        release_operation_reply_bound(release_ack_body_bound(participation, telemetry)?)
+    }
+
     async fn observe_admission_ticket(
         &self,
         operation: TaskOperationId,
@@ -773,7 +793,7 @@ fn project_participation(
         ),
         (ReplyKind::Quiesce, WorkerParticipationReplyBody::Quiesce { outcome, receipt }) => (
             *outcome,
-            Ack::QuiesceParticipation(encode_quiesce_ack(receipt).ok_or_else(|| {
+            Ack::QuiesceParticipation(encode_revision_quiesce_ack(receipt).ok_or_else(|| {
                 Status::internal("original Quiesce acknowledgement has no wire state")
             })?),
         ),

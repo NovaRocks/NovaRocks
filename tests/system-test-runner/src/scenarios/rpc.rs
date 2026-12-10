@@ -30,6 +30,11 @@ use std::sync::Arc;
 
 pub(super) const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
 
+pub(super) const RAW_ORDINARY_RESPONSE_MAX_BYTES: u64 =
+    novarocks_task_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64;
+pub(super) const RAW_CONTROL_RESPONSE_MAX_BYTES: u64 =
+    novarocks_task_codec::TransportMessageLimits::DEFAULT.control_response_max_bytes as u64;
+
 pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::ParticipationRef {
     proto::ParticipationRef {
         query_execution_id: Some(proto::QueryExecutionId {
@@ -194,7 +199,10 @@ pub(super) fn raw_apply_task_operations_until(
         connector,
         "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
         authorization,
-        proto::ApplyTaskOperationsRequest { operations },
+        proto::ApplyTaskOperationsRequest {
+            response_max_bytes: RAW_ORDINARY_RESPONSE_MAX_BYTES,
+            operations,
+        },
         deadline,
     )
 }

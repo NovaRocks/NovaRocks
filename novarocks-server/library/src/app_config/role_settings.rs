@@ -275,8 +275,6 @@ pub(crate) fn apply_runtime_and_state(
         "task-query-worker-max-queued-bytes" => task_query_backend_max_queued_bytes: "Bytes",
         "task-worker-max-queued-operations" => task_backend_max_queued_operations: "Count",
         "task-worker-max-queued-bytes" => task_backend_max_queued_bytes: "Bytes",
-        "task-max-tasks-per-participation" => task_max_tasks_per_participation: "Count",
-        "task-max-active-tasks-per-worker" => task_max_active_tasks_per_backend: "Count",
         "task-operation-queue-residence-ms" => task_operation_queue_residence_ms: "Milliseconds",
         "task-operation-create-wait-cap-ms" => task_operation_create_wait_cap_ms: "Milliseconds",
         "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",

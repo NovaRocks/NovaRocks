@@ -36,9 +36,8 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{TaskConvergenceCursor, TaskStatusCursor, TaskStatusVersion};
 use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::operation::decode_covered_subscribe_task_status;
+use novarocks_task_codec::operation::decode_revision_status_subscription;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{
     future::poll_fn,
@@ -121,18 +120,10 @@ async fn actual_covered_rpc_abort_keeps_original_publisher_until_future_destruct
         ..f.key
     };
     let phase = f.phase(3);
-    let task = f.input.root_binding().root();
     let request = Arc::new(SubscriptionRequest {
         participation: key.participation,
         generation: key.generation,
-        status_cursors: Box::new([TaskStatusCursor::at(task, TaskStatusVersion::FIRST)]),
-        task_convergence_cursors: Box::new([TaskConvergenceCursor::at(
-            task,
-            novarocks_execution_contract::TaskConvergenceVersion::FIRST,
-        )]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([task]),
+        resume: 0,
     });
     let generation = source.prepare(request.clone(), &phase).unwrap();
     let other = StreamKey {
@@ -245,34 +236,14 @@ async fn actual_covered_rpc_abort_keeps_original_publisher_until_future_destruct
     .await
     .unwrap();
     let wire = peer.subscription_requests().pop().unwrap();
-    let decoded = decode_covered_subscribe_task_status(
+    let decoded = decode_revision_status_subscription(
         &wire,
         FieldPath::root("same_original_backend_request"),
     )
     .unwrap();
     assert_eq!(decoded.participation, request.participation);
     assert_eq!(decoded.generation, request.generation);
-    assert_eq!(
-        decoded.status_cursors.as_slice(),
-        request.status_cursors.as_ref()
-    );
-    assert_eq!(
-        decoded.task_convergence_cursors.as_slice(),
-        request.task_convergence_cursors.as_ref()
-    );
-    assert_eq!(
-        decoded.required_identities.as_slice(),
-        request.required_identities.as_ref()
-    );
-    assert_eq!(decoded.participation_cursor, request.participation_cursor);
-    assert_eq!(
-        decoded
-            .quiesce_cursor
-            .map(|cursor| (cursor.participation, cursor.fence_version)),
-        request
-            .quiesce_cursor
-            .map(|cursor| (cursor.participation, cursor.fence_version))
-    );
+    assert_eq!(decoded.resume_revision, request.resume);
     source.close_generation(key.generation).unwrap();
     tokio::time::timeout(Duration::from_secs(2), hold.entered.notified())
         .await

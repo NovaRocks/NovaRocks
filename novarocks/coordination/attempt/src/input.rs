@@ -96,13 +96,9 @@ pub struct ObservationFailure {
 )]
 pub enum ObservationFact {
     Status(TaskStatus),
-    Gone(TaskIdentity),
     ParticipationConvergence(ParticipationConvergenceReceipt),
     TaskConvergence(TaskConvergenceReceipt),
     Quiesce(Arc<QuiesceParticipationReceipt>),
-    StatusUnchanged(TaskIdentity),
-    TaskConvergenceUnchanged(TaskIdentity),
-    Unknown(TaskIdentity),
     CatchUpComplete {
         generation: u64,
         initial_cut: u64,

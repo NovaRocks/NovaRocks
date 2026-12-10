@@ -119,8 +119,7 @@ impl std::error::Error for OriginalSubscriptionFailure {
             SubscriptionError::Rpc(
                 BackendSubscriptionFailure::Open(status) | BackendSubscriptionFailure::Read(status),
             ) => Some(status),
-            SubscriptionError::Rpc(BackendSubscriptionFailure::Encode(error))
-            | SubscriptionError::Decode(error) => Some(error),
+            SubscriptionError::Decode(error) => Some(error),
             SubscriptionError::Rpc(BackendSubscriptionFailure::Channel(error)) => Some(error),
             SubscriptionError::Ingress(error) => Some(error),
             SubscriptionError::Rpc(BackendSubscriptionFailure::WrongClient { .. })

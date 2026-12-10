@@ -1116,33 +1116,27 @@ fn observation_projection() -> crate::ObservationProjection {
     crate::ObservationProjection {
         fact_bytes: observation_fact_bytes,
         max_frame_bytes: NonZeroUsize::new(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES).unwrap(),
-        // The component uses the same explicit catch-up profile as the RPC path.
-        max_initial_bytes: NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
     }
 }
 fn observation_fact_bytes(
     fact: &novarocks_worker_decisions::observation::CoveredObservationFact,
 ) -> Result<usize, crate::ObservationProjectionError> {
+    use novarocks_task_codec::operation::wire_size::revision_quiesce_fact_size_bound;
     use novarocks_task_codec::operation::{
-        CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact,
-        covered_quiesce_fact_size_bound, encode_covered_status_event,
+        CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact, encode_revision_status_event,
     };
     use novarocks_worker_decisions::observation::CoveredObservationFact as Fact;
     use prost::Message;
     let value = match fact {
         Fact::Status(value) => WireFact::Status(value.clone()),
-        Fact::StatusUnchanged(value) => WireFact::StatusUnchanged(*value),
-        Fact::Unknown(value) => WireFact::Unknown(*value),
-        Fact::Gone(value) => WireFact::Gone(*value),
         Fact::TaskConvergence(value) => WireFact::TaskConvergence(*value),
-        Fact::TaskConvergenceUnchanged(value) => WireFact::TaskConvergenceUnchanged(*value),
         Fact::ParticipationConvergence(value) => WireFact::ParticipationConvergence(*value),
         Fact::Quiesce(receipt) => {
-            return covered_quiesce_fact_size_bound(receipt)
+            return revision_quiesce_fact_size_bound(receipt)
                 .ok_or(crate::ObservationProjectionError::InvalidFact);
         }
     };
-    encode_covered_status_event(&CoveredStatusStreamEvent {
+    encode_revision_status_event(&CoveredStatusStreamEvent {
         fact: value,
         source_revision: Some(u64::MAX),
     })
@@ -1232,7 +1226,7 @@ fn start_tasks_with_lifecycle_gate(
         .enable_all()
         .build()
         .unwrap();
-    let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone(), 1);
+    let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone());
     let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
     let result_bytes = usize::try_from(
         geometry.root_fixed_schema_cursor_driver_capacity_bytes
@@ -1351,6 +1345,15 @@ fn submit_compiled_root_create(
     participation: ParticipationRef,
     task: TaskIdentity,
 ) -> Result<(), Failure> {
+    submit_compiled_root_create_then(scene, participation, task, || Ok(()))
+}
+
+fn submit_compiled_root_create_then(
+    scene: &Scenario<TaskResources>,
+    participation: ParticipationRef,
+    task: TaskIdentity,
+    after_submit: impl FnOnce() -> Result<(), Failure>,
+) -> Result<(), Failure> {
     *scene.diagnostic_task.lock().unwrap() = Some((participation, task));
     let descriptor = TaskDescriptor::try_new(
         task,
@@ -1397,6 +1400,7 @@ fn submit_compiled_root_create(
             )));
         }
     };
+    after_submit()?;
     let Some(delivery) = wait_delivery(&mut handle) else {
         return Err(Box::new(("Create delivery timeout", handle)));
     };
@@ -1635,11 +1639,6 @@ fn exercise_root_with_preparing_read_hook(
                 let pending_close = reporter.current().unwrap();
                 assert!(!pending_close.is_terminal());
                 assert_eq!(pending_close.termination(), None);
-                assert_eq!(
-                    ledger.used(Dimension::ActiveTasks.id()),
-                    1,
-                    "physical rollback cannot retire the Task before its real close conclusion"
-                );
                 assert!(!host.observed.protocol_events.lock().unwrap().iter().any(|event| {
                     matches!(event, crate::TaskProtocolEvent::TaskTerminalRetained { identity, .. } if *identity == task)
                 }), "FinishExisting must wait instead of inventing terminal success");
@@ -1866,7 +1865,6 @@ fn exercise_root_with_preparing_read_hook(
             if !wait_until(|| {
                 scene.ledger.used(Dimension::PreparingTasks.id()) == 0
                 && scene.ledger.used(Dimension::PreparingBytes.id()) == 0
-                && scene.ledger.used(Dimension::ActiveTasks.id()) == 0
                 && scene.ledger.used(Dimension::Requests.id()) == 1
                 && resources.host.observed.protocol_events.lock().unwrap().iter().any(|event|
                     matches!(event, crate::TaskProtocolEvent::TaskTerminalRetained { identity, state }
@@ -2232,13 +2230,14 @@ pub(super) fn compiled_task_geometry() -> ReservationResources {
     let preparation_bytes =
         (std::mem::size_of::<TaskCreationInput>() + 4 + std::mem::size_of::<CreateTask>()) as u64;
     policy
-        .process_task_storage(1, 1)
+        .task_base
+        .checked_add(policy.request_pool)
+        .and_then(|storage| storage.checked_add(policy.root_read_pool_per_root))
         .unwrap()
         .resources()
         .unwrap()
         .checked_add(&ReservationResources::new(
             ResourceVector::new([
-                (Dimension::ActiveTasks.id(), 1),
                 (Dimension::PreparingTasks.id(), 1),
                 (Dimension::PreparingBytes.id(), preparation_bytes),
             ])

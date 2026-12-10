@@ -15,86 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Assemble one subscription request from the original applied Task facts.
+//! Freeze the applied resume revision at the opening of a generation.
 
 use super::QueryTaskExecution;
-use crate::{
-    capacity::StepContext,
-    error::TaskExecutionError,
-    observation::{QuiesceCursor, SubscriptionRequest},
-};
-use novarocks_execution_contract::{
-    ParticipationConvergenceCursor, ParticipationRef, TaskConvergenceCursor, TaskIdentity,
-    TaskStatusCursor,
-};
+use crate::{error::TaskExecutionError, observation::SubscriptionRequest};
+use novarocks_execution_contract::ParticipationRef;
 use std::num::NonZeroU64;
 
-#[derive(Debug)]
-pub(crate) struct SubscriptionRequestBuild {
-    participation: ParticipationRef,
-    generation: NonZeroU64,
-    status: Vec<TaskStatusCursor>,
-    convergence: Vec<TaskConvergenceCursor>,
-    identities: Vec<TaskIdentity>,
-}
-
-impl SubscriptionRequestBuild {
-    pub(crate) fn new(
-        execution: &QueryTaskExecution,
+impl QueryTaskExecution {
+    pub(crate) fn begin_covered_subscription(
+        &mut self,
         participation: ParticipationRef,
         generation: NonZeroU64,
-    ) -> Result<Self, TaskExecutionError> {
-        let count = execution
-            .tasks_by_participation
-            .get(&participation)
-            .ok_or(TaskExecutionError::UnknownOperation)?
-            .len();
-        Ok(Self {
+    ) -> Result<SubscriptionRequest, TaskExecutionError> {
+        let state = self
+            .covered_observation
+            .get_mut(&participation)
+            .ok_or(TaskExecutionError::UnknownOperation)?;
+        state.begin_generation(generation.get());
+        Ok(SubscriptionRequest {
             participation,
             generation,
-            status: Vec::with_capacity(count),
-            convergence: Vec::with_capacity(count),
-            identities: Vec::with_capacity(count),
+            resume: state.applied_prefix,
         })
-    }
-
-    /// The parent retains the original protocol phase while assembly yields.
-    /// Rows use the frozen participation-local Task order.
-    pub(crate) fn advance(
-        &mut self,
-        execution: &QueryTaskExecution,
-        context: &mut dyn StepContext,
-    ) -> Result<Option<SubscriptionRequest>, TaskExecutionError> {
-        let tasks = &execution.tasks_by_participation[&self.participation];
-        let state = &execution.covered_observation[&self.participation];
-        while let Some(&identity) = tasks.get(self.identities.len()) {
-            if !context.charge(1) {
-                return Ok(None);
-            }
-            let task = execution
-                .task_by_identity_ref(identity)
-                .ok_or(TaskExecutionError::UnknownOperation)?;
-            self.status.push(task.cursor());
-            self.convergence
-                .push(state.actual_stopped.get(&identity).map_or_else(
-                    || TaskConvergenceCursor::unobserved(identity),
-                    |receipt| TaskConvergenceCursor::at(identity, receipt.version()),
-                ));
-            self.identities.push(identity);
-        }
-        Ok(Some(SubscriptionRequest {
-            participation: self.participation,
-            generation: self.generation,
-            status_cursors: std::mem::take(&mut self.status).into_boxed_slice(),
-            task_convergence_cursors: std::mem::take(&mut self.convergence).into_boxed_slice(),
-            required_identities: std::mem::take(&mut self.identities).into_boxed_slice(),
-            participation_cursor: state.participation_convergence.map(|receipt| {
-                ParticipationConvergenceCursor::at(self.participation, receipt.version())
-            }),
-            quiesce_cursor: state.quiesce.as_ref().map(|receipt| QuiesceCursor {
-                participation: self.participation,
-                fence_version: NonZeroU64::new(receipt.fence_version()),
-            }),
-        }))
     }
 }

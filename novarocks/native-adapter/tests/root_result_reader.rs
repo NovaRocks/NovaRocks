@@ -656,7 +656,7 @@ impl Fixture {
             .enable_all()
             .build()
             .unwrap();
-        let completion = TaskCompletionSupervisor::start(completion_runtime.handle().clone(), 1);
+        let completion = TaskCompletionSupervisor::start(completion_runtime.handle().clone());
         let host = Arc::new(Host {
             root: Mutex::new(Some(Arc::clone(&root))),
             reporter: Mutex::new(None),
@@ -962,8 +962,6 @@ fn start_node(
         NodeAdmissionTicketConfig::new(Duration::from_secs(10), RequestHorizon::DEFAULT.total())
             .unwrap();
     let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-        tasks_per_participation: nz(1),
-        active_tasks: nz(1),
         preparing_tasks: nz(1),
         preparing_bytes: nz(64 << 20),
 
@@ -991,7 +989,6 @@ fn start_node(
         },
         participation: NodeParticipationCoreConfig {
             request_horizon: RequestHorizon::DEFAULT,
-            max_tasks: 1,
             max_creation_waiters: requests,
             max_pending_requests: requests,
             max_preparing: 1,
@@ -1021,10 +1018,10 @@ fn start_node(
     (owner, Arc::new(tokio::sync::Semaphore::new(requests)))
 }
 fn observation_projection() -> ObservationProjection {
+    use novarocks_task_codec::operation::wire_size::revision_quiesce_fact_size_bound;
     use novarocks_task_codec::operation::{
         CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact,
-        RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, covered_quiesce_fact_size_bound,
-        encode_covered_status_event,
+        RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, encode_revision_status_event,
     };
     fn bytes(
         fact: &novarocks_worker::NodeCoveredObservationFact,
@@ -1033,19 +1030,15 @@ fn observation_projection() -> ObservationProjection {
             NodeCoveredObservationFact as Fact, ObservationProjectionError as Error,
         };
         if let Fact::Quiesce(receipt) = fact {
-            return covered_quiesce_fact_size_bound(receipt).ok_or(Error::InvalidFact);
+            return revision_quiesce_fact_size_bound(receipt).ok_or(Error::InvalidFact);
         }
         let fact = match fact {
             Fact::Status(v) => WireFact::Status(v.clone()),
-            Fact::StatusUnchanged(v) => WireFact::StatusUnchanged(*v),
-            Fact::Unknown(v) => WireFact::Unknown(*v),
-            Fact::Gone(v) => WireFact::Gone(*v),
             Fact::TaskConvergence(v) => WireFact::TaskConvergence(*v),
-            Fact::TaskConvergenceUnchanged(v) => WireFact::TaskConvergenceUnchanged(*v),
             Fact::ParticipationConvergence(v) => WireFact::ParticipationConvergence(*v),
             Fact::Quiesce(_) => unreachable!(),
         };
-        encode_covered_status_event(&CoveredStatusStreamEvent {
+        encode_revision_status_event(&CoveredStatusStreamEvent {
             fact,
             source_revision: Some(u64::MAX),
         })
@@ -1055,7 +1048,6 @@ fn observation_projection() -> ObservationProjection {
     ObservationProjection {
         fact_bytes: bytes,
         max_frame_bytes: nz(RPC_GRPC_DECODED_MESSAGE_MAX_BYTES),
-        max_initial_bytes: nz(64 << 20),
     }
 }
 

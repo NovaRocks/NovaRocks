@@ -162,14 +162,6 @@ pub enum CapacityBound {
     /// This query's queued operations for one backend.
     #[cfg(test)]
     QueryBackendOperations { limit: usize },
-    /// Tasks in one participation.
-    TasksPerParticipation { limit: usize },
-    /// Active tasks this query places on one backend.
-    #[cfg(test)]
-    ActiveTasksPerBackend {
-        backend: WorkerProcessId,
-        limit: usize,
-    },
     /// One operation's queue-side carrier.
     OperationBytes { limit: usize, actual: usize },
 }
@@ -192,15 +184,6 @@ impl novarocks_execution_contract::failure::FailureProjection for CapacityBound 
                 None,
                 u64::try_from(limit).ok(),
             ),
-            // Participation and query-on-one-backend cardinalities have no exact
-            // ResourceScope word. They are not a Task or Process measurement.
-            Self::TasksPerParticipation { limit } => {
-                (44, None, None, D::Items, None, u64::try_from(limit).ok())
-            }
-            #[cfg(test)]
-            Self::ActiveTasksPerBackend { limit, .. } => {
-                (45, None, None, D::Items, None, u64::try_from(limit).ok())
-            }
             Self::OperationBytes { limit, actual } => (
                 47,
                 Some(S::Request),
@@ -234,14 +217,6 @@ impl fmt::Display for CapacityBound {
             Self::QueryBackendOperations { limit } => write!(
                 formatter,
                 "queued operations for one backend of this query reached {limit}"
-            ),
-            Self::TasksPerParticipation { limit } => {
-                write!(formatter, "tasks in one participation reached {limit}")
-            }
-            #[cfg(test)]
-            Self::ActiveTasksPerBackend { backend, limit } => write!(
-                formatter,
-                "active tasks on backend {backend} reached {limit}"
             ),
             Self::OperationBytes { limit, actual } => write!(
                 formatter,
@@ -989,24 +964,7 @@ mod capacity_projection_tests {
         }
     }
     #[test]
-    fn cardinality_bounds_do_not_invent_participation_task_scope_or_request_usage() {
-        for bound in [
-            CapacityBound::TasksPerParticipation { limit: 0 },
-            CapacityBound::ActiveTasksPerBackend {
-                backend: WorkerProcessId::new_v7(),
-                limit: usize::MAX,
-            },
-        ] {
-            let facts = bound.failure_fact().resource().unwrap();
-            assert_eq!(facts.dimension, ResourceDimension::Items);
-            assert_eq!(facts.request_scope, None);
-            assert_eq!(facts.constraint_scope, None);
-            assert_eq!(facts.requested, None);
-            assert_eq!(facts.live, None);
-            assert_eq!(facts.required_growth, None);
-            assert_eq!(facts.committed, None);
-            assert!(facts.limit.is_some());
-        }
+    fn queue_item_bound_preserves_original_scope_and_request_facts() {
         let queue = CapacityBound::QueryBackendOperations { limit: 7 }
             .failure_fact()
             .resource()

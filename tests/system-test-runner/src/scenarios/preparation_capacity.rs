@@ -563,7 +563,7 @@ fn fifo_capacity(
     let fence = quiesce_session(&canceled)?;
     let identities = vec![raw_create_identity(&first), raw_create_identity(&queued)];
     ensure!(
-        fence.accepted_tasks == identities,
+        fence.accepted_count == identities.len() as u64,
         "Quiesce omitted exact Accepted/queued membership"
     );
     let after_quiesce = await_snapshot(context, 2, 1, 1)?;
@@ -636,7 +636,7 @@ fn byte_capacity(
     let fence = quiesce_session(&session)?;
     let identities = accepted.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        fence.accepted_tasks == identities,
+        fence.accepted_count == identities.len() as u64,
         "byte gate admitted the rejected/oversized identity"
     );
     let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
@@ -661,7 +661,7 @@ fn finish(
     let fence = quiesce_session(session)?;
     let identities = creates.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        fence.accepted_tasks == identities,
+        fence.accepted_count == identities.len() as u64,
         "normal receiver fence changed membership"
     );
     observe_all_canceled_and_stopped(context, session, &fence, &identities)?;

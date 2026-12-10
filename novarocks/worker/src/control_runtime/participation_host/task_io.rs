@@ -264,17 +264,15 @@ pub(crate) struct TaskIoProgress {
     pub delivered: usize,
     pub runnable: bool,
 }
-/// The Participation has one original ready address per live Task, bounded by T.
-/// TaskReady replaces the old identity-ordered set: its group/work/ready
-/// indexes each contain at most T positions. This is a position bound, not a
-/// claim that its physical byte layout equals a single BTreeSet.
+/// The Participation has one original ready address per Task with pending
+/// host work. Membership grows with actual addresses.
 struct TaskReady {
     queue: FairWorkQueue<TaskIdentity, ()>,
 }
 impl TaskReady {
-    fn new(max_live_tasks: usize) -> Self {
+    fn new() -> Self {
         Self {
-            queue: FairWorkQueue::new(max_live_tasks, 1),
+            queue: FairWorkQueue::with_per_group_limit(1),
         }
     }
     fn insert(&mut self, task: TaskIdentity) {
@@ -310,6 +308,10 @@ impl TaskReady {
 pub(super) struct TaskIoState {
     pub(super) admission_partial_sweep: super::requests::rejected_capture::AdmissionPartialSweep,
     pub(super) sources: BTreeMap<ActorId, TaskIdentity>,
+    pub(super) member_inputs: BTreeMap<
+        TaskIdentity,
+        Option<novarocks_control_runtime::actor_turn::MemberInputGrantObligation<WorkerActor>>,
+    >,
     pub(super) domain_feedback_cuts: BTreeMap<
         (
             TaskIdentity,
@@ -357,10 +359,11 @@ struct TaskRetirement {
     retained_custody: Option<(novarocks_worker_decisions::creation::PayloadId, Generation)>,
 }
 impl TaskIoState {
-    pub(super) fn new(max_live_tasks: usize) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             admission_partial_sweep: Default::default(),
             sources: BTreeMap::new(),
+            member_inputs: BTreeMap::new(),
             domain_feedback_cuts: BTreeMap::new(),
             domain_requests: BTreeMap::new(),
             domain_wakes: BTreeMap::new(),
@@ -372,7 +375,7 @@ impl TaskIoState {
             root_seal_cursor: None,
             root_seal_finished: false,
             retained_seal_cursor: None,
-            ready: Arc::new(Mutex::new(TaskReady::new(max_live_tasks))),
+            ready: Arc::new(Mutex::new(TaskReady::new())),
             jobs: BTreeMap::new(),
             jobs_retry_after: None,
             physical_pending: VecDeque::new(),
@@ -406,6 +409,7 @@ impl TaskIoState {
             && self.physical_pending.is_empty()
             && self.retirements.is_empty()
             && self.retiring_tasks.is_empty()
+            && self.member_inputs.is_empty()
             && self.publication_refusal.is_none()
             && self.notices.is_empty()
     }
@@ -422,6 +426,7 @@ impl TaskIoState {
                 && self.physical_pending.is_empty()
                 && self.retirements.is_empty()
                 && self.retiring_tasks.is_empty()
+                && self.member_inputs.is_empty()
                 && self.publication_refusal.is_none()
                 && self.notices.is_empty(),
         )
@@ -728,8 +733,7 @@ impl ParticipationHostRecord {
                 let retained = self.tasks.get(&task).is_some_and(|owner| match owner {
                     super::TaskHostOwner::Unpublished(owner) => owner.matches_loading(&ticket),
                     super::TaskHostOwner::Initializing(owner) => {
-                        owner.resources_for_retirement().lifetime.work().reference()
-                            == ticket.descriptor.work
+                        owner.matches_loading_origin(&ticket)
                     }
                     super::TaskHostOwner::Ready(_) => false,
                 });
@@ -2242,6 +2246,45 @@ impl std::task::Wake for TaskRootWake {
 }
 
 impl ParticipationHostRecord {
+    pub(super) fn retain_task_inputs(
+        &mut self,
+        task: TaskIdentity,
+        grant: Option<
+            novarocks_control_runtime::actor_turn::MemberInputGrantObligation<WorkerActor>,
+        >,
+    ) {
+        assert!(self.task_io.member_inputs.insert(task, grant).is_none());
+        if let Some(counter) = &self.live_task_counter {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn return_task_inputs_after_exit(
+        &mut self,
+        task: TaskIdentity,
+    ) -> Result<bool, TaskIoError> {
+        let Some(grant) = self.task_io.member_inputs.remove(&task) else {
+            return Ok(true);
+        };
+        if let Some(grant) = grant
+            && let Err((error, grant)) = grant.return_after_exit()
+        {
+            self.task_io.member_inputs.insert(task, Some(grant));
+            return match error {
+                ActorTurnError::ActorNotRetired => Ok(false),
+                error => Err(TaskIoError::ActorTurn(error)),
+            };
+        }
+        if let Some(counter) = &self.live_task_counter {
+            let previous = counter.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(
+                previous != 0,
+                "original Task contributes exactly one live record"
+            );
+        }
+        Ok(true)
+    }
+
     pub(super) fn queue_task_cleanup(
         &mut self,
         job: TaskIoHostJob,
@@ -2403,9 +2446,16 @@ impl ParticipationHostRecord {
         let Some(super::TaskHostOwner::Unpublished(owner)) = self.tasks.get_mut(&task) else {
             unreachable!("same original unpublished retirement");
         };
-        let (retired, runnable) = owner
+        let (retired, mut runnable) = owner
             .retire_after_input(stage, &self.control_runtime, self.actor, budget)
             .map_err(TaskIoError::Host)?;
+        let retired = if retired {
+            let returned = self.return_task_inputs_after_exit(task)?;
+            runnable |= !returned;
+            returned
+        } else {
+            false
+        };
         if retired {
             // All fields are the same empty, truly exited bootstrap holders.
             // There was no port, execution host or opaque task carrier here.
@@ -2912,6 +2962,9 @@ impl ParticipationHostRecord {
                 if !owner.complete() {
                     continue;
                 }
+            }
+            if !self.return_task_inputs_after_exit(task)? {
+                continue;
             }
             let rejected_payload = owner.rejected_payload();
             let accepted_custody = owner.accepted_custody();

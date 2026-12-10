@@ -95,6 +95,7 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
         | OperationOutcome::DomainConflict
         | OperationOutcome::LeaseExpired
         | OperationOutcome::InvalidStateOrRequest
+        | OperationOutcome::ReplyCapacityExceeded
         | OperationOutcome::ResourceExhausted => CoordinatorAction::FailAttempt,
     }
 }
@@ -134,6 +135,10 @@ mod tests {
         );
         assert_eq!(
             coordinator_action(receipt(OperationOutcome::ResourceExhausted)),
+            CoordinatorAction::FailAttempt
+        );
+        assert_eq!(
+            coordinator_action(receipt(OperationOutcome::ReplyCapacityExceeded)),
             CoordinatorAction::FailAttempt
         );
         assert_eq!(

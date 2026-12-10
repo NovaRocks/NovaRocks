@@ -138,6 +138,23 @@ fn reply(f: &Harness, input: InputId) -> EffectTicket<WorkerAction> {
     }
     reply.expect("one complete Core-authored reply")
 }
+impl ParticipationHostRecord {
+    fn publish_fixture_reply(
+        &mut self,
+        ticket: EffectTicket<WorkerAction>,
+        fence: Option<std::num::NonZeroU64>,
+    ) -> Result<(), ParticipationRequestPublishRefusal> {
+        // These fixtures take the ticket directly from the actor runtime and
+        // advance its dependencies themselves. There is no indexed lane
+        // waiting for the completion receipt.
+        assert!(
+            self.dispatch.is_empty(),
+            "direct reply fixture has no ordering owner"
+        );
+        self.publish_request_reply(ticket, fence).map(drop)
+    }
+}
+
 fn advance(f: &mut Harness, work: ScopedWorkRef) -> bool {
     // The original reaper is bounded and may retire a sibling ready header
     // first. Do not alter protocol time or manufacture any exit observation.
@@ -220,7 +237,7 @@ fn original_delivery_keeps_shared_r_until_its_actual_drop_and_core_receipt_survi
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivery = handle.try_take().unwrap();
     let same_body = delivery.body() == decided.as_ref() && delivery.request() == request;
@@ -310,7 +327,7 @@ fn canceled_external_wait_does_not_revoke_the_already_owned_core_command() {
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let retired = advance(&mut f, work);
     finish(f);
@@ -349,7 +366,7 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(at)
+        .publish_request_reply(at, None)
     {
         Err(ParticipationRequestPublishRefusal::Publication { ticket, .. }) => ticket,
         Err(ParticipationRequestPublishRefusal::Rejected { ticket, .. }) => ticket,
@@ -361,7 +378,7 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(bt)
+        .publish_request_reply(bt, None)
     {
         Err(ParticipationRequestPublishRefusal::Publication { ticket, .. }) => ticket,
         Err(ParticipationRequestPublishRefusal::Rejected { ticket, .. }) => ticket,
@@ -373,14 +390,14 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(at)
+        .publish_fixture_reply(at, None)
         .unwrap();
     b.service
         .participation(b.identity)
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(bt)
+        .publish_fixture_reply(bt, None)
         .unwrap();
     let ad = ah.try_take().unwrap();
     let bd = bh.try_take().unwrap();
@@ -590,7 +607,7 @@ fn exhausted_original_report_parcel_does_not_borrow_the_independent_request_posi
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivered = handle
         .try_take()
@@ -691,7 +708,7 @@ fn delayed_quiesce_reply_uses_its_original_token_after_the_initial_input_retires
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket)
+        .publish_fixture_reply(ticket, Some(std::num::NonZeroU64::MIN))
         .unwrap();
     f.runtime
         .retire_input(participation_actor(), continuation)
@@ -1083,7 +1100,7 @@ fn complete_model_effects_with_preparation(
                     .unwrap()
                     .lock()
                     .unwrap()
-                    .publish_request_reply(ticket)
+                    .publish_fixture_reply(ticket, None)
                     .unwrap();
             } else {
                 // Neutral component publications only. Never use this helper
@@ -1302,6 +1319,7 @@ fn finish_task_fixture_with(f: Harness, task: TaskIdentity, before_finish: impl 
     let host_address = f.service.participation(f.identity).unwrap();
     let mut host = host_address.lock().unwrap();
     host.close_task_request_admission(task).unwrap();
+    let member = task;
     let owner = host
         .take_task_for_teardown(task)
         .expect("original requests and cuts have drained");
@@ -1356,6 +1374,13 @@ fn finish_task_fixture_with(f: Harness, task: TaskIdentity, before_finish: impl 
     finish_unused_bundle(&mut resources.active);
     f.ledger.reap_scope_ready(scope.id(), 32).unwrap();
     drop((resources, ingress));
+    assert!(
+        host_address
+            .lock()
+            .unwrap()
+            .return_task_inputs_after_exit(member)
+            .unwrap()
+    );
     before_finish(&f);
     finish(f);
 }
@@ -1421,7 +1446,7 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
             .unwrap()
             .lock()
             .unwrap()
-            .publish_request_reply(ticket)
+            .publish_fixture_reply(ticket, None)
             .unwrap();
         let delivered = handle.try_take().unwrap();
         assert!(matches!(
@@ -1509,7 +1534,6 @@ fn a_separate_original_lifecycle_position_does_not_refund_or_block_the_task_requ
             .task(task)
             .is_some()
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     retire_input_parcel(&f, owner, permit);
     finish_task_fixture(f, task);
 }
@@ -1624,7 +1648,7 @@ fn accepted_task_request_retires_its_own_r_without_refunding_the_still_queued_pr
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(ticket)
+        .publish_fixture_reply(ticket, None)
         .unwrap();
     let delivered = handle.try_take().unwrap();
     assert!(matches!(
@@ -1652,8 +1676,7 @@ fn accepted_task_request_retires_its_own_r_without_refunding_the_still_queued_pr
     }
     let own_r_returned = retired && f.ledger.used(Dimension::Requests.id()) == 0;
     let queued_preparation_still_paid = f.ledger.used(Dimension::PreparingTasks.id()) == 1
-        && f.ledger.used(Dimension::PreparingBytes.id()) == 3
-        && f.ledger.used(Dimension::ActiveTasks.id()) == 1;
+        && f.ledger.used(Dimension::PreparingBytes.id()) == 3;
     finish_accepted_task_fixture(f, task, preparation);
     assert!(own_r_returned && queued_preparation_still_paid);
 }
@@ -1674,7 +1697,10 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
         )
         .unwrap();
-    assert_eq!(before.len(), 1);
+    assert!(
+        before.is_empty(),
+        "Core elects loading without reserving Task capacity"
+    );
     let binding = || crate::control_runtime::task::TaskHostBinding {
         registration: original
             .service
@@ -1909,7 +1935,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                     .unwrap_or_else(|_| panic!("the same original R captures its rich Create"));
             });
         let failed_input = failed_load.input;
-        let task_work = failed_load.descriptor.work;
         let guard_before = failed
             .runtime
             .step_reservations(
@@ -1919,33 +1944,20 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
             )
             .unwrap();
-        assert_eq!(guard_before.len(), 1);
-        assert_eq!(guard_before[0].1, task_work.work);
-        let (participation_scope, r_header, root_registration) = {
+        assert!(guard_before.is_empty());
+        let (r_header, root_registration) = {
             let address = failed.service.participation(failed.identity).unwrap();
             let host = address.lock().unwrap();
             let r = host.resources.requests[&failed_work]
                 .observation_for_test()
                 .unwrap();
             assert_eq!(r.return_state, ReturnState::Reserved);
-            (
-                host.scope().clone(),
-                r.header,
-                host.control_registration.clone(),
-            )
+            (r.header, host.control_registration.clone())
         };
-        assert_eq!(task_work.scope, participation_scope.id());
-        assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 1);
         assert_eq!(failed.ledger.used(Dimension::Requests.id()), 1);
-        assert!(
-            participation_scope
-                .work_lifecycle(task_work.work)
-                .unwrap()
-                .is_some()
-        );
         assert!(!r_header.is_retired());
         // This is the actual healthy outer preflight, before the same Core
-        // fails between that check and the inner original-guard handoff.
+        // fails between that check and local loading storage admission.
         failed.runtime.validate_effect_ticket(&failed_load).unwrap();
         let failure = failure_publications::actual_failure(&mut failed);
         let failure_input = failure.input;
@@ -1994,6 +2006,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             ));
             assert!(matches!(host.tasks.get(&failed_task),
                 Some(TaskHostOwner::Unpublished(owner)) if owner.matches_loading(&failed_load)));
+            assert!(host.task_io.member_inputs[&failed_task].is_none());
             assert!(host.resources.pending_host_jobs.actor_effect.is_none());
             // Move the same Started ticket into the existing refusal custody;
             // no new dispatch, guard, report or permission is manufactured.
@@ -2006,15 +2019,8 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .step_reservations(participation_actor(), failed_input, None, 1)
                 .unwrap()
                 .is_empty(),
-            "the original guard moved out exactly once"
+            "the failed election never obtains a loading reservation"
         );
-        assert!(
-            participation_scope
-                .work_lifecycle(task_work.work)
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 1);
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
         assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
         assert_eq!(backing_drops.load(Ordering::SeqCst), 0);
@@ -2038,13 +2044,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                     )
                 )
             ));
-            assert!(
-                participation_scope
-                    .work_lifecycle(task_work.work)
-                    .unwrap()
-                    .is_some()
-            );
-            assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 1);
         }
         let (drained, supervisor_alive) =
             failure_publications::drain_one_unit_turns(&mut failed, failure_input);
@@ -2078,13 +2077,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            participation_scope
-                .work_lifecycle(task_work.work)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 0);
         assert_eq!(failed.ledger.used(Dimension::Requests.id()), 1);
         assert!(!r_header.is_retired());
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);

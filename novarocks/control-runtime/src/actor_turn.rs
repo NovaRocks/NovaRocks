@@ -412,6 +412,7 @@ struct InputRecord {
     source: ActorId,
     class: InputClass,
     phase: InputPhase,
+    member: Option<ActorId>,
     standing_input_id: Option<StandingInputId>,
     author: Option<InputAuthor>,
     producer: Option<InputAuthor>,
@@ -437,6 +438,7 @@ impl StandingInputId {
 struct StandingInputRecord {
     source: ActorId,
     class: InputClass,
+    member: Option<ActorId>,
     producer: Option<InputAuthor>,
     producer_header: Option<crate::obligation::WorkHeaderObligation>,
     in_flight: Option<InputId>,
@@ -482,6 +484,8 @@ struct Inbox<A: Actor> {
     standing_inputs: BTreeMap<StandingInputId, StandingInputRecord>,
     counts: [usize; 4],
     input_limits: [usize; 4],
+    max_batches: usize,
+    member_inputs: BTreeMap<ActorId, MemberInputCredit>,
     metadata_credit: [MetadataCreditQueue; 4],
     metadata_closing: bool,
     next_input: u64,
@@ -503,6 +507,12 @@ struct Inbox<A: Actor> {
     failure_publication: Option<FailurePublicationRecord>,
     failure_action_watermark: u64,
 }
+struct MemberInputCredit {
+    limits: [usize; 4],
+    batches: usize,
+    outstanding: usize,
+}
+
 impl<A: Actor> Inbox<A> {
     fn selected_source(&self) -> Option<ActorId> {
         match self.input_source {
@@ -638,6 +648,7 @@ impl<A: Actor> Inbox<A> {
                 source,
                 class,
                 phase: InputPhase::Filled,
+                member: None,
                 standing_input_id: Some(input_address),
                 author,
                 producer,
@@ -671,7 +682,34 @@ impl<A: Actor> Inbox<A> {
             .min(METADATA_CREDIT_WAKE_BUDGET);
         self.metadata_credit[class.index()].grant(available)
     }
-    fn return_input_credit(&mut self, class: InputClass) -> Vec<ActorRegistration> {
+    fn take_input_credit(
+        &mut self,
+        class: InputClass,
+        member_source: Option<ActorId>,
+    ) -> Option<ActorId> {
+        self.counts[class.index()] += 1;
+        self.observation.input_credit_taken(class);
+        let source = member_source?;
+        self.member_inputs.get_mut(&source).map(|member| {
+            member.outstanding += 1;
+            source
+        })
+    }
+    fn return_input_credit(
+        &mut self,
+        class: InputClass,
+        member: Option<ActorId>,
+    ) -> Vec<ActorRegistration> {
+        if let Some(member) = member {
+            let credit = self
+                .member_inputs
+                .get_mut(&member)
+                .expect("resident member grant");
+            credit.outstanding = credit
+                .outstanding
+                .checked_sub(1)
+                .expect("original member input");
+        }
         self.observation.input_credit_returned(class);
         self.counts[class.index()] = self.counts[class.index()]
             .checked_sub(1)
@@ -726,6 +764,7 @@ impl<A: Actor> Inbox<A> {
             "forwarded metadata never owns a Work or producer role"
         );
         let class = record.class;
+        let member = record.member;
         if let Some(batch) = self.batches.remove(&input) {
             let ordinal = batch.ordinal.expect("committed metadata input batch");
             assert_eq!(self.batch_order.remove(&ordinal), Some(input));
@@ -734,7 +773,7 @@ impl<A: Actor> Inbox<A> {
             .remove(&input)
             .expect("same original metadata input")
             .release_header_custody(ledger);
-        self.return_input_credit(class)
+        self.return_input_credit(class, member)
     }
     fn next_batch_ordinal(&self) -> Result<BatchId, ActorTurnError> {
         let next = self
@@ -1589,6 +1628,7 @@ impl<A: Actor> ReservedInputObligation<A> {
             StandingInputRecord {
                 source,
                 class,
+                member: original.member,
                 producer,
                 producer_header,
                 in_flight: None,
@@ -1683,7 +1723,7 @@ impl<A: Actor> ReservedInputObligation<A> {
         original.release_header_custody(&mut ledger);
         drop(ledger);
         self.runtime
-            .notify_metadata_credit_sources(inbox.return_input_credit(class));
+            .notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
         Ok(())
     }
     /// The caller proves that no payload or capture has ever been bound.
@@ -1712,7 +1752,7 @@ impl<A: Actor> ReservedInputObligation<A> {
         original.release_header_custody(&mut ledger);
         drop(ledger);
         self.runtime
-            .notify_metadata_credit_sources(inbox.return_input_credit(class));
+            .notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
         Ok(())
     }
 }
@@ -2394,6 +2434,28 @@ pub struct ActorSnapshot {
     pub last_progress: Tick,
 }
 
+/// Owns an original source's added input capacity. Return is explicit and
+/// checked against actual exit of its inputs and standing positions.
+/// The actor cannot retire while this obligation is outstanding.
+#[must_use]
+pub struct MemberInputGrantObligation<A: Actor> {
+    runtime: ActorRuntime<A>,
+    registration: ActorRegistration,
+    source: ActorId,
+}
+
+impl<A: Actor> MemberInputGrantObligation<A> {
+    pub fn return_after_exit(self) -> Result<(), (ActorTurnError, Self)> {
+        match self
+            .runtime
+            .return_member_inputs(&self.registration, self.source)
+        {
+            Ok(()) => Ok(()),
+            Err(error) => Err((error, self)),
+        }
+    }
+}
+
 impl<A: Actor> Default for ActorRuntime<A> {
     fn default() -> Self {
         Self::new()
@@ -2401,6 +2463,105 @@ impl<A: Actor> Default for ActorRuntime<A> {
 }
 
 impl<A: Actor> ActorRuntime<A> {
+    /// Add an original member's input positions and matching batch positions.
+    /// Each input still requires its existing scope and source authority.
+    pub fn grant_member_inputs(
+        &self,
+        registration: &ActorRegistration,
+        source: ActorId,
+        limits: [usize; 4],
+    ) -> Result<MemberInputGrantObligation<A>, ActorTurnError> {
+        if source == registration.actor || limits[InputClass::Timer.index()] != 0 {
+            return Err(ActorTurnError::InvalidConfig);
+        }
+        let node = self.node(registration.actor)?;
+        if !Arc::ptr_eq(&registration.origin, &node.origin) {
+            return Err(ActorTurnError::EffectTicketOriginMismatch);
+        }
+        let mut inbox = node.inbox.lock().expect("actor inbox lock");
+        if inbox.failed {
+            return Err(ActorTurnError::ActorFailed);
+        }
+        if node.scope.retained() {
+            return Err(ActorTurnError::RetainedInputRequired);
+        }
+        if inbox.sealed || inbox.member_inputs.contains_key(&source) {
+            return Err(ActorTurnError::Closed);
+        }
+        let mut combined = inbox.input_limits;
+        let mut batches = 0usize;
+        for (total, extra) in combined.iter_mut().zip(limits) {
+            *total = total
+                .checked_add(extra)
+                .ok_or(ActorTurnError::InputCapacity)?;
+            batches = batches
+                .checked_add(extra)
+                .ok_or(ActorTurnError::InputCapacity)?;
+        }
+        let max_batches = inbox
+            .max_batches
+            .checked_add(batches)
+            .ok_or(ActorTurnError::InputCapacity)?;
+        inbox.mailbox.replace_limits(combined)?;
+        inbox.input_limits = combined;
+        inbox.max_batches = max_batches;
+        inbox.member_inputs.insert(
+            source,
+            MemberInputCredit {
+                limits,
+                batches,
+                outstanding: 0,
+            },
+        );
+        for class in InputClass::ALL {
+            self.notify_metadata_credit_sources(inbox.grant_metadata_credit(class));
+        }
+        Ok(MemberInputGrantObligation {
+            runtime: self.clone(),
+            registration: registration.clone(),
+            source,
+        })
+    }
+
+    fn return_member_inputs(
+        &self,
+        registration: &ActorRegistration,
+        source: ActorId,
+    ) -> Result<(), ActorTurnError> {
+        let node = self.node(registration.actor)?;
+        if !Arc::ptr_eq(&registration.origin, &node.origin) {
+            return Err(ActorTurnError::EffectTicketOriginMismatch);
+        }
+        let mut inbox = node.inbox.lock().expect("actor inbox lock");
+        let credit = inbox
+            .member_inputs
+            .get(&source)
+            .ok_or(ActorTurnError::UnknownReservation)?;
+        if credit.outstanding != 0 {
+            return Err(ActorTurnError::ActorNotRetired);
+        }
+        let mut limits = inbox.input_limits;
+        for class in InputClass::ALL {
+            let index = class.index();
+            limits[index] -= credit.limits[index];
+            if inbox.counts[index] + inbox.metadata_credit[index].granted > limits[index] {
+                return Err(ActorTurnError::ActorNotRetired);
+            }
+        }
+        let batches = inbox.max_batches - credit.batches;
+        let supervisor = inbox
+            .failure_input
+            .is_some_and(|input| inbox.batches.contains_key(&input));
+        if inbox.batches.len() - usize::from(supervisor) > batches {
+            return Err(ActorTurnError::ActorNotRetired);
+        }
+        inbox.mailbox.replace_limits(limits)?;
+        inbox.input_limits = limits;
+        inbox.max_batches = batches;
+        inbox.member_inputs.remove(&source);
+        Ok(())
+    }
+
     /// Compares the actual runtime instance only. This grants no work,
     /// capacity, input, or permission to pass a current admission gate.
     pub fn same_runtime(&self, other: &Self) -> bool {
@@ -2821,6 +2982,8 @@ impl<A: Actor> ActorRuntime<A> {
                     standing_inputs: BTreeMap::new(),
                     counts: [0; 4],
                     input_limits: config.mailbox,
+                    max_batches: config.max_batches,
+                    member_inputs: BTreeMap::new(),
                     metadata_credit: std::array::from_fn(|_| MetadataCreditQueue::new()),
                     metadata_closing: false,
                     next_input: u64::from(failure_policy == ActorFailurePolicy::IsolateScope),
@@ -3115,12 +3278,20 @@ impl<A: Actor> ActorRuntime<A> {
             )?],
             None => Vec::new(),
         };
+        // A cross-scope request brings its own admitted role. Keep its
+        // scheduling source for order, while accounting for it in the actor's
+        // base positions so it can outlive that member's execution.
+        let member_source = author
+            .is_none_or(|work| work.scope().same_scope(&execution_scope))
+            .then_some(source);
+        let member = inbox.take_input_credit(class, member_source);
         inbox.inputs.insert(
             id,
             InputRecord {
                 source,
                 class,
                 phase: InputPhase::Reserved,
+                member,
                 standing_input_id: None,
                 author: binding.clone(),
                 producer: binding,
@@ -3129,8 +3300,6 @@ impl<A: Actor> ActorRuntime<A> {
                 handoff_at: None,
             },
         );
-        inbox.counts[class.index()] += 1;
-        inbox.observation.input_credit_taken(class);
         drop(author_state);
         Ok(ReservedInputObligation {
             runtime: self.clone(),
@@ -3387,6 +3556,7 @@ impl<A: Actor> ActorRuntime<A> {
                     source: actor,
                     class: InputClass::Timer,
                     phase: InputPhase::Filled,
+                    member: None,
                     standing_input_id: None,
                     author: None,
                     producer: None,
@@ -3466,7 +3636,7 @@ impl<A: Actor> ActorRuntime<A> {
         loop {
             let next = {
                 let mut inbox = node.inbox.lock().expect("actor inbox lock");
-                if inbox.failed || inbox.sealed || inbox.batches.len() >= node.config.max_batches {
+                if inbox.failed || inbox.sealed || inbox.batches.len() >= inbox.max_batches {
                     None
                 } else {
                     let ready = inbox.ready_classes(node.id);
@@ -3724,6 +3894,7 @@ impl<A: Actor> ActorRuntime<A> {
                             source: node.id,
                             class: InputClass::Lifecycle,
                             phase: InputPhase::Committed,
+                            member: None,
                             standing_input_id: None,
                             author: None,
                             producer: None,
@@ -3830,7 +4001,7 @@ impl<A: Actor> ActorRuntime<A> {
             let inbox = node.inbox.lock().expect("actor inbox lock");
             let pending = !inbox.failed
                 && inbox.has_selectable_input(node.id)
-                && inbox.batches.len() < node.config.max_batches;
+                && inbox.batches.len() < inbox.max_batches;
             self.shared
                 .state
                 .lock()
@@ -5629,7 +5800,7 @@ impl<A: Actor> ActorRuntime<A> {
                 .expect("in-flight role retains its position")
                 .in_flight = None;
         } else if inbox.failure_input != Some(input) {
-            self.notify_metadata_credit_sources(inbox.return_input_credit(class));
+            self.notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
         }
         if inbox.failure_input == Some(input) {
             inbox.failure_input = None;
@@ -5978,7 +6149,7 @@ impl<A: Actor> ActorRuntime<A> {
                 .expect("original standing input header release");
             pin.release_locked(&mut ledger);
         }
-        self.notify_metadata_credit_sources(inbox.return_input_credit(class));
+        self.notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
         drop(inbox);
         self.shared.changed.notify();
         Ok(())
@@ -6009,6 +6180,7 @@ impl<A: Actor> ActorRuntime<A> {
         let mut inbox = node.inbox.lock().expect("actor inbox lock");
         if !inbox.inputs.is_empty()
             || !inbox.standing_inputs.is_empty()
+            || !inbox.member_inputs.is_empty()
             || !inbox.batches.is_empty()
             || inbox.failure.is_some()
             || inbox
@@ -6498,12 +6670,14 @@ impl<A: Actor> ActorRuntime<A> {
             state: Arc::new(Mutex::new(MetadataConsumption::Pending)),
         };
         inbox.next_input = next;
+        let member = inbox.take_input_credit(class, Some(source.actor));
         inbox.inputs.insert(
             input,
             InputRecord {
                 source: source.actor,
                 class,
                 phase: InputPhase::Filled,
+                member,
                 standing_input_id: None,
                 author: None,
                 producer: None,
@@ -6513,8 +6687,6 @@ impl<A: Actor> ActorRuntime<A> {
             },
         );
         inbox.payloads.insert(input, value);
-        inbox.counts[class.index()] += 1;
-        inbox.observation.input_credit_taken(class);
         Ok(delivery)
     }
     /// The original input's last tail may free max_batches without a new
@@ -6534,7 +6706,7 @@ impl<A: Actor> ActorRuntime<A> {
             && !inbox.inputs.contains_key(&input)
             && !inbox.failed
             && !inbox.sealed
-            && inbox.batches.len() < node.config.max_batches
+            && inbox.batches.len() < inbox.max_batches
             && inbox.has_selectable_input(node.id)
         {
             self.shared

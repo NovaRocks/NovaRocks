@@ -1492,33 +1492,17 @@ impl Core {
         {
             return None;
         }
-        self.execution
-            .covered_recovery_deadline()
-            .into_iter()
-            .chain(self.execution.result_terminal_control_recovery_deadline())
-            .min()
+        self.execution.result_terminal_control_recovery_deadline()
     }
 
     fn observation_recovery_failure(&self) -> Option<TaskExecutionError> {
         let now = self.execution.monotonic_now();
         self.next_observation_recovery_deadline()
             .filter(|&deadline| now.has_reached(deadline))?;
-        if !self.root.pending() && self.execution.covered_recovery_expired() {
-            Some(schedule(
-                "required covered observation evidence could not be recovered within its budget",
-            ))
-        } else if self
-            .execution
-            .result_terminal_control_recovery_deadline()
-            .is_some_and(|deadline| now.has_reached(deadline))
-        {
-            let root = self.execution.graph().root_identity();
-            Some(TaskExecutionError::Schedule(format!(
-                "required terminal control for revoked root {root:?} did not arrive within its recovery budget"
-            )))
-        } else {
-            None
-        }
+        let root = self.execution.graph().root_identity();
+        Some(TaskExecutionError::Schedule(format!(
+            "required terminal control for revoked root {root:?} did not arrive within its recovery budget"
+        )))
     }
 
     fn select_root(&mut self, cut: Option<SealedRootCut>) -> Result<(), TaskExecutionError> {

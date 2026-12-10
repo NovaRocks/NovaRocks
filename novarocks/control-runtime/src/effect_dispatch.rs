@@ -150,7 +150,7 @@ pub struct EffectDispatch<A: Actor, P: EffectLanePolicy<A>> {
     lanes: BTreeMap<P::LaneKey, Lane>,
     ready: VecDeque<Ready<P::LaneKey>>,
     indexed: usize,
-    limit: usize,
+    limit: Option<usize>,
 }
 impl<A: Actor, P: EffectLanePolicy<A>> EffectDispatch<A, P>
 where
@@ -159,6 +159,10 @@ where
     /// Limit is the exact paid effect inventory from actor/role admission.
     pub fn new(actor: ActorId, limit: usize, policy: P) -> Self {
         assert!(limit > 0, "effect routing positions are prepaid");
+        Self::with_index_limit(actor, Some(limit), policy)
+    }
+
+    fn with_index_limit(actor: ActorId, limit: Option<usize>, policy: P) -> Self {
         Self {
             actor,
             origin: Arc::new(()),
@@ -182,6 +186,14 @@ where
         dispatch.completion_runtime = Some(runtime);
         dispatch
     }
+    /// Mirror the committed batch records of the same runtime. Its admitted
+    /// batch inventory bounds the index and can change with actual members.
+    pub fn with_runtime_owned_index(runtime: ActorRuntime<A>, actor: ActorId, policy: P) -> Self {
+        let mut dispatch = Self::with_index_limit(actor, None, policy);
+        dispatch.completion_runtime = Some(runtime);
+        dispatch
+    }
+
     pub fn index_committed(
         &mut self,
         runtime: &ActorRuntime<A>,
@@ -220,7 +232,10 @@ where
             if units > budget - result.units {
                 break;
             }
-            if records.len() > self.limit - self.indexed {
+            if self
+                .limit
+                .is_some_and(|limit| records.len() > limit - self.indexed)
+            {
                 return Err(DispatchError::Capacity);
             }
             // These clones are neutral routing metadata. Original effect and

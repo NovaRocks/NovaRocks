@@ -782,7 +782,9 @@ mod tests {
         let mut received = frame(
             &controller,
             6100,
-            ObservationFact::Unknown(crate::test_support::remote(1).identity()),
+            ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+                crate::test_support::remote(1).identity(),
+            )),
         );
         received.opening.opened_at = Some(at(6000));
         assert_eq!(
@@ -809,7 +811,9 @@ mod tests {
         let ordinary = frame(
             &controller,
             4000,
-            ObservationFact::Unknown(crate::test_support::remote(1).identity()),
+            ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+                crate::test_support::remote(1).identity(),
+            )),
         );
         assert!(matches!(
             controller.observe(ordinary.clone()).unwrap(),
@@ -870,7 +874,9 @@ mod tests {
         let mut closed = frame(
             &controller,
             6500,
-            ObservationFact::Unknown(crate::test_support::remote(1).identity()),
+            ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+                crate::test_support::remote(1).identity(),
+            )),
         );
         closed.event = ObservationEvent::Closed;
         controller.observe(closed.clone()).unwrap();

@@ -138,16 +138,11 @@ impl Harness {
             2,
         );
         fixture.runtime.poll_one(Tick(1)).unwrap();
-        let parent = fixture
-            .drain(create)
-            .iter()
-            .find_map(|effect| match effect {
-                WorkerAction::Participation(ParticipationEffect::LoadInput {
-                    reservation, ..
-                }) => Some(*reservation),
-                _ => None,
-            })
-            .expect("the actual LoadInput adopted the original Task lifetime");
+        assert!(fixture.drain(create).iter().any(|effect| matches!(
+            effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. })
+                if *elected == task
+        )));
+        let parent = fixture.loading_reservation(task);
         let loaded = fixture.send(
             ParticipationInput::Loaded {
                 task,

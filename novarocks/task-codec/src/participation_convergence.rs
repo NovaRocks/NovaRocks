@@ -18,8 +18,7 @@
 //! Participation convergence wire codec.
 
 use novarocks_execution_contract::task_execution::participation_convergence::{
-    ParticipationConvergenceCursor, ParticipationConvergenceReceipt, ParticipationConvergenceState,
-    ParticipationConvergenceVersion,
+    ParticipationConvergenceReceipt, ParticipationConvergenceState, ParticipationConvergenceVersion,
 };
 use novarocks_proto::novarocks;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
@@ -82,43 +81,12 @@ pub fn encode_participation_convergence_receipt(
     }
 }
 
-pub fn decode_participation_convergence_cursor(
-    src: &novarocks::ParticipationConvergenceCursor,
-    path: FieldPath,
-) -> Result<ParticipationConvergenceCursor, ProtocolError> {
-    let participation = src.participation.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("participation"),
-            "participation convergence cursor requires an exact participation",
-        )
-    })?;
-    let participation = decode_participation_ref(participation, path.field("participation"))?;
-    Ok(
-        match ParticipationConvergenceVersion::new(src.current_version) {
-            Ok(version) => ParticipationConvergenceCursor::at(participation, version),
-            Err(_) => ParticipationConvergenceCursor::unobserved(participation),
-        },
-    )
-}
-
-pub fn encode_participation_convergence_cursor(
-    value: ParticipationConvergenceCursor,
-) -> novarocks::ParticipationConvergenceCursor {
-    novarocks::ParticipationConvergenceCursor {
-        participation: Some(encode_participation_ref(value.participation())),
-        current_version: value
-            .current_version()
-            .map_or(0, ParticipationConvergenceVersion::get),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::operation::{
-        ParticipationAwareStatusStreamEvent, decode_participation_aware_status_event,
-        decode_participation_aware_subscribe_task_status, decode_status_event,
-        encode_participation_aware_subscribe_task_status, encode_participation_convergence_event,
+        CoveredStatusStreamFact, decode_revision_status_event,
+        encode_participation_convergence_event,
     };
     use novarocks_execution_contract::task_execution::identity::ParticipationRef;
     use novarocks_proto_codec::ProtocolErrorKind;
@@ -191,78 +159,15 @@ mod tests {
     }
 
     #[test]
-    fn cursor_zero_means_unobserved_and_still_requires_exact_identity() {
-        let cursor = ParticipationConvergenceCursor::unobserved(participation());
-        let encoded = encode_participation_convergence_cursor(cursor);
-        assert_eq!(encoded.current_version, 0);
+    fn convergence_event_preserves_the_current_receipt() {
+        let expected = receipt();
+        let wire = encode_participation_convergence_event(expected);
+        let event =
+            decode_revision_status_event(&wire, FieldPath::root("task_status_event")).unwrap();
         assert_eq!(
-            decode_participation_convergence_cursor(
-                &encoded,
-                FieldPath::root("participation_convergence_cursor"),
-            )
-            .expect("valid cursor"),
-            cursor
+            event.fact,
+            CoveredStatusStreamFact::ParticipationConvergence(expected)
         );
-
-        let mut missing_identity = encoded;
-        missing_identity.participation = None;
-        let error = decode_participation_convergence_cursor(
-            &missing_identity,
-            FieldPath::root("participation_convergence_cursor"),
-        )
-        .expect_err("cursor identity is mandatory");
-        assert_eq!(error.kind(), &ProtocolErrorKind::MissingField);
-    }
-
-    #[test]
-    fn subscription_preserves_outer_and_cursor_participations_for_exact_validation() {
-        let outer_participation = participation();
-        let cursor_participation = participation();
-        assert_ne!(outer_participation, cursor_participation);
-        let cursor = ParticipationConvergenceCursor::unobserved(cursor_participation);
-        let encoded = encode_participation_aware_subscribe_task_status(
-            outer_participation,
-            &[],
-            Some(cursor),
-        )
-        .expect("bounded subscription");
-
-        let (decoded_outer, task_cursors, decoded_cursor) =
-            decode_participation_aware_subscribe_task_status(
-                &encoded,
-                FieldPath::root("subscribe_task_status"),
-            )
-            .expect("valid subscription");
-        assert_eq!(decoded_outer, outer_participation);
-        assert!(task_cursors.is_empty());
-        assert_eq!(decoded_cursor, Some(cursor));
-
-        let error = crate::operation::decode_subscribe_task_status(
-            &encoded,
-            FieldPath::root("subscribe_task_status"),
-        )
-        .expect_err("legacy decoder must not ignore a convergence cursor");
-        assert_eq!(error.kind(), &ProtocolErrorKind::InvalidValue);
-    }
-
-    #[test]
-    fn convergence_event_uses_only_the_participation_aware_decoder() {
-        let receipt = receipt();
-        let encoded = encode_participation_convergence_event(receipt);
-        match decode_participation_aware_status_event(
-            &encoded,
-            FieldPath::root("task_status_event"),
-        )
-        .expect("valid convergence event")
-        {
-            ParticipationAwareStatusStreamEvent::ParticipationConvergence(decoded) => {
-                assert_eq!(decoded, receipt)
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-
-        let error = decode_status_event(&encoded, FieldPath::root("task_status_event"))
-            .expect_err("legacy decoder must not ignore a convergence event");
-        assert_eq!(error.kind(), &ProtocolErrorKind::InvalidValue);
+        assert_eq!(event.source_revision, None);
     }
 }

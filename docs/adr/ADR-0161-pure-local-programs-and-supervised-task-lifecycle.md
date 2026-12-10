@@ -16,6 +16,9 @@ partially-superseded-by:
   - id: ADR-0211
     scope: "Worker registry implementation, control-plane scheduling and retention capacity are replaced by the deterministic runtime and Context-owned horizon retention; exact identity, Accepted/Installed, covered observation and physical convergence remain active"
     link: "ADR-0211-deterministic-control-runtime-and-task-ownership.md"
+  - id: ADR-0315
+    scope: "Rule 8 on covered observation and the cumulative membership-list representation in rule 10; acceptance order, absent-task rules and actual convergence remain active"
+    link: "ADR-0315-resume-task-observation-by-source-revision.md"
 date: 2026-09-28
 provenance:
   - "discussion: 2026-09-24 pure local programs, accepted/installed creation, covered observation and normal convergence"

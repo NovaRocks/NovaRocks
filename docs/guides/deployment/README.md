@@ -107,7 +107,8 @@ coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/coordinator-state.sql
 | `novarocks.runtime.frontend-workload.*` | `novarocks.runtime.coordinator-workload.*` |
 | `novarocks.server.frontend-{drain,cleanup}-timeout-ms` | `novarocks.server.coordinator-{drain,cleanup}-timeout-ms` |
 | `novarocks.runtime.task-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-worker-max-queued-{bytes,operations}` |
-| `novarocks.runtime.task-max-active-tasks-per-backend` | `novarocks.runtime.task-max-active-tasks-per-worker` |
+| `novarocks.runtime.task-max-active-tasks-per-backend`、`novarocks.runtime.task-max-active-tasks-per-worker` | 删除。配置这些退役键会导致启动失败。 |
+| `novarocks.runtime.task-max-tasks-per-participation` | 删除。配置该退役键会导致启动失败。 |
 | `novarocks.runtime.task-query-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-query-worker-max-queued-{bytes,operations}` |
 | `novarocks.internal-communication.frontend-endpoint` | worker 的 `discovery.uri`，指向 coordinator 的主 HTTP(S) 公告入口 |
 | `novarocks.cluster.backend-announce-{initial-backoff-ms,interval-ms,lease-ttl-ms,max-backoff-ms}` | 移除。公告间隔与软状态期限由部署协议给出。 |

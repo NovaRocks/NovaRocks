@@ -141,13 +141,13 @@ async fn original_unused_generation(close_before_future: bool) {
         CoveredSubscriptionIo, CoveredSubscriptionStream, SubscriptionIoFuture,
     };
     use novarocks_attempt::observation::SubscriptionRequest;
-    use novarocks_task_codec::operation::DecodedCoveredSubscription;
+    use novarocks_task_codec::operation::RevisionStatusSubscription;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct NeverOpen(Arc<AtomicUsize>);
     impl CoveredSubscriptionIo for NeverOpen {
         fn open(
             &self,
-            _: DecodedCoveredSubscription,
+            _: RevisionStatusSubscription,
         ) -> SubscriptionIoFuture<'_, Result<Box<dyn CoveredSubscriptionStream>, ObservationFailure>>
         {
             self.0.fetch_add(1, Ordering::SeqCst);
@@ -171,11 +171,7 @@ async fn original_unused_generation(close_before_future: bool) {
     let request = Arc::new(SubscriptionRequest {
         participation: f.key.participation,
         generation,
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([]),
+        resume: 0,
     });
     let job = source.prepare(request.clone(), &phase).unwrap();
     let opens = Arc::new(AtomicUsize::new(0));

@@ -51,6 +51,7 @@ async fn decode_through_original_codec(
             .map(tonic::Response::into_inner);
     };
     let request = wire::ApplyTaskOperationsRequest {
+        response_max_bytes: 0,
         operations: vec![wire::TaskOperation::default(); original_count],
     };
     let maximum = novarocks_task_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes;

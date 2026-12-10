@@ -37,6 +37,7 @@ enum LaneKey {
     Route(ParticipationRef),
     ControlMetadata,
     ParticipationMetadata,
+    QuiesceReply,
 }
 
 struct WorkerLanePolicy {
@@ -98,6 +99,14 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
                 | ParticipationEffect::InitialPreparationReady { task, .. }
                 | ParticipationEffect::ApplyTaskClose { task, .. },
             ) => Some((LaneKey::Task(*task), EffectRelease::Started)),
+            WorkerAction::Reply(reply)
+                if matches!(
+                    &*reply.body,
+                    novarocks_worker_decisions::participation::ParticipationReplyBody::Quiesce { .. }
+                ) =>
+            {
+                Some((LaneKey::QuiesceReply, EffectRelease::Completed))
+            }
             // A later RPC reply observes the same Task publication order.
             // Starting its original delivery releases only this ordering
             // position; the actual reply body and wire holder exit separately.
@@ -194,6 +203,7 @@ impl EffectDispatch {
             control: true,
         }
     }
+    #[cfg(test)]
     pub(crate) fn participation(
         runtime: ActorRuntime<WorkerActor>,
         actor: ActorId,
@@ -204,6 +214,20 @@ impl EffectDispatch {
                 runtime,
                 actor,
                 limit,
+                WorkerLanePolicy { control: false },
+            ),
+            control: false,
+        }
+    }
+
+    pub(crate) fn runtime_owned_participation(
+        runtime: ActorRuntime<WorkerActor>,
+        actor: ActorId,
+    ) -> Self {
+        Self {
+            shared: effect_dispatch::EffectDispatch::with_runtime_owned_index(
+                runtime,
+                actor,
                 WorkerLanePolicy { control: false },
             ),
             control: false,
@@ -258,6 +282,14 @@ impl EffectDispatch {
     ) -> Result<(), DispatchError> {
         self.shared
             .completion_observed_with_receipt(self.completion_lane(), completed)
+            .map_err(Into::into)
+    }
+    pub(crate) fn quiesce_reply_completed(
+        &mut self,
+        completed: &CompletedEffect<WorkerActor>,
+    ) -> Result<(), DispatchError> {
+        self.shared
+            .completion_observed_with_receipt(LaneKey::QuiesceReply, completed)
             .map_err(Into::into)
     }
     pub(crate) fn task_preparation_completed(

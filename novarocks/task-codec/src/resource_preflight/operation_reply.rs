@@ -18,14 +18,10 @@
 //! The existing Apply reply grammar's allocation bounds, before prost.
 
 use super::{ResourcePreflightError, ScanResult, Value, checked_increment, finish, for_fields};
-use crate::{
-    TransportBudget,
-    descriptor::MAX_SPLIT_PLAN_NODES,
-    domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES},
-};
+use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
 use novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
 
-/// Reuses the production batch, domain, context-membership and terminal-profile
+/// Reuses the production batch, domain and terminal-profile
 /// limits. Malformed protobuf is still interpreted only by prost. Repeated
 /// singular messages share counters because prost merges their repeated fields.
 pub fn check_operation_reply(
@@ -63,7 +59,6 @@ struct AckCounts {
     create_domains: usize,
     update_domains: usize,
     participation_domains: usize,
-    quiesce_tasks: usize,
     profile_sections: [usize; 4],
 }
 impl AckCounts {
@@ -90,16 +85,6 @@ impl AckCounts {
                 8 => for_fields(ack, |field, value| {
                     if let (5, Value::Bytes(telemetry)) = (field, value) {
                         self.telemetry(telemetry)?;
-                    }
-                    Ok(())
-                }),
-                11 => for_fields(ack, |field, value| {
-                    if let (3, Value::Bytes(_)) = (field, value) {
-                        checked_increment(
-                            &mut self.quiesce_tasks,
-                            TransportBudget::DEFAULT.max_tasks_per_participation(),
-                            "quiesce acknowledgement exceeds participation membership bound",
-                        )?;
                     }
                     Ok(())
                 }),
@@ -133,20 +118,12 @@ fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
                 MAX_DOMAIN_UPDATES,
                 "task acknowledgement exceeds domain bound",
             )?;
-            let mut nodes = 0;
             let mut edges = 0;
-            for_fields(domain, |field, value| match (field, value) {
-                (1, Value::Bytes(split)) => for_fields(split, |field, value| {
-                    if let (1, Value::Bytes(_)) = (field, value) {
-                        checked_increment(
-                            &mut nodes,
-                            MAX_SPLIT_PLAN_NODES,
-                            "split acknowledgement exceeds plan-node bound",
-                        )?;
-                    }
-                    Ok(())
-                }),
-                (3, Value::Bytes(open)) => for_fields(open, |field, value| {
+            for_fields(domain, |field, value| {
+                let (3, Value::Bytes(open)) = (field, value) else {
+                    return Ok(());
+                };
+                for_fields(open, |field, value| {
                     if field == 1 {
                         match value {
                             Value::Varint => checked_increment(
@@ -169,8 +146,7 @@ fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
                         }
                     }
                     Ok(())
-                }),
-                _ => Ok(()),
+                })
             })?;
             Ok(())
         } else {
@@ -182,8 +158,63 @@ fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TransportBudget;
     use novarocks_proto::novarocks as wire;
     use prost::Message;
+
+    #[test]
+    fn split_receipt_keeps_all_nodes_in_one_domain() {
+        use novarocks_execution_contract::task_execution::operation::TaskDomainReceipt;
+        use novarocks_proto_codec::FieldPath;
+
+        let domain = wire::TaskDomainReceipt {
+            receipt: Some(wire::task_domain_receipt::Receipt::SplitAssignment(
+                wire::TaskSplitAssignmentReceipt {
+                    nodes: (0..1_025)
+                        .map(|plan_node_id| wire::TaskSplitPlanNodeReceipt {
+                            plan_node_id,
+                            accepted_through_sequence: 1,
+                            ..Default::default()
+                        })
+                        .collect(),
+                },
+            )),
+            progression: wire::AcceptedDomainProgression::Apply as i32,
+        };
+        let reply = wire::ApplyTaskOperationsResponse {
+            receipts: vec![wire::TaskOperationReceipt {
+                result: Some(wire::task_operation_receipt::Result::Verdict(
+                    wire::TaskOperationVerdict {
+                        ack: Some(wire::task_operation_verdict::Ack::UpdateTask(
+                            wire::UpdateTaskAck {
+                                accepted_domains: vec![domain.clone()],
+                                ..Default::default()
+                            },
+                        )),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            }],
+        };
+        check_operation_reply(
+            &reply.encode_to_vec(),
+            1,
+            TransportBudget::DEFAULT
+                .message_limits()
+                .ordinary_response_max_bytes,
+        )
+        .unwrap();
+        let bound = reply.encoded_len() - 1;
+        assert!(check_operation_reply(&reply.encode_to_vec(), 1, bound).is_err());
+
+        let decoded =
+            crate::operation::decode_task_domain_receipt(&domain, FieldPath::root("domain"))
+                .unwrap();
+        assert!(
+            matches!(decoded, TaskDomainReceipt::SplitAssignment { nodes, .. } if nodes.len() == 1_025)
+        );
+    }
 
     #[test]
     fn repeated_singular_ack_messages_share_the_original_domain_bound() {

@@ -869,10 +869,6 @@ pub struct RuntimeConfig {
     pub task_backend_max_queued_operations: usize,
     #[serde(default = "default_task_backend_max_queued_bytes")]
     pub task_backend_max_queued_bytes: usize,
-    #[serde(default = "default_task_max_tasks_per_participation")]
-    pub task_max_tasks_per_participation: usize,
-    #[serde(default = "default_task_max_active_tasks_per_backend")]
-    pub task_max_active_tasks_per_backend: usize,
     #[serde(default = "default_task_preparation_max_tasks_per_participation")]
     pub task_preparation_max_tasks_per_participation: usize,
     #[serde(default = "default_task_preparation_max_tasks")]
@@ -1494,14 +1490,6 @@ fn default_task_backend_max_queued_bytes() -> usize {
     CoordinatorTaskTransportBudget::DEFAULT.max_backend_queued_bytes()
 }
 
-fn default_task_max_tasks_per_participation() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.max_tasks_per_participation()
-}
-
-fn default_task_max_active_tasks_per_backend() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.max_active_tasks_per_backend()
-}
-
 fn default_task_preparation_max_tasks_per_participation() -> usize {
     novarocks_worker::TaskPreparationLimits::default().per_participation()
 }
@@ -1603,14 +1591,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
             runtime.task_backend_max_queued_bytes,
         ),
         (
-            "runtime.task_max_tasks_per_participation",
-            runtime.task_max_tasks_per_participation,
-        ),
-        (
-            "runtime.task_max_active_tasks_per_backend",
-            runtime.task_max_active_tasks_per_backend,
-        ),
-        (
             "runtime.task_preparation_max_tasks_per_participation",
             runtime.task_preparation_max_tasks_per_participation,
         ),
@@ -1631,6 +1611,12 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
         if value == 0 {
             bail!("{field} must be greater than 0");
         }
+    }
+    if runtime.task_operation_max_batch_items > CoordinatorTaskTransportBudget::MAX_BATCH_ITEMS {
+        bail!(
+            "runtime.task_operation_max_batch_items must be between 1 and {}",
+            CoordinatorTaskTransportBudget::MAX_BATCH_ITEMS
+        );
     }
     if runtime.task_status_subscription_error_budget == 0 {
         bail!("runtime.task_status_subscription_error_budget must be greater than 0");
@@ -1702,8 +1688,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
         runtime.task_query_backend_max_queued_bytes,
         runtime.task_backend_max_queued_operations,
         runtime.task_backend_max_queued_bytes,
-        runtime.task_max_tasks_per_participation,
-        runtime.task_max_active_tasks_per_backend,
         Duration::from_millis(runtime.task_operation_queue_residence_ms),
     )
     .ok_or_else(|| anyhow::anyhow!("invalid runtime task transport policy"))?;
@@ -2069,8 +2053,6 @@ impl Default for RuntimeConfig {
             task_query_backend_max_queued_bytes: default_task_query_backend_max_queued_bytes(),
             task_backend_max_queued_operations: default_task_backend_max_queued_operations(),
             task_backend_max_queued_bytes: default_task_backend_max_queued_bytes(),
-            task_max_tasks_per_participation: default_task_max_tasks_per_participation(),
-            task_max_active_tasks_per_backend: default_task_max_active_tasks_per_backend(),
             task_preparation_max_tasks_per_participation:
                 default_task_preparation_max_tasks_per_participation(),
             task_preparation_max_tasks: default_task_preparation_max_tasks(),
@@ -3117,14 +3099,6 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
         );
         assert_eq!(runtime.task_backend_max_queued_bytes, 512 * 1024 * 1024);
         assert_eq!(
-            runtime.task_max_tasks_per_participation,
-            frozen.max_tasks_per_participation()
-        );
-        assert_eq!(
-            runtime.task_max_active_tasks_per_backend,
-            frozen.max_active_tasks_per_backend()
-        );
-        assert_eq!(
             runtime.task_operation_queue_residence_ms,
             frozen.coordinator_queue_residence().as_millis() as u64
         );
@@ -3197,7 +3171,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
         reason = "The table-driven validation fixture keeps each field mutator explicit."
     )]
     fn task_execution_config_rejects_zero_values() {
-        let cases: [(&str, fn(&mut RuntimeConfig)); 22] = [
+        let cases: [(&str, fn(&mut RuntimeConfig)); 20] = [
             ("task_dispatch_create_permits", |runtime| {
                 runtime.task_dispatch_create_permits = 0;
             }),
@@ -3227,12 +3201,6 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
             }),
             ("task_backend_max_queued_bytes", |runtime| {
                 runtime.task_backend_max_queued_bytes = 0;
-            }),
-            ("task_max_tasks_per_participation", |runtime| {
-                runtime.task_max_tasks_per_participation = 0;
-            }),
-            ("task_max_active_tasks_per_backend", |runtime| {
-                runtime.task_max_active_tasks_per_backend = 0;
             }),
             ("task_preparation_max_tasks_per_participation", |runtime| {
                 runtime.task_preparation_max_tasks_per_participation = 0;

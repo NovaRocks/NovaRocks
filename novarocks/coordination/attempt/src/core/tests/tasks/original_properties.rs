@@ -98,10 +98,10 @@ fn original_excluding_quiesce_refuses_the_same_late_accepted_create() {
         .task(excluded.task_id())
         .unwrap()
         .participation();
-    let receipt = Arc::new(QuiesceParticipationReceipt::new(
+    let receipt = Arc::new(QuiesceParticipationReceipt::new_with_fence(
         participation,
-        1,
-        Vec::new(),
+        std::num::NonZeroU64::new(1).unwrap(),
+        0,
         ParticipationState::Quiescing,
     ));
     let original_fence = emit_quiesce(&mut trace.core.execution, receipt.clone());
@@ -111,6 +111,11 @@ fn original_excluding_quiesce_refuses_the_same_late_accepted_create() {
     );
     let (_, applied) = trace.core.execution.apply_dispatched_reply(&original_fence);
     applied.unwrap();
+    trace
+        .core
+        .execution
+        .cover_fence_for_test(participation, 1)
+        .unwrap();
     assert!(matches!(
         trace.core.execution.advance_quiesce(&mut trace.transport),
         Some(Ok(()))

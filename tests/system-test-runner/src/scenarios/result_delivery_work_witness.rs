@@ -241,43 +241,6 @@ pub(super) fn observe_retirement(
         })
 }
 
-/// These are independent process observations. They identify the physical
-/// role and the transport class; the completion marker supplies exact Work.
-#[derive(Debug, Serialize)]
-pub(super) struct ProcessMemory {
-    query_tagged_bytes: i64,
-    residual_tagged_bytes: i64,
-    transport_tagged_bytes: i64,
-}
-
-pub(super) fn observe_process_memory(
-    context: &mut ScenarioContext,
-    index: usize,
-) -> Result<ProcessMemory> {
-    let sample = context.handle().worker_metrics_text(index)?;
-    let read = |field: &str| -> Result<i64> {
-        sample
-            .lines()
-            .find_map(|line| line.strip_prefix(field)?.strip_prefix(' '))
-            .with_context(|| format!("original BE {index} omitted {field}"))?
-            .parse()
-            .with_context(|| format!("original BE {index} returned invalid {field}"))
-    };
-    ensure!(
-        read("novarocks_rpc_transport_attribution_covered")? == 1,
-        "original BE {index} did not bind RPC transport attribution"
-    );
-    Ok(ProcessMemory {
-        query_tagged_bytes: read(
-            "novarocks_memory_attributed_bytes{band=\"tagged\",class=\"query\"}",
-        )?,
-        residual_tagged_bytes: read(
-            "novarocks_memory_attributed_bytes{band=\"tagged\",class=\"residual\"}",
-        )?,
-        transport_tagged_bytes: read("novarocks_rpc_transport_attributed_bytes")?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

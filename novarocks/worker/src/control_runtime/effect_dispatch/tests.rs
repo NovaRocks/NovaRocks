@@ -63,11 +63,12 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
         )
     });
     f.runtime.poll_one(Tick(2)).unwrap();
-    let mut dispatch = EffectDispatch::participation(
-        f.runtime.clone(),
-        actor(),
-        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS * 2,
+    let mut fixed = EffectDispatch::participation(f.runtime.clone(), actor(), 1);
+    let fixed_capped = matches!(
+        fixed.index_committed(&f.runtime, 32),
+        Err(DispatchError::Capacity)
     );
+    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
     let indexed = dispatch.index_committed(&f.runtime, 32).unwrap();
     let first = dispatch.take_ready(&f.runtime, 8).unwrap().unwrap();
     let first_ref = EffectRef {
@@ -111,6 +112,10 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
 
     // Verify after the actual actor/input/Work cleanup, including on an
     // ordering regression. A drop assertion must not hide the first failure.
+    assert!(
+        fixed_capped,
+        "the original fixed index policy still applies"
+    );
     assert_eq!(indexed.inputs, inputs);
     assert_eq!(first_request, requests[0].request);
     assert_eq!(second_request, requests[1].request);

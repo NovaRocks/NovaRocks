@@ -195,7 +195,6 @@ impl<T: Send + 'static> Scenario<T> {
             self.node.try_execution_quiescence_snapshot(),
             self.ledger.try_capacity_usage(
                 [
-                    Dimension::ActiveTasks.id(),
                     Dimension::PreparingTasks.id(),
                     Dimension::PreparingBytes.id(),
                     Dimension::Requests.id(),
@@ -324,7 +323,6 @@ fn start_scenario<T: Send + 'static>(
         .ledger
         .try_capacity_usage(
             [
-                Dimension::ActiveTasks.id(),
                 Dimension::PreparingTasks.id(),
                 Dimension::PreparingBytes.id(),
                 Dimension::Requests.id(),
@@ -388,7 +386,6 @@ fn start_scenario<T: Send + 'static>(
         make_factory(calls.clone()),
         NodeParticipationConfig {
             core: ParticipationConfig {
-                max_tasks: 1,
                 max_creation_waiters: positions,
                 max_pending_requests: positions,
                 max_preparing: 1,
@@ -400,8 +397,6 @@ fn start_scenario<T: Send + 'static>(
             },
             policy,
             storage,
-            max_live_tasks: 1,
-            max_live_roots: 1,
         },
         NodeActorIds::new(NonZeroU64::new(4).unwrap()),
         clock.clone(),
@@ -473,7 +468,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     };
     eprintln!(
         "actual Node branch begin: workers={workers}, close={close_kind}, task_enabled={}",
-        task_geometry.quota.get(Dimension::ActiveTasks.id()) > 0,
+        task_geometry.quota.get(Dimension::PreparingTasks.id()) > 0,
     );
     let StartedScenario {
         mut scene,

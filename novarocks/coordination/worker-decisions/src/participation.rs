@@ -22,7 +22,6 @@ use crate::creation::RequestReplyTag;
 use crate::domain::{
     CredentialState, ParticipationDomainInput, ParticipationDomains, TaskDomainInput, TaskDomains,
 };
-use crate::observation::CoveredSubscriptionRequest;
 use crate::{
     conclusion::{adjudicate, terminal_state, terminating_state},
     creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, CreationCost, PayloadId},
@@ -149,7 +148,6 @@ pub enum EstablishReplayResult {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ParticipationConfig {
-    pub max_tasks: usize,
     pub max_creation_waiters: usize,
     pub max_pending_requests: usize,
     pub max_preparing: usize,
@@ -291,7 +289,7 @@ pub enum ParticipationCommand {
     },
     Subscribe {
         generation: u64,
-        position: CoveredSubscriptionRequest,
+        resume_revision: u64,
     },
     Create {
         task: TaskIdentity,
@@ -690,7 +688,7 @@ pub enum ParticipationEffect {
     Subscribe {
         request: InputId,
         generation: u64,
-        position: Arc<CoveredSubscriptionRequest>,
+        resume_revision: u64,
     },
     PublishMetrics {
         task: TaskIdentity,
@@ -702,7 +700,6 @@ pub enum ParticipationEffect {
     LoadInput {
         task: TaskIdentity,
         payload: PayloadId,
-        reservation: ReservationId,
     },
     /// The original measured Create was refused before preparation admission.
     /// Dispose its original loader-owned input on the physical cleanup host.
@@ -794,7 +791,6 @@ pub enum ParticipationEffect {
         never_accepted: bool,
         payload: PayloadId,
         state: TaskState,
-        active: ReservationId,
         preparation: Option<ReservationId>,
         convergence: crate::convergence::TaskConvergenceSnapshot,
     },
@@ -876,7 +872,6 @@ struct PendingQuiesce {
     request: InputId,
     generation: Generation,
     cursor: Option<TaskIdentity>,
-    accepted: Vec<TaskIdentity>,
     scheduled: usize,
 }
 #[derive(Debug)]
@@ -931,7 +926,8 @@ struct LiveParticipationCore {
     retirement_origin: Option<crate::retention::RetentionOrigin>,
     retention_expired: bool,
     materialization_decided: bool,
-    spent: usize,
+    accepted_count: u64,
+    live_accepted: BTreeSet<TaskIdentity>,
     preparing: usize,
     unretired_tasks: usize,
     closing: Option<Closing>,
@@ -962,7 +958,7 @@ struct LiveParticipationCore {
     replies: requests::RequestState,
     // Ready indexes contain only keys into the original protocol owners.
     // Awaiting host returns never occupy a runnable class. Task identities
-    // are cumulative and bounded by max_tasks; each rotating cursor is one
+    // are cumulative for the Participation lifetime; each rotating cursor is one
     // key, not a lazy queue of stale membership or a second Task owner.
     runnable_task_domains: BTreeSet<TaskIdentity>,
     creation_reply_tasks: BTreeSet<TaskIdentity>,
@@ -993,8 +989,7 @@ impl LiveParticipationCore {
         establishment: ParticipationEstablishment,
         config: ParticipationConfig,
     ) -> Result<Self, CoreError> {
-        if config.max_tasks == 0
-            || config.max_creation_waiters == 0
+        if config.max_creation_waiters == 0
             || config.max_pending_requests == 0
             || config.max_preparing == 0
             || config.step_budget != Self::MAX_STEP_WORK
@@ -1021,7 +1016,8 @@ impl LiveParticipationCore {
             retirement_origin: None,
             retention_expired: false,
             materialization_decided: false,
-            spent: 0,
+            accepted_count: 0,
+            live_accepted: BTreeSet::new(),
             preparing: 0,
             unretired_tasks: 0,
             closing: None,
@@ -1342,7 +1338,6 @@ impl LiveParticipationCore {
                 now,
                 request_token.ok_or(CoreError::WrongIdentity)?,
                 command,
-                capacity,
                 &mut step,
             )?,
             ParticipationInput::ResumeTaskRead { request, task } => {
@@ -1367,13 +1362,7 @@ impl LiveParticipationCore {
                             &mut step,
                         );
                     } else {
-                        self.handle_command(
-                            now,
-                            request,
-                            command.into_command(task),
-                            capacity,
-                            &mut step,
-                        )?;
+                        self.handle_command(now, request, command.into_command(task), &mut step)?;
                     }
                 }
             }
@@ -2177,7 +2166,6 @@ impl LiveParticipationCore {
         now: MonotonicInstant,
         request: InputId,
         mut command: ParticipationCommand,
-        capacity: &mut impl AdmissionPort,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
         // Waiting is not a business read, including after Task/Participation
@@ -2301,15 +2289,9 @@ impl LiveParticipationCore {
             }
             ParticipationCommand::Subscribe {
                 generation,
-                position,
+                resume_revision,
             } => {
-                // Per-target validation belongs to ObservationSource's bounded
-                // initial-cut cursor, before it may publish CatchUpComplete.
-                if generation == 0
-                    || position.status.len() > self.config.max_tasks
-                    || position.convergence.len() > self.config.max_tasks
-                    || position.required.len() > self.config.max_tasks
-                {
+                if generation == 0 {
                     step.reply(
                         request,
                         ParticipationReplyBody::Verdict(RequestResult::Outcome(
@@ -2320,10 +2302,10 @@ impl LiveParticipationCore {
                     step.effects.push(ParticipationEffect::Subscribe {
                         request,
                         generation,
-                        position: Arc::new(position),
+                        resume_revision,
                     });
                     // Intake commits only this original R. Catch-up coverage
-                    // and cursor validation belong to ObservationSource.
+                    // and revision validation belong to ObservationSource.
                     step.reply(
                         request,
                         ParticipationReplyBody::Verdict(RequestResult::Outcome(
@@ -2333,7 +2315,7 @@ impl LiveParticipationCore {
                 }
             }
             ParticipationCommand::Create { task, payload } => {
-                self.create(request, task, payload, capacity, step)?
+                self.create(request, task, payload, step)?
             }
             ParticipationCommand::InspectCreation { task } => {
                 self.inspect_creation(request, task, step)?
@@ -2425,7 +2407,6 @@ impl LiveParticipationCore {
                         request,
                         generation: self.generation,
                         cursor: None,
-                        accepted: Vec::new(),
                         scheduled: 0,
                     });
                     step.effects.push(ParticipationEffect::ContinueQuiesce);
@@ -2619,7 +2600,6 @@ impl LiveParticipationCore {
         request: InputId,
         task: TaskIdentity,
         payload: PayloadId,
-        capacity: &mut impl AdmissionPort,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
         if self.replay_creation(request, task, step)? {
@@ -2631,8 +2611,6 @@ impl LiveParticipationCore {
             } else {
                 self.closed_outcome()
             })
-        } else if self.spent >= self.config.max_tasks {
-            Some(OperationOutcome::ResourceExhausted)
         } else {
             None
         };
@@ -2643,26 +2621,13 @@ impl LiveParticipationCore {
             );
             return Ok(());
         }
-        match capacity.try_reserve(AdmissionNeed::ActiveTask {
-            participation: self.identity,
+        self.tasks.insert(
             task,
-            generation: self.generation,
-        }) {
-            Err(refusal) => Self::refusal_reply(request, refusal, step),
-            Ok(reservation) => {
-                self.tasks.insert(
-                    task,
-                    TaskRecord::loading(task, payload, reservation, request, self.generation),
-                );
-                self.spent += 1;
-                self.unretired_tasks += 1;
-                step.effects.push(ParticipationEffect::LoadInput {
-                    task,
-                    payload,
-                    reservation,
-                });
-            }
-        }
+            TaskRecord::loading(task, payload, request, self.generation),
+        );
+        self.unretired_tasks += 1;
+        step.effects
+            .push(ParticipationEffect::LoadInput { task, payload });
         Ok(())
     }
     fn loaded(
@@ -2696,7 +2661,6 @@ impl LiveParticipationCore {
                 capacity.try_reserve(AdmissionNeed::Preparation {
                     participation: self.identity,
                     task,
-                    active: t.active_reservation,
                     generation: self.generation,
                     preparing_in_participation: preparing,
                     bytes,
@@ -2709,6 +2673,13 @@ impl LiveParticipationCore {
                 t.phase = CreationPhase::Accepted;
                 t.preparation_reservation = Some(reservation);
                 self.preparing += 1;
+                self.accepted_count = self
+                    .accepted_count
+                    .checked_add(1)
+                    .ok_or(CoreError::IllegalFact)?;
+                if !self.live_accepted.insert(task) {
+                    return Err(CoreError::IllegalFact);
+                }
                 OperationOutcome::Accepted
             }
             Err(refusal) => {
@@ -2848,13 +2819,15 @@ impl LiveParticipationCore {
             t.convergence.retire().map_err(|_| CoreError::IllegalFact)?;
             t.phase = CreationPhase::Retained;
             self.unretired_tasks -= 1;
+            if t.accepted() && !self.live_accepted.remove(&task) {
+                return Err(CoreError::IllegalFact);
+            }
             step.effects.push(ParticipationEffect::RetireTask {
                 task,
                 close_epoch: t.applied_close_generation,
                 never_accepted: !t.accepted(),
                 payload: t.payload,
                 state: t.state,
-                active: t.active_reservation,
                 preparation: t.preparation_reservation,
                 convergence: t.convergence.snapshot(),
             });
@@ -3847,34 +3820,30 @@ impl LiveParticipationCore {
             }
             return Ok(());
         };
-        if let Some(identity) = self.next_task_identity(pending.cursor) {
+        if let Some(identity) = self.next_live_accepted(pending.cursor) {
             pending.cursor = Some(identity);
-            if let Some(record) = self.tasks.get_mut(&identity) {
-                if record.pending_reply_outcome == Some(OperationOutcome::Accepted) {
-                    pending.accepted.push(identity);
-                    if self.closing.is_none()
-                        && !record.state.is_terminal()
-                        && record.phase != CreationPhase::Retained
-                        && record.scheduled_quiesce_generation.is_none()
-                        && record.applied_quiesce_generation.is_none()
-                    {
-                        record.scheduled_quiesce_generation = Some(self.generation);
-                        pending.scheduled += 1;
-                        step.effects.push(ParticipationEffect::ApplyTaskClose {
-                            task: identity,
-                            generation: self.generation,
-                            intent: TaskCloseIntent::Quiesce,
-                        });
-                    }
-                }
-            } else {
-                // Actual exit removes execution state, never accepted membership.
-                pending.accepted.push(identity);
+            step.records_visited += 1;
+            let record = self
+                .tasks
+                .get_mut(&identity)
+                .ok_or(CoreError::IllegalFact)?;
+            if self.closing.is_none()
+                && !record.state.is_terminal()
+                && record.scheduled_quiesce_generation.is_none()
+                && record.applied_quiesce_generation.is_none()
+            {
+                record.scheduled_quiesce_generation = Some(self.generation);
+                pending.scheduled += 1;
+                step.effects.push(ParticipationEffect::ApplyTaskClose {
+                    task: identity,
+                    generation: self.generation,
+                    intent: TaskCloseIntent::Quiesce,
+                });
             }
         }
         let more = pending
             .cursor
-            .is_some_and(|cursor| self.next_task_identity(Some(cursor)).is_some());
+            .is_some_and(|cursor| self.next_live_accepted(Some(cursor)).is_some());
         if more {
             self.pending_quiesce = Some(pending);
             step.effects.push(ParticipationEffect::ContinueQuiesce);
@@ -3891,10 +3860,9 @@ impl LiveParticipationCore {
                 OperationOutcome::Accepted
             };
             let receipt = Arc::new(
-                novarocks_execution_contract::QuiesceParticipationReceipt::new(
+                novarocks_execution_contract::QuiesceParticipationReceipt::new_pending_fence(
                     self.identity,
-                    1,
-                    pending.accepted,
+                    self.accepted_count,
                     self.state,
                 ),
             );

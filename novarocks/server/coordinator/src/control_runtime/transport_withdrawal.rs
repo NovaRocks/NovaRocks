@@ -104,10 +104,7 @@ impl AttemptEffectEnvelope {
     }
 
     pub(crate) fn is_subscription_control(&self) -> bool {
-        matches!(
-            self.protocol.body,
-            EffectBody::AdjustReadWindow(_) | EffectBody::CloseSubscription { .. }
-        )
+        matches!(self.protocol.body, EffectBody::CloseSubscription { .. })
     }
 
     pub(crate) fn is_read_confirmation(&self) -> bool {

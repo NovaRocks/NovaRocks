@@ -34,18 +34,11 @@ use novarocks_execution_contract::{
 };
 
 use crate::TransportBudget;
-use crate::creation::MAX_INITIAL_SCAN_NODES;
-use crate::descriptor::{
-    MAX_EDGE_DESTINATIONS, MAX_INBOUND_SOURCES, MAX_SPLIT_PLAN_NODES, MAX_TOPOLOGY_ENTRIES,
-};
 use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
 
-const MAX_STATUS_CURSORS: usize = 4096;
-// Three distinct repeated target projections may legitimately name the same
-// 4096 tasks. The typed decoder checks the exact identity union after prost.
-const MAX_STATUS_SUBSCRIPTION_OBJECTS: usize = MAX_STATUS_CURSORS * 3;
-const MAX_STATUS_SUBSCRIPTION_BYTES: usize = 16 * 1024 * 1024;
-const MAX_QUIESCE_CURSOR_BYTES: usize = 4096;
+// One ParticipationRef with full-width query IDs, an attempt and two process
+// UUIDs, followed by two full-width uint64 fields.
+const MAX_STATUS_SUBSCRIPTION_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResourcePreflightError(&'static str);
@@ -87,10 +80,12 @@ pub fn check_control_operation_batch(raw: &[u8]) -> Result<(), ResourcePreflight
     finish(scan_batch(raw, true))
 }
 
-/// Checks every repeated covered target before prost allocates its objects.
+/// Checks the fixed revision-subscription envelope before prost.
 pub fn check_status_subscription(raw: &[u8]) -> Result<(), ResourcePreflightError> {
     if raw.len() > MAX_STATUS_SUBSCRIPTION_BYTES {
-        return Err(ResourcePreflightError("status subscription exceeds 16 MiB"));
+        return Err(ResourcePreflightError(
+            "status subscription exceeds fixed envelope",
+        ));
     }
     finish(scan_status_subscription(raw))
 }
@@ -568,53 +563,23 @@ fn scan_scalar_field(raw: &[u8], expansion: &mut RenderExpansion) -> ScanResult 
 }
 
 fn scan_status_subscription(raw: &[u8]) -> ScanResult {
-    let mut status_cursors = 0;
-    let mut convergence_cursors = 0;
-    let mut required_identities = 0;
-    let mut quiesce_cursors = 0;
-    let mut combined = 0;
+    let mut seen: [usize; 3] = [0; 3];
     for_fields(raw, |field, value| {
-        let Value::Bytes(bytes) = value else {
-            return Ok(());
+        let position = match (field, value) {
+            (1, Value::Bytes(_)) => 0,
+            (4, Value::Varint) => 1,
+            (8, Value::Varint) => 2,
+            _ => return Err(limit("status subscription contains an unexpected field")),
         };
-        let (count, message) = match field {
-            2 => (
-                &mut status_cursors,
-                "status subscription exceeds 4096 cursors",
-            ),
-            5 => (
-                &mut convergence_cursors,
-                "status subscription exceeds 4096 convergence cursors",
-            ),
-            6 => (
-                &mut required_identities,
-                "status subscription exceeds 4096 required identities",
-            ),
-            7 => {
-                checked_increment(
-                    &mut quiesce_cursors,
-                    1,
-                    "status subscription repeats quiesce cursor",
-                )?;
-                if bytes.len() > MAX_QUIESCE_CURSOR_BYTES {
-                    return Err(limit(
-                        "status subscription quiesce cursor exceeds 4096 bytes",
-                    ));
-                }
-                return Ok(());
-            }
-            _ => return Ok(()),
-        };
-        checked_increment(count, MAX_STATUS_CURSORS, message)?;
         checked_increment(
-            &mut combined,
-            MAX_STATUS_SUBSCRIPTION_OBJECTS,
-            "status subscription exceeds combined target object bound",
+            &mut seen[position],
+            1,
+            "status subscription repeats a field",
         )
     })
 }
 
-/// Checks task metadata object counts before prost constructs its fields.
+/// Checks initial mutation granularity and catalog decode capacity before prost.
 pub fn check_creation_metadata(raw: &[u8]) -> Result<(), ResourcePreflightError> {
     finish(scan_creation_metadata(raw))
 }
@@ -625,21 +590,6 @@ fn checked_increment(count: &mut usize, max: usize, message: &'static str) -> Sc
         return Err(limit(message));
     }
     Ok(())
-}
-
-fn scan_repeated_message_field(
-    raw: &[u8],
-    field_number: u32,
-    max: usize,
-    message: &'static str,
-) -> ScanResult {
-    let mut count = 0;
-    for_fields(raw, |field, value| {
-        if field == field_number && matches!(value, Value::Bytes(_)) {
-            checked_increment(&mut count, max, message)?;
-        }
-        Ok(())
-    })
 }
 
 fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
@@ -828,12 +778,7 @@ fn scan_credential_domain(raw: &[u8], count: &mut usize) -> ScanResult {
 #[derive(Default)]
 struct MetadataCounts {
     initial_domains: usize,
-    split_nodes: usize,
     catalog_decode_bytes: usize,
-    outbound_edges: usize,
-    inbound_nodes: usize,
-    initial_scan_nodes: usize,
-    sink_edges: usize,
 }
 
 fn scan_creation_metadata(raw: &[u8]) -> ScanResult {
@@ -841,9 +786,6 @@ fn scan_creation_metadata(raw: &[u8]) -> ScanResult {
     for_fields(raw, |field, value| {
         match (field, value) {
             (2, Value::Bytes(descriptor)) => scan_descriptor(descriptor, &mut counts)?,
-            (5, Value::Bytes(assignment)) => {
-                scan_assignment(assignment, &mut counts)?;
-            }
             (4, Value::Bytes(domain)) => {
                 checked_increment(
                     &mut counts.initial_domains,
@@ -860,23 +802,8 @@ fn scan_creation_metadata(raw: &[u8]) -> ScanResult {
 
 fn scan_descriptor(raw: &[u8], counts: &mut MetadataCounts) -> ScanResult {
     for_fields(raw, |field, value| {
-        match (field, value) {
-            (4, Value::Varint) => checked_increment(
-                &mut counts.split_nodes,
-                MAX_SPLIT_PLAN_NODES,
-                "task descriptor exceeds 1024 split nodes",
-            )?,
-            (4, Value::Bytes(packed)) => count_packed_varints(
-                packed,
-                &mut counts.split_nodes,
-                MAX_SPLIT_PLAN_NODES,
-                "task descriptor exceeds 1024 split nodes",
-            )?,
-            (5, Value::Bytes(topology)) => scan_topology(topology, counts)?,
-            (7, Value::Bytes(catalogs)) => {
-                scan_catalog_handles(catalogs, &mut counts.catalog_decode_bytes)?
-            }
-            _ => {}
+        if let (7, Value::Bytes(catalogs)) = (field, value) {
+            scan_catalog_handles(catalogs, &mut counts.catalog_decode_bytes)?;
         }
         Ok(())
     })
@@ -909,72 +836,6 @@ fn charge_catalog_decode(decoded: &mut usize, bytes: usize, structures: usize) -
         return Err(limit("catalog metadata exceeds decode capacity"));
     }
     Ok(())
-}
-
-fn scan_topology(raw: &[u8], counts: &mut MetadataCounts) -> ScanResult {
-    for_fields(raw, |field, value| {
-        match (field, value) {
-            (1, Value::Bytes(edge)) => {
-                checked_increment(
-                    &mut counts.outbound_edges,
-                    MAX_TOPOLOGY_ENTRIES,
-                    "task topology exceeds 256 outbound edges",
-                )?;
-                scan_repeated_message_field(
-                    edge,
-                    4,
-                    MAX_EDGE_DESTINATIONS,
-                    "exchange edge exceeds 4096 destinations",
-                )?;
-            }
-            (2, Value::Bytes(node)) => {
-                checked_increment(
-                    &mut counts.inbound_nodes,
-                    MAX_TOPOLOGY_ENTRIES,
-                    "task topology exceeds 256 inbound nodes",
-                )?;
-                let mut sources = 0;
-                let mut source_dops = 0;
-                for_fields(node, |field, value| match (field, value) {
-                    (2, Value::Bytes(_)) => checked_increment(
-                        &mut sources,
-                        MAX_INBOUND_SOURCES,
-                        "exchange inbound exceeds 4096 sources",
-                    ),
-                    (4, Value::Bytes(roster)) => count_repeated_varints(
-                        roster,
-                        1,
-                        &mut source_dops,
-                        MAX_INBOUND_SOURCES,
-                        "position-shard roster exceeds 4096 sender DOPs",
-                    ),
-                    _ => Ok(()),
-                })?;
-            }
-            _ => {}
-        }
-        Ok(())
-    })
-}
-
-fn scan_assignment(raw: &[u8], counts: &mut MetadataCounts) -> ScanResult {
-    for_fields(raw, |field, value| {
-        if field == 2 && matches!(value, Value::Bytes(_)) {
-            checked_increment(
-                &mut counts.initial_scan_nodes,
-                MAX_INITIAL_SCAN_NODES,
-                "task assignment exceeds 1024 initial scan nodes",
-            )?;
-        }
-        Ok(())
-    })?;
-    count_repeated_varints(
-        raw,
-        3,
-        &mut counts.sink_edges,
-        MAX_TOPOLOGY_ENTRIES,
-        "task assignment exceeds 256 sink edges",
-    )
 }
 
 fn count_repeated_varints(
@@ -1129,6 +990,7 @@ mod tests {
     #[test]
     fn batch_rejects_33_operations_before_decode() {
         let raw = novarocks::ApplyTaskOperationsRequest {
+            response_max_bytes: 0,
             operations: vec![novarocks::TaskOperation::default(); 33],
         }
         .encode_to_vec();
@@ -1139,6 +1001,7 @@ mod tests {
         assert!(
             check_operation_batch(
                 &novarocks::ApplyTaskOperationsRequest {
+                    response_max_bytes: 0,
                     operations: vec![novarocks::TaskOperation::default(); 32]
                 }
                 .encode_to_vec()
@@ -1148,69 +1011,176 @@ mod tests {
     }
 
     #[test]
-    fn metadata_counts_packed_and_unpacked_split_nodes() {
-        let mut descriptor = Vec::new();
-        // 1024 packed int32 values and one unpacked value share one limit.
-        descriptor.extend_from_slice(&[0x22, 0x80, 0x08]);
-        descriptor.extend(std::iter::repeat_n(0_u8, 1024));
-        descriptor.extend_from_slice(&[0x20, 0]);
-        let mut metadata = Vec::new();
-        write_bytes_field(&mut metadata, 2, &descriptor);
-        assert_eq!(
-            check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "task descriptor exceeds 1024 split nodes"
-        );
-    }
-
-    #[test]
-    fn position_shard_roster_preflight_counts_packed_and_merged_occurrences() {
-        let mut roster = Vec::new();
-        write_bytes_field(&mut roster, 1, &vec![1; MAX_INBOUND_SOURCES]);
-        let mut inbound = Vec::new();
-        write_bytes_field(&mut inbound, 4, &roster);
-        let wrap = |inbound: &[u8]| {
-            let mut topology = Vec::new();
-            write_bytes_field(&mut topology, 2, inbound);
-            let mut descriptor = Vec::new();
-            write_bytes_field(&mut descriptor, 5, &topology);
-            let mut metadata = Vec::new();
-            write_bytes_field(&mut metadata, 2, &descriptor);
-            metadata
+    fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
+        use crate::creation::take_task_assignment;
+        use crate::descriptor::encode_task_descriptor;
+        use crate::identity::{encode_participation_ref, encode_task_identity};
+        use crate::operation::{DecodedOperation, decode_operation, encode_create_task};
+        use novarocks_execution_contract::{
+            FrozenBytes, OperationEnvelope, OperationKind, ParticipationRef, TaskIdentity,
+            TaskOperationId,
         };
-        assert!(check_creation_metadata(&wrap(&inbound)).is_ok());
-        // Prost would merge this second singular wrapper and append one
-        // unpacked sender DOP. The bound must apply before Prost allocates.
-        write_bytes_field(&mut inbound, 4, &[0x08, 0x01]);
-        assert_eq!(
-            check_creation_metadata(&wrap(&inbound))
-                .unwrap_err()
-                .to_string(),
-            "position-shard roster exceeds 4096 sender DOPs",
-        );
-    }
+        use novarocks_proto::common;
+        use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
+        use novarocks_types::identity::{
+            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            WorkerProcessId,
+        };
 
-    #[test]
-    fn metadata_counts_repeated_singular_descriptor_fields() {
+        let execution =
+            QueryExecutionId::new(QueryId::new(11, 12), AttemptId::new(3).unwrap()).unwrap();
+        let process = WorkerProcessId::new_v7();
+        let participation =
+            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), process);
+        let identity = |stage, task| {
+            TaskIdentity::new(
+                execution,
+                StageId::new(stage).unwrap(),
+                TaskId::new(task).unwrap(),
+                process,
+            )
+        };
+        let unique = |hi, lo| common::UniqueId { hi, lo };
+        let destinations = |node, count| {
+            (1..=count)
+                .map(|id| novarocks::TaskExchangeDestination {
+                    task: Some(encode_task_identity(identity(3, id))),
+                    task_key: Some(unique(3, i64::from(id))),
+                    endpoint: Some(novarocks::QueryControlEndpoint {
+                        host: "127.0.0.1".to_owned(),
+                        port: 9060,
+                    }),
+                    destination_node_id: node,
+                })
+                .collect()
+        };
+        let source = |ordinal| novarocks::TaskExchangeSource {
+            task: Some(encode_task_identity(identity(1, ordinal + 1))),
+            task_key: Some(unique(1, i64::from(ordinal + 1))),
+            sender_ordinal: ordinal,
+        };
+        let topology = novarocks::TaskExchangeTopology {
+            outbound: (1..=257)
+                .map(|edge_id| novarocks::TaskExchangeEdge {
+                    edge_id,
+                    destination_node_id: 20,
+                    partitioning: novarocks::ExchangePartitioning::Hash as i32,
+                    destinations: destinations(20, if edge_id == 1 { 4_097 } else { 1 }),
+                    sender_ordinal: 0,
+                    sender_count: 1,
+                })
+                .collect(),
+            inbound: (30..287)
+                .map(|destination_node_id| {
+                    let mut node = novarocks::TaskExchangeInbound {
+                        destination_node_id,
+                        delivery: novarocks::ExchangeDeliveryRequirement::MustDrain as i32,
+                        sources: vec![source(0)],
+                        position_shard_source_dops: None,
+                    };
+                    if destination_node_id == 30 {
+                        // Carrier order need not match sender ordinal order.
+                        node.sources = (0..4_097).rev().map(source).collect();
+                        node.position_shard_source_dops =
+                            Some(novarocks::TaskPositionShardSourceDops {
+                                sender_dops: (1..=4_097).map(|n| n % 4 + 1).collect(),
+                            });
+                    }
+                    node
+                })
+                .collect(),
+        };
         let descriptor = novarocks::TaskDescriptor {
-            split_plan_nodes: vec![0; 600],
-            ..Default::default()
-        }
-        .encode_to_vec();
-        let mut metadata = Vec::new();
-        write_bytes_field(&mut metadata, 2, &descriptor);
-        write_bytes_field(&mut metadata, 2, &descriptor);
-        assert_eq!(
-            novarocks::CreationMetadata::decode(metadata.as_slice())
-                .unwrap()
-                .descriptor
-                .unwrap()
-                .split_plan_nodes
-                .len(),
-            1200
+            split_plan_nodes: (0..1_025).collect(),
+            topology: Some(topology),
+            identity: Some(encode_task_identity(identity(2, 3))),
+            task_key: Some(unique(7, 8)),
+            pipeline_dop: 4,
+            catalog_handles: None,
+        };
+        let assignment = novarocks::TaskAssignment {
+            sink_edge_ids: (1..=257).rev().collect(),
+            initial_scan_ranges: (0..1_025)
+                .map(|plan_node_id| novarocks::TaskScanRanges {
+                    plan_node_id,
+                    ..Default::default()
+                })
+                .collect(),
+            instance_ordinal: 0,
+        };
+        let fragment = FrozenBytes::freeze_encoded(
+            novarocks::FrozenFragment {
+                package: prost::bytes::Bytes::from_static(b"opaque fragment package"),
+            }
+            .encode_to_vec(),
         );
+        let decode = |descriptor, assignment| -> Result<_, ProtocolError> {
+            let metadata = FrozenBytes::freeze_encoded(
+                novarocks::CreationMetadata {
+                    participation: Some(encode_participation_ref(participation)),
+                    descriptor: Some(descriptor),
+                    initial_domains: Vec::new(),
+                    assignment: Some(assignment),
+                }
+                .encode_to_vec(),
+            );
+            let operation = encode_create_task(
+                OperationEnvelope::with_default_wait(
+                    TaskOperationId::new_v7(),
+                    OperationKind::CreateTask,
+                ),
+                &fragment,
+                &metadata,
+            );
+            match decode_operation(&operation, FieldPath::root("operation"))? {
+                DecodedOperation::CreateTask(create) => Ok(create),
+                other => panic!("expected a create, got {other:?}"),
+            }
+        };
+
+        let accepted = decode(descriptor.clone(), assignment.clone()).unwrap();
+        assert_eq!(encode_task_descriptor(accepted.descriptor()), descriptor);
+        let (_, input) = accepted.into_parts();
+        let (_, content) = input.into_parts();
         assert_eq!(
-            check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "task descriptor exceeds 1024 split nodes"
+            take_task_assignment(content).unwrap().into_wire().unwrap(),
+            assignment
+        );
+
+        let mut wrong_sink = assignment.clone();
+        wrong_sink.sink_edge_ids[0] = 258;
+        assert_eq!(
+            decode(descriptor.clone(), wrong_sink).err().unwrap().kind(),
+            &ProtocolErrorKind::InconsistentFields
+        );
+        let mut duplicate_sink = assignment.clone();
+        duplicate_sink.sink_edge_ids[0] = 256;
+        assert_eq!(
+            decode(descriptor.clone(), duplicate_sink)
+                .err()
+                .unwrap()
+                .kind(),
+            &ProtocolErrorKind::DuplicateField
+        );
+        let mut duplicate_scan = assignment.clone();
+        duplicate_scan.initial_scan_ranges[1_024].plan_node_id = 1_023;
+        assert_eq!(
+            decode(descriptor.clone(), duplicate_scan)
+                .err()
+                .unwrap()
+                .kind(),
+            &ProtocolErrorKind::DuplicateField
+        );
+        let mut wrong_roster = descriptor;
+        wrong_roster.topology.as_mut().unwrap().inbound[0]
+            .position_shard_source_dops
+            .as_mut()
+            .unwrap()
+            .sender_dops
+            .pop();
+        assert_eq!(
+            decode(wrong_roster, assignment).err().unwrap().kind(),
+            &ProtocolErrorKind::InconsistentFields
         );
     }
 
@@ -1270,44 +1240,6 @@ mod tests {
     }
 
     #[test]
-    fn assignment_bounds_scan_nodes_and_sink_edges_symmetrically() {
-        let scan_nodes = |count: usize| {
-            let mut assignment = Vec::new();
-            for _ in 0..count {
-                write_bytes_field(&mut assignment, 2, &[]);
-            }
-            let mut metadata = Vec::new();
-            write_bytes_field(&mut metadata, 5, &assignment);
-            metadata
-        };
-        assert!(check_creation_metadata(&scan_nodes(MAX_INITIAL_SCAN_NODES)).is_ok());
-        assert_eq!(
-            check_creation_metadata(&scan_nodes(MAX_INITIAL_SCAN_NODES + 1))
-                .unwrap_err()
-                .to_string(),
-            "task assignment exceeds 1024 initial scan nodes"
-        );
-
-        let sink_edges = |count: usize| {
-            let assignment = novarocks::TaskAssignment {
-                sink_edge_ids: (1..=count as u32).collect(),
-                ..Default::default()
-            }
-            .encode_to_vec();
-            let mut metadata = Vec::new();
-            write_bytes_field(&mut metadata, 5, &assignment);
-            metadata
-        };
-        assert!(check_creation_metadata(&sink_edges(MAX_TOPOLOGY_ENTRIES)).is_ok());
-        assert_eq!(
-            check_creation_metadata(&sink_edges(MAX_TOPOLOGY_ENTRIES + 1))
-                .unwrap_err()
-                .to_string(),
-            "task assignment exceeds 256 sink edges"
-        );
-    }
-
-    #[test]
     fn a_retired_instance_parameter_field_is_no_longer_a_creation_carrier() {
         // Field 3 is reserved and is not walked. Prost remains the sole
         // interpreter of unknown fields.
@@ -1317,93 +1249,31 @@ mod tests {
     }
 
     #[test]
-    fn topology_rejects_destination_expansion_before_metadata_decode() {
-        let mut edge = Vec::new();
-        for _ in 0..=MAX_EDGE_DESTINATIONS {
-            write_bytes_field(&mut edge, 4, &[]);
-        }
-        let mut topology = Vec::new();
-        write_bytes_field(&mut topology, 1, &edge);
-        let mut descriptor = Vec::new();
-        write_bytes_field(&mut descriptor, 5, &topology);
-        let mut metadata = Vec::new();
-        write_bytes_field(&mut metadata, 2, &descriptor);
-        assert_eq!(
-            check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "exchange edge exceeds 4096 destinations"
-        );
-    }
-
-    #[test]
-    fn control_batch_and_subscription_bound_repeated_objects() {
-        let control = novarocks::ApplyTaskControlOperationsRequest {
-            operations: vec![novarocks::TaskControlOperation::default(); 33],
-        }
-        .encode_to_vec();
-        assert!(check_control_operation_batch(&control).is_err());
-        let subscription = novarocks::SubscribeTaskStatusRequest {
-            cursors: vec![novarocks::TaskStatusCursor::default(); MAX_STATUS_CURSORS + 1],
-            ..Default::default()
-        }
-        .encode_to_vec();
-        assert!(check_status_subscription(&subscription).is_err());
-    }
-
-    #[test]
-    fn covered_subscription_preflight_bounds_every_repeated_target() {
-        for (field, error) in [
-            (2, "status subscription exceeds 4096 cursors"),
-            (5, "status subscription exceeds 4096 convergence cursors"),
-            (6, "status subscription exceeds 4096 required identities"),
-        ] {
+    fn subscription_preflight_rejects_retired_and_duplicate_fields() {
+        for field in [2, 3, 5, 6, 7] {
             let mut raw = Vec::new();
-            for _ in 0..MAX_STATUS_CURSORS {
-                write_bytes_field(&mut raw, field, &[]);
-            }
-            assert!(check_status_subscription(&raw).is_ok());
             write_bytes_field(&mut raw, field, &[]);
             assert_eq!(
                 check_status_subscription(&raw).unwrap_err().to_string(),
-                error
+                "status subscription contains an unexpected field"
             );
         }
-
-        // All three projections may name the same legal 4096 identities. The
-        // typed decoder, after prost, checks the exact distinct union.
-        let mut raw = Vec::new();
-        for field in [2, 5, 6] {
-            for _ in 0..MAX_STATUS_CURSORS {
-                write_bytes_field(&mut raw, field, &[]);
-            }
-        }
-        assert!(check_status_subscription(&raw).is_ok());
-    }
-
-    #[test]
-    fn covered_subscription_preflight_bounds_quiesce_and_total_bytes() {
-        let mut quiesce = Vec::new();
-        write_bytes_field(&mut quiesce, 7, &vec![0; MAX_QUIESCE_CURSOR_BYTES]);
-        assert!(check_status_subscription(&quiesce).is_ok());
-        let mut too_large = Vec::new();
-        write_bytes_field(&mut too_large, 7, &vec![0; MAX_QUIESCE_CURSOR_BYTES + 1]);
+        let mut identity = Vec::new();
+        write_bytes_field(&mut identity, 1, &[]);
+        assert!(check_status_subscription(&identity).is_ok());
+        write_bytes_field(&mut identity, 1, &[]);
         assert_eq!(
-            check_status_subscription(&too_large)
+            check_status_subscription(&identity)
                 .unwrap_err()
                 .to_string(),
-            "status subscription quiesce cursor exceeds 4096 bytes"
+            "status subscription repeats a field"
         );
-        write_bytes_field(&mut quiesce, 7, &[]);
+        let oversized = vec![0; MAX_STATUS_SUBSCRIPTION_BYTES + 1];
         assert_eq!(
-            check_status_subscription(&quiesce).unwrap_err().to_string(),
-            "status subscription repeats quiesce cursor"
-        );
-
-        let oversize = vec![0; MAX_STATUS_SUBSCRIPTION_BYTES + 1];
-        assert_eq!(
-            check_status_subscription(&oversize)
+            check_status_subscription(&oversized)
                 .unwrap_err()
                 .to_string(),
-            "status subscription exceeds 16 MiB"
+            "status subscription exceeds fixed envelope"
         );
     }
 

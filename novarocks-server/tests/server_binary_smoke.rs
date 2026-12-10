@@ -798,6 +798,44 @@ fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
 }
 
 #[test]
+fn retired_task_count_keys_and_excessive_batches_fail_coordinator_startup() {
+    let _lock = lock_server_binary_smoke();
+    let pair = ConfigPair::new();
+    let config = pair.fe_config.path();
+    let sidecar = config.join("novarocks.properties");
+    let original = std::fs::read_to_string(&sidecar).unwrap();
+    let base = ["run", "--etc-dir", config.to_str().unwrap()];
+    for key in [
+        "novarocks.runtime.task-max-active-tasks-per-backend",
+        "novarocks.runtime.task-max-active-tasks-per-worker",
+        "novarocks.runtime.task-max-tasks-per-participation",
+    ] {
+        std::fs::write(&sidecar, format!("{original}\n{key}=1\n")).unwrap();
+        let mut inspection = base.to_vec();
+        inspection.extend(["--print-config", "--format", "json"]);
+        let rejected = run_binary(&inspection);
+        assert!(!rejected.status.success(), "{key}: {rejected:?}");
+        let rejected: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        let changes = rejected["roles"][0]["required_changes"].as_array().unwrap();
+        assert!(
+            changes
+                .iter()
+                .any(|change| change["action"] == "delete-key" && change["key"] == key)
+        );
+        assert_rejected(&base, key);
+    }
+    std::fs::write(
+        &sidecar,
+        format!("{original}\nnovarocks.runtime.task-operation-max-batch-items=33\n"),
+    )
+    .unwrap();
+    assert_rejected(
+        &base,
+        "task_operation_max_batch_items must be between 1 and 32",
+    );
+}
+
+#[test]
 fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();

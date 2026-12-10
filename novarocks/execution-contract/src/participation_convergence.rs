@@ -111,47 +111,6 @@ impl ParticipationConvergenceReceipt {
     }
 }
 
-/// A coordinator's observation position for one exact worker participation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct ParticipationConvergenceCursor {
-    participation: ParticipationRef,
-    current_version: Option<ParticipationConvergenceVersion>,
-}
-
-impl ParticipationConvergenceCursor {
-    pub const fn unobserved(participation: ParticipationRef) -> Self {
-        Self {
-            participation,
-            current_version: None,
-        }
-    }
-
-    pub const fn at(
-        participation: ParticipationRef,
-        version: ParticipationConvergenceVersion,
-    ) -> Self {
-        Self {
-            participation,
-            current_version: Some(version),
-        }
-    }
-
-    pub const fn participation(self) -> ParticipationRef {
-        self.participation
-    }
-
-    pub const fn current_version(self) -> Option<ParticipationConvergenceVersion> {
-        self.current_version
-    }
-
-    pub const fn advanced_to(self, version: ParticipationConvergenceVersion) -> Self {
-        Self {
-            participation: self.participation,
-            current_version: Some(version),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

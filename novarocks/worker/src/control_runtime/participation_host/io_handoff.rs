@@ -33,7 +33,7 @@ use crate::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
 use novarocks_control_runtime::actor_turn::{ActorTurnError, EffectTicket};
 use novarocks_control_runtime_core::effect::EffectState;
 use novarocks_worker_decisions::participation::{
-    ParticipationAbortOrigin, ParticipationClose, ParticipationEffect,
+    ParticipationAbortOrigin, ParticipationClose, ParticipationEffect, ParticipationReplyBody,
 };
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
@@ -210,11 +210,113 @@ impl ParticipationHostRecord {
         error
     }
 
+    fn reply_handoff_refusal(
+        &mut self,
+        refusal: super::requests::ParticipationRequestPublishRefusal,
+        quiesce: bool,
+    ) -> ParticipationIoHandoffError {
+        use super::requests::ParticipationRequestPublishRefusal as Refusal;
+        let (ticket, error) = match refusal {
+            Refusal::Rejected { error, ticket } => {
+                (ticket, ParticipationIoHandoffError::Request(error))
+            }
+            Refusal::Publication {
+                error,
+                ticket,
+                body,
+            } => {
+                drop(body);
+                (ticket, ParticipationIoHandoffError::ActorTurn(error))
+            }
+            Refusal::Completion(refusal) => (
+                refusal.ticket,
+                ParticipationIoHandoffError::ActorTurn(refusal.error),
+            ),
+        };
+        if quiesce {
+            self.retain_fence_wait(ticket);
+            error
+        } else {
+            self.retain_io_refusal(ticket, error)
+        }
+    }
+
+    fn retain_fence_wait(&mut self, ticket: EffectTicket<WorkerAction>) {
+        assert!(self.resources.pending_host_jobs.fence_wait.is_none());
+        self.resources.pending_host_jobs.fence_wait = Some(ticket);
+    }
+
+    fn handoff_quiesce_reply(
+        &mut self,
+        ticket: EffectTicket<WorkerAction>,
+        accepted_count: u64,
+    ) -> Result<bool, ParticipationIoHandoffError> {
+        if let Err(error) = self.control_runtime.validate_effect_ticket(&ticket) {
+            self.retain_fence_wait(ticket);
+            return Err(ParticipationIoHandoffError::ActorTurn(error));
+        }
+        let observed = match self.observation_status_tasks() {
+            Ok(observed) => observed,
+            Err(error) => {
+                self.retain_fence_wait(ticket);
+                return Err(ParticipationIoHandoffError::Observation(error));
+            }
+        };
+        if observed > accepted_count {
+            self.retain_fence_wait(ticket);
+            return Err(ParticipationIoHandoffError::Observation(
+                super::observation::ParticipationObservationError::IllegalQuiesceCount {
+                    observed,
+                    accepted: accepted_count,
+                },
+            ));
+        }
+        if observed < accepted_count || self.observation_publication_pending() {
+            self.retain_fence_wait(ticket);
+            return Ok(false);
+        }
+        let fence = match self
+            .observation_effect_fact(&ticket.effect)
+            .and_then(|fact| {
+                let (fact, bytes) =
+                    fact.expect("Quiesce reply carries its original observation fact");
+                self.commit_quiesce_fence(fact, bytes)
+            }) {
+            Ok(fence) => fence,
+            Err(error) => {
+                self.retain_fence_wait(ticket);
+                return Err(ParticipationIoHandoffError::Observation(error));
+            }
+        };
+        let completed = self
+            .publish_request_reply(ticket, Some(fence))
+            .map_err(|refusal| self.reply_handoff_refusal(refusal, true))?;
+        self.dispatch
+            .quiesce_reply_completed(&completed)
+            .map_err(ParticipationIoHandoffError::Dispatch)?;
+        Ok(true)
+    }
+
+    fn quiesce_reply_count(ticket: &EffectTicket<WorkerAction>) -> Option<u64> {
+        match &ticket.effect {
+            WorkerAction::Reply(reply) => match &*reply.body {
+                ParticipationReplyBody::Quiesce { receipt, .. } => Some(receipt.accepted_count()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn handoff_actor_effect(
         &mut self,
         ticket: EffectTicket<WorkerAction>,
         tasks: &TaskIoPorts,
     ) -> Result<(), ParticipationIoHandoffError> {
+        if let Some(accepted_count) = Self::quiesce_reply_count(&ticket) {
+            return self
+                .handoff_quiesce_reply(ticket, accepted_count)
+                .map(|_| ());
+        }
         let fact = match self.observation_effect_fact(&ticket.effect) {
             Ok(fact) => fact,
             Err(error) => {
@@ -407,31 +509,10 @@ impl ParticipationHostRecord {
                     }
                 }
             }
-            WorkerAction::Reply(_) => self.publish_request_reply(ticket).map_err(|refusal| {
-                use super::requests::ParticipationRequestPublishRefusal;
-                match refusal {
-                    ParticipationRequestPublishRefusal::Rejected { error, ticket } => {
-                        self.retain_io_refusal(ticket, ParticipationIoHandoffError::Request(error))
-                    }
-                    ParticipationRequestPublishRefusal::Publication {
-                        error,
-                        ticket,
-                        body,
-                    } => {
-                        // Only a neutral Core body alias is released here.
-                        drop(body);
-                        self.retain_io_refusal(
-                            ticket,
-                            ParticipationIoHandoffError::ActorTurn(error),
-                        )
-                    }
-                    ParticipationRequestPublishRefusal::Completion(refusal) => self
-                        .retain_io_refusal(
-                            refusal.ticket,
-                            ParticipationIoHandoffError::ActorTurn(refusal.error),
-                        ),
-                }
-            }),
+            WorkerAction::Reply(_) => self
+                .publish_request_reply(ticket, None)
+                .map(|_| ())
+                .map_err(|refusal| self.reply_handoff_refusal(refusal, false)),
             WorkerAction::OwnerFailed { .. } => {
                 self.begin_failure_publications(ticket).map_err(|refusal| {
                     self.retain_io_refusal(
@@ -443,15 +524,22 @@ impl ParticipationHostRecord {
             // The actual Task owner accepts the same original ticket. Its
             // refusal either returns that original or states that the real
             // admitted job has already taken custody; neither is an ACK.
-            _ => self
-                .handoff_task_io_effect(ticket, tasks)
-                .map_err(|refusal| {
+            _ => match self.handoff_task_io_effect(ticket, tasks) {
+                Ok(()) => Ok(()),
+                Err(refusal) => {
                     let error = ParticipationIoHandoffError::Task(refusal.error);
-                    match refusal.ticket {
-                        Some(original) => self.retain_io_refusal(original, error),
-                        None => error,
+                    if let Some(original) = refusal.ticket {
+                        return Err(self.retain_io_refusal(original, error));
                     }
-                }),
+                    // Task I/O took this original effect before the physical
+                    // route reported failure. Its status fact is still owed.
+                    if let Some((fact, bytes)) = fact {
+                        self.commit_observation_fact(fact, bytes)
+                            .map_err(ParticipationIoHandoffError::Observation)?;
+                    }
+                    return Err(error);
+                }
+            },
         };
         result?;
         if let Some((fact, bytes)) = fact {
@@ -515,6 +603,30 @@ impl ParticipationHostRecord {
     /// `budget` bounds each independent class. A complete committed batch costs
     /// one index record plus up to sixteen actions; budget one must still be
     /// able to index that batch. Zero budget never claims or changes an owner.
+    #[cfg(test)]
+    pub(crate) fn set_status_handoff_hold_for_test(
+        &mut self,
+        task: Option<novarocks_execution_contract::TaskIdentity>,
+    ) {
+        let held = &mut self.resources.pending_host_jobs.hold_status_for_test;
+        if let Some(task) = task {
+            *held = Some((task, true));
+        } else if let Some((_, blocked)) = held {
+            *blocked = false;
+        }
+        self.notify_host_progress();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_and_fence_waiting_for_test(&self) -> (bool, bool, Option<u64>) {
+        let pending = &self.resources.pending_host_jobs;
+        (
+            pending.deferred_status_fact_for_test.is_some(),
+            pending.fence_wait.is_some(),
+            pending.first_status_revision_for_test,
+        )
+    }
+
     pub(crate) fn advance_io_handoff(
         &mut self,
         handles: &ParticipationExecutorHandles,
@@ -667,7 +779,17 @@ impl ParticipationHostRecord {
                 self.resources.pending_host_jobs.effect_scan_version = Some(revision);
             }
             for _ in 0..budget {
-                let original = match self.resources.pending_host_jobs.actor_effect.take() {
+                let saved = self.resources.pending_host_jobs.actor_effect.take();
+                #[cfg(test)]
+                let saved = saved.or_else(|| {
+                    let pending = &mut self.resources.pending_host_jobs;
+                    if pending.deferred_status_fact_for_test.is_none() {
+                        pending.delayed_status_for_test.take()
+                    } else {
+                        None
+                    }
+                });
+                let original = match saved {
                     Some(original) => Some(original),
                     None => {
                         let allowance = self
@@ -693,6 +815,27 @@ impl ParticipationHostRecord {
                 let Some(original) = original else {
                     break;
                 };
+                #[cfg(test)]
+                if self
+                    .resources
+                    .pending_host_jobs
+                    .deferred_status_fact_for_test
+                    .is_some()
+                    && matches!(&original.effect, WorkerAction::Participation(
+                        ParticipationEffect::PublishTask { task, .. } | ParticipationEffect::PublishMetrics { task, .. }
+                    ) if self.resources.pending_host_jobs.hold_status_for_test.is_some_and(|(watched, _)| watched == *task))
+                {
+                    // A later fact for this key still owns its original lane
+                    // head. Publish the deferred first fact before taking it.
+                    assert!(
+                        self.resources
+                            .pending_host_jobs
+                            .delayed_status_for_test
+                            .replace(original)
+                            .is_none()
+                    );
+                    continue;
+                }
                 #[cfg(test)]
                 if self.normal_retire_handoff_held_for_test(&original) {
                     // Delay only this actual ticket's handoff. Finalize's
@@ -742,6 +885,17 @@ impl ParticipationHostRecord {
         progress.runnable |= self
             .advance_observation_publication(budget)
             .map_err(ParticipationIoHandoffError::Observation)?;
+        #[cfg(test)]
+        if !failed {
+            progress.runnable |= self
+                .release_status_fact_for_test()
+                .map_err(ParticipationIoHandoffError::Observation)?;
+        }
+        if !failed && let Some(ticket) = self.resources.pending_host_jobs.fence_wait.take() {
+            let accepted_count = Self::quiesce_reply_count(&ticket)
+                .expect("fence wait retains the original Quiesce reply");
+            progress.runnable |= self.handoff_quiesce_reply(ticket, accepted_count)?;
+        }
         if let Some(capacity) = &tasks.capacity {
             progress.runnable |= requests
                 .retry_capacity(self.registration(), capacity.revision(), budget)

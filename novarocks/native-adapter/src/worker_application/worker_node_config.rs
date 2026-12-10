@@ -77,20 +77,9 @@ impl ResolvedWorkerNodeConfig {
         workers: NodeWorkers,
     ) -> Result<Self, WorkerNodeConfigError> {
         let transport = TransportBudget::DEFAULT;
-        let tasks = NonZeroUsize::new(transport.max_tasks_per_participation()).ok_or(
-            WorkerNodeConfigError::Invalid("Task bound must be positive"),
-        )?;
-        let active = NonZeroUsize::new(transport.max_active_tasks_per_backend()).ok_or(
-            WorkerNodeConfigError::Invalid("active Task bound must be positive"),
-        )?;
         if workers.preparation.get() != preparation.workers() {
             return Err(WorkerNodeConfigError::Invalid(
                 "Node preparation workers differ from the configured preparation owner",
-            ));
-        }
-        if preparation.per_participation() > tasks.get() {
-            return Err(WorkerNodeConfigError::Invalid(
-                "per-Participation preparation positions exceed the actual Task bound",
             ));
         }
         let profile = ResultSupportGeometry::V1;
@@ -124,8 +113,6 @@ impl ResolvedWorkerNodeConfig {
         .map_err(WorkerNodeConfigError::Policy)?;
         let tickets = NodeAdmissionTicketConfig::DEFAULT;
         let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-            tasks_per_participation: tasks,
-            active_tasks: active,
             preparing_tasks: NonZeroUsize::new(preparation.tasks()).ok_or(
                 WorkerNodeConfigError::Invalid("preparation Task positions must be positive"),
             )?,
@@ -143,7 +130,6 @@ impl ResolvedWorkerNodeConfig {
         };
         let participation = NodeParticipationCoreConfig {
             request_horizon: RequestHorizon::DEFAULT,
-            max_tasks: tasks.get(),
             max_creation_waiters: request_positions,
             max_pending_requests: request_positions,
             max_preparing: preparation.per_participation(),

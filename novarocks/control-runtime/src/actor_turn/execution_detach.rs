@@ -129,6 +129,9 @@ impl<A: Actor> ActorHostTurn<A> {
         {
             return Err(ActorTurnError::PublicationTargetMismatch);
         }
+        if !inbox.member_inputs.is_empty() {
+            return Err(ActorTurnError::ActorNotRetired);
+        }
         if let Some(proof) = failed {
             if !inbox.failed || inbox.generation != proof.failed_epoch() {
                 return Err(EffectError::StaleGeneration.into());
@@ -383,7 +386,7 @@ impl<A: Actor> ActorHostTurn<A> {
                 .standing_inputs
                 .remove(&source.standing_input_id)
                 .expect("preflighted original idle metadata Source");
-            credit_wakes.extend(inbox.return_input_credit(original.class));
+            credit_wakes.extend(inbox.return_input_credit(original.class, original.member));
             original
                 .producer_header
                 .expect("preflighted original source pin")

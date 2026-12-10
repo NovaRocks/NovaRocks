@@ -304,8 +304,7 @@ impl CoordinatorLanePolicy {
                         lane: batch.lane,
                         control_progress: batch.control_progress,
                     }),
-                    EffectBody::OpenSubscription(request)
-                    | EffectBody::AdjustReadWindow(request) => {
+                    EffectBody::OpenSubscription(request) => {
                         Some(CoordinatorLaneKey::Subscription {
                             participation: request.participation,
                             generation: request.generation,
@@ -1989,7 +1988,6 @@ fn host_effect_kind(effect: &CoordinatorEffect) -> &'static str {
             EffectBody::EstablishAuthorization { .. } => "EstablishAuthorization",
             EffectBody::SendBatch { .. } => "SendBatch",
             EffectBody::OpenSubscription(_) => "OpenSubscription",
-            EffectBody::AdjustReadWindow(_) => "AdjustReadWindow",
             EffectBody::CloseSubscription { .. } => "CloseSubscription",
             EffectBody::ConfirmReadState { .. } => "ConfirmReadState",
             EffectBody::ObserveProcess { .. } => "ObserveProcess",

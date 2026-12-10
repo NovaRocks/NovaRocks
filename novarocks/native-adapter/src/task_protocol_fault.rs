@@ -1399,17 +1399,9 @@ fn wire_status_identity(
 ) -> Option<&mut proto::TaskIdentity> {
     match encoded.event.as_mut()? {
         proto::task_status_stream_event::Event::TaskStatus(status) => status.identity.as_mut(),
-        proto::task_status_stream_event::Event::TaskGone(gone) => gone.identity.as_mut(),
         proto::task_status_stream_event::Event::TaskConvergence(receipt) => {
             receipt.identity.as_mut()
         }
-        proto::task_status_stream_event::Event::TaskStatusUnchanged(answer) => {
-            answer.identity.as_mut()
-        }
-        proto::task_status_stream_event::Event::TaskConvergenceUnchanged(answer) => {
-            answer.identity.as_mut()
-        }
-        proto::task_status_stream_event::Event::TaskUnknown(answer) => answer.identity.as_mut(),
         proto::task_status_stream_event::Event::ParticipationConvergence(_)
         | proto::task_status_stream_event::Event::Quiesce(_)
         | proto::task_status_stream_event::Event::CatchUpComplete(_)

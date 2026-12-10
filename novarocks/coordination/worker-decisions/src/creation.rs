@@ -39,17 +39,9 @@ impl CreationCost {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmissionNeed {
-    ActiveTask {
-        participation: ParticipationRef,
-        task: TaskIdentity,
-        generation: Generation,
-    },
     Preparation {
         participation: ParticipationRef,
         task: TaskIdentity,
-        /// The actual loading/Task lifetime reservation. The synchronous port
-        /// resolves its live parent work inside the same ledger transaction.
-        active: ReservationId,
         generation: Generation,
         preparing_in_participation: usize,
         bytes: u64,

@@ -256,24 +256,20 @@ pub(super) fn control(
     endpoints: &SubscriptionEndpoints,
     effect: &EffectBody,
 ) -> Result<(), SubscriptionControlError> {
-    let participation = match effect {
-        EffectBody::AdjustReadWindow(request) => request.participation,
-        EffectBody::CloseSubscription { participation, .. } => *participation,
-        _ => return Err(SubscriptionControlError::WrongEffect),
+    let EffectBody::CloseSubscription {
+        participation,
+        generation,
+    } = effect
+    else {
+        return Err(SubscriptionControlError::WrongEffect);
     };
     let endpoint = endpoints
-        .get(&participation)
+        .get(participation)
         .ok_or(SubscriptionControlError::WrongParticipation)?;
-    match effect {
-        EffectBody::AdjustReadWindow(request) => {
-            endpoint.source.adjust_read_window(request.clone())
-        }
-        EffectBody::CloseSubscription { generation, .. } => {
-            endpoint.source.close_generation(*generation)
-        }
-        _ => unreachable!("validated original subscription control"),
-    }
-    .map_err(SubscriptionControlError::Source)
+    endpoint
+        .source
+        .close_generation(*generation)
+        .map_err(SubscriptionControlError::Source)
 }
 
 pub(crate) struct BoundSubscription {

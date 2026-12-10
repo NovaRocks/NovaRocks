@@ -39,35 +39,30 @@ use novarocks_attempt::{
     },
 };
 use novarocks_control_runtime::history::HistoryCapture;
-use novarocks_execution_contract::{
-    TaskConvergenceCursor, TaskConvergenceVersion, TaskOutputFacts, TaskState, TaskStatus,
-    TaskStatusCursor, TaskStatusVersion,
-};
+use novarocks_execution_contract::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
 use novarocks_failure_types::FailureProjection;
 use novarocks_proto_codec::FieldPath;
 use novarocks_query::execution_error::ExecutionFailureSite;
 use novarocks_task_codec::operation::{
-    CoveredStatusStreamEvent, CoveredStatusStreamFact, decode_covered_subscribe_task_status,
-    encode_covered_status_event,
+    CoveredStatusStreamEvent, CoveredStatusStreamFact, decode_revision_status_subscription,
+    encode_revision_status_event,
 };
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{future::poll_fn, time::Duration};
 use tokio::runtime::Handle;
 
 #[derive(Clone, Copy)]
-enum Case {
-    StatusUnchanged,
-    ConvergenceUnchanged,
-    ForeignProcess,
-    ForeignCore,
-    ForeignExecution,
+enum ForeignSource {
+    Process,
+    Core,
+    Execution,
 }
-async fn original_wire_failure(case: Case) {
+async fn original_wire_failure(case: ForeignSource) {
     let capture: BatchCapture = Arc::new(Mutex::new(Vec::with_capacity(8)));
     let original_key = key();
     // The actual Source owns generation one in the Core-bound case. Do not
     // pre-register or model-open that generation in the neutral input fixture.
-    let register_initial_stream = !matches!(case, Case::ForeignCore);
+    let register_initial_stream = !matches!(case, ForeignSource::Core);
     let f = Fixture::make_with_initial_stream(
         4,
         8,
@@ -97,7 +92,7 @@ async fn original_wire_failure(case: Case) {
     let source =
         SubscriptionSource::from_cohort(participation, &scope, &cohort, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
-    let generation = NonZeroU64::new(if matches!(case, Case::ForeignCore) {
+    let generation = NonZeroU64::new(if matches!(case, ForeignSource::Core) {
         1
     } else {
         3
@@ -114,11 +109,7 @@ async fn original_wire_failure(case: Case) {
     let request = Arc::new(SubscriptionRequest {
         participation,
         generation,
-        status_cursors: Box::new([TaskStatusCursor::unobserved(task)]),
-        task_convergence_cursors: Box::new([TaskConvergenceCursor::unobserved(task)]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([task]),
+        resume: 0,
     });
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
@@ -149,45 +140,16 @@ async fn original_wire_failure(case: Case) {
     })
     .await
     .unwrap();
-    let physical = decode_covered_subscribe_task_status(
+    let physical = decode_revision_status_subscription(
         &peer.subscription_requests()[0],
         FieldPath::root("immutable_original_request"),
     )
     .unwrap();
     assert_eq!(physical.participation, participation);
     assert_eq!(physical.generation, generation);
-    assert_eq!(physical.status_cursors[0].current_version(), None);
-    assert_eq!(physical.task_convergence_cursors[0].current_version(), None);
+    assert_eq!(physical.resume_revision, 0);
     let (fact, expected) = match case {
-        Case::StatusUnchanged | Case::ConvergenceUnchanged => {
-            let applied = Arc::new(SubscriptionRequest {
-                status_cursors: Box::new([TaskStatusCursor::at(task, TaskStatusVersion::FIRST)]),
-                task_convergence_cursors: Box::new([TaskConvergenceCursor::at(
-                    task,
-                    TaskConvergenceVersion::FIRST,
-                )]),
-                ..(*request).clone()
-            });
-            source.adjust_read_window(applied.clone()).unwrap();
-            assert!(Arc::ptr_eq(
-                &source.applied_request(generation).unwrap(),
-                &applied
-            ));
-            assert_eq!(
-                peer.subscription_requests().len(),
-                1,
-                "applied update cannot reopen the actual RPC"
-            );
-            (
-                if matches!(case, Case::StatusUnchanged) {
-                    CoveredStatusStreamFact::StatusUnchanged(task)
-                } else {
-                    CoveredStatusStreamFact::TaskConvergenceUnchanged(task)
-                },
-                ObservationFailureKind::ProtocolViolation,
-            )
-        }
-        Case::ForeignProcess | Case::ForeignCore => {
+        ForeignSource::Process | ForeignSource::Core => {
             let foreign = novarocks_execution_contract::TaskIdentity::new(
                 task.query_execution_id(),
                 task.stage_id(),
@@ -208,7 +170,7 @@ async fn original_wire_failure(case: Case) {
                 ObservationFailureKind::ProcessMismatch,
             )
         }
-        Case::ForeignExecution => {
+        ForeignSource::Execution => {
             let foreign_execution = QueryExecutionId::new(
                 task.query_execution_id().query_id(),
                 AttemptId::new(2).unwrap(),
@@ -236,7 +198,7 @@ async fn original_wire_failure(case: Case) {
         }
     };
     peer.publish_held_covered_event(
-        encode_covered_status_event(&CoveredStatusStreamEvent {
+        encode_revision_status_event(&CoveredStatusStreamEvent {
             fact,
             source_revision: None,
         })
@@ -277,7 +239,7 @@ async fn original_wire_failure(case: Case) {
     };
     assert_eq!(failure.kind, expected);
     assert_eq!(failure.cause.original, actual.failure.reference());
-    if matches!(case, Case::ForeignCore) {
+    if matches!(case, ForeignSource::Core) {
         // The actual paid H2 failure value, including its SAME original raw
         // failure reference, crosses the public Core boundary without a new
         // transport classifier or synthetic replacement evidence.
@@ -312,22 +274,17 @@ async fn original_wire_failure(case: Case) {
     assert_eq!(
         projected.site(),
         match case {
-            Case::ForeignProcess | Case::ForeignExecution | Case::ForeignCore => {
+            ForeignSource::Process | ForeignSource::Execution | ForeignSource::Core => {
                 ExecutionFailureSite::Coordinator
             }
-            Case::StatusUnchanged | Case::ConvergenceUnchanged => ExecutionFailureSite::Backend {
-                process: participation.worker_process_id(),
-            },
         }
     );
     assert_eq!(
         projected.fact(),
         match case {
-            Case::ForeignProcess | Case::ForeignExecution | Case::ForeignCore =>
+            ForeignSource::Process | ForeignSource::Execution | ForeignSource::Core =>
                 novarocks_query::execution_error::QueryFailureReason::PreparationProtocol
                     .failure_fact(),
-            Case::StatusUnchanged | Case::ConvergenceUnchanged =>
-                novarocks_query::execution_error::QueryFailureReason::ObservationLost.failure_fact(),
         }
     );
     assert_eq!(projected.attempt_class(), failure.cause.class);
@@ -350,19 +307,7 @@ async fn original_wire_failure(case: Case) {
     drop((original, observed));
     retire_actual_work(&f, &actual);
     let applied = source.reap_generation(generation).unwrap();
-    match case {
-        Case::StatusUnchanged | Case::ConvergenceUnchanged => {
-            assert_eq!(
-                applied.status_cursors[0].current_version(),
-                Some(TaskStatusVersion::FIRST)
-            );
-            assert_eq!(
-                applied.task_convergence_cursors[0].current_version(),
-                Some(TaskConvergenceVersion::FIRST)
-            );
-        }
-        _ => assert!(Arc::ptr_eq(&applied, &request)),
-    }
+    assert!(Arc::ptr_eq(&applied, &request));
     drop(applied);
     source.close_new_jobs();
     source.close_after_jobs().unwrap();
@@ -394,17 +339,12 @@ async fn original_wire_failure(case: Case) {
     f.finish();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn covered_unchanged_requires_a_version_in_the_physical_request() {
-    original_wire_failure(Case::StatusUnchanged).await;
-    original_wire_failure(Case::ConvergenceUnchanged).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_event_from_another_process_is_fatal() {
-    original_wire_failure(Case::ForeignProcess).await;
+    original_wire_failure(ForeignSource::Process).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_event_from_another_query_execution_is_fatal() {
-    original_wire_failure(Case::ForeignExecution).await;
+    original_wire_failure(ForeignSource::Execution).await;
 }
 
 // Pure owner decisions are checked below the runtime carrier, after the SAME
@@ -593,5 +533,5 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn covered_foreign_status_process_reaches_actual_round_as_identity_violation() {
-    original_wire_failure(Case::ForeignCore).await;
+    original_wire_failure(ForeignSource::Core).await;
 }

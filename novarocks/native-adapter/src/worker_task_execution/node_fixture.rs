@@ -107,7 +107,6 @@ impl RpcNodeFixture {
         factory: Arc<dyn ParticipationHostFactory>,
         execution: Arc<dyn TaskExecutionHost>,
         health: Arc<ExecutionHealth>,
-        tasks: usize,
         preparing: usize,
     ) -> Self {
         // The fixture declares its actual owners: one Participation, one loader and
@@ -131,8 +130,6 @@ impl RpcNodeFixture {
         )
         .unwrap();
         let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-            tasks_per_participation: nz(tasks),
-            active_tasks: nz(tasks),
             preparing_tasks: nz(preparing),
             preparing_bytes: nz(64 << 20),
 
@@ -162,7 +159,6 @@ impl RpcNodeFixture {
             },
             participation: NodeParticipationCoreConfig {
                 request_horizon: RequestHorizon::DEFAULT,
-                max_tasks: tasks,
                 max_creation_waiters: requests,
                 max_pending_requests: requests,
                 max_preparing: preparing,
@@ -252,13 +248,7 @@ impl RpcNodeFixture {
                 TaskOperationId::new_v7(),
                 self.deadline(),
                 1,
-                novarocks_worker::NodeCoveredSubscriptionRequest {
-                    status: vec![novarocks_execution_contract::TaskStatusCursor::unobserved(
-                        task,
-                    )],
-                    required: vec![task],
-                    ..Default::default()
-                },
+                0,
             )
             .expect("the original covered subscription");
         loop {
@@ -279,9 +269,8 @@ impl RpcNodeFixture {
                 drop(original);
                 panic!("the actual selected frame was not accepted")
             });
-            // `required` names mandatory coverage, not an exclusive feed:
-            // CatchUp may include other Tasks in this same Participation. Deliver
-            // every selected frame, but match this exact requested identity.
+            // The source covers the whole Participation. Deliver every
+            // selected frame while waiting for this exact Task.
             if let Some(status) = status
                 && status.identity() == task
                 && accepted(&status)
@@ -672,7 +661,6 @@ impl RpcNodePreparation {
             Arc::new(MetadataExecution(gates.clone())),
             Arc::new(ExecutionHealth::default()),
             tasks.len(),
-            tasks.len(),
         ));
         node.establish_with(participation, contents);
         let mut originals = Vec::new();
@@ -1014,7 +1002,6 @@ pub fn inspect_install(
         factory,
         execution.clone(),
         health,
-        1,
         1,
     );
     let participation = ParticipationRef::new(

@@ -95,6 +95,7 @@ pub struct RpcIngressOwnership {
     arrival: Instant,
     deadline: Instant,
     control_response_max_bytes: Option<usize>,
+    response_max_bytes: usize,
 }
 
 impl novarocks_worker::WorkerIngressBacking for RpcIngressOwnership {}
@@ -106,6 +107,10 @@ impl RpcIngressOwnership {
 
     pub fn deadline(&self) -> Instant {
         self.deadline
+    }
+
+    pub(crate) const fn response_max_bytes(&self) -> usize {
+        self.response_max_bytes
     }
 
     pub(crate) const fn control_response_max_bytes(&self) -> Option<usize> {
@@ -493,6 +498,9 @@ where
                 control_response_max_bytes: class
                     .is_control()
                     .then_some(config.control_response_max_bytes),
+                response_max_bytes: config
+                    .message_limits()
+                    .response_max_bytes(class.is_control()),
             });
             let body_limit = match class {
                 MethodClass::Control | MethodClass::ControlStream => {
@@ -1222,6 +1230,7 @@ mod tests {
             arrival: Instant::now(),
             deadline: Instant::now() + Duration::from_secs(1),
             control_response_max_bytes: None,
+            response_max_bytes: 1024,
         });
         let mut body = OwnedResponseBody::new(
             tonic::body::boxed(OneDataFrame(Some(Bytes::from_static(b"payload")))),

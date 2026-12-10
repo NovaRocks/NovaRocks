@@ -78,7 +78,10 @@ fn original_preparing_split_observes_canceling_two_then_canceled_three_without_n
         let held = execution.task(task.task_id()).unwrap();
         assert_eq!(held.status(), Some(&status));
         assert_eq!(held.task_state(), state);
-        assert_eq!(held.cursor().current_version(), Some(status.version()));
+        assert_eq!(
+            held.status().map(TaskStatus::version),
+            Some(status.version())
+        );
         assert_eq!(held.pending_updates(), 0);
     }
     assert!(execution.task(task.task_id()).unwrap().is_terminal());

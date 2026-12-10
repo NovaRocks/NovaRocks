@@ -141,7 +141,10 @@ fn original_late_create_receipt_settles_without_regressing_a_newer_running_snaps
     let held = execution.task(task.task_id()).unwrap();
     assert_eq!(held.state(), crate::remote_task::RemoteTaskState::Created);
     assert_eq!(held.status(), Some(&running));
-    assert_eq!(held.cursor().current_version(), Some(running.version()));
+    assert_eq!(
+        held.status().map(TaskStatus::version),
+        Some(running.version())
+    );
     assert!(held.create_ownership_proven());
     assert!(!held.create_pending());
     assert_eq!(execution.dispatcher.in_flight_operations(), 0);
@@ -250,7 +253,7 @@ fn original_catch_up_preserves_accepted_causes_and_only_refines_derived_failure(
                 ))
             );
             assert_eq!(task.status(), Some(&held));
-            assert_eq!(task.cursor().current_version(), Some(held.version()));
+            assert_eq!(task.status().map(TaskStatus::version), Some(held.version()));
             assert!(!task.is_terminal());
         }
     }
@@ -278,7 +281,10 @@ fn original_forward_status_gap_is_accepted_by_the_same_execution_owner() {
         let held = execution.task(task.task_id()).unwrap();
         assert_eq!(held.task_state(), state);
         assert_eq!(held.status(), Some(&snapshot));
-        assert_eq!(held.cursor().current_version(), Some(snapshot.version()));
+        assert_eq!(
+            held.status().map(TaskStatus::version),
+            Some(snapshot.version())
+        );
     }
 }
 

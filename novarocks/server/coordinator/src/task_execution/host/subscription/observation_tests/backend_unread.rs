@@ -30,11 +30,11 @@ use crate::{
 };
 use novarocks_attempt::{input::ReceivedObservation, observation::SubscriptionRequest};
 use novarocks_control_runtime::history::HistoryCapture;
-use novarocks_execution_contract::{TaskStatus, TaskStatusCursor};
+use novarocks_execution_contract::TaskStatus;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-    decode_covered_subscribe_task_status, encode_covered_status_event,
+    decode_revision_status_subscription, encode_revision_status_event,
 };
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{future::poll_fn, time::Duration};
@@ -59,14 +59,14 @@ async fn covered_reconciliation_releases_an_unread_stream_permit() {
     let status = TaskStatus::created(task);
     let mut peer = Loopback::start().await;
     peer.expect_covered_frames_then_hold(vec![
-        encode_covered_status_event(&CoveredStatusStreamEvent {
+        encode_revision_status_event(&CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Status(status.clone()),
             source_revision: Some(1),
         })
         .unwrap(),
     ]);
     peer.expect_covered_frames_then_hold(vec![
-        encode_covered_status_event(&CoveredStatusStreamEvent {
+        encode_revision_status_event(&CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
                 generation: 3,
                 sequence: 1,
@@ -102,11 +102,7 @@ async fn covered_reconciliation_releases_an_unread_stream_permit() {
     let request = Arc::new(SubscriptionRequest {
         participation: p,
         generation: old,
-        status_cursors: Box::new([TaskStatusCursor::unobserved(task)]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([task]),
+        resume: 0,
     });
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
@@ -182,7 +178,7 @@ async fn covered_reconciliation_releases_an_unread_stream_permit() {
     );
     let replay = Arc::new(SubscriptionRequest {
         generation: next,
-        ..(*request).clone()
+        ..*request
     });
     let mut second = start_generation(&f, &source, replay.clone(), client);
     let second_id = original_transport_join_id(&second.role).unwrap();
@@ -222,15 +218,15 @@ async fn covered_reconciliation_releases_an_unread_stream_permit() {
         "new actual read acquired the returned original permit before any AP metadata consumption"
     );
     assert_eq!(f.bank.state.lock().unwrap().claims.len(), 2);
-    let physical = decode_covered_subscribe_task_status(
+    let physical = decode_revision_status_subscription(
         &peer.subscription_requests()[1],
-        FieldPath::root("same_unread_cursor_reconciliation"),
+        FieldPath::root("same_unread_revision_reconciliation"),
     )
     .unwrap();
     assert_eq!(physical.generation, next);
-    assert_eq!(physical.status_cursors[0].current_version(), None);
-    assert!(Arc::ptr_eq(&source.applied_request(old).unwrap(), &request));
-    assert!(Arc::ptr_eq(&source.applied_request(next).unwrap(), &replay));
+    assert_eq!(physical.resume_revision, 0);
+    assert!(Arc::ptr_eq(&source.opening_request(old).unwrap(), &request));
+    assert!(Arc::ptr_eq(&source.opening_request(next).unwrap(), &replay));
     source.close_generation(next).unwrap();
     assert!(
         tokio::time::timeout(

@@ -240,11 +240,6 @@ fn closed_task_command_expires_before_read_seal(
     complete_model_effects(&mut f, original.token);
     assert!(handle.try_take().is_none());
     assert!(!address.lock().unwrap().advance_request(work).unwrap());
-    assert_eq!(
-        f.ledger.used(Dimension::ActiveTasks.id()),
-        1,
-        "the original Source tail still retains this same Task capacity"
-    );
     assert!(!address.lock().unwrap().has_retired_task_read(task));
 
     // The same real builtin timer fires while that original holder stays
@@ -496,7 +491,7 @@ fn task_update_inspection_wakes_pending_future_before_its_original_raw_drop() {
     address
         .lock()
         .unwrap()
-        .publish_request_reply(reply(&f, token))
+        .publish_fixture_reply(reply(&f, token), None)
         .unwrap();
 
     // Only the real notification job can wake this already-Pending Future.

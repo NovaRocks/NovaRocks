@@ -45,6 +45,20 @@ pub(super) struct PendingHostJobs {
     // The same original claimed ticket stays in its owner across refusal.
     // This is not a copy of runtime obligations or a second work queue.
     pub(super) actor_effect: Option<EffectTicket<WorkerAction>>,
+    /// The single source fence awaiting all already accepted Task statuses.
+    pub(super) fence_wait: Option<EffectTicket<WorkerAction>>,
+    #[cfg(test)]
+    pub(super) hold_status_for_test: Option<(novarocks_execution_contract::TaskIdentity, bool)>,
+    #[cfg(test)]
+    pub(super) deferred_status_fact_for_test: Option<(
+        novarocks_worker_decisions::observation::CoveredObservationFact,
+        usize,
+    )>,
+    #[cfg(test)]
+    pub(super) delayed_status_for_test: Option<EffectTicket<WorkerAction>>,
+    #[cfg(test)]
+    pub(super) first_status_revision_for_test: Option<u64>,
+
     // Exactly the two original close actions can await their real host jobs
     // without blocking unrelated stop/release effects in the same batch.
     pub(super) close_fanouts:

@@ -864,7 +864,7 @@ message TaskExchangeEdge {
   uint32 edge_id = 1;             // nonzero, unique inside one topology
   int32 destination_node_id = 2;  // nonnegative; every destination must match
   ExchangePartitioning partitioning = 3;
-  repeated TaskExchangeDestination destinations = 4;  // 1..=4096
+  repeated TaskExchangeDestination destinations = 4;  // nonempty
   // This producer's exact position in the complete inbound producer union of
   // the target exchange node, and that union's size. The union spans every
   // edge feeding the node, so the count is not this edge's producer count.
@@ -888,8 +888,8 @@ message TaskPositionShardSourceDops {
 // sender count, so the two can never disagree.
 message TaskExchangeInbound {
   int32 destination_node_id = 1;          // nonnegative, unique inside one topology
-  repeated TaskExchangeSource sources = 2;  // 1..=4096, no duplicate task and no
-                                            // duplicate fragment instance id
+  // Nonempty, with unique source tasks and fragment instance ids.
+  repeated TaskExchangeSource sources = 2;
   // Required closed value: ordinary demand withdrawal cannot close MustDrain.
   ExchangeDeliveryRequirement delivery = 3;
   // Present only for a PositionShards input, which must drain every sender.
@@ -900,8 +900,8 @@ message TaskExchangeInbound {
 // is not an incremental domain: there is no operation in this protocol that
 // could change it.
 message TaskExchangeTopology {
-  repeated TaskExchangeEdge outbound = 1;   // <= 256
-  repeated TaskExchangeInbound inbound = 2; // <= 256
+  repeated TaskExchangeEdge outbound = 1;
+  repeated TaskExchangeInbound inbound = 2;
 }
 
 // The placement-independent half of one task creation. The FE encodes this
@@ -942,10 +942,10 @@ message TaskAssignment {
   // Scan ranges frozen into this task at creation, one entry per scan plan
   // node, in strictly ascending plan node order. Runtime split delivery is a
   // separate domain and never stands in for these.
-  repeated TaskScanRanges initial_scan_ranges = 2;  // <= 1024
+  repeated TaskScanRanges initial_scan_ranges = 2;
   // In static sink/route order, each entry names the outbound topology edge
   // whose destination set serves that sink or route.
-  repeated uint32 sink_edge_ids = 3;  // <= 256
+  repeated uint32 sink_edge_ids = 3;
 }
 
 // The initial scan ranges of one scan plan node.
@@ -965,7 +965,7 @@ message TaskDescriptor {
   // retries, or reaches a terminal state through it.
   novarocks.common.UniqueId task_key = 2;
   uint32 pipeline_dop = 3;               // nonzero
-  repeated int32 split_plan_nodes = 4;   // <= 1024, nonnegative, no duplicates
+  repeated int32 split_plan_nodes = 4;   // nonnegative, no duplicates
   TaskExchangeTopology topology = 5;
   reserved 6;
   reserved "fragment";
@@ -1223,6 +1223,7 @@ message TaskOperation {
 // its own receipt reports.
 message ApplyTaskOperationsRequest {
   repeated TaskOperation operations = 1;  // 1..=32; bytes follow the configured RPC method limit
+  uint64 response_max_bytes = 2;  // coordinator's decoded-message limit for this method
 }
 
 // Only bounded control mutations may use the small RPC method.
@@ -1247,6 +1248,7 @@ message TaskControlOperation {
 
 message ApplyTaskControlOperationsRequest {
   repeated TaskControlOperation operations = 1;  // 1..=32; method has its own frame limit
+  uint64 response_max_bytes = 2;  // coordinator's decoded-message limit for this method
 }
 
 // The machine-readable outcome categories of one operation. Retry, failure,
@@ -1286,6 +1288,8 @@ enum TaskOperationOutcome {
   // The local protocol owner failed. This fails the attempt without proving
   // Task termination or physical resource convergence; prior receipts stand.
   TASK_OPERATION_OUTCOME_OWNER_FAILED = 21;
+  // The reply would not fit the negotiated limit. This item was not applied.
+  TASK_OPERATION_OUTCOME_REPLY_CAPACITY_EXCEEDED = 22;
 }
 
 // Per plan node, the highest sequence this task has accepted and whether that
@@ -1299,7 +1303,7 @@ message TaskSplitPlanNodeReceipt {
 }
 
 message TaskSplitAssignmentReceipt {
-  repeated TaskSplitPlanNodeReceipt nodes = 1;  // <= 1024
+  repeated TaskSplitPlanNodeReceipt nodes = 1;
 }
 
 // The receipt of any scalar-versioned domain: task dynamic filter, catalog
@@ -1404,9 +1408,11 @@ enum ParticipationState {
 
 message QuiesceParticipationAck {
   ParticipationRef participation = 1;
-  uint64 fence_version = 2;
-  repeated TaskIdentity accepted_tasks = 3;
+  reserved 2, 3;
+  reserved "fence_version", "accepted_tasks";
   ParticipationState state = 4;
+  uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
+  uint64 accepted_count = 6;  // count at that cut, including retired Tasks
 }
 
 message ParticipationAck {
@@ -1657,12 +1663,6 @@ message TaskStatus {
   TaskExecutionCounters execution_counters = 11;
 }
 
-// The coordinator's observation position for one task.
-message TaskStatusCursor {
-  TaskIdentity identity = 1;
-  uint64 current_version = 2;  // 0 means never observed
-}
-
 enum ParticipationConvergenceState {
   PARTICIPATION_CONVERGENCE_STATE_UNSPECIFIED = 0;
   PARTICIPATION_CONVERGENCE_STATE_WORKER_STOPPED_AND_PARTICIPATION_FENCED = 1;
@@ -1675,42 +1675,18 @@ message ParticipationConvergenceReceipt {
   ParticipationConvergenceState state = 3;
 }
 
-// The coordinator's observation position for one exact worker context.
-message ParticipationConvergenceCursor {
-  ParticipationRef participation = 1;
-  uint64 current_version = 2;  // 0 means never observed
-}
-
 // One logical query-by-worker subscription. It is an observation channel only:
 // it creates no task and no context, freezes no task set, and owns no
 // admission, edge-open, terminal, or cancel authority. A new task joins it
 // automatically.
 message SubscribeTaskStatusRequest {
   ParticipationRef participation = 1;
-  repeated TaskStatusCursor cursors = 2;  // <= 4096
-  ParticipationConvergenceCursor participation_convergence_cursor = 3;
-  // Every subscription requires a nonzero generation. Missing or zero
-  // generation is rejected; cursor-only subscriptions have no wire mode.
+  reserved 2, 3, 5, 6, 7;
+  reserved "cursors", "participation_convergence_cursor", "task_convergence_cursors",
+           "required_identities", "quiesce_cursor";
+  // Every subscription requires a nonzero generation.
   uint64 generation = 4;
-  repeated TaskConvergenceCursor task_convergence_cursors = 5;  // <= 4096
-  repeated TaskIdentity required_identities = 6;               // <= 4096
-  QuiesceParticipationCursor quiesce_cursor = 7;
-}
-
-message TaskConvergenceCursor {
-  TaskIdentity identity = 1;
-  uint64 current_version = 2;  // 0 means never observed
-}
-
-message QuiesceParticipationCursor {
-  ParticipationRef participation = 1;
-  uint64 fence_version = 2;  // 0 means never observed
-}
-
-// Retained state for this task was reclaimed. Inside the legal request horizon
-// this cannot rebuild the task.
-message TaskGone {
-  TaskIdentity identity = 1;
+  uint64 resume_revision = 8;  // applied source prefix, zero for the first subscription
 }
 
 message TaskConvergenceReceipt {
@@ -1721,21 +1697,11 @@ message TaskConvergenceReceipt {
 
 message QuiesceParticipationObservation {
   ParticipationRef participation = 1;
-  uint64 fence_version = 2;  // nonzero admission cut
-  repeated TaskIdentity accepted_tasks = 3;  // <= 4096, sorted and unique
+  reserved 2, 3;
+  reserved "fence_version", "accepted_tasks";
   ParticipationState state = 4;
-}
-
-message TaskStatusUnchanged {
-  TaskIdentity identity = 1;
-}
-
-message TaskConvergenceUnchanged {
-  TaskIdentity identity = 1;
-}
-
-message TaskUnknown {
-  TaskIdentity identity = 1;
+  uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
+  uint64 accepted_count = 6;  // count at that cut, including retired Tasks
 }
 
 message CatchUpComplete {
@@ -1752,15 +1718,13 @@ message ObservationBookmark {
 
 // A full immutable snapshot, never a delta that depends on a previous frame.
 message TaskStatusStreamEvent {
+  reserved 2, 6, 7, 8;
+  reserved "task_gone", "task_status_unchanged", "task_convergence_unchanged", "task_unknown";
   oneof event {
     TaskStatus task_status = 1;
-    TaskGone task_gone = 2;
     ParticipationConvergenceReceipt participation_convergence = 3;
     TaskConvergenceReceipt task_convergence = 4;
     QuiesceParticipationObservation quiesce = 5;
-    TaskStatusUnchanged task_status_unchanged = 6;
-    TaskConvergenceUnchanged task_convergence_unchanged = 7;
-    TaskUnknown task_unknown = 8;
     CatchUpComplete catch_up_complete = 9;
     ObservationBookmark bookmark = 10;
   }

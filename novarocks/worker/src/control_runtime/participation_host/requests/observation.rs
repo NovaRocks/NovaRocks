@@ -338,12 +338,12 @@ impl ParticipationHostRecord {
         if let Err(error) = self.control_runtime.validate_effect_ticket(&ticket) {
             return Err((ParticipationRequestError::ActorTurn(error), ticket));
         }
-        let (request, generation, position) = match &ticket.effect {
+        let (request, generation, resume_revision) = match &ticket.effect {
             WorkerAction::Participation(ParticipationEffect::Subscribe {
                 request,
                 generation,
-                position,
-            }) => (*request, *generation, position.clone()),
+                resume_revision,
+            }) => (*request, *generation, *resume_revision),
             _ => return Err((ParticipationRequestError::WrongRequest, ticket)),
         };
         let Some(work) = self.request_inputs.get(&request).copied() else {
@@ -368,10 +368,8 @@ impl ParticipationHostRecord {
                 ticket,
             ));
         };
-        // Share the same immutable original; the pure source validates one
-        // cursor per continuation without copying its complete vectors.
         state.handed_off = true;
-        match source.begin_original_request(&ticket, work, generation, position) {
+        match source.begin_original_request(&ticket, work, generation, resume_revision) {
             Ok(subscription) => state.subscription = Some(subscription),
             Err(error) => {
                 state.failure = Some(Arc::new(error));
@@ -618,7 +616,7 @@ impl ParticipationHostRecord {
         operation: novarocks_execution_contract::TaskOperationId,
         deadline: novarocks_worker_decisions::lease::MonotonicInstant,
         generation: u64,
-        position: novarocks_worker_decisions::observation::CoveredSubscriptionRequest,
+        resume_revision: u64,
     ) -> Result<(ScopedWorkRef, ParticipationRequestHandle), ParticipationSubscriptionRefusal> {
         let (work, handle) = self
             .admit_request(
@@ -633,7 +631,7 @@ impl ParticipationHostRecord {
             work,
             novarocks_worker_decisions::participation::ParticipationCommand::Subscribe {
                 generation,
-                position,
+                resume_revision,
             },
         ) {
             Ok(()) => Ok((work, handle)),

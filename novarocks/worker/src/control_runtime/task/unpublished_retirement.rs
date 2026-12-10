@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Retire the same unbound guard or never-exposed bound Task admissions.
+//! Retire never-exposed Task admissions and their original input.
 
 use super::{TaskHostError, UnpublishedTask, WorkerAction, WorkerActor};
 use crate::control_runtime::{
@@ -25,10 +25,10 @@ use crate::control_runtime::{
 };
 use novarocks_control_runtime::{
     actor_turn::{ActorRuntime, EffectTicket},
-    obligation::{ReservationObligation, StepRegistration, WorkObligation},
+    obligation::{ReservationObligation, WorkObligation},
     transaction::{RuntimeLedger, ScopeHandle},
 };
-use novarocks_control_runtime_core::identity::{ActorId, ReservationId, ScopedWorkRef, WorkId};
+use novarocks_control_runtime_core::identity::ActorId;
 use novarocks_execution_contract::TaskIdentity;
 use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 
@@ -40,19 +40,11 @@ pub(super) struct BoundUnpublished {
     pub(super) disposal: Option<TaskDisposalCustody>,
 }
 pub(super) enum UnpublishedCustody {
-    Reserved {
-        guard: Option<StepRegistration>,
-        // These same-guard origins survive its actual unused withdrawal.
-        // They observe its header; they never construct a bound WorkObligation.
-        scope: ScopeHandle,
-        work: WorkId,
-        reservation: ReservationId,
-    },
+    NoStorage(ScopeHandle),
     Bound(BoundUnpublished),
 }
 #[derive(Clone, Copy)]
 pub(super) enum UnpublishedRetirement {
-    Guard,
     Children,
     Body,
     Captures,
@@ -62,45 +54,26 @@ pub(super) enum UnpublishedRetirement {
     Retired,
 }
 impl UnpublishedTask {
-    pub(super) fn from_reserved(
+    pub(super) fn without_storage(
         task: TaskIdentity,
         payload: PayloadId,
         ticket: &EffectTicket<WorkerAction>,
-        guard: StepRegistration,
+        scope: ScopeHandle,
     ) -> Self {
         Self {
             task,
             loading_input: ticket.input,
             loading_action: ticket.descriptor.id,
+            loading_work: ticket.descriptor.work,
             payload,
-            retirement: UnpublishedRetirement::Guard,
-            custody: UnpublishedCustody::Reserved {
-                scope: guard.scope().clone(),
-                work: guard.work_id(),
-                reservation: guard.reservation_id(),
-                guard: Some(guard),
-            },
+            retirement: UnpublishedRetirement::Input,
+            custody: UnpublishedCustody::NoStorage(scope),
         }
     }
     fn scope(&self) -> &ScopeHandle {
         match &self.custody {
-            UnpublishedCustody::Reserved { scope, .. } => scope,
+            UnpublishedCustody::NoStorage(scope) => scope,
             UnpublishedCustody::Bound(original) => original.lifetime.scope(),
-        }
-    }
-    fn reference(&self) -> ScopedWorkRef {
-        match &self.custody {
-            UnpublishedCustody::Reserved { scope, work, .. } => ScopedWorkRef {
-                scope: scope.id(),
-                work: *work,
-            },
-            UnpublishedCustody::Bound(original) => original.lifetime.reference(),
-        }
-    }
-    fn reservation(&self) -> ReservationId {
-        match &self.custody {
-            UnpublishedCustody::Reserved { reservation, .. } => *reservation,
-            UnpublishedCustody::Bound(original) => original.active.id(),
         }
     }
     fn validate_failure(
@@ -113,7 +86,7 @@ impl UnpublishedTask {
             .validate_scope(runtime, actor, self.scope())
             .map_err(TaskHostError::ActorTurn)
     }
-    /// Both actual custody variants are constructed before any Task port or
+    /// Both custody variants are constructed before any Task port or
     /// loader exists. The raw incarnation is separately authenticated by the
     /// original Create R; an absent owner/optional field cannot mint this fact.
     pub(crate) fn validate_never_built_loader(
@@ -127,10 +100,10 @@ impl UnpublishedTask {
     pub(crate) fn matches_loading(&self, ticket: &EffectTicket<WorkerAction>) -> bool {
         ticket.input == self.loading_input
             && ticket.descriptor.id == self.loading_action
-            && ticket.descriptor.work == self.reference()
+            && ticket.descriptor.work == self.loading_work
             && matches!(&ticket.effect,
-                WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload, reservation })
-                    if *task == self.task && *payload == self.payload && *reservation == self.reservation())
+                WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload })
+                    if *task == self.task && *payload == self.payload)
     }
     /// Each unit advances one actual unused holder or one real local exit.
     pub(crate) fn advance_failed_unused(
@@ -142,23 +115,8 @@ impl UnpublishedTask {
         budget: usize,
     ) -> Result<bool, TaskHostError> {
         self.validate_failure(stage, runtime, actor)?;
-        if let UnpublishedCustody::Reserved { guard, .. } = &mut self.custody {
-            if matches!(self.retirement, UnpublishedRetirement::Guard) && budget != 0 {
-                let original = guard.take().ok_or(TaskHostError::SourceInventoryPending)?;
-                // Actual StepGuard rollback: no payload/callback ever bound,
-                // and no Runtime inbox lock is held while it is withdrawn.
-                drop(original);
-                self.retirement = UnpublishedRetirement::Input;
-            }
-            return Ok(matches!(
-                self.retirement,
-                UnpublishedRetirement::Input
-                    | UnpublishedRetirement::Header
-                    | UnpublishedRetirement::Retired
-            ));
-        }
         let UnpublishedCustody::Bound(original) = &mut self.custody else {
-            unreachable!("same exclusive unpublished custody");
+            return Ok(true);
         };
         for _ in 0..budget {
             match self.retirement {
@@ -225,7 +183,6 @@ impl UnpublishedTask {
                 UnpublishedRetirement::Input
                 | UnpublishedRetirement::Header
                 | UnpublishedRetirement::Retired => return Ok(true),
-                UnpublishedRetirement::Guard => return Err(TaskHostError::WrongEffect),
             }
         }
         Ok(matches!(
@@ -240,20 +197,7 @@ impl UnpublishedTask {
             UnpublishedCustody::Bound(original) => {
                 Ok(original.lifetime.retirement_observer().is_retired())
             }
-            UnpublishedCustody::Reserved {
-                scope, work, guard, ..
-            } => {
-                if guard.is_some() {
-                    return Err(TaskHostError::SourceInventoryPending);
-                }
-                // The scope/work origin came from the uniquely held guard.
-                // Its real rollback returned before this observation; IDs
-                // never repeat. Absence is not inferred from a missing Task.
-                Ok(scope
-                    .work_lifecycle(*work)
-                    .map_err(TaskHostError::Runtime)?
-                    .is_none())
-            }
+            UnpublishedCustody::NoStorage(_) => Ok(true),
         }
     }
     pub(crate) fn retire_after_input(
@@ -297,6 +241,10 @@ impl UnpublishedTask {
 }
 
 impl super::TaskHostRecord {
+    pub(crate) fn matches_loading_origin(&self, ticket: &EffectTicket<WorkerAction>) -> bool {
+        self.loading_origin == (ticket.input, ticket.descriptor.id, ticket.descriptor.work)
+    }
+
     /// The only writer sets loader_issued before the first factory admission.
     /// The Initializing owner variant authenticates the enclosing construction
     /// phase; a missing optional loader alone never supplies this fact.
@@ -319,9 +267,9 @@ impl super::TaskHostRecord {
         if !self.loader_factory_not_entered()
             || ticket.actor != self.actor
             || ticket.generation != self.core_generation
-            || ticket.descriptor.work != self.resources.lifetime.work().reference()
-            || !matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload, reservation })
-                if *task == self.task && *payload == self.payload && *reservation == self.resources.active.id())
+            || !self.matches_loading_origin(ticket)
+            || !matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload })
+                if *task == self.task && *payload == self.payload)
         {
             return Err(TaskHostError::WrongTaskOrPayload);
         }

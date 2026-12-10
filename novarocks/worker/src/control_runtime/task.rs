@@ -76,9 +76,10 @@ use novarocks_control_runtime::{
     transaction::{RuntimeError, ScopeHandle},
 };
 use novarocks_control_runtime_core::{
-    identity::{ActorId, Generation},
+    capacity::ReservationResources,
+    identity::{ActionId, ActorId, Generation, InputId, ScopedWorkRef},
     mailbox::InputClass,
-    scope::WorkKind,
+    scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
 use novarocks_execution_contract::{AdmittedWorkParts, ParticipationRef, TaskIdentity};
@@ -208,10 +209,6 @@ pub(crate) enum TaskHostError {
     ActorTurn(ActorTurnError),
     Runtime(RuntimeError),
     AdmissionBindInvariant(RuntimeError),
-    AdoptionRecovery {
-        refusal: ActorTurnError,
-        recovery: ActorTurnError,
-    },
     Causal(CausalError),
     CompletionAction(CausalInputError),
     Preparation(PreparationAdoptionError),
@@ -296,10 +293,6 @@ impl std::fmt::Display for TaskHostError {
                     "committed Task admission binding invariant failed: {error}"
                 )
             }
-            Self::AdoptionRecovery { refusal, recovery } => write!(
-                f,
-                "original loading guard handoff was refused: {refusal}; retaining that exact guard failed: {recovery}"
-            ),
             Self::Causal(error) => write!(f, "Task host causal admission failed: {error:?}"),
             Self::CompletionAction(error) => {
                 write!(
@@ -320,7 +313,8 @@ impl std::error::Error for TaskHostError {}
 pub(crate) struct UnpublishedTask {
     pub task: TaskIdentity,
     pub(super) loading_input: novarocks_control_runtime_core::identity::InputId,
-    pub(super) loading_action: novarocks_control_runtime_core::identity::ActionId,
+    pub(super) loading_action: ActionId,
+    loading_work: ScopedWorkRef,
     pub(super) payload: PayloadId,
     retirement: unpublished_retirement::UnpublishedRetirement,
     custody: unpublished_retirement::UnpublishedCustody,
@@ -550,6 +544,7 @@ pub(crate) struct TaskHostRecord {
     task_source: ActorId,
     participation: ParticipationRef,
     payload: PayloadId,
+    loading_origin: (InputId, ActionId, ScopedWorkRef),
     scope: ScopeHandle,
     // A cleanup producer may use a later failed scope epoch. Its consumer is
     // still the original Core, whose exact leg the supervisor abandons.
@@ -602,20 +597,19 @@ impl TaskHostRecord {
     pub(super) fn source_address(&self) -> ActorId {
         self.task_source
     }
-    /// Electing the Task and paying its active/loading storage happened in
-    /// the Core step. This takes the same guard once; it reserves no new quota.
+    /// The original Core effect elects this Task. Its host obtains only the
+    /// owned storage for the actual loading holders from the Participation.
     pub(crate) fn adopt_loading(
         runtime: &ActorRuntime<WorkerActor>,
         ticket: &EffectTicket<WorkerAction>,
         binding: &TaskHostBinding,
         participation_lifetime: &WorkObligation,
+        loading_storage: ReservationResources,
     ) -> Result<Self, TaskAdoptionRefusal> {
-        let (task, payload, reservation) = match &ticket.effect {
-            WorkerAction::Participation(ParticipationEffect::LoadInput {
-                task,
-                payload,
-                reservation,
-            }) => (*task, *payload, *reservation),
+        let (task, payload) = match &ticket.effect {
+            WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload }) => {
+                (*task, *payload)
+            }
             _ => return Err(TaskHostError::WrongEffect.into()),
         };
         runtime
@@ -646,51 +640,36 @@ impl TaskHostRecord {
             original: binding.pending.clone(),
         });
         let pending: Arc<dyn TaskPendingNotice> = retirement_notice.clone();
-        let guard = match runtime.take_step_reservation(ticket, reservation) {
-            Ok(guard) => guard,
-            Err(refusal)
-                if matches!(
-                    refusal,
-                    ActorTurnError::FailurePublicationRequired
-                        | ActorTurnError::Effect(
-                            novarocks_control_runtime_core::effect::EffectError::StaleGeneration
-                        )
-                ) =>
-            {
-                // Publication refused before extracting anything. Move the
-                // actual never-bound guard, not an identity-created stand-in.
-                runtime
-                    .effect_completion_observer(ticket)
-                    .map_err(|recovery| TaskHostError::AdoptionRecovery { refusal, recovery })?;
-                let original = runtime
-                    .take_failed_reservation(ticket.actor, ticket.input, reservation)
-                    .map_err(|recovery| TaskHostError::AdoptionRecovery { refusal, recovery })?;
-                let same = original.scope().same_scope(participation_lifetime.scope())
-                    && original.scope().id() == ticket.descriptor.work.scope
-                    && original.work_id() == ticket.descriptor.work.work
-                    && original.reservation_id() == reservation;
-                // Even a trusted mismatch retains the real guard. It is a
-                // typed fatal, never permission to roll back another owner.
-                return Err(TaskAdoptionRefusal {
-                    error: TaskHostError::ActorTurn(if same {
-                        refusal
-                    } else {
-                        ActorTurnError::ReservationOwnerMismatch
-                    }),
-                    unpublished: Some(Box::new(UnpublishedTask::from_reserved(
-                        task, payload, ticket, original,
-                    ))),
-                });
-            }
-            Err(error) => return Err(TaskHostError::ActorTurn(error).into()),
+        let scope = participation_lifetime.scope().clone();
+        let unpublished = |error| TaskAdoptionRefusal {
+            error,
+            unpublished: Some(Box::new(UnpublishedTask::without_storage(
+                task,
+                payload,
+                ticket,
+                scope.clone(),
+            ))),
         };
-        let scope = guard.scope().clone();
-        // Admission already committed in the Core step. Bind performs no new
-        // capacity/gate decision; a structural refusal is a shared runtime
-        // invariant failure, never an ordinary Task loading refusal.
+        if let Err(error) = runtime.validate_effect_ticket(ticket) {
+            // A failed publication can still identify the original started
+            // effect. A foreign or stale handle cannot create local custody.
+            runtime
+                .effect_completion_observer(ticket)
+                .map_err(TaskHostError::ActorTurn)?;
+            return Err(unpublished(TaskHostError::ActorTurn(error)));
+        }
+        let guard = scope
+            .reserve_next(
+                ticket.generation,
+                loading_storage,
+                WorkKind::Business,
+                WorkAdmission::Derived(participation_lifetime.reference().work),
+            )
+            .map_err(|error| unpublished(TaskHostError::Runtime(error)))?;
+        // Once storage is bound, the same Task retains it through actual exit.
         let (lifetime, mut active) = guard
             .bind(WorkKind::Business)
-            .map_err(TaskHostError::AdmissionBindInvariant)?;
+            .map_err(|error| unpublished(TaskHostError::AdmissionBindInvariant(error)))?;
         // These are the elected Task's four already paid base positions.
         // Their parent is the original Task lifetime, not a short preparation
         // or settlement role whose join could depend on the retained source.
@@ -709,6 +688,7 @@ impl TaskHostRecord {
                         task,
                         loading_input: ticket.input,
                         loading_action: ticket.descriptor.id,
+                        loading_work: ticket.descriptor.work,
                         payload,
                         retirement: unpublished_retirement::UnpublishedRetirement::Children,
                         custody: unpublished_retirement::UnpublishedCustody::Bound(
@@ -734,6 +714,7 @@ impl TaskHostRecord {
                         task,
                         loading_input: ticket.input,
                         loading_action: ticket.descriptor.id,
+                        loading_work: ticket.descriptor.work,
                         payload,
                         retirement: unpublished_retirement::UnpublishedRetirement::Children,
                         custody: unpublished_retirement::UnpublishedCustody::Bound(
@@ -895,6 +876,7 @@ impl TaskHostRecord {
             task_source: binding.task_source,
             participation: binding.participation,
             payload,
+            loading_origin: (ticket.input, ticket.descriptor.id, ticket.descriptor.work),
             scope,
             core_generation: ticket.generation,
             pending,

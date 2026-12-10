@@ -831,10 +831,12 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.task-dispatch-update-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-max-active-tasks-per-worker", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-max-tasks-per-participation", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
+    Sidecar, "novarocks.runtime.task-max-active-tasks-per-backend", Fe, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired Task count limit" => "Remove this key";
+    Sidecar, "novarocks.runtime.task-max-active-tasks-per-worker", Fe, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired Task count limit" => "Remove this key";
+    Sidecar, "novarocks.runtime.task-max-tasks-per-participation", Fe, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired Task count limit" => "Remove this key";
     Sidecar, "novarocks.runtime.task-operation-batch-target-encoded-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
     Sidecar, "novarocks.runtime.task-operation-create-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -1037,10 +1039,6 @@ pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
     (
         "novarocks.runtime.task-backend-max-queued-operations",
         "novarocks.runtime.task-worker-max-queued-operations",
-    ),
-    (
-        "novarocks.runtime.task-max-active-tasks-per-backend",
-        "novarocks.runtime.task-max-active-tasks-per-worker",
     ),
     (
         "novarocks.runtime.task-query-backend-max-queued-bytes",

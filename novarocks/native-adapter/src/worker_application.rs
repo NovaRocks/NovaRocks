@@ -635,12 +635,8 @@ fn compose_worker_application_services(
             format!("compose bounded root producer pool: {error}"),
         )
     })?;
-    let completion_capacity =
-        novarocks_task_codec::TransportBudget::DEFAULT.max_active_tasks_per_backend();
-    let task_completion_supervisor = novarocks_worker::TaskCompletionSupervisor::start(
-        data_runtime.handle().clone(),
-        completion_capacity,
-    );
+    let task_completion_supervisor =
+        novarocks_worker::TaskCompletionSupervisor::start(data_runtime.handle().clone());
     tracing::info!(
         static_plan_interpreter = "compiled_package",
         "composed the backend static plan interpreter"
@@ -1756,7 +1752,6 @@ mod tests {
             factory_from_host(Arc::new(UnroutedParticipationHost)),
             Arc::new(UnroutedTaskExecutionHost),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
-            17,
             1,
         );
         let participation = ParticipationRef::new(
@@ -2739,6 +2734,9 @@ mod tests {
         // and its original arrival deadline, as the production handler does.
         use tower::ServiceExt;
         let raw = protocol::ApplyTaskOperationsRequest {
+            response_max_bytes: novarocks_task_codec::TransportBudget::DEFAULT
+                .message_limits()
+                .ordinary_response_max_bytes as u64,
             operations: vec![protocol::TaskOperation {
                 envelope: Some(protocol::TaskOperationEnvelope {
                     operation_id: Some(encode_task_operation_id(TaskOperationId::new_v7())),

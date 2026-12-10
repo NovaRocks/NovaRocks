@@ -94,7 +94,6 @@ fn core() -> ParticipationCore {
         Generation::new(1).unwrap(),
         original(),
         ParticipationConfig {
-            max_tasks: 8,
             max_creation_waiters: 8,
             max_pending_requests: 8,
             max_preparing: 2,

@@ -202,9 +202,12 @@ pub struct ParticipationOwner {
     released_outputs: usize,
     quiesce: Option<QuiesceParticipation>,
     quiesce_in_flight: bool,
+    quiesce_reply_capacity_refused: bool,
     quiesce_receipt: Option<Arc<QuiesceParticipationReceipt>>,
+    quiesce_membership_resolved: bool,
     release: Option<ReleaseParticipation>,
     release_in_flight: bool,
+    release_reply_capacity_refused: bool,
     release_blocked_at: Option<u64>,
     release_retry_at: Option<MonotonicInstant>,
     release_retry_delay: Duration,
@@ -256,9 +259,12 @@ impl ParticipationOwner {
             released_outputs: 0,
             quiesce: None,
             quiesce_in_flight: false,
+            quiesce_reply_capacity_refused: false,
             quiesce_receipt: None,
+            quiesce_membership_resolved: false,
             release: None,
             release_in_flight: false,
+            release_reply_capacity_refused: false,
             release_blocked_at: None,
             release_retry_at: None,
             release_retry_delay: RELEASE_RETRY_INITIAL,
@@ -606,6 +612,7 @@ impl ParticipationOwner {
             || self.released
             || self.quiesce_receipt.is_some()
             || self.quiesce_in_flight
+            || self.quiesce_reply_capacity_refused
         {
             return None;
         }
@@ -616,12 +623,12 @@ impl ParticipationOwner {
         Some(OperationIntent::QuiesceParticipation(request))
     }
 
-    /// Settles the exact normal fence, retaining its complete cumulative
-    /// membership until Release. No task is inferred absent from silence.
+    /// Settles the exact send. The observed fence can settle membership
+    /// independently of the unary reply.
     pub(crate) fn take_quiesce_ack(
         &mut self,
         ack: &OperationAcknowledgement,
-    ) -> Result<Option<(Arc<QuiesceParticipationReceipt>, bool)>, TaskExecutionError> {
+    ) -> Result<Option<Arc<QuiesceParticipationReceipt>>, TaskExecutionError> {
         if !self.quiesce_in_flight
             || self
                 .quiesce
@@ -640,17 +647,19 @@ impl ParticipationOwner {
                 ));
             };
             self.participation.verify_matches(receipt.participation())?;
-            return Ok(Some((Arc::clone(receipt), true)));
+            return Ok(Some(Arc::clone(receipt)));
         }
-        if let Some(receipt) = &self.quiesce_receipt {
+        if self.quiesce_receipt.is_some() {
             // A positive observation of this exact Worker fence is stronger
             // than a delayed negative result from an earlier send attempt.
-            return Ok(Some((Arc::clone(receipt), false)));
+            return Ok(None);
         }
         if ack.dispatch_result() == OperationDispatchResult::TransportUnknown {
             return Ok(None);
         }
-        if let Some(_outcome) = ack.worker_outcome() {
+        if let Some(outcome) = ack.worker_outcome() {
+            self.quiesce_reply_capacity_refused =
+                outcome == OperationOutcome::ReplyCapacityExceeded;
             return Err(TaskExecutionError::OperationFailed {
                 task: None,
                 create_rejected_without_custody: false,
@@ -693,6 +702,10 @@ impl ParticipationOwner {
         self.quiesce_receipt = Some(receipt);
     }
 
+    pub(crate) fn resolve_quiesce_membership(&mut self) {
+        self.quiesce_membership_resolved = true;
+    }
+
     /// The release request, once every local obligation has closed.
     pub fn release_intent(
         &mut self,
@@ -718,8 +731,9 @@ impl ParticipationOwner {
         !self.terminal_cleanup_started
             && !self.released
             && !self.release_in_flight
+            && !self.release_reply_capacity_refused
             && self.state == ParticipationState::Quiescing
-            && self.quiesce_receipt.is_some()
+            && self.quiesce_membership_resolved
             && self.creates_closed()
             && self.locally_drained()
             && (self.release_blocked_at != Some(self.progress)
@@ -1178,7 +1192,7 @@ impl ParticipationOwner {
         } else {
             self.renewal = None;
         }
-        let Some(_outcome) = ack.worker_outcome() else {
+        let Some(outcome) = ack.worker_outcome() else {
             // The admission grant may still occupy Worker capacity. Keep the
             // participation open so failure cleanup issues its exact Abort.
             return Err(crate::error::dispatch_rejection(
@@ -1186,8 +1200,10 @@ impl ParticipationOwner {
                 OperationKind::UpdateParticipation,
             ));
         };
-        self.state = ParticipationState::TerminalRetained;
-        self.released = true;
+        if outcome != OperationOutcome::ReplyCapacityExceeded {
+            self.state = ParticipationState::TerminalRetained;
+            self.released = true;
+        }
         if is_establish {
             return Err(TaskExecutionError::PreReadyEstablishRejected {
                 participation: self.participation,
@@ -1284,6 +1300,12 @@ impl ParticipationOwner {
                 self.state = ParticipationState::TerminalRetained;
                 self.released = true;
                 Ok(ReleaseSettlement::Released)
+            }
+            OperationOutcome::ReplyCapacityExceeded => {
+                self.release_reply_capacity_refused = true;
+                self.release_blocked_at = None;
+                self.release_retry_at = None;
+                Ok(ReleaseSettlement::FailedClosed(outcome))
             }
             outcome => {
                 self.state = ParticipationState::TerminalRetained;

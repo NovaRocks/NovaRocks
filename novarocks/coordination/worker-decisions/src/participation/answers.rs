@@ -128,7 +128,6 @@ pub(super) struct AnswerView<'a> {
     pub(super) cause: Option<AbortCause>,
     pub(super) domains: &'a ParticipationDomains,
     pub(super) quiesce: Option<&'a QuiesceDecision>,
-    pub(super) max_tasks: usize,
     pub(super) live_tasks: Option<&'a BTreeMap<TaskIdentity, TaskRecord>>,
     pub(super) decided_tasks: &'a BTreeMap<TaskIdentity, DecidedTask>,
     pub(super) final_info:
@@ -144,7 +143,6 @@ impl<'a> AnswerView<'a> {
             cause: core.closing.map(|closing| closing.origin.cause()),
             domains: &core.participation_domains,
             quiesce: core.quiesce_decision.as_ref(),
-            max_tasks: core.config.max_tasks,
             live_tasks: Some(&core.tasks),
             decided_tasks: &core.decided_tasks,
             final_info: Some(&core.final_info),
@@ -368,13 +366,9 @@ impl<'a> AnswerView<'a> {
             },
             ParticipationCommand::Subscribe {
                 generation,
-                position,
+                resume_revision,
             } => {
-                if *generation == 0
-                    || position.status.len() > self.max_tasks
-                    || position.convergence.len() > self.max_tasks
-                    || position.required.len() > self.max_tasks
-                {
+                if *generation == 0 {
                     verdict(OperationOutcome::InvalidStateOrRequest)
                 } else {
                     Answer {
@@ -384,7 +378,7 @@ impl<'a> AnswerView<'a> {
                         effect: Some(ParticipationEffect::Subscribe {
                             request: token,
                             generation: *generation,
-                            position: Arc::new(std::mem::take(position)),
+                            resume_revision: *resume_revision,
                         }),
                     }
                 }

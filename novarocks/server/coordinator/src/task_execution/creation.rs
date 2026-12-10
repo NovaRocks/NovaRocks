@@ -34,7 +34,7 @@
 //! this owner can only ever hand out the parts it froze.
 // Design: ADR-0158 (docs/adr/ADR-0158-task-creation-is-frozen-once-and-replayed-by-identity.md)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
@@ -46,6 +46,7 @@ use novarocks_execution::task_execution::{
     ExchangeTopology, FrozenBytes, OperationEnvelope, ParticipationRef, PlanNodeId, TaskDescriptor,
     TaskIdentity,
 };
+use novarocks_execution_contract::task_execution::descriptor::InboundExchangeIndex;
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_spi::connector::CatalogHandle;
@@ -99,6 +100,11 @@ impl EdgeDestination {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static PRODUCER_ORDINAL_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One logical exchange edge of an attempt, with its complete membership
 /// held once.
 ///
@@ -114,6 +120,7 @@ pub(crate) struct SharedEdge {
     delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
     sender_count: NonZeroU32,
     producers: Box<[EdgeProducer]>,
+    producer_ordinals: HashMap<TaskIdentity, u32>,
     destinations: Box<[EdgeDestination]>,
 }
 
@@ -126,16 +133,29 @@ impl SharedEdge {
         sender_count: NonZeroU32,
         producers: Vec<EdgeProducer>,
         destinations: Vec<EdgeDestination>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, TaskExecutionError> {
+        let mut producer_ordinals = HashMap::with_capacity(producers.len());
+        for producer in &producers {
+            if producer_ordinals
+                .insert(producer.task, producer.sender_ordinal)
+                .is_some()
+            {
+                return Err(TaskExecutionError::Schedule(format!(
+                    "exchange edge {edge_id} repeats producer {}",
+                    producer.task
+                )));
+            }
+        }
+        Ok(Self {
             edge_id,
             destination_node_id,
             partitioning,
             delivery,
             sender_count,
             producers: producers.into_boxed_slice(),
+            producer_ordinals,
             destinations: destinations.into_boxed_slice(),
-        }
+        })
     }
 
     pub(crate) const fn edge_id(&self) -> ExchangeEdgeId {
@@ -153,19 +173,23 @@ impl SharedEdge {
         Ok(())
     }
 
-    /// This edge as one of its producers freezes it.
-    fn for_producer(&self, producer: TaskIdentity) -> Result<ExchangeEdge, TaskExecutionError> {
-        let ordinal = self
-            .producers
-            .iter()
-            .find(|candidate| candidate.task == producer)
-            .map(|candidate| candidate.sender_ordinal)
+    fn producer_ordinal(&self, producer: TaskIdentity) -> Result<u32, TaskExecutionError> {
+        #[cfg(test)]
+        PRODUCER_ORDINAL_LOOKUPS.with(|count| count.set(count.get() + 1));
+        self.producer_ordinals
+            .get(&producer)
+            .copied()
             .ok_or_else(|| {
                 TaskExecutionError::Schedule(format!(
                     "task {producer} is not a producer of exchange edge {}",
                     self.edge_id
                 ))
-            })?;
+            })
+    }
+
+    /// This edge as one of its producers freezes it.
+    fn for_producer(&self, producer: TaskIdentity) -> Result<ExchangeEdge, TaskExecutionError> {
+        let ordinal = self.producer_ordinal(producer)?;
         let destinations = self
             .destinations
             .iter()
@@ -318,25 +342,6 @@ pub(crate) struct TaskTopologyView {
 }
 
 impl TaskTopologyView {
-    pub(crate) fn check_cardinality(
-        outbound_edges: usize,
-        inbound_nodes: usize,
-    ) -> Result<(), TaskExecutionError> {
-        use novarocks_task_codec::descriptor::MAX_TOPOLOGY_ENTRIES;
-
-        for (count, entries) in [
-            (outbound_edges, "outbound edges"),
-            (inbound_nodes, "inbound nodes"),
-        ] {
-            if count > MAX_TOPOLOGY_ENTRIES {
-                return Err(TaskExecutionError::Schedule(format!(
-                    "task topology has {count} {entries}, exceeding the limit of {MAX_TOPOLOGY_ENTRIES}"
-                )));
-            }
-        }
-        Ok(())
-    }
-
     /// `inbound` names, per exchange node this task consumes, every edge that
     /// feeds that node.
     pub(crate) fn new(
@@ -553,14 +558,7 @@ impl TaskCreationSeed {
         let mut host_bytes = 0usize;
         for edge_id in self.view.outbound.iter() {
             let edge = self.topology.edge(*edge_id)?;
-            let ordinal = edge
-                .producers
-                .iter()
-                .find(|p| p.task == self.identity)
-                .map(|p| p.sender_ordinal)
-                .ok_or_else(|| {
-                    TaskExecutionError::Schedule("creation producer is absent".into())
-                })?;
+            let ordinal = edge.producer_ordinal(self.identity)?;
             let mut bytes = wire_size::edge_header(
                 edge.edge_id.get(),
                 edge.destination_node_id.get(),
@@ -703,6 +701,9 @@ impl TaskCreationSeed {
         array!(proto::TaskScanRanges, self.initial_scan_ranges.len());
         array!(proto::ScanRangeParams, range_count);
         array!(u32, self.sink_edges.len());
+        // The transient descriptor owns the inbound header. Its deferred
+        // lookup tables are prepared by the installed receiver.
+        requested = add(requested, arc_layout_bytes::<InboundExchangeIndex>()?)?;
         requested = add(requested, host_bytes.checked_mul(2).ok_or_else(failure)?)?;
         requested = add(requested, metadata)?;
         Ok(CreationSizing {
@@ -941,21 +942,20 @@ impl CreateTaskIntent {
         (Arc::downgrade(&original), Arc::downgrade(&parts))
     }
 }
+fn arc_layout_bytes<T>() -> Result<usize, TaskExecutionError> {
+    std::alloc::Layout::new::<[usize; 2]>()
+        .extend(std::alloc::Layout::new::<T>())
+        .map(|(layout, _)| layout.pad_to_align().size())
+        .map_err(|_| {
+            TaskExecutionError::Workload(novarocks_workload_control::WorkError::ArithmeticOverflow)
+        })
+}
+
 /// The actual two Arc requested layouts created by freeze/replay ownership.
 /// Their original borrowed source pointees are not cloned or charged here.
 pub(crate) fn creation_owner_header_bytes() -> Result<usize, TaskExecutionError> {
-    fn arc<T>() -> Result<usize, TaskExecutionError> {
-        std::alloc::Layout::new::<[usize; 2]>()
-            .extend(std::alloc::Layout::new::<T>())
-            .map(|(layout, _)| layout.pad_to_align().size())
-            .map_err(|_| {
-                TaskExecutionError::Workload(
-                    novarocks_workload_control::WorkError::ArithmeticOverflow,
-                )
-            })
-    }
-    arc::<CreateTaskBody>()?
-        .checked_add(arc::<FrozenCreationParts>()?)
+    arc_layout_bytes::<CreateTaskBody>()?
+        .checked_add(arc_layout_bytes::<FrozenCreationParts>()?)
         .ok_or(TaskExecutionError::Workload(
             novarocks_workload_control::WorkError::ArithmeticOverflow,
         ))
@@ -1040,28 +1040,34 @@ pub(crate) mod tests {
         )
     }
 
-    /// Two producers of stage 1 feed three consumers of stage 2 on one edge.
+    /// Producers of stage 1 feed three consumers of stage 2 on one edge.
     struct Fixture {
         topology: Arc<AttemptTopology>,
-        producers: [TaskIdentity; 2],
+        producers: Vec<TaskIdentity>,
         backend: WorkerProcessId,
         coordinator: CoordinatorProcessId,
     }
 
     fn fixture() -> Fixture {
+        fixture_with_producers(2)
+    }
+
+    fn fixture_with_producers(width: u32) -> Fixture {
         let backend = WorkerProcessId::new_v7();
-        let producers = [task(1, 1, backend), task(1, 2, backend)];
+        let producers = (1..=width)
+            .map(|id| task(1, id, backend))
+            .collect::<Vec<_>>();
         let consumers = [
-            task(2, 3, backend),
-            task(2, 4, backend),
-            task(2, 5, backend),
+            task(2, width + 1, backend),
+            task(2, width + 2, backend),
+            task(2, width + 3, backend),
         ];
         let edge = SharedEdge::new(
             ExchangeEdgeId::new(1).expect("nonzero edge"),
             FragmentNodeId::new(20),
             DataStreamPartitionType::HashPartitioned,
             novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
-            NonZeroU32::new(2).expect("nonzero"),
+            NonZeroU32::new(width).expect("nonzero"),
             producers
                 .iter()
                 .enumerate()
@@ -1076,7 +1082,8 @@ pub(crate) mod tests {
                     EdgeDestination::new(*task, UniqueId::new(2, index as i64), endpoint())
                 })
                 .collect(),
-        );
+        )
+        .unwrap();
         let view = TaskTopologyView::new(vec![edge.edge_id()], BTreeMap::new());
         let topology =
             Arc::new(AttemptTopology::try_new(vec![edge], &[&view]).expect("a legal topology"));
@@ -1093,16 +1100,25 @@ pub(crate) mod tests {
         use novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain;
 
         let fixture = fixture();
-        let mut left = fixture.topology.edges.values().next().unwrap().clone();
-        left.delivery = MustDrain;
-        let mut right = left.clone();
-        let [first, second] = left.producers.as_ref() else {
+        let original = fixture.topology.edges.values().next().unwrap();
+        let [first, second] = original.producers.as_ref() else {
             panic!("expected exactly two fixture sources");
         };
-        right.producers = Box::new([*first]);
-        left.producers = Box::new([*second]);
-        right.edge_id = ExchangeEdgeId::new(2).unwrap();
-        let node = left.destination_node_id;
+        let node = original.destination_node_id;
+        let edge = |id, producer| {
+            SharedEdge::new(
+                id,
+                node,
+                original.partitioning,
+                MustDrain,
+                original.sender_count,
+                vec![producer],
+                original.destinations.to_vec(),
+            )
+            .unwrap()
+        };
+        let mut left = edge(original.edge_id, *second);
+        let mut right = edge(ExchangeEdgeId::new(2).unwrap(), *first);
         let ids = [left.edge_id, right.edge_id];
         let view = TaskTopologyView::new(Vec::new(), BTreeMap::from([(node, ids.to_vec())]));
 
@@ -1270,6 +1286,29 @@ pub(crate) mod tests {
 
     pub(crate) fn original_creation_seed() -> TaskCreationSeed {
         seed(&fixture(), 0)
+    }
+
+    #[test]
+    fn producer_roster_width_does_not_add_lookup_work_to_quote_or_freeze() {
+        for producers in [4_097, 8_194] {
+            let fixture = fixture_with_producers(producers);
+            let original = seed(&fixture, (producers - 1) as usize);
+            // Observe the actual index at both lifecycle sites, using the
+            // last producer and a fixed destination count in both runs.
+            let before = PRODUCER_ORDINAL_LOOKUPS.with(Cell::get);
+            let lengths = original.size_without_projection().unwrap().lengths;
+            let after_quote = PRODUCER_ORDINAL_LOOKUPS.with(Cell::get);
+            let parts = original.freeze(lengths).unwrap();
+            let after_freeze = PRODUCER_ORDINAL_LOOKUPS.with(Cell::get);
+            assert_eq!(after_quote - before, 1);
+            assert_eq!(after_freeze - after_quote, 1);
+
+            let metadata =
+                proto::CreationMetadata::decode(parts.metadata().bytes().clone()).unwrap();
+            let edge = &metadata.descriptor.unwrap().topology.unwrap().outbound[0];
+            assert_eq!(edge.sender_ordinal, producers - 1);
+            assert_eq!(edge.sender_count, producers);
+        }
     }
 
     #[test]

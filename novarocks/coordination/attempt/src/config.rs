@@ -39,8 +39,6 @@ pub struct FrozenTransportLimits {
     pub max_query_backend_queued_bytes: usize,
     pub max_backend_queued_operations: usize,
     pub max_backend_queued_bytes: usize,
-    pub max_tasks_per_participation: usize,
-    pub max_active_tasks_per_backend: usize,
     pub coordinator_queue_residence: Duration,
 }
 
@@ -76,12 +74,6 @@ impl FrozenTransportLimits {
     }
     pub const fn max_backend_queued_bytes(self) -> usize {
         self.max_backend_queued_bytes
-    }
-    pub const fn max_tasks_per_participation(self) -> usize {
-        self.max_tasks_per_participation
-    }
-    pub const fn max_active_tasks_per_backend(self) -> usize {
-        self.max_active_tasks_per_backend
     }
     pub const fn coordinator_queue_residence(self) -> Duration {
         self.coordinator_queue_residence

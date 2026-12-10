@@ -305,7 +305,7 @@ async fn stale_lease_drop_cannot_abort_recycled_original_position() {
         &c.source
             .as_ref()
             .unwrap()
-            .applied_request(NonZeroU64::new(3).unwrap())
+            .opening_request(NonZeroU64::new(3).unwrap())
             .unwrap(),
         &original
     ));
@@ -350,11 +350,7 @@ async fn abandoned_owner_closes_projection_and_aborts_without_minting_join_succe
     let refused = Arc::new(SubscriptionRequest {
         participation: c.f.as_ref().unwrap().key.participation,
         generation: NonZeroU64::new(3).unwrap(),
-        status_cursors: Box::new([]),
-        task_convergence_cursors: Box::new([]),
-        participation_cursor: None,
-        quiesce_cursor: None,
-        required_identities: Box::new([]),
+        resume: 0,
     });
     assert!(matches!(
         c.source.as_ref().unwrap().prepare(refused, &phase),

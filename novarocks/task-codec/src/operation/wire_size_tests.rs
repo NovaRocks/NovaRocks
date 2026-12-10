@@ -37,7 +37,7 @@ use novarocks_types::identity::{StageId, TaskId};
 use std::time::Duration;
 
 fn pair(bound: u32) -> (ParticipationRef, TaskIdentity) {
-    let (participation, task) = super::covered_wire_tests::participation_and_task();
+    let (participation, task) = super::observation_test_identity();
     (
         participation,
         TaskIdentity::new(

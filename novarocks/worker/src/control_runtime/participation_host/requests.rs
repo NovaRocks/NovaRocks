@@ -1045,7 +1045,11 @@ impl ParticipationRequestCustody {
     pub(crate) fn publish(
         &mut self,
         ticket: EffectTicket<WorkerAction>,
-    ) -> Result<(), ParticipationRequestPublishRefusal> {
+        fence: Option<std::num::NonZeroU64>,
+    ) -> Result<
+        novarocks_control_runtime::actor_turn::CompletedEffect<WorkerActor>,
+        ParticipationRequestPublishRefusal,
+    > {
         let reject = |error, ticket| ParticipationRequestPublishRefusal::Rejected { error, ticket };
         let (body, result) = match &ticket.effect {
             WorkerAction::Reply(reply)
@@ -1060,6 +1064,27 @@ impl ParticipationRequestCustody {
                 (reply.body.clone(), reply.result)
             }
             _ => return Err(reject(ParticipationRequestError::WrongRequest, ticket)),
+        };
+        let body = match (&*body, fence) {
+            (ParticipationReplyBody::Quiesce { outcome, receipt }, Some(fence)) => {
+                let Some(receipt) = receipt.as_ref().clone().with_fence_revision(fence) else {
+                    return Err(reject(
+                        ParticipationRequestError::BodyResultMismatch,
+                        ticket,
+                    ));
+                };
+                Arc::new(ParticipationReplyBody::Quiesce {
+                    outcome: *outcome,
+                    receipt: Arc::new(receipt),
+                })
+            }
+            (ParticipationReplyBody::Quiesce { .. }, None) | (_, Some(_)) => {
+                return Err(reject(
+                    ParticipationRequestError::BodyResultMismatch,
+                    ticket,
+                ));
+            }
+            (_, None) => body,
         };
         if ticket.actor != self.actor || !self.submitted || self.reply_completed {
             return Err(reject(ParticipationRequestError::WrongPhase, ticket));
@@ -1110,13 +1135,14 @@ impl ParticipationRequestCustody {
             self.published = Some(key);
             self.notification.published();
         }
-        self.runtime
-            .effect_completed(ticket)
+        let completed = self
+            .runtime
+            .effect_completed_with_receipt(ticket)
             .map_err(ParticipationRequestPublishRefusal::Completion)?;
         self.reply_completed = true;
         self.notification.published();
         self.endpoint.external().notify();
-        Ok(())
+        Ok(completed)
     }
     /// S8 supplies the actual same-scope failure publication session. An
     /// already published commitment is kept, not replaced with OwnerFailed.
@@ -2098,10 +2124,32 @@ impl ParticipationHostRecord {
         original.owner_panic_on_renew = true;
         self.submit_request(work, command)
     }
+    /// Read-only evidence that the original Participation can no longer
+    /// install a runtime filter before its physical Release.
+    pub(crate) fn release_filter_declaration_frozen(&self) -> bool {
+        self.control_runtime
+            .snapshot(self.actor)
+            .is_ok_and(|state| !state.external_open)
+            && self
+                .resources
+                .host_jobs
+                .as_ref()
+                .is_some_and(|jobs| jobs.source_consumed().unwrap_or(false))
+            && self
+                .resources
+                .requests
+                .values()
+                .all(|request| request.domain.as_ref().is_none_or(|domain| domain.retired))
+    }
+
     pub(crate) fn publish_request_reply(
         &mut self,
         ticket: EffectTicket<WorkerAction>,
-    ) -> Result<(), ParticipationRequestPublishRefusal> {
+        fence: Option<std::num::NonZeroU64>,
+    ) -> Result<
+        novarocks_control_runtime::actor_turn::CompletedEffect<WorkerActor>,
+        ParticipationRequestPublishRefusal,
+    > {
         let producer = match self.effect_producer_task(&ticket) {
             Ok(task) => task,
             Err(error) => {
@@ -2127,9 +2175,9 @@ impl ParticipationHostRecord {
             });
         };
         original.release_observation = released_observation;
-        original.publish(ticket)?;
+        let completed = original.publish(ticket, fence)?;
         self.notify_effect_producer_task(producer);
-        Ok(())
+        Ok(completed)
     }
     /// Finish the same original Reply action after the live failure owner has
     /// preserved the immutable first outbox commitment. This settles action

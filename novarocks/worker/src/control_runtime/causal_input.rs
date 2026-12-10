@@ -549,6 +549,7 @@ mod tests {
         identity: ParticipationRef,
         obligation_pairs: Vec<(WorkObligation, ReservationObligation)>,
         jobs: BTreeMap<ReservationId, (WorkObligation, ReservationObligation)>,
+        loading_jobs: BTreeMap<TaskIdentity, ReservationId>,
     }
     impl RuntimeFixture {
         fn new() -> Self {
@@ -563,7 +564,6 @@ mod tests {
         fn with_actor_turn_budget(bytes: u64, turn_budget: usize) -> Self {
             let ledger = RuntimeLedger::new(
                 ResourceVector::new([
-                    (Dimension::ActiveTasks.id(), 2),
                     (Dimension::PreparingTasks.id(), 1),
                     (Dimension::PreparingBytes.id(), bytes),
                 ])
@@ -591,7 +591,6 @@ mod tests {
                 generation(),
                 crate::control_runtime::actors::tests::initial_establishment(),
                 ParticipationConfig {
-                    max_tasks: 4,
                     max_creation_waiters: 4,
                     max_pending_requests: 16,
                     max_preparing: 1,
@@ -668,6 +667,7 @@ mod tests {
                 identity,
                 obligation_pairs,
                 jobs: BTreeMap::new(),
+                loading_jobs: BTreeMap::new(),
             };
             let input = fixture.send(
                 ParticipationInput::MaterializationFinished {
@@ -763,13 +763,34 @@ mod tests {
                 for action in ready {
                     let ticket = self.runtime.take_effect(target, input, action).unwrap();
                     let admitted = match &ticket.effect {
-                        WorkerAction::Participation(
-                            ParticipationEffect::LoadInput { reservation, .. }
-                            | ParticipationEffect::EnqueuePreparation { reservation, .. },
-                        ) => Some(*reservation),
+                        WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
+                            reservation,
+                            ..
+                        }) => Some(*reservation),
                         WorkerAction::Control { admitted, .. } => *admitted,
                         _ => None,
                     };
+                    if let WorkerAction::Participation(ParticipationEffect::LoadInput {
+                        task,
+                        ..
+                    }) = &ticket.effect
+                    {
+                        let (mut work, storage) = self
+                            .scope
+                            .reserve_next(
+                                ticket.generation,
+                                crate::control_runtime_policy::tests_loading_storage(),
+                                WorkKind::Business,
+                                WorkAdmission::Derived(self.obligation_pairs[1].0.id()),
+                            )
+                            .unwrap()
+                            .bind(WorkKind::Business)
+                            .unwrap();
+                        work.start().unwrap();
+                        let reservation = storage.id();
+                        assert!(self.loading_jobs.insert(*task, reservation).is_none());
+                        assert!(self.jobs.insert(reservation, (work, storage)).is_none());
+                    }
                     if let Some(reservation) = admitted {
                         let guard = self
                             .runtime
@@ -932,17 +953,11 @@ mod tests {
             }),
             Some(operation(1)),
         );
-        let parent = created
-            .iter()
-            .find_map(|effect| match effect {
-                WorkerAction::Participation(ParticipationEffect::LoadInput {
-                    task: owner,
-                    reservation,
-                    ..
-                }) if *owner == task => Some(*reservation),
-                _ => None,
-            })
-            .expect("the real Create elected this Task's original loading lifetime");
+        assert!(created.iter().any(|effect| matches!(
+            effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. })
+                if *elected == task
+        )));
+        let parent = runtime.loading_jobs[&task];
         assert_eq!(runtime.jobs[&parent].1.id(), parent);
         let accepted = runtime.run(
             ParticipationInput::Loaded {
@@ -961,7 +976,7 @@ mod tests {
             .reserve_next(
                 generation(),
                 novarocks_control_runtime_core::capacity::ReservationResources::new(
-                    ResourceVector::new([(Dimension::ActiveTasks.id(), 1)]).unwrap(),
+                    ResourceVector::default(),
                     novarocks_control_runtime_core::owned_storage::OwnedSlotNeed {
                         work_headers: 1,
                         completions: 1,
@@ -1172,7 +1187,6 @@ mod tests {
         let mut f = fixture_with_role(true, WorkKind::Business);
         let task = f.custody.task();
         f.runtime.run(ParticipationInput::Installed { task }, None);
-        let fees = f.runtime.ledger.used(Dimension::ActiveTasks.id());
         let start =
             crate::TaskStartPermit::from_admitted_author(f.author.take().unwrap(), generation());
         assert_eq!(start.identity(), task);
@@ -1180,7 +1194,6 @@ mod tests {
         assert_eq!(f.custody.phase(), ExitCustodyPhase::Exited);
         assert!(f.custody.actual_exit_ready().unwrap());
         assert!(!f.custody.observe_consumers(&mut f.inbox).unwrap());
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), fees);
         let delivery = f.inbox.deliver_next().unwrap().unwrap();
         assert_eq!(delivery.cut, f.custody.cut());
         assert!(delivery.prefix.is_none());
@@ -1201,7 +1214,6 @@ mod tests {
             .unwrap();
         f.ingress.consume_cut(delivery.cut, 0).unwrap();
         f.retire_cut(delivery.cut);
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()) + 1, fees);
         assert!(f.health.failure().is_none());
         f.finish();
     }
@@ -1210,7 +1222,6 @@ mod tests {
     fn actual_action_exit_seals_the_original_prefix_but_does_not_consume_its_report() {
         let mut f = fixture();
         assert_eq!(f.custody.phase(), ExitCustodyPhase::Admitted);
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), 2);
         drop(f.ingress.submit(TaskConclusionProposal::Canceled(
             CancelReason::UpstreamNoLongerNeeded,
         )));
@@ -1253,7 +1264,6 @@ mod tests {
             Consumption::Pending
         );
         assert!(!f.custody.try_retire().unwrap());
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), 2);
         f.runtime.runtime.poll_one(Tick(1)).unwrap();
         assert!(!f.runtime.runtime.snapshot(actor()).unwrap().failed);
         assert_eq!(
@@ -1298,10 +1308,8 @@ mod tests {
         ));
         assert!(f.custody.observe_consumers(&mut f.inbox).unwrap());
         assert!(f.custody.observe_consumers(&mut f.inbox).unwrap());
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), 1);
         f.retire_cut(delivery.cut);
         assert!(f.custody.try_retire().unwrap());
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), 1);
         assert!(f.pending.0.load(Ordering::SeqCst) >= 2);
         assert!(f.health.failure().is_none());
         f.finish();
@@ -1321,7 +1329,6 @@ mod tests {
             assert!(f.ingress.take_next_event(false).is_err());
             assert_eq!(f.custody.phase(), ExitCustodyPhase::Exited);
             assert!(!f.custody.try_retire().unwrap());
-            assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), 2);
             // The actual original revocation authorizes the unused report,
             // independently of Source storage and without a fabricated event.
             assert!(f.custody.observe_consumers(&mut f.inbox).unwrap());
@@ -1352,7 +1359,6 @@ mod tests {
         assert!(f.custody.0.sender.lock().unwrap().is_some());
         assert!(!f.ingress.event_unused(f.custody.cut()).unwrap());
         assert!(!f.custody.try_retire().unwrap());
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), 2);
         let failure = f.health.failure().unwrap();
         assert_eq!(
             failure.origin(),
@@ -1387,7 +1393,6 @@ mod tests {
         assert!(!f.custody.actual_exit_ready().unwrap());
         assert!(!f.custody.try_retire().unwrap());
         assert!(f.ingress.event_unused(f.custody.cut()).unwrap());
-        assert_eq!(f.runtime.ledger.used(Dimension::ActiveTasks.id()), 2);
         assert!(f.health.failure().is_some());
     }
 }
