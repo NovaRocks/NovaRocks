@@ -1377,6 +1377,21 @@ fn shared_scheduler_dispatches_the_next_query_under_its_own_observation() {
         service_origin,
         service.explicit_owner().reference().unwrap()
     );
+    let manager = novarocks_memory::LocalMemoryManager::for_worker(8192, 0, 4096).unwrap();
+    let query = manager
+        .open_query(novarocks_memory::ExternalRef::new(0, 1), None)
+        .unwrap();
+    let attempt = Arc::new(novarocks_memory::AttemptMemoryLimit::new());
+    let task = query
+        .open_memory_scope(&attempt, novarocks_memory::MemoryConsumer::Stage(1))
+        .unwrap();
+    task.run(|| {
+        use crate::runtime::execution_services::test_attributed_allocation;
+        let scheduler_origin = scheduler.update_state(|_| test_attributed_allocation());
+        assert_eq!(scheduler_origin, service_origin);
+        assert_eq!(test_attributed_allocation(), task.record_ref());
+    })
+    .unwrap();
     let first = sender_in_query(
         transport.clone(),
         scheduler.clone(),

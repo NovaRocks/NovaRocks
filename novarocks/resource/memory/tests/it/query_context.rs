@@ -458,3 +458,120 @@ fn same_attempt_tasks_share_the_limit_and_keep_the_report_after_both_refunds() {
     assert_eq!(query.accounted_bytes(), 0);
     assert_eq!(query.pool().accounted_bytes(), 0);
 }
+
+#[test]
+fn foreign_resize_and_release_follow_the_live_or_retired_original_scope() {
+    for retire in [false, true] {
+        let manager = LocalMemoryManager::for_worker(4 * MIB, MIB, 2 * MIB).unwrap();
+        let pool = manager.pool().unwrap();
+        let query = manager.open_query(QUERY, None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let original = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+            .unwrap();
+        let other = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+            .unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let before = Layout::from_size_align(600, 8).unwrap();
+        let after = Layout::from_size_align(680, 8).unwrap();
+        let pointer = original
+            .run(|| unsafe { allocator.alloc_zeroed(before) })
+            .unwrap();
+        assert!(!pointer.is_null());
+        assert_eq!(original.accounted_bytes(), 608);
+        let original = if retire {
+            drop(original);
+            None
+        } else {
+            Some(original)
+        };
+        let pointer = other
+            .run(|| unsafe { allocator.realloc(pointer, before, after.size()) })
+            .unwrap();
+        assert!(!pointer.is_null());
+        assert_eq!(unsafe { pointer.read() }, 0);
+        assert_eq!(other.accounted_bytes(), 0);
+        assert_eq!(query.accounted_bytes(), if retire { 0 } else { 688 });
+        assert_eq!(pool.residual_bytes(), if retire { 688 } else { 0 });
+        assert_eq!(pool.accounted_bytes(), 688);
+        if let Some(original) = &original {
+            assert_eq!(original.accounted_bytes(), 688);
+        }
+        other.check_limit().unwrap();
+        other
+            .run(|| unsafe { allocator.dealloc(pointer, after) })
+            .unwrap();
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(pool.accounted_bytes(), 0);
+        assert_eq!(pool.residual_bytes(), 0);
+    }
+}
+
+#[test]
+fn a_full_pool_declines_new_prepaid_backing_while_ordinary_bytes_keep_their_owner() {
+    let manager = LocalMemoryManager::for_worker(4096, 3072, 1024).unwrap();
+    let pool = manager.pool().unwrap();
+    let original = manager.open_query(QUERY, None).unwrap();
+    let sibling = manager
+        .open_query(ExternalRef::new(377, 702), None)
+        .unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let first = original
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let other_attempt = Arc::new(AttemptMemoryLimit::new());
+    let other = sibling
+        .open_memory_scope(&other_attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let prepaid = first.try_prepaid(1024).unwrap();
+    assert!(matches!(
+        other.try_prepaid(1),
+        Err(PrepaidMemoryError::PoolFull)
+    ));
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(512, 8).unwrap();
+    let pointer = other.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!pointer.is_null());
+    other.check_limit().unwrap();
+    assert_eq!(other.accounted_bytes(), 520);
+    assert_eq!(original.accounted_bytes(), 1024);
+    assert_eq!(pool.accounted_bytes(), 1544);
+    unsafe { allocator.dealloc(pointer, layout) };
+    drop(prepaid);
+    assert_eq!(pool.accounted_bytes(), 0);
+}
+
+#[test]
+fn cleanup_keeps_attribution_and_the_original_limit_cause_after_crossing() {
+    let manager = LocalMemoryManager::for_worker(4 * MIB, MIB, MIB).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let task = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let main = Layout::from_size_align((MIB - 7) as usize, 8).unwrap();
+    let extra = Layout::from_size_align(4096 - 8, 8).unwrap();
+    let original = task.run(|| unsafe { allocator.alloc(main) }).unwrap();
+    assert!(!original.is_null());
+    let cause = task.check_limit().unwrap_err();
+    assert_eq!((cause.allocated_bytes, cause.delta_bytes), (0, MIB + 1));
+    std::thread::scope(|threads| {
+        threads
+            .spawn(|| {
+                let cleanup = task.run(|| unsafe { allocator.alloc(extra) }).unwrap();
+                assert!(!cleanup.is_null());
+                assert_eq!(task.accounted_bytes(), (MIB + 1 + 4096) as i64);
+                assert_eq!(task.peak_bytes(), MIB + 1 + 4096);
+                assert_eq!(task.check_limit(), Err(cause));
+                unsafe { allocator.dealloc(cleanup, extra) };
+            })
+            .join()
+            .unwrap();
+    });
+    unsafe { allocator.dealloc(original, main) };
+    assert_eq!(task.check_limit(), Err(cause));
+    assert_eq!(pool.accounted_bytes(), 0);
+}

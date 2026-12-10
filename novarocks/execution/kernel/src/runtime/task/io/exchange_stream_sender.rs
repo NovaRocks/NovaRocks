@@ -244,7 +244,7 @@ impl ExchangeUnitSendScheduler {
     fn update_state<T>(&self, step: impl FnOnce(&mut ScheduleState) -> T) -> T {
         let update = || step(&mut self.state.lock().expect("exchange unit scheduler lock"));
         match &self.observation {
-            Some(owner) => owner.run(update),
+            Some(owner) => owner.run_service(update),
             None => update(),
         }
     }

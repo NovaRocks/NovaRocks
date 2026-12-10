@@ -235,37 +235,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ordinary_publication_reports_known_query_commitment_without_fabricated_bytes() {
+    fn attempt_cause_projects_the_allocated_and_delta_from_the_original_report() {
         use novarocks_memory::{
-            AuthorityConfig, ExternalRef, MemoryAuthority, attribution::AttributingAllocator,
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+            attribution::AttributingAllocator,
         };
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::num::NonZeroU64;
+        use std::{
+            alloc::{GlobalAlloc, Layout, System},
+            sync::Arc,
+        };
 
-        let authority =
-            MemoryAuthority::new(AuthorityConfig::new(1 << 26, 1 << 25, 1 << 25)).unwrap();
         let limit = 1024;
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+        let manager = LocalMemoryManager::for_worker(8192, 0, limit).unwrap();
+        let query = manager.open_query(ExternalRef::new(0, 1), None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let scope = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let allocator = AttributingAllocator::new(System);
-        let layout = Layout::new::<[u8; 2048]>();
-        // SAFETY: the test returns this allocation exactly once with its layout.
-        let allocation = work
-            .run_work_scope(|| unsafe { allocator.alloc(layout) })
-            .unwrap();
+        let prepayment = scope.try_prepaid(512).unwrap();
+        let layout = Layout::new::<[u8; 768]>();
+        let allocation = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
         assert!(!allocation.is_null());
-        let committed = work.work_committed_bytes().unwrap();
-        let cause = WorkPublicationError::Capacity(work.check_work_publication().unwrap_err());
-        // SAFETY: allocation is owned by this test and uses the original layout.
+        let cause = scope.check_limit().unwrap_err();
         unsafe { allocator.dealloc(allocation, layout) };
-        assert!(committed > limit);
-        let projected = WorkPublicationFailureProjection::new(&cause).failure_fact();
+        drop(prepayment);
+        assert_eq!(scope.check_limit(), Err(cause));
+        let projected = ExceededMemoryLimitFailure(cause).failure_fact();
         assert_eq!(projected.class(), FailureClass::Resource);
+        assert_eq!(
+            projected.reason(),
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+        );
         let resources = projected.resource().unwrap();
         assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
-        assert_eq!(resources.committed, Some(committed));
-        assert_eq!(resources.requested, None);
+        assert_eq!(resources.committed, Some(512));
+        assert_eq!(resources.requested, Some(776));
         assert_eq!(resources.required_growth, None);
         assert_eq!(resources.live, None);
     }
