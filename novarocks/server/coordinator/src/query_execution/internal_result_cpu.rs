@@ -2517,7 +2517,7 @@ mod tests {
             let state = packet.state.lock().unwrap();
             let action = state.action.as_ref().unwrap();
             // reobserve_after_drop keeps the original admission; no new Source
-            // or request is constructed by the semaphore wait/retry loop.
+            // or request is constructed by the CPU position wait.
             assert!(action.admission.is_some());
             assert!(!action.published && action.receipt.is_none() && action.physical.is_none());
         }
@@ -2528,9 +2528,6 @@ mod tests {
         assert_eq!(observation.calls.load(Ordering::Acquire), 0);
         assert_eq!(observation.drops.load(Ordering::Acquire), 0);
         drop(held.pop());
-        // Do not run the WC driver: the exact original reservation is now
-        // acquired, but the original rolled-back request has not regranted.
-        assert!(poll_original_forwarder(&mut forwarder).is_pending());
         assert!(matches!(
             futures::poll!(std::pin::pin!(
                 cpu.executor
@@ -2538,6 +2535,16 @@ mod tests {
             )),
             Poll::Pending
         ));
+        // The waiter has its position assigned. Repoll without advancing WC
+        // and verify it returns that position while the other offer waits.
+        assert!(poll_original_forwarder(&mut forwarder).is_pending());
+        let Poll::Ready(Ok(released)) = futures::poll!(std::pin::pin!(
+            cpu.executor
+                .reserve_internal_result_closed_factory(factory, None, None)
+        )) else {
+            panic!("the original forwarder must release CPU capacity while the joint offer waits");
+        };
+        drop(released);
         assert_original_metadata_input(&packet, &observation);
         finish_original_forwarder(&mut fixture, &mut forwarder).await;
         let output = completion.try_recv().unwrap().unwrap();
@@ -2623,8 +2630,6 @@ mod tests {
         assert!(poll_original_forwarder(&mut forwarder).is_pending());
         assert_original_metadata_input(&packet, &cancelled);
         drop(held.pop());
-        // Acquire the permit, then pause proof progress before any publication.
-        assert!(poll_original_forwarder(&mut forwarder).is_pending());
         assert!(matches!(
             futures::poll!(std::pin::pin!(
                 cpu.executor
@@ -2632,6 +2637,16 @@ mod tests {
             )),
             Poll::Pending
         ));
+        // The forwarder observes its assigned position, then gives it back
+        // because the original joint offer has not advanced.
+        assert!(poll_original_forwarder(&mut forwarder).is_pending());
+        let Poll::Ready(Ok(released)) = futures::poll!(std::pin::pin!(
+            cpu.executor
+                .reserve_internal_result_closed_factory(factory, None, None)
+        )) else {
+            panic!("the original forwarder must release CPU capacity while the joint offer waits");
+        };
+        drop(released);
         cancellation.request(QueryCancellationReason::ExecutionCancellationRequested);
         assert!(poll_original_forwarder(&mut forwarder).is_ready());
         let result = completion.try_recv().unwrap();
@@ -2646,7 +2661,7 @@ mod tests {
         }
         assert_eq!(cancelled.calls.load(Ordering::Acquire), 0);
         assert_eq!(cancelled.drops.load(Ordering::Acquire), 0);
-        // Exactly the cancelled unstarted reservation returned; the remaining
+        // The cancelled forwarder publishes nothing; the remaining
         // independently held reservations still fill the rest of the queue.
         // The other published job keeps its distinct actual-exit responsibility.
         let returned = cpu

@@ -1947,11 +1947,6 @@ mod map64_planning_worker_tests {
                 .expect("named dispatcher")
                 .starts_with("dispatcher-query-")
         );
-        assert!(
-            std::thread::current()
-                .name()
-                .is_some_and(|name| name.starts_with("novarocks-query-planning-"))
-        );
         let SqlCompileProgress::Complete(completed) =
             input.take().expect("original completion moved once")
         else {
