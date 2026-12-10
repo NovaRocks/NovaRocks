@@ -788,7 +788,7 @@ impl Core {
         &mut self,
         context: &mut dyn StepContext,
     ) -> Result<PublicationProgress, TaskExecutionError> {
-        self.publication.advance(&mut self.execution, context)
+        self.publication.advance(&self.execution, context)
     }
 
     /// Take only once the host can accept the publication and its result.
