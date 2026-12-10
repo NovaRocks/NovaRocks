@@ -35,6 +35,7 @@ use crate::exec::{
 };
 use crate::runtime::{
     exchange::{ExchangeColumnBinding, ExchangeKey, online_unit},
+    execution_runtime::{component_worker_runtime, test_execution_function_set},
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
     task::{
@@ -53,12 +54,12 @@ use crate::runtime::{
 use crate::task_execution::domain::ExchangeEdgeId;
 use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_execution_contract::{ExchangeInputOrder, ExchangeStreamIdentity};
-use novarocks_memory::{Account, ExternalRef, MemoryAuthority};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_type_contract::FunctionValueType;
 use novarocks_types::{SlotId, UniqueId};
 use std::{
-    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU32, NonZeroUsize},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -89,12 +90,6 @@ fn only_row(chunk: &Chunk) -> i32 {
         .downcast_ref::<Int32Array>()
         .unwrap()
         .value(0)
-}
-
-fn work(authority: &MemoryAuthority) -> Account {
-    authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(8 << 20).unwrap())
-        .unwrap()
 }
 
 /// The test observes the real decoded page on its way to the original CTE
@@ -146,7 +141,7 @@ struct ExchangeCte {
 impl ExchangeCte {
     fn new(
         fixture: Arc<Fixture>,
-        producer: Account,
+        manager: &LocalMemoryManager,
         observe: impl FnMut(i32, u64) + Send + 'static,
     ) -> Self {
         let receiver = ExchangeReceiverKey {
@@ -170,12 +165,22 @@ impl ExchangeCte {
                 creation_factory: factory.clone(),
             })
             .unwrap();
-        let memory = QueryMemoryBinding::try_new(
-            fixture.task(receiver.task_key).query_execution_id(),
-            fixture.runtime.memory_authority().clone(),
-            producer.clone(),
-        )
-        .unwrap();
+        let task = fixture.task(receiver.task_key);
+        let execution = task.query_execution_id();
+        let query = execution.query_id();
+        let query = manager
+            .open_query(
+                ExternalRef::new(query.high() as u64, query.low() as u64),
+                Some(8 << 20),
+            )
+            .unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(task.stage_id().get()),
+            )
+            .unwrap();
+        let memory = QueryMemoryBinding::for_worker_scope(execution, manager, scope).unwrap();
         fixture
             .port
             .bind_unit_receiver_with_memory(
@@ -343,10 +348,18 @@ impl ExchangeCte {
         reader.prepare().unwrap();
         reader.bind_runtime_state(&self.state).unwrap();
         let mut reader_driver = TestDriver::new(reader.as_mut(), &self.state);
-        let batches = reader_driver.collect_until_finished().unwrap();
+        let memory = self.state.query_memory().unwrap();
+        let batches = memory
+            .run_attributed(|| reader_driver.collect_until_finished())
+            .unwrap()
+            .unwrap();
         assert_eq!(batches.iter().map(only_row).collect::<Vec<_>>(), ROWS);
         assert!(matches!(
-            reader_driver.advance_to_boundary().unwrap().next,
+            memory
+                .run_attributed(|| reader_driver.advance_to_boundary())
+                .unwrap()
+                .unwrap()
+                .next,
             NextStep::Finished
         ));
     }
@@ -354,10 +367,10 @@ impl ExchangeCte {
 
 #[test]
 fn exchange_decode_and_cte_append_stay_in_the_original_turn() {
-    let fixture = Fixture::new();
-    let authority = fixture.runtime.memory_authority().clone();
+    let (runtime, manager, _pump) = component_worker_runtime(test_execution_function_set());
+    let fixture = Fixture::with_runtime(runtime);
     let observed = Arc::new(Mutex::new(Vec::new()));
-    let mut exchange = ExchangeCte::new(fixture, work(&authority), {
+    let mut exchange = ExchangeCte::new(fixture, &manager, {
         let observed = observed.clone();
         move |row, turn| observed.lock().unwrap().push((row, turn))
     });

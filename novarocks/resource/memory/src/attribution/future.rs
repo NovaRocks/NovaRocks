@@ -27,13 +27,41 @@ use std::{
 
 pub struct AttributedFuture<F> {
     owner: LaneShards,
+    binding: Binding,
     future: ManuallyDrop<F>,
 }
+
+#[derive(Clone, Copy)]
+enum Binding {
+    Observation,
+    Service,
+}
+
+impl Binding {
+    fn run<T>(self, owner: &LaneShards, step: impl FnOnce() -> T) -> T {
+        match self {
+            Self::Observation => owner.run(step),
+            Self::Service => owner.run_service(step),
+        }
+    }
+}
+
 impl<F: Future> AttributedFuture<F> {
     pub fn new(owner: LaneShards, make: impl FnOnce() -> F) -> Self {
-        let future = owner.run(make);
+        Self::bind(owner, Binding::Observation, make)
+    }
+
+    /// Process-owned work keeps its original Service lanes through construction,
+    /// polling and destruction, including inside a Task that calls the service.
+    pub fn new_service(owner: LaneShards, make: impl FnOnce() -> F) -> Self {
+        Self::bind(owner, Binding::Service, make)
+    }
+
+    fn bind(owner: LaneShards, binding: Binding, make: impl FnOnce() -> F) -> Self {
+        let future = binding.run(&owner, make);
         Self {
             owner,
+            binding,
             future: ManuallyDrop::new(future),
         }
     }
@@ -44,8 +72,9 @@ impl<F: Future> Future for AttributedFuture<F> {
         // SAFETY: the future is structurally pinned. Neither poll nor Drop
         // moves it; projecting the owner does not pin the owner.
         let this = unsafe { self.get_unchecked_mut() };
-        this.owner
-            .run(|| unsafe { Pin::new_unchecked(&mut *this.future) }.poll(cx))
+        this.binding.run(&this.owner, || {
+            unsafe { Pin::new_unchecked(&mut *this.future) }.poll(cx)
+        })
     }
 }
 impl<F> Drop for AttributedFuture<F> {
@@ -53,8 +82,9 @@ impl<F> Drop for AttributedFuture<F> {
         // SAFETY: the structurally pinned field is destroyed exactly once in
         // place, including when its destructor unwinds. ManuallyDrop prevents
         // automatic destruction from running it a second time.
-        self.owner
-            .run(|| unsafe { ManuallyDrop::drop(&mut self.future) });
+        self.binding.run(&self.owner, || unsafe {
+            ManuallyDrop::drop(&mut self.future)
+        });
     }
 }
 

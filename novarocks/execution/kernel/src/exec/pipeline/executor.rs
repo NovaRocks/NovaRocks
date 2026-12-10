@@ -751,7 +751,7 @@ pub fn run_compiled_write_layout_component_for_test(
         .catalog_builder_mut()
         .register(definition.clone())
         .unwrap();
-    let (runtime, _pump) = component_worker_runtime(Arc::new(functions.seal().unwrap()));
+    let (runtime, _memory, _pump) = component_worker_runtime(Arc::new(functions.seal().unwrap()));
     let result = run_compiled_component_with_writers(
         program,
         Arc::clone(&runtime),

@@ -5687,20 +5687,26 @@ mod root_quantum_retirement_tests {
 
     fn claimed_exchange_unit(
         rows: usize,
-        work_limit: Option<NonZeroU64>,
+        query_limit: Option<NonZeroU64>,
     ) -> (
         ExchangeReceiverPin,
         ExchangeHandoffObligation,
         Arc<RuntimeState>,
+        crate::runtime::node_memory::PoolNotificationPump,
     ) {
         use crate::exec::operators::compiled_expression::RuntimeKernelControl;
         use crate::runtime::exchange::{ExchangeUnitPoll, online_unit};
+        use crate::runtime::execution_runtime::{
+            component_worker_runtime, test_execution_function_set,
+        };
         use crate::runtime::task::io::{
             ExchangeReceiverKey, ExchangeReceiverRegistration,
             exchange::test_support::Fixture,
             exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
         };
-        let fixture = Fixture::new();
+        use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer};
+        let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
+        let fixture = Fixture::with_runtime(runtime);
         let source = UniqueId::new(42_101, 1);
         let task_key = UniqueId::new(42_101, 2);
         let key = ExchangeReceiverKey {
@@ -5724,15 +5730,24 @@ mod root_quantum_retirement_tests {
             .unwrap();
         let state = fixture.state(task_key);
         let stream = fixture.stream(source, task_key, key.node_id, 0);
-        let state = if let Some(work_limit) = work_limit {
-            let authority = fixture.runtime.memory_authority().clone();
-            let work = authority
-                .create_governed_work(novarocks_memory::ExternalRef::NONE, work_limit)
+        let state = if let Some(query_limit) = query_limit {
+            let task = stream.destination();
+            let execution = task.query_execution_id();
+            let query = execution.query_id();
+            let context = manager
+                .open_query(
+                    ExternalRef::new(query.high() as u64, query.low() as u64),
+                    Some(query_limit.get()),
+                )
                 .unwrap();
-            let memory = crate::runtime::query_memory::QueryMemoryBinding::try_new(
-                stream.destination().query_execution_id(),
-                authority,
-                work,
+            let scope = context
+                .open_memory_scope(
+                    &Arc::new(AttemptMemoryLimit::new()),
+                    MemoryConsumer::Stage(task.stage_id().get()),
+                )
+                .unwrap();
+            let memory = crate::runtime::query_memory::QueryMemoryBinding::for_worker_scope(
+                execution, &manager, scope,
             )
             .unwrap();
             fixture
@@ -5805,7 +5820,7 @@ mod root_quantum_retirement_tests {
         };
         assert_eq!(unit.chunk.len(), rows);
         let handoff = pin.handoff(vec![(unit.stream, unit.sequence)]).unwrap();
-        (pin, handoff, state)
+        (pin, handoff, state, pump)
     }
 
     #[test]
@@ -5814,7 +5829,8 @@ mod root_quantum_retirement_tests {
         use crate::runtime::exchange::ExchangeUnitPoll;
         for output in [true, false] {
             for workspace_fault in [false, true] {
-                let (pin, handoff, state) = claimed_exchange_unit(if output { 3 } else { 0 }, None);
+                let (pin, handoff, state, _pump) =
+                    claimed_exchange_unit(if output { 3 } else { 0 }, None);
                 let control = RuntimeKernelControl::new(state.error_state());
                 assert!(pin.complete_input_consumption(1).is_err());
                 let mut f = fixture_with_handoff(
@@ -5858,7 +5874,7 @@ mod root_quantum_retirement_tests {
 
         const LIMIT: u64 = 16 * 1024 * 1024;
         for direct_root in [false, true] {
-            let (pin, handoff, state) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
+            let (pin, handoff, state, _pump) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
             let mut f = fixture_with_handoff(
                 true,
                 false,
@@ -5867,22 +5883,30 @@ mod root_quantum_retirement_tests {
                 direct_root,
                 state.clone(),
             );
-            let work = state.query_delivery_account().unwrap();
+            let scope = state.query_memory().unwrap().memory_scope().unwrap();
+            let sibling = scope
+                .open_peer(novarocks_memory::MemoryConsumer::Stage(1))
+                .unwrap();
             let allocator = AttributingAllocator::new(System);
             let layout = Layout::from_size_align(512, 8).unwrap();
-            let initial = work.work_committed_bytes().unwrap();
-            work.prefund(LIMIT - initial + 1 - (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64)
-                .unwrap();
-            let sibling_backing = work
-                .run_work_scope(|| unsafe { allocator.alloc(layout) })
-                .unwrap();
-            assert!(!sibling_backing.is_null());
+            let delta = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
+            let before = LIMIT + 1 - delta;
+            let used = u64::try_from(scope.query().accounted_bytes()).unwrap();
+            let _credit = sibling.try_prepaid(before - used).unwrap();
+            // SAFETY: the sibling keeps the unique allocation and its exact
+            // layout until the original driver has decided publication.
+            let backing = sibling.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+            assert!(!backing.is_null());
             let result = f.driver.drive_pull_edge(0, &mut false);
-            // SAFETY: the simulated sibling owns the exact allocation and
-            // original layout until the driver has decided its publication.
-            unsafe { allocator.dealloc(sibling_backing, layout) };
+            // SAFETY: this is the final release of the sibling's allocation.
+            unsafe { allocator.dealloc(backing, layout) };
             let failure = result.unwrap_err();
-            assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
+            let facts = failure.failure_fact();
+            assert_eq!(facts.class(), FailureClass::Resource);
+            let resource = facts.resource().unwrap();
+            assert_eq!(resource.limit, Some(LIMIT));
+            assert_eq!(resource.committed, Some(before));
+            assert_eq!(resource.requested, Some(delta));
             assert!(state.error().unwrap().same_occurrence(&failure));
             assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
             assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);

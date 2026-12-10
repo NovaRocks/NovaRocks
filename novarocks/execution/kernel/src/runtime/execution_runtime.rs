@@ -453,6 +453,7 @@ pub(crate) fn component_worker_runtime(
     functions: Arc<SealedExecutionFunctionSet>,
 ) -> (
     Arc<ExecutionRuntime>,
+    Arc<LocalMemoryManager>,
     crate::runtime::node_memory::PoolNotificationPump,
 ) {
     const PROCESS_BOUND: u64 = 64 * 1024 * 1024;
@@ -465,7 +466,7 @@ pub(crate) fn component_worker_runtime(
         ExecutionRuntime::new_worker(
             test_execution_config(DEFAULT_DRIVER_TIME_SLICE),
             functions,
-            memory,
+            Arc::clone(&memory),
             ExchangeFlowLimits::default(),
         )
         .expect("component execution runtime"),
@@ -474,7 +475,7 @@ pub(crate) fn component_worker_runtime(
         .node_memory()
         .attach_pool(pool)
         .expect("component memory notification");
-    (runtime, pump)
+    (runtime, memory, pump)
 }
 
 impl fmt::Debug for ExecutionRuntime {
