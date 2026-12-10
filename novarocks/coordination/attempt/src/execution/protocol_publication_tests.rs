@@ -321,7 +321,7 @@ fn actual_apply_failure_blocks_the_old_round_tail_and_cannot_be_overwritten_by_l
 }
 
 #[test]
-fn task_status_replay_cannot_move_the_transport_cursor_backwards() {
+fn task_status_replay_cannot_move_the_applied_status_backwards() {
     let (mut execution, mut publication) = fixture();
     finish_initial(&mut execution, &mut publication);
     let current = status(&execution, 1, 2);
@@ -329,16 +329,13 @@ fn task_status_replay_cannot_move_the_transport_cursor_backwards() {
     publication.select(&mut execution, false).unwrap();
     finish(&mut publication, &execution, 2);
     let identity = current.identity();
-    let participation = execution
+    let held = execution
         .task_by_identity_ref(identity)
         .unwrap()
-        .participation();
-    let held = execution.status_cursors(participation);
+        .status()
+        .cloned();
     assert_eq!(
-        held.iter()
-            .find(|cursor| cursor.identity() == identity)
-            .unwrap()
-            .current_version(),
+        held.as_ref().map(TaskStatus::version),
         Some(TaskStatusVersion::new(2).unwrap())
     );
     for observed in [status(&execution, 1, 1), current] {
@@ -346,7 +343,10 @@ fn task_status_replay_cannot_move_the_transport_cursor_backwards() {
         execution.apply_published(&observed, &mut report).unwrap();
         assert_eq!(report.accepted, 0);
         assert_eq!(report.ignored, 1);
-        assert_eq!(execution.status_cursors(participation), held);
+        assert_eq!(
+            execution.task_by_identity_ref(identity).unwrap().status(),
+            held.as_ref()
+        );
         assert!(execution.accepted_protocol_task_changes().is_empty());
         assert!(
             !publication.select(&mut execution, false).unwrap(),

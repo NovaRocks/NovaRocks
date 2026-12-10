@@ -22,7 +22,7 @@ use novarocks_coordination_types::{
     ExecutionFailureInput, ObservedTaskTransition, StatusObservation, classify_observation,
     classify_observed_task_transition,
 };
-use novarocks_execution_contract::{TaskIdentity, TaskState, TaskStatusCursor};
+use novarocks_execution_contract::{TaskIdentity, TaskState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RootControlKind {
@@ -205,12 +205,8 @@ impl RootControl {
                 return Err(RootControlRefusal::FailureRefinement);
             }
         } else {
-            let cursor = self.accepted.as_ref().map_or_else(
-                || TaskStatusCursor::unobserved(self.root),
-                |held| TaskStatusCursor::at(self.root, held.status.version()),
-            );
             match classify_observation(
-                cursor,
+                self.root,
                 self.accepted.as_ref().map(|a| &a.status),
                 &observed.status,
             ) {

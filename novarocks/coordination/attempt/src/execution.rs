@@ -2749,20 +2749,6 @@ impl QueryTaskExecution {
             .is_some_and(ParticipationOwner::never_attempted_establish)
     }
 
-    /// Latest applied versions for assertions about unchanged Task status.
-    #[cfg(test)]
-    pub fn status_cursors(
-        &self,
-        participation: ParticipationRef,
-    ) -> Vec<novarocks_execution_contract::TaskStatusCursor> {
-        self.stages
-            .values()
-            .flat_map(StageExecution::tasks)
-            .filter(|(_, task)| task.participation() == participation)
-            .map(|(_, task)| task.cursor())
-            .collect()
-    }
-
     /// The first termination cause of this attempt, if one was latched.
     pub fn failure_cause(&self) -> Option<&TerminationDetail> {
         self.failure.cause()

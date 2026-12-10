@@ -959,9 +959,7 @@ mod tests {
         let future = revision_request(fixture.participation, 2);
         let mut missing = revision_request(fixture.participation, 0);
         missing.generation = 0;
-        let mut legacy = revision_request(fixture.participation, 0);
-        legacy.required_identities = vec![novarocks_task_codec::identity::encode_task_identity(a)];
-        for request in [future, missing, legacy] {
+        for request in [future, missing] {
             assert_eq!(
                 fixture.subscribe(request).unwrap_err().code(),
                 tonic::Code::InvalidArgument

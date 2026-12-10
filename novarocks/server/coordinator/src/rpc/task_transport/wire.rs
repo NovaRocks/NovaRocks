@@ -735,11 +735,6 @@ pub fn validate_covered_event_participation(
             validate_covered_receipt_participation(receipt.participation(), participation)?;
         }
         CoveredStatusStreamFact::CatchUpComplete(_) | CoveredStatusStreamFact::Bookmark(_) => {}
-        _ => {
-            return Err(CoveredEventValidationError::Protocol(
-                "revision subscription received an unsupported fact",
-            ));
-        }
     }
     match &event.fact {
         CoveredStatusStreamFact::CatchUpComplete(marker)

@@ -47,7 +47,7 @@ use novarocks_coordination_types::{
 use novarocks_execution_contract::{
     CancelReason, CancelTask, DomainConflict, DomainProgression, ExchangeEdgeId, OperationEnvelope,
     OperationKind, OperationOutcome, ParticipationRef, TaskIdentity, TaskOperationId, TaskState,
-    TaskStatus, TaskStatusCursor, TerminationDetail,
+    TaskStatus, TerminationDetail,
 };
 
 use super::error::{CapacityBound, TaskExecutionError};
@@ -254,7 +254,6 @@ pub struct RemoteTask {
     released_update: Option<ReleasedUpdate>,
     cancel: CancelProgress,
     status: Option<TaskStatus>,
-    cursor: TaskStatusCursor,
     domains: TaskDomainIntentTracker,
     awaiting_terminal_status: bool,
     discarded_updates: usize,
@@ -357,7 +356,6 @@ impl RemoteTask {
             released_update: None,
             cancel: CancelProgress::Unrequested,
             status: None,
-            cursor: TaskStatusCursor::unobserved(identity),
             domains,
             awaiting_terminal_status: false,
             discarded_updates: 0,
@@ -368,11 +366,6 @@ impl RemoteTask {
 
     pub fn identity(&self) -> TaskIdentity {
         self.identity
-    }
-
-    /// Latest applied Task status version for monotonic status validation.
-    pub const fn cursor(&self) -> TaskStatusCursor {
-        self.cursor
     }
 
     pub fn participation(&self) -> ParticipationRef {
@@ -1563,7 +1556,7 @@ impl RemoteTask {
                 self.identity
             )));
         }
-        let observation = classify_observation(self.cursor, self.status.as_ref(), observed);
+        let observation = classify_observation(self.identity, self.status.as_ref(), observed);
         match observation {
             StatusObservation::Accept => {
                 self.adopt_status(observed)?;
@@ -1609,7 +1602,6 @@ impl RemoteTask {
                 to: observed.state(),
             });
         }
-        self.cursor = self.cursor.advanced_to(observed.version());
         let terminal = observed.is_terminal();
         self.status = Some(observed.clone());
         self.create_ownership_proven = true;

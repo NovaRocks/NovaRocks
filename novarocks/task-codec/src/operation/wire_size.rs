@@ -301,7 +301,7 @@ pub fn scalar_operation_reply_bound(
 /// Quotes a revision Quiesce frame, including the largest live revision.
 /// Before the first source commit it also reserves the largest possible fence.
 pub fn revision_quiesce_fact_size_bound(value: &QuiesceParticipationReceipt) -> Option<usize> {
-    if value.fence_version() != 0 || !closing_quiesce_state(value.state()) {
+    if !closing_quiesce_state(value.state()) {
         return None;
     }
     let body = sum([

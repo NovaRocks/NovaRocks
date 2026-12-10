@@ -846,7 +846,6 @@ fn project_event(event: CoveredStatusStreamEvent) -> ObservationEvent {
             covered_prefix: value.covered_prefix,
             source_cut: value.source_cut,
         },
-        _ => unreachable!("the strict revision decoder rejected the unsupported event"),
     };
     ObservationEvent::Fact {
         source_revision: event.source_revision,
