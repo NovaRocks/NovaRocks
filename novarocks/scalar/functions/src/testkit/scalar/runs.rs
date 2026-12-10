@@ -602,12 +602,12 @@ fn default_sparse(rows: &[ExpectedRow<'_>]) -> Result<Vec<usize>, String> {
     }
 
     let mut deficiencies = vec![];
-    if let Some(initial) = rows.first().map(RowCategory::from) {
-        if counts[initial as usize] == 0 {
-            deficiencies.push(format!(
-                "{initial:?} occurs only at row 0; add a positive-row representative"
-            ));
-        }
+    if let Some(initial) = rows.first().map(RowCategory::from)
+        && counts[initial as usize] == 0
+    {
+        deficiencies.push(format!(
+            "{initial:?} occurs only at row 0; add a positive-row representative"
+        ));
     }
     if rows.len() < 4 {
         deficiencies.push(format!(

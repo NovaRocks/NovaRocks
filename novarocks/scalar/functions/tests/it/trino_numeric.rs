@@ -686,7 +686,8 @@ mod binary_runtime {
     fn binary_numeric_replays_keep_all_seven_typed_causes_and_original_diagnostics() {
         for (name, expected) in [("atan2", f64::NAN), ("power", 1.0), ("pow", 1.0)] {
             let report = check_binary(name, [f64::NAN, 0.0], expected, 513, false);
-            let last = report.evaluation_replays.chunks_exact(7).last().unwrap();
+            let (batches, _) = report.evaluation_replays.as_chunks::<7>();
+            let last = batches.last().unwrap();
             let diagnostics = last
                 .iter()
                 .filter_map(|replay| match &replay.injection.cause {
