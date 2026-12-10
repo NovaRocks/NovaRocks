@@ -178,7 +178,7 @@ async fn covered_reconciliation_releases_an_unread_stream_permit() {
     );
     let replay = Arc::new(SubscriptionRequest {
         generation: next,
-        ..(*request).clone()
+        ..*request
     });
     let mut second = start_generation(&f, &source, replay.clone(), client);
     let second_id = original_transport_join_id(&second.role).unwrap();

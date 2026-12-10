@@ -52,17 +52,17 @@ use std::{future::poll_fn, time::Duration};
 use tokio::runtime::Handle;
 
 #[derive(Clone, Copy)]
-enum Case {
-    ForeignProcess,
-    ForeignCore,
-    ForeignExecution,
+enum ForeignSource {
+    Process,
+    Core,
+    Execution,
 }
-async fn original_wire_failure(case: Case) {
+async fn original_wire_failure(case: ForeignSource) {
     let capture: BatchCapture = Arc::new(Mutex::new(Vec::with_capacity(8)));
     let original_key = key();
     // The actual Source owns generation one in the Core-bound case. Do not
     // pre-register or model-open that generation in the neutral input fixture.
-    let register_initial_stream = !matches!(case, Case::ForeignCore);
+    let register_initial_stream = !matches!(case, ForeignSource::Core);
     let f = Fixture::make_with_initial_stream(
         4,
         8,
@@ -92,7 +92,7 @@ async fn original_wire_failure(case: Case) {
     let source =
         SubscriptionSource::from_cohort(participation, &scope, &cohort, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
-    let generation = NonZeroU64::new(if matches!(case, Case::ForeignCore) {
+    let generation = NonZeroU64::new(if matches!(case, ForeignSource::Core) {
         1
     } else {
         3
@@ -149,7 +149,7 @@ async fn original_wire_failure(case: Case) {
     assert_eq!(physical.generation, generation);
     assert_eq!(physical.resume_revision, 0);
     let (fact, expected) = match case {
-        Case::ForeignProcess | Case::ForeignCore => {
+        ForeignSource::Process | ForeignSource::Core => {
             let foreign = novarocks_execution_contract::TaskIdentity::new(
                 task.query_execution_id(),
                 task.stage_id(),
@@ -170,7 +170,7 @@ async fn original_wire_failure(case: Case) {
                 ObservationFailureKind::ProcessMismatch,
             )
         }
-        Case::ForeignExecution => {
+        ForeignSource::Execution => {
             let foreign_execution = QueryExecutionId::new(
                 task.query_execution_id().query_id(),
                 AttemptId::new(2).unwrap(),
@@ -239,7 +239,7 @@ async fn original_wire_failure(case: Case) {
     };
     assert_eq!(failure.kind, expected);
     assert_eq!(failure.cause.original, actual.failure.reference());
-    if matches!(case, Case::ForeignCore) {
+    if matches!(case, ForeignSource::Core) {
         // The actual paid H2 failure value, including its SAME original raw
         // failure reference, crosses the public Core boundary without a new
         // transport classifier or synthetic replacement evidence.
@@ -274,7 +274,7 @@ async fn original_wire_failure(case: Case) {
     assert_eq!(
         projected.site(),
         match case {
-            Case::ForeignProcess | Case::ForeignExecution | Case::ForeignCore => {
+            ForeignSource::Process | ForeignSource::Execution | ForeignSource::Core => {
                 ExecutionFailureSite::Coordinator
             }
         }
@@ -282,7 +282,7 @@ async fn original_wire_failure(case: Case) {
     assert_eq!(
         projected.fact(),
         match case {
-            Case::ForeignProcess | Case::ForeignExecution | Case::ForeignCore =>
+            ForeignSource::Process | ForeignSource::Execution | ForeignSource::Core =>
                 novarocks_query::execution_error::QueryFailureReason::PreparationProtocol
                     .failure_fact(),
         }
@@ -340,11 +340,11 @@ async fn original_wire_failure(case: Case) {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_event_from_another_process_is_fatal() {
-    original_wire_failure(Case::ForeignProcess).await;
+    original_wire_failure(ForeignSource::Process).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_event_from_another_query_execution_is_fatal() {
-    original_wire_failure(Case::ForeignExecution).await;
+    original_wire_failure(ForeignSource::Execution).await;
 }
 
 // Pure owner decisions are checked below the runtime carrier, after the SAME
@@ -533,5 +533,5 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn covered_foreign_status_process_reaches_actual_round_as_identity_violation() {
-    original_wire_failure(Case::ForeignCore).await;
+    original_wire_failure(ForeignSource::Core).await;
 }

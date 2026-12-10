@@ -305,7 +305,7 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
         1,
         ParticipationState::Quiescing,
     );
-    let frames = vec![
+    let frames = [
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Status(status.clone()),
             source_revision: Some(1),
@@ -438,7 +438,7 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
     // applied snapshot. Receiving the Bookmark cannot mutate that revision.
     let second_request = Arc::new(SubscriptionRequest {
         generation: NonZeroU64::new(8).unwrap(),
-        ..(*applied).clone()
+        ..*applied
     });
     let mut second = start_generation(&f, &source, second_request.clone(), client);
     let second_join = original_transport_join_id(&second.role).unwrap();
