@@ -47,16 +47,12 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
     f.runtime.poll_one(Tick(1)).unwrap();
     let action = f.runtime.ready_effects(actor(), create, 15).unwrap()[0];
     let ticket = f.runtime.take_effect(actor(), create, action).unwrap();
-    let reservation = match ticket.effect {
-        WorkerAction::Participation(ParticipationEffect::LoadInput { reservation, .. }) => {
-            reservation
-        }
-        _ => panic!("the original elected Task's actual LoadInput effect"),
-    };
-    let task_work = ticket.descriptor.work;
+    assert!(
+        matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. }) if *elected == task)
+    );
+    let request_work = ticket.descriptor.work;
     let elected = f.scope.snapshot().unwrap();
-    assert_eq!(elected.work, original.work + 1);
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
+    assert_eq!(elected.work, original.work);
     let host = TaskHostRecord::adopt_loading(
         &f.runtime,
         &ticket,
@@ -71,12 +67,12 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
                 novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
             ),
         },
-        &f.obligation_pairs[0].0,
+        &f.obligation_pairs[1].0,
+        f.loading_storage.clone(),
     )
     .unwrap_or_else(|refusal| panic!("the original host bootstrap succeeds: {:?}", refusal.error));
     let mut resources = host.into_resources();
-    assert_eq!(resources.lifetime.work().reference(), task_work);
-    assert_eq!(resources.active.id(), reservation);
+    assert_ne!(resources.lifetime.work().reference(), request_work);
     assert!(resources.source_partials.is_empty());
     assert!(resources.loader.is_none());
     assert!(resources.loading_events.is_none());
@@ -116,29 +112,19 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
         .checked_sub(crate::control_runtime::task_disposal::TASK_DISPOSAL_STORAGE)
         .unwrap()
         .resources()
-        .unwrap()
-        .checked_add(&ReservationResources::new(
-            ResourceVector::new([(Dimension::ActiveTasks.id(), 1)]).unwrap(),
-            Default::default(),
-        ))
         .unwrap();
     retained_active.owned_slots = retained_active
         .owned_slots
         .checked_sub(novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::work_only())
         .unwrap();
     assert_eq!(resources.active.resources().unwrap(), retained_active);
-    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 7);
-    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 7);
+    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 8);
+    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 8);
     assert_eq!(f.scope.snapshot().unwrap().unresolved, 0);
     assert!(f.ledger.unresolved_work().is_empty());
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     let lifetime = resources.lifetime.retirement_observer();
     assert!(!lifetime.is_retired());
     assert!(!resources.lifetime.actual_exit_ready().unwrap());
-    assert!(matches!(
-        f.runtime.take_step_reservation(&ticket, reservation),
-        Err(ActorTurnError::UnknownReservation)
-    ));
     f.runtime.effect_completed(ticket).unwrap();
     f.drain(create);
 
@@ -162,7 +148,6 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
         );
         assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 6 - index);
         assert!(!lifetime.is_retired());
-        assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     }
     let mut disposal_retired = false;
     for _ in 0..64 {
@@ -179,7 +164,6 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
     assert_eq!(f.scope.snapshot().unwrap().work, elected.work);
     assert_eq!(resources.active.resources().unwrap(), retained_active);
     assert!(!lifetime.is_retired());
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     drop(resources.port);
     resources.lifetime.body_exited().unwrap();
     assert!(!resources.lifetime.actual_exit_ready().unwrap());
@@ -195,7 +179,6 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
         .release_quota(&resources.active.resources().unwrap().quota)
         .unwrap();
     resources.active.finish().unwrap();
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 0);
     assert_eq!(f.scope.snapshot().unwrap().work, original.work);
     assert_eq!(f.scope.snapshot().unwrap().unresolved, 0);
     assert!(f.ledger.unresolved_work().is_empty());

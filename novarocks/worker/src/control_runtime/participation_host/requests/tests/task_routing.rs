@@ -240,11 +240,6 @@ fn closed_task_command_expires_before_read_seal(
     complete_model_effects(&mut f, original.token);
     assert!(handle.try_take().is_none());
     assert!(!address.lock().unwrap().advance_request(work).unwrap());
-    assert_eq!(
-        f.ledger.used(Dimension::ActiveTasks.id()),
-        1,
-        "the original Source tail still retains this same Task capacity"
-    );
     assert!(!address.lock().unwrap().has_retired_task_read(task));
 
     // The same real builtin timer fires while that original holder stays

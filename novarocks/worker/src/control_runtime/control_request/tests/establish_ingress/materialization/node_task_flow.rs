@@ -1232,7 +1232,7 @@ fn start_tasks_with_lifecycle_gate(
         .enable_all()
         .build()
         .unwrap();
-    let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone(), 1);
+    let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone());
     let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
     let result_bytes = usize::try_from(
         geometry.root_fixed_schema_cursor_driver_capacity_bytes
@@ -1635,11 +1635,6 @@ fn exercise_root_with_preparing_read_hook(
                 let pending_close = reporter.current().unwrap();
                 assert!(!pending_close.is_terminal());
                 assert_eq!(pending_close.termination(), None);
-                assert_eq!(
-                    ledger.used(Dimension::ActiveTasks.id()),
-                    1,
-                    "physical rollback cannot retire the Task before its real close conclusion"
-                );
                 assert!(!host.observed.protocol_events.lock().unwrap().iter().any(|event| {
                     matches!(event, crate::TaskProtocolEvent::TaskTerminalRetained { identity, .. } if *identity == task)
                 }), "FinishExisting must wait instead of inventing terminal success");
@@ -1866,7 +1861,6 @@ fn exercise_root_with_preparing_read_hook(
             if !wait_until(|| {
                 scene.ledger.used(Dimension::PreparingTasks.id()) == 0
                 && scene.ledger.used(Dimension::PreparingBytes.id()) == 0
-                && scene.ledger.used(Dimension::ActiveTasks.id()) == 0
                 && scene.ledger.used(Dimension::Requests.id()) == 1
                 && resources.host.observed.protocol_events.lock().unwrap().iter().any(|event|
                     matches!(event, crate::TaskProtocolEvent::TaskTerminalRetained { identity, state }
@@ -2232,13 +2226,14 @@ pub(super) fn compiled_task_geometry() -> ReservationResources {
     let preparation_bytes =
         (std::mem::size_of::<TaskCreationInput>() + 4 + std::mem::size_of::<CreateTask>()) as u64;
     policy
-        .process_task_storage(1, 1)
+        .task_base
+        .checked_add(policy.request_pool)
+        .and_then(|storage| storage.checked_add(policy.root_read_pool_per_root))
         .unwrap()
         .resources()
         .unwrap()
         .checked_add(&ReservationResources::new(
             ResourceVector::new([
-                (Dimension::ActiveTasks.id(), 1),
                 (Dimension::PreparingTasks.id(), 1),
                 (Dimension::PreparingBytes.id(), preparation_bytes),
             ])

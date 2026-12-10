@@ -107,7 +107,6 @@ impl RpcNodeFixture {
         factory: Arc<dyn ParticipationHostFactory>,
         execution: Arc<dyn TaskExecutionHost>,
         health: Arc<ExecutionHealth>,
-        tasks: usize,
         preparing: usize,
     ) -> Self {
         // The fixture declares its actual owners: one Participation, one loader and
@@ -669,7 +668,6 @@ impl RpcNodePreparation {
             Arc::new(MetadataExecution(gates.clone())),
             Arc::new(ExecutionHealth::default()),
             tasks.len(),
-            tasks.len(),
         ));
         node.establish_with(participation, contents);
         let mut originals = Vec::new();
@@ -1011,7 +1009,6 @@ pub fn inspect_install(
         factory,
         execution.clone(),
         health,
-        1,
         1,
     );
     let participation = ParticipationRef::new(

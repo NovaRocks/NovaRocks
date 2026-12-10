@@ -82,7 +82,6 @@ fn finish_original_task(
             .node
             .retired_task_contract_for_test(participation, task)
             == Some((false, true))
-            && scene.ledger.used(Dimension::ActiveTasks.id()) == 0
             && scene.ledger.used(Dimension::Requests.id()) == 0
             && resources
                 .host
@@ -605,7 +604,6 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
             );
             if !wait_until(|| {
                 scene.ledger.used(Dimension::Requests.id()) == 0
-                    && scene.ledger.used(Dimension::ActiveTasks.id()) == 0
                     && scene
                         .node
                         .retired_task_contract_for_test(participation, task)

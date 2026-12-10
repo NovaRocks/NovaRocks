@@ -221,7 +221,6 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
             )?;
             if !wait_until(|| {
                 scene.ledger.used(Dimension::Requests.id()) == 0
-                    && scene.ledger.used(Dimension::ActiveTasks.id()) == 0
                     && scene
                         .node
                         .retired_task_contract_for_test(participation, task)

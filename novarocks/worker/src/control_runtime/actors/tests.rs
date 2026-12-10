@@ -152,15 +152,11 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
         }),
         Some(operation(1)),
     );
-    let source_parent = loading
-        .iter()
-        .find_map(|effect| match effect {
-            WorkerAction::Participation(ParticipationEffect::LoadInput { reservation, .. }) => {
-                Some(*reservation)
-            }
-            _ => None,
-        })
-        .unwrap();
+    assert!(loading.iter().any(|effect| matches!(
+        effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. })
+            if *elected == task
+    )));
+    let source_parent = f.loading_reservation(task);
     let loaded = f.send(
         ParticipationInput::Loaded {
             task,
@@ -475,6 +471,8 @@ pub(in crate::control_runtime) struct Fixture {
     pub(in crate::control_runtime) identity: ParticipationRef,
     obligation_pairs: Vec<(WorkObligation, ReservationObligation)>,
     jobs: BTreeMap<ReservationId, (WorkObligation, ReservationObligation)>,
+    loading_jobs: BTreeMap<TaskIdentity, ReservationId>,
+    loading_storage: ReservationResources,
     /// Optional production profile assertions for the single-Task component.
     policy: Option<ControlRuntimePolicy>,
 }
@@ -498,11 +496,7 @@ impl Fixture {
         Self::with_admission_storage(bytes, Some(policy))
     }
     fn with_admission_storage(bytes: u64, policy: Option<ControlRuntimePolicy>) -> Self {
-        // A=1 for this fixed-Task funding slice. Shared request/root pools and
-        // production Service composition are deliberately not asserted here.
-        let task_limit = if policy.is_some() { 1 } else { 2 };
         let limits = ResourceVector::new([
-            (Dimension::ActiveTasks.id(), task_limit),
             (Dimension::PreparingTasks.id(), 1),
             (Dimension::PreparingBytes.id(), bytes),
         ])
@@ -518,8 +512,9 @@ impl Fixture {
             })
             .unwrap()
         });
+        let loading_storage = effective_policy.loading.resources().unwrap();
         let storage = AdmissionStorage {
-            loading: effective_policy.loading.resources().unwrap(),
+            loading: loading_storage.clone(),
             accepted: effective_policy.accepted.resources().unwrap(),
             participation: empty(),
         };
@@ -563,7 +558,6 @@ impl Fixture {
             generation(),
             initial_establishment(),
             ParticipationConfig {
-                max_tasks: 4,
                 max_creation_waiters: 4,
                 max_pending_requests: 16,
                 max_preparing: 1,
@@ -589,7 +583,7 @@ impl Fixture {
                 scope.clone(),
                 WorkerActor::Participation(Box::new(bound)),
                 match policy {
-                    Some(policy) => policy.participation_actor(1).unwrap(),
+                    Some(policy) => policy.participation_actor().unwrap(),
                     None => ActorConfig {
                         mailbox: [16, 16, 16, 1],
                         max_batches: 49,
@@ -614,6 +608,8 @@ impl Fixture {
             identity,
             obligation_pairs,
             jobs: BTreeMap::new(),
+            loading_jobs: BTreeMap::new(),
+            loading_storage,
             policy,
         };
         let input = fixture.send(
@@ -662,7 +658,8 @@ impl Fixture {
                     novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
                 ),
             },
-            &self.obligation_pairs[0].0,
+            &self.obligation_pairs[1].0,
+            self.loading_storage.clone(),
         )
         .unwrap();
         self.runtime.effect_completed(ticket).unwrap();
@@ -732,6 +729,12 @@ impl Fixture {
         );
         supervisor
     }
+    pub(in crate::control_runtime) fn loading_reservation(
+        &self,
+        task: TaskIdentity,
+    ) -> ReservationId {
+        self.loading_jobs[&task]
+    }
     pub(in crate::control_runtime) fn drain(&mut self, input: InputId) -> Vec<WorkerAction> {
         self.drain_for(actor(), input)
     }
@@ -773,13 +776,33 @@ impl Fixture {
             for action in ready {
                 let ticket = self.runtime.take_effect(target, input, action).unwrap();
                 let admitted = match &ticket.effect {
-                    WorkerAction::Participation(
-                        ParticipationEffect::LoadInput { reservation, .. }
-                        | ParticipationEffect::EnqueuePreparation { reservation, .. },
-                    ) => Some(*reservation),
+                    WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
+                        reservation,
+                        ..
+                    }) => Some(*reservation),
                     WorkerAction::Control { admitted, .. } => *admitted,
                     _ => None,
                 };
+                if let WorkerAction::Participation(ParticipationEffect::LoadInput {
+                    task, ..
+                }) = &ticket.effect
+                {
+                    let (mut work, storage) = self
+                        .scope
+                        .reserve_next(
+                            ticket.generation,
+                            self.loading_storage.clone(),
+                            WorkKind::Business,
+                            WorkAdmission::Derived(self.obligation_pairs[1].0.id()),
+                        )
+                        .unwrap()
+                        .bind(WorkKind::Business)
+                        .unwrap();
+                    work.start().unwrap();
+                    let reservation = storage.id();
+                    assert!(self.loading_jobs.insert(*task, reservation).is_none());
+                    assert!(self.jobs.insert(reservation, (work, storage)).is_none());
+                }
                 if let Some(reservation) = admitted {
                     let guard = self
                         .runtime
@@ -905,17 +928,13 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     f.runtime.poll_one(Tick(1)).unwrap();
     let action = f.runtime.ready_effects(actor(), create, 15).unwrap()[0];
     let ticket = f.runtime.take_effect(actor(), create, action).unwrap();
-    let reservation = match ticket.effect {
-        WorkerAction::Participation(ParticipationEffect::LoadInput { reservation, .. }) => {
-            reservation
-        }
-        _ => panic!("the actual elected Task's LoadInput effect"),
-    };
-    let task_work = ticket.descriptor.work;
+    assert!(
+        matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. }) if *elected == task)
+    );
+    let request_work = ticket.descriptor.work;
     let elected = f.scope.snapshot().unwrap();
-    assert_eq!(elected.work, original.work + 1);
+    assert_eq!(elected.work, original.work);
 
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     let host = TaskHostRecord::adopt_loading(
         &f.runtime,
         &ticket,
@@ -930,7 +949,8 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
                 novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
             ),
         },
-        &f.obligation_pairs[0].0,
+        &f.obligation_pairs[1].0,
+        f.loading_storage.clone(),
     )
     .unwrap_or_else(|refusal| {
         panic!(
@@ -938,15 +958,12 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
             refusal.error
         )
     });
-    assert!(matches!(
-        f.runtime.take_step_reservation(&ticket, reservation),
-        Err(ActorTurnError::UnknownReservation)
-    ));
     f.runtime.effect_completed(ticket).unwrap();
     f.drain(create);
     let resources = host.into_resources();
-    assert_eq!(resources.lifetime.work().reference(), task_work);
-    assert_eq!(resources.active.id(), reservation);
+    let task_work = resources.lifetime.work().reference();
+    let reservation = resources.active.id();
+    assert_ne!(task_work, request_work);
     assert!(resources.source_partials.is_empty());
     assert!(resources.loader.is_none());
     assert!(resources.loading_events.is_none());
@@ -967,8 +984,8 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     let observer = resources.lifetime.retirement_observer();
     assert!(!resources.lifetime.actual_exit_ready().unwrap());
     assert!(!observer.is_retired());
-    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 7);
-    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 7);
+    assert_eq!(f.scope.snapshot().unwrap().storage, original.storage + 8);
+    assert_eq!(f.scope.snapshot().unwrap().work, elected.work + 8);
 
     // No host call, loader or source capture has been exposed. Revoke the
     // exact original unused holders and observe their actual common reaping.
@@ -991,7 +1008,6 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     assert!(f.ledger.unresolved_work().is_empty());
     assert!(!resources.lifetime.actual_exit_ready().unwrap());
     assert!(!observer.is_retired());
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
 
     let mut lifetime = resources.lifetime;
     let mut active = resources.active;
@@ -1006,7 +1022,6 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
         .release_quota(&active.resources().unwrap().quota)
         .unwrap();
     active.finish().unwrap();
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 0);
 
     assert_eq!(f.ledger.reap_scope_ready(f.scope.id(), 1).unwrap(), 1);
     assert!(observer.is_retired());
@@ -1065,7 +1080,6 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     let elected = f.scope.snapshot().unwrap();
     assert_eq!(elected.storage, 8);
     assert_eq!(elected.work, participation_headers + 8);
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
 
     let reads = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
@@ -1120,7 +1134,6 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(host.loader().is_none());
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
 
     assert_eq!(f.scope.snapshot().unwrap().storage, elected.storage);
     assert_eq!(f.scope.snapshot().unwrap().work, elected.work);
@@ -1175,11 +1188,6 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
         .checked_sub(crate::control_runtime::task_disposal::TASK_DISPOSAL_STORAGE)
         .unwrap()
         .resources()
-        .unwrap()
-        .checked_add(&ReservationResources::new(
-            ResourceVector::new([(Dimension::ActiveTasks.id(), 1)]).unwrap(),
-            Default::default(),
-        ))
         .unwrap();
     expected_active.owned_slots = expected_active
         .owned_slots
@@ -1252,18 +1260,48 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     lifetime.captures_exited().unwrap();
     assert!(lifetime.actual_exit_ready().unwrap());
 
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     active
         .release_quota(&active.resources().unwrap().quota)
         .unwrap();
     active.finish().unwrap();
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 0);
 
     assert_eq!(f.ledger.reap_scope_ready(f.scope.id(), 1).unwrap(), 1);
     assert_eq!(f.scope.snapshot().unwrap().work, participation_headers);
     drop(lifetime);
     drop(active);
     f.finish();
+}
+
+#[test]
+fn request_fixture_holds_three_current_loading_tasks_with_one_preparation_position() {
+    let mut fixture = Fixture::with_policy_byte_limits(100);
+    let identities = [
+        task(fixture.identity, 1),
+        task(fixture.identity, 2),
+        task(fixture.identity, 3),
+    ];
+    for (index, identity) in identities.into_iter().enumerate() {
+        let operation_token = u8::try_from(index + 1).unwrap();
+        let outputs = fixture.run(
+            ParticipationInput::Request(ParticipationCommand::Create {
+                task: identity,
+                payload: PayloadId(u64::from(operation_token)),
+            }),
+            Some(operation(operation_token)),
+        );
+        assert!(matches!(
+            outputs.as_slice(),
+            [WorkerAction::Participation(ParticipationEffect::LoadInput { task, .. })]
+                if *task == identity
+        ));
+    }
+    assert_eq!(fixture.loading_jobs.len(), identities.len());
+    for task in identities {
+        let reservation = fixture.loading_reservation(task);
+        assert_eq!(fixture.jobs[&reservation].1.id(), reservation);
+    }
+    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 0);
+    fixture.finish();
 }
 
 #[test]
@@ -1300,7 +1338,6 @@ fn actual_fair_delivery_uses_each_envelope_token_even_when_issuance_order_differ
     assert!(
         matches!(b.as_slice(), [WorkerAction::Participation(ParticipationEffect::LoadInput { task, .. })] if *task == second_task)
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 2);
     let mut replied = Vec::new();
     for token in [first, second] {
         let identity = if token == first {
@@ -1389,13 +1426,24 @@ fn accepted_preparation_keeps_its_original_bundle_after_the_body_fact() {
 fn failed_core_retains_unstarted_original_reservations_for_the_fixed_cleanup_owner() {
     let mut f = Fixture::new();
     let identity = task(f.identity, 1);
-    let earlier = f.send(
+    f.run(
         ParticipationInput::Request(ParticipationCommand::Create {
             task: identity,
             payload: PayloadId(1),
         }),
         Some(operation(1)),
-        InputClass::Ordinary,
+    );
+    let earlier = f.send(
+        ParticipationInput::Loaded {
+            task: identity,
+            result: Ok(CreationCost {
+                input_retained_bytes: 1,
+                ingress_retained_bytes: 1,
+                structural_bytes: 1,
+            }),
+        },
+        None,
+        InputClass::Lifecycle,
         2,
     );
     f.runtime.poll_one(Tick(1)).unwrap();
@@ -1446,10 +1494,16 @@ fn failed_core_retains_unstarted_original_reservations_for_the_fixed_cleanup_own
     f.obligation_pairs[0].0.start().unwrap();
     f.runtime.effect_completed(failure).unwrap();
     f.runtime.retire_input(actor(), failed).unwrap();
-    let descriptor = f
+    let inventory = f
         .runtime
-        .effect_inventory(actor(), earlier, None, 1)
-        .unwrap()[0]
+        .effect_inventory(actor(), earlier, None, 16)
+        .unwrap();
+    let descriptor = inventory
+        .iter()
+        .find(|(descriptor, _)| {
+            descriptor.kind == novarocks_control_runtime_core::effect::EffectKind::Business
+        })
+        .unwrap()
         .0
         .clone();
     let original_work = f.scope.work_lifecycle(descriptor.work.work).unwrap();
@@ -1465,21 +1519,22 @@ fn failed_core_retains_unstarted_original_reservations_for_the_fixed_cleanup_own
         f.scope.work_lifecycle(descriptor.work.work).unwrap(),
         original_work
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
-    f.runtime
-        .abandon_unstarted_effect(actor(), earlier, descriptor.id)
-        .unwrap();
+    for (descriptor, state) in inventory {
+        if state == EffectState::Pending {
+            f.runtime
+                .abandon_unstarted_effect(actor(), earlier, descriptor.id)
+                .unwrap();
+        }
+    }
     assert_eq!(
         f.runtime.retire_input(actor(), earlier),
         Err(ActorTurnError::ReservationsRemain)
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     drop(
         f.runtime
             .take_failed_reservation(actor(), earlier, reservation)
             .unwrap(),
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 0);
     f.runtime.retire_input(actor(), earlier).unwrap();
     f.finish();
 }
@@ -1546,7 +1601,6 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
     );
     assert!(!f.runtime.snapshot(actor()).unwrap().failed);
     // The host still owns all accepted physical work after logical shutdown.
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     f.finish();
 }
@@ -2214,14 +2268,15 @@ fn exercise_fragment_roles_with_preparation(
                 novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
             ),
         },
-        &f.obligation_pairs[0].0,
+        &f.obligation_pairs[1].0,
+        f.loading_storage.clone(),
     )
     .unwrap();
     let source4_headers = f.scope.snapshot().unwrap();
     // Source4, two host calls and disposal retain their original seven roles
     // and split fee rows from the same loading admission.
-    assert_eq!(source4_headers.work, loading_headers.work + 7);
-    assert_eq!(source4_headers.storage, loading_headers.storage + 7);
+    assert_eq!(source4_headers.work, loading_headers.work + 8);
+    assert_eq!(source4_headers.storage, loading_headers.storage + 8);
 
     f.runtime.effect_completed(ticket).unwrap();
     f.drain(create);
@@ -2594,7 +2649,6 @@ fn exercise_fragment_roles_with_preparation(
     assert!(host.collect_preparation_remainder().unwrap());
     assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
     assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 0);
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
 
     let completion = host.completion().unwrap().clone();
     assert!(
@@ -2974,11 +3028,6 @@ fn exercise_fragment_roles_with_preparation(
         )
         .unwrap()
         .resources()
-        .unwrap()
-        .checked_add(&ReservationResources::new(
-            ResourceVector::new([(Dimension::ActiveTasks.id(), 1)]).unwrap(),
-            Default::default(),
-        ))
         .unwrap();
     expected_active.owned_slots = expected_active
         .owned_slots
@@ -3129,15 +3178,11 @@ impl CausalHarness {
             }),
             Some(operation(1)),
         );
-        let source_parent = loading
-            .iter()
-            .find_map(|effect| match effect {
-                WorkerAction::Participation(ParticipationEffect::LoadInput {
-                    reservation, ..
-                }) => Some(*reservation),
-                _ => None,
-            })
-            .expect("the real Task lifetime was adopted from its LoadInput effect");
+        assert!(loading.iter().any(|effect| matches!(
+            effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. })
+                if *elected == task
+        )));
+        let source_parent = fixture.loading_reservation(task);
         fixture.run(
             ParticipationInput::Loaded {
                 task,

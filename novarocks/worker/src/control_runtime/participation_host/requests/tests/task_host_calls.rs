@@ -174,7 +174,6 @@ fn finish_failed_accepted_task_fixture(
 }
 fn usage(ledger: &RuntimeLedger) -> [u64; 4] {
     [
-        Dimension::ActiveTasks,
         Dimension::PreparingTasks,
         Dimension::PreparingBytes,
         Dimension::Requests,

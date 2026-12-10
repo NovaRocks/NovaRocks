@@ -203,7 +203,6 @@ fn a_paid_full_participation_input_returns_its_partial_report_and_survives_repea
     let independent_backlog_still_held = !backlog.retirement.is_retired();
     let after_first = scope.snapshot().unwrap();
     let dimensions = [
-        Dimension::ActiveTasks,
         Dimension::PreparingTasks,
         Dimension::PreparingBytes,
         Dimension::Requests,
@@ -290,7 +289,6 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
     let independent_backlog_still_held = !backlog.retirement.is_retired();
     let after_first = scope.snapshot().unwrap();
     let dimensions = [
-        Dimension::ActiveTasks,
         Dimension::PreparingTasks,
         Dimension::PreparingBytes,
         Dimension::Requests,

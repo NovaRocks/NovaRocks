@@ -6730,7 +6730,6 @@ pub(crate) mod tests {
             host.clone(),
             host.inner.execution_runtime.execution_health(),
             1,
-            1,
         );
         node.establish(participation);
         let (started, reached_retirement) = std::sync::mpsc::sync_channel(1);
@@ -7427,7 +7426,6 @@ pub(crate) mod tests {
             host.clone(),
             host.inner.execution_runtime.execution_health(),
             1,
-            1,
         );
         node.establish(participation);
         (node, participation)
@@ -7525,7 +7523,6 @@ pub(crate) mod tests {
                 )),
                 counting.clone(),
                 counting.inner.execution_runtime.execution_health(),
-                16,
                 1,
             );
             let participation =

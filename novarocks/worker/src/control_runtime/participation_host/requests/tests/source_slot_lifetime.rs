@@ -94,6 +94,7 @@ pub(super) fn finish_after_consuming_pair_detached_with(
     let host_address = f.service.participation(f.identity).unwrap();
     let mut host = host_address.lock().unwrap();
     host.close_task_request_admission(task).unwrap();
+    let member = task;
     let TaskHostOwner::Ready(task) = host.take_task_for_teardown(task).unwrap() else {
         panic!("the original ready Task remains owned by this Participation");
     };
@@ -139,6 +140,13 @@ pub(super) fn finish_after_consuming_pair_detached_with(
     finish_unused_bundle(&mut resources.active);
     f.ledger.reap_scope_ready(scope.id(), 32).unwrap();
     drop((resources, ingress));
+    assert!(
+        host_address
+            .lock()
+            .unwrap()
+            .return_task_inputs_after_exit(member)
+            .unwrap()
+    );
     before_finish(&f);
     finish(f);
 }

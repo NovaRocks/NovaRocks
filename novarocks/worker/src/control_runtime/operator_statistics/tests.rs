@@ -19,12 +19,9 @@
 //! The model does not claim runtime or callback physical exit.
 
 use super::*;
-use crate::{
-    control_admission::Dimension,
-    control_runtime::actors::{
-        WorkerAction,
-        tests::{Fixture, actor, generation, operation, task},
-    },
+use crate::control_runtime::actors::{
+    WorkerAction,
+    tests::{Fixture, actor, generation, operation, task},
 };
 use novarocks_control_runtime::{actor_turn::EffectTicket, completion::ReportSlot};
 use novarocks_control_runtime_core::{
@@ -123,7 +120,7 @@ fn fixture() -> (
         .reserve_next(
             generation(),
             novarocks_control_runtime_core::capacity::ReservationResources::new(
-                ResourceVector::new([(Dimension::ActiveTasks.id(), 1)]).unwrap(),
+                ResourceVector::default(),
                 novarocks_control_runtime_core::owned_storage::OwnedSlotNeed {
                     work_headers: 1,
                     completions: 1,
@@ -298,7 +295,6 @@ fn complete_effects(f: &Fixture, input: InputId) -> Vec<WorkerAction> {
 #[test]
 fn repeated_samples_replace_one_pending_snapshot_while_the_original_input_is_busy() {
     let (mut f, mut inbox, producer, finalizer) = fixture();
-    let funded = f.ledger.used(Dimension::ActiveTasks.id());
     let original_work = f.scope.snapshot().unwrap().work;
     assert_eq!(
         producer.submit(sample(1, true)),
@@ -316,7 +312,6 @@ fn repeated_samples_replace_one_pending_snapshot_while_the_original_input_is_bus
     assert!(!waiting.submitted && !waiting.consumed && !waiting.retired);
     assert_eq!(inbox.input.in_flight().unwrap(), Some(first));
     assert_eq!(f.scope.snapshot().unwrap().work, original_work);
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), funded);
     f.runtime.poll_one(Tick(1)).unwrap();
     let next = inbox.advance().unwrap();
     assert!(next.consumed && next.submitted && !next.retired);
@@ -340,7 +335,6 @@ fn repeated_samples_replace_one_pending_snapshot_while_the_original_input_is_bus
     assert!(!inbox.advance().unwrap().retired);
     drop(producer);
     assert!(inbox.advance().unwrap().retired);
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()) + 1, funded);
     drop(inbox);
     f.finish();
 }
@@ -351,7 +345,6 @@ fn the_last_sample_after_an_empty_owner_take_survives_the_actual_producer_exit()
     // The worker below now owns the only actual producer. No terminal
     // finalizer can submit a replacement snapshot on this test's behalf.
     drop(finalizer);
-    let funded = f.ledger.used(Dimension::ActiveTasks.id());
     let release = Arc::new(std::sync::Barrier::new(2));
     let worker_release = release.clone();
     let worker = std::thread::spawn(move || {
@@ -372,8 +365,7 @@ fn the_last_sample_after_an_empty_owner_take_survives_the_actual_producer_exit()
             .report()
             .consumption(ConsumerId::new(1).unwrap())
             .unwrap()
-            == Consumption::Consumed
-        || f.ledger.used(Dimension::ActiveTasks.id()) != funded;
+            == Consumption::Consumed;
     if premature {
         // A regressed retirement already claimed consumption without the
         // last sample. Keep its exact inventory; inventing an exit or a new
@@ -406,7 +398,6 @@ fn the_last_sample_after_an_empty_owner_take_survives_the_actual_producer_exit()
             .unwrap(),
         Consumption::Pending
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), funded);
     f.runtime.poll_one(Tick(1)).unwrap();
     let drained = inbox.advance().unwrap();
     assert!(drained.consumed && drained.retired);
@@ -416,7 +407,6 @@ fn the_last_sample_after_an_empty_owner_take_survives_the_actual_producer_exit()
             .unwrap()
             .is_none()
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()) + 1, funded);
     // An accepted periodic sample cannot supply the missing original stop measurement.
     let info = final_info_with_snapshot(&mut f, None);
     drop(inbox);
@@ -447,7 +437,6 @@ fn committed_statistics_wait_for_actual_effect_exit_and_last_producer_before_ref
     producer.submit(sample(7, false));
     assert!(inbox.advance().unwrap().submitted);
     let input = inbox.input.in_flight().unwrap().unwrap();
-    let funded = f.ledger.used(Dimension::ActiveTasks.id());
     f.runtime.poll_one(Tick(1)).unwrap();
     drop(finalizer);
     drop(producer);
@@ -467,7 +456,6 @@ fn committed_statistics_wait_for_actual_effect_exit_and_last_producer_before_ref
             .unwrap(),
         Consumption::Pending
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), funded);
     assert!(f.runtime.input_custody(actor(), input).unwrap().is_some());
     let effects = complete_effects(&f, input);
     assert!(effects.iter().any(|effect| matches!(
@@ -476,7 +464,6 @@ fn committed_statistics_wait_for_actual_effect_exit_and_last_producer_before_ref
     )));
     let done = inbox.advance().unwrap();
     assert!(done.consumed && done.retired);
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()) + 1, funded);
     drop(inbox);
     f.finish();
 }
@@ -567,14 +554,12 @@ fn periodic_and_final_statistics_relinquish_oversized_backing_without_false_trun
 fn observer_aliases_cannot_sign_producer_exit_and_only_the_last_actual_clone_releases_it() {
     let (f, mut inbox, producer, finalizer) = fixture();
     let clone = producer.clone();
-    let funded = f.ledger.used(Dimension::ActiveTasks.id());
     let observer_alias = inbox.custody.clone();
     assert!(finalizer.seal_for_terminal(None).is_none());
     drop(producer);
     drop(observer_alias);
     assert_eq!(inbox.phase(), ExitCustodyPhase::Admitted);
     assert!(!inbox.advance().unwrap().retired);
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), funded);
     drop(clone);
     assert_eq!(inbox.phase(), ExitCustodyPhase::Exited);
     assert_eq!(
@@ -601,7 +586,6 @@ fn observer_aliases_cannot_sign_producer_exit_and_only_the_last_actual_clone_rel
 fn a_failed_scope_keeps_the_exact_refused_sample_and_independent_physical_observer_leg() {
     let (f, mut inbox, producer, finalizer) = fixture();
     let identity = producer.identity();
-    let funded = f.ledger.used(Dimension::ActiveTasks.id());
     producer.submit(sample(17, true));
     f.scope.fail().unwrap();
     assert!(matches!(
@@ -641,7 +625,6 @@ fn a_failed_scope_keeps_the_exact_refused_sample_and_independent_physical_observ
             .unwrap(),
         Consumption::Pending
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), funded);
     assert!(!inbox.is_retired());
     // The producer really ended, but this failed Core has no actual S8
     // publication-drained/abandonment proof. Retain its exact finite inventory.
@@ -657,7 +640,6 @@ fn an_actual_failed_owner_input_is_reported_without_claiming_core_consumption() 
     let f = ManuallyDrop::new(f);
     let mut inbox = ManuallyDrop::new(inbox);
     drop(finalizer);
-    let funded = f.ledger.used(Dimension::ActiveTasks.id());
     let identity = producer.identity();
     let bad = f.send(
         ParticipationInput::Installed {
@@ -737,7 +719,6 @@ fn an_actual_failed_owner_input_is_reported_without_claiming_core_consumption() 
             .unwrap(),
         Consumption::Pending
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), funded);
     assert_eq!(inbox.input.in_flight().unwrap(), Some(statistics_input));
     assert!(!inbox.is_retired());
 }

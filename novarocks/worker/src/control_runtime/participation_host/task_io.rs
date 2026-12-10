@@ -2259,7 +2259,10 @@ impl ParticipationHostRecord {
         }
     }
 
-    fn return_task_inputs_after_exit(&mut self, task: TaskIdentity) -> Result<bool, TaskIoError> {
+    pub(super) fn return_task_inputs_after_exit(
+        &mut self,
+        task: TaskIdentity,
+    ) -> Result<bool, TaskIoError> {
         let Some(grant) = self.task_io.member_inputs.remove(&task) else {
             return Ok(true);
         };

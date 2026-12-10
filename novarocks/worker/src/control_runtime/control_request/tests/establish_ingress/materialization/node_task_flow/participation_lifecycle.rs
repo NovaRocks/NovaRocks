@@ -188,7 +188,6 @@ fn hold_output_across_local_expiry(
     assert_eq!(before_stop.scope.id, original_scope_id);
     assert!(before_stop.scope.stopped);
     assert!(!before_stop.stopped && !before_stop.body_exited);
-    assert_eq!(scene.ledger.used(Dimension::ActiveTasks.id()), 1);
     assert!(matches!(attempts.try_recv(), Err(TryRecvError::Empty)));
 
     // The expiry stays queued without a reader while the same original close,
@@ -244,7 +243,6 @@ fn hold_output_across_local_expiry(
             "the original execution Scope did not retire with a full observer",
         ));
     }
-    assert_eq!(scene.ledger.used(Dimension::ActiveTasks.id()), 0);
     assert_eq!(scene.ledger.used(Dimension::PreparingTasks.id()), 0);
     assert!(
         resources

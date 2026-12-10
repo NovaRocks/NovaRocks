@@ -82,15 +82,11 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
         }),
         Some(operation(1)),
     );
-    let parent = loading
-        .iter()
-        .find_map(|effect| match effect {
-            WorkerAction::Participation(ParticipationEffect::LoadInput { reservation, .. }) => {
-                Some(*reservation)
-            }
-            _ => None,
-        })
-        .unwrap();
+    assert!(loading.iter().any(|effect| matches!(
+        effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. })
+            if *elected == task
+    )));
+    let parent = f.loading_reservation(task);
     // Bind the Task.loading inventory's actual Source roles from the same
     // original Work and payer, using the production atomic issuer.
     let (parent_work, payer) = f.jobs.get_mut(&parent).unwrap();
@@ -487,7 +483,7 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
     assert_eq!(prefix_count, 3 + 5 + 4 + 1 - 1 + wakes);
     assert_eq!(prefix_effects.len(), prefix_count);
     assert!(no_duplicate_task_publication);
-    let config = policy.participation_actor(1).unwrap();
+    let config = policy.participation_actor().unwrap();
     assert_eq!(config.max_step_work, ParticipationCore::MAX_STEP_WORK + 1);
     assert_eq!(
         config.max_effects_per_step,

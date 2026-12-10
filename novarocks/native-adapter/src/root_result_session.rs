@@ -2293,7 +2293,6 @@ pub(crate) mod terminal_observation_tests {
             execution,
             health,
             1,
-            1,
         );
         node.establish(participation);
         let descriptor = TaskDescriptor::try_new(

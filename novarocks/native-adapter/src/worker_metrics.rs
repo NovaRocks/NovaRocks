@@ -2225,7 +2225,6 @@ mod tests {
             factory_from_host(Arc::new(UnusedPreparationHost)),
             Arc::new(UnusedPreparationHost),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
-            17,
             1,
         )
     }

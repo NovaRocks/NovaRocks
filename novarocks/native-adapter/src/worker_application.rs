@@ -1751,7 +1751,6 @@ mod tests {
             factory_from_host(Arc::new(UnroutedParticipationHost)),
             Arc::new(UnroutedTaskExecutionHost),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
-            17,
             1,
         );
         let participation = ParticipationRef::new(

@@ -1302,6 +1302,7 @@ fn finish_task_fixture_with(f: Harness, task: TaskIdentity, before_finish: impl 
     let host_address = f.service.participation(f.identity).unwrap();
     let mut host = host_address.lock().unwrap();
     host.close_task_request_admission(task).unwrap();
+    let member = task;
     let owner = host
         .take_task_for_teardown(task)
         .expect("original requests and cuts have drained");
@@ -1356,6 +1357,13 @@ fn finish_task_fixture_with(f: Harness, task: TaskIdentity, before_finish: impl 
     finish_unused_bundle(&mut resources.active);
     f.ledger.reap_scope_ready(scope.id(), 32).unwrap();
     drop((resources, ingress));
+    assert!(
+        host_address
+            .lock()
+            .unwrap()
+            .return_task_inputs_after_exit(member)
+            .unwrap()
+    );
     before_finish(&f);
     finish(f);
 }
@@ -1509,7 +1517,6 @@ fn a_separate_original_lifecycle_position_does_not_refund_or_block_the_task_requ
             .task(task)
             .is_some()
     );
-    assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()), 1);
     retire_input_parcel(&f, owner, permit);
     finish_task_fixture(f, task);
 }
@@ -1652,8 +1659,7 @@ fn accepted_task_request_retires_its_own_r_without_refunding_the_still_queued_pr
     }
     let own_r_returned = retired && f.ledger.used(Dimension::Requests.id()) == 0;
     let queued_preparation_still_paid = f.ledger.used(Dimension::PreparingTasks.id()) == 1
-        && f.ledger.used(Dimension::PreparingBytes.id()) == 3
-        && f.ledger.used(Dimension::ActiveTasks.id()) == 1;
+        && f.ledger.used(Dimension::PreparingBytes.id()) == 3;
     finish_accepted_task_fixture(f, task, preparation);
     assert!(own_r_returned && queued_preparation_still_paid);
 }
@@ -1935,7 +1941,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             )
         };
         assert_eq!(task_work.scope, participation_scope.id());
-        assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 1);
         assert_eq!(failed.ledger.used(Dimension::Requests.id()), 1);
         assert!(
             participation_scope
@@ -2014,7 +2019,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .unwrap()
                 .is_some()
         );
-        assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 1);
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
         assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
         assert_eq!(backing_drops.load(Ordering::SeqCst), 0);
@@ -2044,7 +2048,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                     .unwrap()
                     .is_some()
             );
-            assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 1);
         }
         let (drained, supervisor_alive) =
             failure_publications::drain_one_unit_turns(&mut failed, failure_input);
@@ -2084,7 +2087,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(failed.ledger.used(Dimension::ActiveTasks.id()), 0);
         assert_eq!(failed.ledger.used(Dimension::Requests.id()), 1);
         assert!(!r_header.is_retired());
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
