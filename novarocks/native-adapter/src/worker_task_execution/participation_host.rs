@@ -532,7 +532,8 @@ impl RpcParticipationHost {
     pub(crate) fn release_telemetry_bound(
         &self,
         participation: ParticipationRef,
-    ) -> novarocks_task_codec::operation::wire_size::SizeResult {
+        declaration_frozen: bool,
+    ) -> Result<Option<usize>, novarocks_task_codec::operation::wire_size::WireSizeError> {
         use novarocks_task_codec::operation::wire_size::terminal_runtime_filter_reply_bound;
         let snapshot = {
             let participations = self
@@ -540,17 +541,21 @@ impl RpcParticipationHost {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             participations.get(participation).and_then(|installed| {
-                installed
+                let facts = installed
                     .facts
                     .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .participant
-                    .clone()
+                    .unwrap_or_else(|error| error.into_inner());
+                (!facts.released).then(|| facts.participant.clone())
             })
         };
+        if matches!(&snapshot, Some(None)) && declaration_frozen {
+            // The Worker has closed admission, completed materialization and
+            // returned every already admitted domain mutation. Absence is fixed.
+            return Ok(None);
+        }
         let section_max =
             novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
-        let (channels, producer_streams, routes, consumers) = snapshot.map_or(
+        let (channels, producer_streams, routes, consumers) = snapshot.flatten().map_or(
             (section_max, section_max, section_max, section_max),
             |participant| {
                 let bounds = participant.terminal_section_bounds();
@@ -570,6 +575,7 @@ impl RpcParticipationHost {
             RUNTIME_FILTER_TERMINAL_CAPTURE_STAGE.len(),
             "OBSERVATION_CORRECTNESS_FAILURE".len(),
         )
+        .map(Some)
     }
 
     /// Which task carries this participation's dynamic filter feedback.
@@ -3509,6 +3515,20 @@ mod tests {
             )
             .expect("a complete establish");
 
+        assert!(
+            fixture
+                .host
+                .release_telemetry_bound(participation, false)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            fixture
+                .host
+                .release_telemetry_bound(participation, true)
+                .unwrap(),
+            None
+        );
         assert!(
             fixture.release(participation).runtime_filter().is_none(),
             "a query with no runtime filter on this backend must not report an \

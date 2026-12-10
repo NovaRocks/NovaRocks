@@ -2124,6 +2124,24 @@ impl ParticipationHostRecord {
         original.owner_panic_on_renew = true;
         self.submit_request(work, command)
     }
+    /// Read-only evidence that the original Participation can no longer
+    /// install a runtime filter before its physical Release.
+    pub(crate) fn release_filter_declaration_frozen(&self) -> bool {
+        self.control_runtime
+            .snapshot(self.actor)
+            .is_ok_and(|state| !state.external_open)
+            && self
+                .resources
+                .host_jobs
+                .as_ref()
+                .is_some_and(|jobs| jobs.source_consumed().unwrap_or(false))
+            && self
+                .resources
+                .requests
+                .values()
+                .all(|request| request.domain.as_ref().is_none_or(|domain| domain.retired))
+    }
+
     pub(crate) fn publish_request_reply(
         &mut self,
         ticket: EffectTicket<WorkerAction>,

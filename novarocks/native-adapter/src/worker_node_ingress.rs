@@ -500,10 +500,11 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             Some(evidence) => evidence
                 .runtime_filter()
                 .map(|original| original.encoded_len()),
-            None => Some(
-                self.participation_host
-                    .release_telemetry_bound(participation)?,
-            ),
+            None => self.participation_host.release_telemetry_bound(
+                participation,
+                self.control
+                    .release_filter_declaration_frozen(participation),
+            )?,
         };
         release_operation_reply_bound(release_ack_body_bound(participation, telemetry)?)
     }

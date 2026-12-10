@@ -589,6 +589,19 @@ impl WorkerNodeHost {
     ) -> Option<ParticipationRef> {
         self.directory.task_participation(task)
     }
+    pub(crate) fn release_filter_declaration_frozen(
+        &self,
+        participation: ParticipationRef,
+    ) -> bool {
+        let Some(address) = self.directory.participation(participation) else {
+            return false;
+        };
+        let Some(host) = address.lock() else {
+            return false;
+        };
+        host.release_filter_declaration_frozen()
+    }
+
     pub(crate) fn released_evidence(
         &self,
         participation: ParticipationRef,

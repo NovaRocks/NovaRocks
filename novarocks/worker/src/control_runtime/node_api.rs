@@ -508,6 +508,11 @@ impl WorkerTaskControl {
         )
         .await
     }
+    /// Read the same owner's closed installation boundary before pricing a Release.
+    pub fn release_filter_declaration_frozen(&self, participation: ParticipationRef) -> bool {
+        self.node.release_filter_declaration_frozen(participation)
+    }
+
     /// Read only evidence already sealed by this exact Participation.
     pub fn sealed_release_evidence(
         &self,
