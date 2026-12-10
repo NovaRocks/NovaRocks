@@ -28,7 +28,9 @@ use novarocks_cluster_harness::{
     test_sessions::ClusterTestSessionPlan,
 };
 use novarocks_failpoint::observation_marker::ObservationAction;
+use novarocks_proto::novarocks::ApplyTaskOperationsRequest;
 use novarocks_test_trino_client::{StatementFailure, StatementResult, TrinoValue};
+use prost::Message;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -60,6 +62,11 @@ const DEFAULT_QUERY_LENGTH: usize = 1_000_000;
 const DEFAULT_RESULT_BYTES: usize = 8 * MIB;
 const LARGE_QUERY_LENGTH: usize = 32 * MIB;
 const OVERSIZE_REQUEST_LIMIT: usize = 8 * MIB;
+const OVERSIZE_RESPONSE_LIMIT: u64 = 64 * MIB as u64;
+const ORDINARY_REQUEST_LIMIT_PROPERTY: &str =
+    "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes";
+const ORDINARY_RESPONSE_LIMIT_PROPERTY: &str =
+    "novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes";
 const DEFAULT_REQUEST_LIMIT: usize = 64 * MIB;
 const TRANSLATE_STEP_FOUR: &str =
     "SELECT length(translated) AS codepoints, length(to_utf8(translated)) AS utf8_bytes,
@@ -183,7 +190,18 @@ impl Scenario for Witness {
             }
             Group::Oversize => {
                 for target in [RoleTarget::Fe, RoleTarget::AllBe] {
-                    launch.config_overlay.set(target, RoleFile::Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes", OVERSIZE_REQUEST_LIMIT.to_string());
+                    launch.config_overlay.set(
+                        target,
+                        RoleFile::Sidecar,
+                        ORDINARY_REQUEST_LIMIT_PROPERTY,
+                        OVERSIZE_REQUEST_LIMIT.to_string(),
+                    );
+                    launch.config_overlay.set(
+                        target,
+                        RoleFile::Sidecar,
+                        ORDINARY_RESPONSE_LIMIT_PROPERTY,
+                        OVERSIZE_RESPONSE_LIMIT.to_string(),
+                    );
                 }
             }
             Group::DefaultStatic | Group::DefaultFold => {}
@@ -607,13 +625,22 @@ fn check_oversize_refusal(
 ) -> Result<()> {
     use novarocks_execution_types::failure::{FailureClass, ResourceDimension, ResourceScope};
 
+    // The FE preflight reports the operation budget inside the Apply protobuf.
+    let response_limit_field_bytes = ApplyTaskOperationsRequest {
+        operations: Vec::new(),
+        response_max_bytes: OVERSIZE_RESPONSE_LIMIT,
+    }
+    .encoded_len();
+    let operation_limit = OVERSIZE_REQUEST_LIMIT - response_limit_field_bytes;
     let after_freeze = super::completed_statement_freeze_bytes(context)?;
     let frozen_bytes = after_freeze.1 - before_freeze.1;
     write_record(
         &context.scenario_root().join("oversize-freeze.json"),
         &json!({
             "query_id": query_id, "before": before_freeze, "after": after_freeze,
-            "frozen_bytes": frozen_bytes, "request_limit": OVERSIZE_REQUEST_LIMIT
+            "frozen_bytes": frozen_bytes, "request_limit": OVERSIZE_REQUEST_LIMIT,
+            "response_limit": OVERSIZE_RESPONSE_LIMIT,
+            "response_limit_field_bytes": response_limit_field_bytes, "operation_limit": operation_limit
         }),
     )?;
     let Err(StatementFailure::Trino(error)) = result else {
@@ -652,7 +679,7 @@ fn check_oversize_refusal(
             && failure.resource().is_some_and(|resource| {
                 resource.dimension == ResourceDimension::Bytes
                     && resource.constraint_scope == Some(ResourceScope::Request)
-                    && resource.limit == Some(OVERSIZE_REQUEST_LIMIT as u64)
+                    && resource.limit == Some(operation_limit as u64)
                     && resource
                         .requested
                         .is_some_and(|bytes| bytes > OVERSIZE_REQUEST_LIMIT as u64)
@@ -975,17 +1002,21 @@ mod tests {
                     Some(LARGE_QUERY_LENGTH.to_string().as_str())
                 );
             } else if scenario.name() == OVERSIZE {
-                assert_eq!(changes.len(), 2);
+                assert_eq!(changes.len(), 4);
                 for target in [RoleTarget::Fe, RoleTarget::AllBe] {
                     let values = crate::scenario::override_values(
                         &launch.config_overlay,
                         target,
                         RoleFile::Sidecar,
                     );
-                    assert_eq!(values.len(), 1);
+                    assert_eq!(values.len(), 2);
                     assert_eq!(
-                        values["novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes"],
+                        values[ORDINARY_REQUEST_LIMIT_PROPERTY],
                         Some(OVERSIZE_REQUEST_LIMIT.to_string().as_str())
+                    );
+                    assert_eq!(
+                        values[ORDINARY_RESPONSE_LIMIT_PROPERTY],
+                        Some(OVERSIZE_RESPONSE_LIMIT.to_string().as_str())
                     );
                 }
             } else {
