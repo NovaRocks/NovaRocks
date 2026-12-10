@@ -681,7 +681,7 @@ impl PipelineDriver {
         let memory_activity = runtime_state.execution_runtime().and_then(|runtime| {
             let node = runtime.node_memory();
             if let Some(work) = runtime_state.query_delivery_account() {
-                let (instance, observation) = node.observe_driver(work.clone(), driver_id);
+                let (instance, observation) = node.observe_driver(work.id(), driver_id);
                 turn_work.funding.bind(instance, driver_id, node.clone());
                 return Some(observation);
             }
@@ -1912,7 +1912,7 @@ impl PipelineDriver {
         if self.memory_drain.is_some()
             && let Some(node) = self.turn_work.funding.node()
         {
-            let gate = node.watch_availability();
+            let gate = node.watch_gate_release();
             if !node.gate().blocks_intake() {
                 return (BlockedReason::Memory, WorkerBlockDecision::Retry);
             }

@@ -228,7 +228,7 @@ impl ExecutionRuntime {
             config,
             exchange_flow_limits,
             function_set,
-            node_memory: Arc::new(NodeMemory::new(Arc::clone(&memory_authority))),
+            node_memory: Arc::new(NodeMemory::new()),
             memory_authority,
             services: Arc::new(services),
             // The execution runtime owns a named branch of the process

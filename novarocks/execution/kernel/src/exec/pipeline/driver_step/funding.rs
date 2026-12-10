@@ -17,14 +17,14 @@
 
 use super::super::step::{WaitFact, WaitReason};
 use crate::runtime::node_memory::{
-    DriverFundingRequest, FundingOperation, FundingRequest, FundingRequestFailure,
-    FundingRequestStatus, MemoryNotification, MemoryWaitHolder, NodeMemory,
+    DriverFundingRequest, FundingOperation, FundingRequest, FundingRequestStatus,
+    MemoryNotification, MemoryWaitHolder, NodeMemory,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
 pub enum FundingPoll<A> {
-    Ready(Result<A, FundingRequestFailure>),
+    Ready(crate::runtime::task::ExecutionResult<A>),
     Pending(WaitFact),
 }
 
@@ -143,19 +143,9 @@ impl DriverFundingTurn {
         for request in self.requests.iter().filter_map(|entry| entry.upgrade()) {
             match request.status() {
                 FundingRequestStatus::Continue => retry = true,
-                FundingRequestStatus::Waiting {
-                    availability,
-                    activity,
-                    constraint,
-                } => {
-                    retry |= availability.is_ready()
-                        || activity.as_ref().is_some_and(MemoryNotification::is_ready)
-                        || constraint
-                            .as_ref()
-                            .is_some_and(MemoryNotification::is_ready);
+                FundingRequestStatus::Waiting(availability) => {
+                    retry |= availability.is_ready();
                     waits.push(memory_wait(availability));
-                    waits.extend(activity.into_iter().map(memory_wait));
-                    waits.extend(constraint.into_iter().map(memory_wait));
                 }
                 FundingRequestStatus::Ready | FundingRequestStatus::Withdrawn => {}
             }

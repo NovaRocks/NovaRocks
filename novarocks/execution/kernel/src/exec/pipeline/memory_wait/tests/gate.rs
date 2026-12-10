@@ -281,7 +281,7 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
         DriverState::Blocked(BlockedReason::Memory)
     );
     let node = runtime.node_memory();
-    assert!(node.release_activities(None).iter().any(|activity| {
+    assert!(node.release_activities().iter().any(|activity| {
         activity.work == work.id()
             && activity.dependency.contains(&ReleaseDependency::InputEdge {
                 receiver: 1,
@@ -290,7 +290,7 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     }));
 
     let (frontier, original, _) = driver.blocked_observable_snapshot().unwrap();
-    let balance = node.watch_availability();
+    let balance = node.watch_gate_release();
     credit.writable.store(true, Ordering::Release);
     credit.event.notify_observers();
     assert_ne!(frontier.generation(), original);

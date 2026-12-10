@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{MemoryDrainProgress, MemoryWaitHolder, NodeMemory};
-use novarocks_memory::{Account, AccountId};
+use novarocks_memory::AccountId;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,7 +46,6 @@ pub struct MemoryActivity {
 }
 
 pub(super) struct ActivityRecord {
-    pub(super) work: Account,
     pub(super) current: Mutex<MemoryActivity>,
 }
 

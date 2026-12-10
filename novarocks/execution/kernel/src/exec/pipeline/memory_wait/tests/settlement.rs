@@ -76,10 +76,7 @@ impl StepOperator for RequestingSink {
                 next: AdmissionNext::Wait(wait),
             },
             Ok(FundingPoll::Ready(Ok(grant))) => {
-                let domain = grant
-                    .into_pooled()
-                    .expect("the original request uses the pool");
-                domain.seal().unwrap();
+                grant.seal().unwrap();
                 InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
             }
             Ok(FundingPoll::Ready(Err(cause))) => InputResult::Rejected {
@@ -222,13 +219,11 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
 fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
     use crate::exec::pipeline::{operator::FinishWatch, shape::ControlStep};
     use crate::runtime::{
-        node_memory::{FundingAttempt, FundingAttemptPhase, FundingOperation},
+        node_memory::FundingOperation,
         observable::Observable,
         task::{ExecutionFailure, TaskCancelDetail},
     };
-    use novarocks_memory::{
-        Account, MemoryAuthority, MemoryScope, PooledFundingError, PrepaidMemory, RecordVisitBudget,
-    };
+    use novarocks_memory::{MemoryScope, PooledFundingError, PrepaidMemory};
     use std::{sync::atomic::AtomicBool, time::Duration};
 
     struct Request {
@@ -242,29 +237,10 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
             1
         }
 
-        fn attempt(
-            &mut self,
-            _: &MemoryAuthority,
-            _: &Account,
-            _: &mut RecordVisitBudget,
-            _: FundingAttemptPhase,
-        ) -> FundingAttempt<PrepaidMemory> {
-            panic!("this request has an original pool scope")
-        }
-
-        fn attempt_pooled(
-            &mut self,
-            scope: &MemoryScope,
-        ) -> Option<Result<PrepaidMemory, PooledFundingError>> {
-            Some(
-                scope
-                    .try_prepaid(1)
-                    .map(|credit| {
-                        assert!(!self.granted.swap(true, Ordering::Relaxed));
-                        credit
-                    })
-                    .map_err(Into::into),
-            )
+        fn attempt(&mut self, scope: &MemoryScope) -> Result<PrepaidMemory, PooledFundingError> {
+            let credit = scope.try_prepaid(1)?;
+            assert!(!self.granted.swap(true, Ordering::Relaxed));
+            Ok(credit)
         }
     }
 

@@ -363,11 +363,9 @@ impl<'a> DriverStep<'a> {
         let holder = self
             .site
             .and_then(|site| self.work.funding.holder(site.operator_ordinal));
-        let same_owner = self.memory_scope.is_some_and(|scope| {
-            request
-                .original_memory()
-                .is_some_and(|original| original.record_ref() == scope.record_ref())
-        });
+        let same_owner = self
+            .memory_scope
+            .is_some_and(|scope| request.original_memory().record_ref() == scope.record_ref());
         if !same_owner || holder != Some(request.holder()) || !request.belongs_to(node) {
             return Err(self.locate(missing_funding_context()));
         }
