@@ -40,7 +40,7 @@ use novarocks_execution_contract::{
 };
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::operation::{CoveredStatusStreamFact, decode_covered_status_event};
+use novarocks_task_codec::operation::{CoveredStatusStreamFact, decode_revision_status_event};
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -159,7 +159,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
                 query.query_id,
                 query.coordinator,
             )?;
-            sessions.push((session, proto::TaskState::Failed));
+            sessions.push((session, proto::TaskState::Failed, 1));
             intent.verify_worker(0, sessions[0].0.backend)?;
             let sibling_query = &intent.queries[1];
             let sibling = RawBackendSession::establish_declared(
@@ -168,7 +168,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
                 sibling_query.query_id,
                 sibling_query.coordinator,
             )?;
-            sessions.push((sibling, proto::TaskState::Finished));
+            sessions.push((sibling, proto::TaskState::Finished, 2));
             intent.verify_worker(0, sessions[1].0.backend)?;
             let session = &sessions[0].0;
             let sibling = &sessions[1].0;
@@ -182,17 +182,20 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
         // Quiesce/Release remain the original context owner. A result error
         // cannot skip real child exit or the independent accepted sibling.
         let mut cleanup_failures = Vec::new();
-        for (owner, expected) in &sessions {
+        for (owner, expected, task_id) in &sessions {
             match quiesce_session(owner) {
-                Ok(fence) => {
-                    for identity in &fence.accepted_tasks {
-                        if let Err(error) =
-                            observe_task_terminal_and_stopped(context, owner, identity, *expected)
-                        {
-                            cleanup_failures.push(error);
-                        }
+                Ok(fence) if fence.accepted_count == 1 => {
+                    let identity = raw_create_identity(&RawCreate::values(owner, *task_id));
+                    if let Err(error) =
+                        observe_task_terminal_and_stopped(context, owner, &identity, *expected)
+                    {
+                        cleanup_failures.push(error);
                     }
                 }
+                Ok(fence) if fence.accepted_count == 0 => {}
+                Ok(fence) => cleanup_failures.push(anyhow::anyhow!(
+                    "prepared cleanup expected at most its original Task: {fence:?}"
+                )),
                 Err(error) => cleanup_failures.push(error),
             }
             match owner.release_when_ready(context) {
@@ -354,7 +357,7 @@ fn exercise(
     // cell may legally carry DomainFailure. Covered Task status is authoritative.
     let fence = quiesce_session(session)?;
     ensure!(
-        fence.accepted_tasks == [raw_create_identity(failed)],
+        fence.fence_revision != 0 && fence.accepted_count == 1,
         "prepared exit changed the exact accepted task set"
     );
     context.action("explicit R opened the original prepared drain; covered Failed plus nonzero actual-stop preserved the original TaskFailure, and actual preparation positions/bytes returned");
@@ -438,8 +441,6 @@ fn observe_prepared_status(
         resume_revision: 0,
         participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
-        required_identities: vec![expected_wire],
-        ..Default::default()
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -503,7 +504,7 @@ fn observe_prepared_status(
                     let wire = proto::TaskStatusStreamEvent::decode(&pending[5..length + 5])?;
                     pending.drain(..length + 5);
                     let event =
-                        decode_covered_status_event(&wire, FieldPath::root("prepared_covered"))?;
+                        decode_revision_status_event(&wire, FieldPath::root("prepared_covered"))?;
                     match event.fact {
                         CoveredStatusStreamFact::Status(current) => {
                             ensure!(
@@ -580,12 +581,6 @@ fn observe_prepared_status(
                                 }
                             }
                         }
-                        CoveredStatusStreamFact::Gone(_)
-                        | CoveredStatusStreamFact::Unknown(_)
-                        | CoveredStatusStreamFact::StatusUnchanged(_)
-                        | CoveredStatusStreamFact::TaskConvergenceUnchanged(_) => bail!(
-                            "required zero-cursor prepared Task evidence was absent or reclaimed"
-                        ),
                         CoveredStatusStreamFact::ParticipationConvergence(_)
                         | CoveredStatusStreamFact::Quiesce(_) => {}
                     }
@@ -1838,7 +1833,7 @@ mod participation_owner_panic {
             "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
             &session.authorization,
             proto::ApplyTaskControlOperationsRequest {
-                response_max_bytes: 0,
+                response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(envelope),
                     control: Some(proto::task_control_operation::Control::RenewLease(

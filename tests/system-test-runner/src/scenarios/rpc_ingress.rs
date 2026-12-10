@@ -75,6 +75,7 @@ const CONTROL_FRAME_MAX: usize = 1024 * 1024;
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(OuterPreflightRejection),
+        Box::new(ApplyReplyCapacityRefusal),
         Box::new(QueryMessageBounds),
         Box::new(CurrentGateObservation::default()),
         Box::new(BlockingSaturationControl::default()),
@@ -85,6 +86,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 }
 
 struct OuterPreflightRejection;
+struct ApplyReplyCapacityRefusal;
 struct QueryMessageBounds;
 #[derive(Default)]
 struct CurrentGateObservation {
@@ -105,6 +107,8 @@ struct RegistryContentionControl {
 struct PaddedOperations {
     #[prost(message, repeated, tag = "1")]
     operations: Vec<proto::TaskOperation>,
+    #[prost(uint64, tag = "2")]
+    response_max_bytes: u64,
     #[prost(bytes, tag = "2047")]
     padding: Vec<u8>,
 }
@@ -113,8 +117,108 @@ struct PaddedOperations {
 struct PaddedControls {
     #[prost(message, repeated, tag = "1")]
     operations: Vec<proto::TaskControlOperation>,
+    #[prost(uint64, tag = "2")]
+    response_max_bytes: u64,
     #[prost(bytes, tag = "2047")]
     padding: Vec<u8>,
+}
+
+impl Scenario for ApplyReplyCapacityRefusal {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("native.ingress")
+    }
+
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
+    }
+
+    fn name(&self) -> &'static str {
+        "rpc-ingress/apply-reply-capacity-refusal"
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        use super::task_creation::{RawBackendSession, outcome, receipt_verdict};
+        use proto::task_control_operation::Control;
+
+        let session = RawBackendSession::establish(context, 0)?;
+        let participation = session.participation_under(session.coordinator, 1);
+        let result = (|| {
+            let operation = |control| proto::TaskControlOperation {
+                envelope: Some(raw_operation_envelope(1_000)),
+                control: Some(control),
+            };
+            // While admission is open, the original RF declaration can still
+            // change. The Release quote must cover that reply possibility.
+            let operations = vec![
+                operation(Control::ReleaseParticipation(
+                    proto::ReleaseParticipationRequest {
+                        participation: Some(participation.clone()),
+                    },
+                )),
+                operation(Control::RenewLease(proto::RenewParticipationLeaseRequest {
+                    participation: Some(participation),
+                    lease: Some(proto::ParticipationLeaseGrant {
+                        sequence: 1,
+                        valid_for_millis: 30_000,
+                    }),
+                })),
+            ];
+            let ids: Vec<_> = operations
+                .iter()
+                .map(|operation| operation.envelope.as_ref().unwrap().operation_id.clone())
+                .collect();
+            let limit = 1_024;
+            let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
+                raw_unary_response_until(
+                    &session.control_connector,
+                    CONTROL_PATH,
+                    &session.authorization,
+                    proto::ApplyTaskControlOperationsRequest {
+                        response_max_bytes: limit,
+                        operations,
+                    },
+                    session.original_deadline,
+                )?;
+            ensure!(
+                response.grpc_status == 0,
+                "mixed control batch failed: {:?}",
+                response.grpc_message
+            );
+            let body = response
+                .message
+                .context("mixed control batch omitted replies")?;
+            ensure!(
+                body.encoded_len() as u64 <= limit,
+                "mixed control reply exceeded the declared message limit"
+            );
+            let [release, renew] = body.receipts.as_slice() else {
+                anyhow::bail!("mixed control batch changed its two receipts: {body:?}");
+            };
+            ensure!(
+                release.operation_id == ids[0] && renew.operation_id == ids[1],
+                "mixed control batch changed its original operation identities"
+            );
+            ensure!(
+                outcome(release)? == proto::TaskOperationOutcome::ReplyCapacityExceeded
+                    && receipt_verdict(release)?.ack.is_none(),
+                "Release did not return a bare capacity refusal: {release:?}"
+            );
+            ensure!(
+                outcome(renew)? == proto::TaskOperationOutcome::Accepted,
+                "reply capacity refusal blocked an independent renewal: {renew:?}"
+            );
+            context.action("the small Apply response kept the exact Release capacity refusal and independent accepted renewal in one successful gRPC reply");
+            Ok(())
+        })();
+        let release = session.release_when_ready(context).and_then(|outcome| {
+            ensure!(
+                outcome == proto::ReleaseParticipationOutcome::Released,
+                "normal Release with the full receive limit did not settle: {outcome:?}"
+            );
+            Ok(())
+        });
+        super::rpc::combine_raw_cleanup(result, release)
+    }
 }
 
 impl Scenario for OuterPreflightRejection {
@@ -189,7 +293,7 @@ impl Scenario for OuterPreflightRejection {
             ORDINARY_PATH,
             &authorization,
             proto::ApplyTaskOperationsRequest {
-                response_max_bytes: 0,
+                response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskOperation::default(); 33],
             },
             context.deadline(),
@@ -735,7 +839,7 @@ impl Scenario for BlockingSaturationControl {
                 "original ordinary saturation ended before the independent timer observation"
             );
             let probe = proto::ApplyTaskControlOperationsRequest {
-                response_max_bytes: 0,
+                response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(raw_operation_envelope(15_000)),
                     control: Some(proto::task_control_operation::Control::RenewLease(
@@ -857,8 +961,8 @@ impl Scenario for BlockingSaturationControl {
             };
             ensure!(
                 ack.participation.as_ref() == Some(&releasable)
-                    && ack.fence_version == 1
-                    && ack.accepted_tasks.is_empty()
+                    && ack.fence_revision == 1
+                    && ack.accepted_count == 0
                     && proto::ParticipationState::try_from(ack.state)
                         == Ok(proto::ParticipationState::Quiescing),
                 "task-free Quiesce did not freeze the exact empty accepted-task set: {ack:?}"
@@ -1287,7 +1391,7 @@ impl Scenario for RegistryContentionControl {
         );
         let sibling_fence = quiesce_session(&sibling)?;
         ensure!(
-            sibling_fence.fence_version != 0 && sibling_fence.accepted_tasks.is_empty(),
+            sibling_fence.fence_revision != 0 && sibling_fence.accepted_count == 0,
             "sibling fence invented Task membership: {sibling_fence:?}"
         );
         ensure!(
@@ -1322,7 +1426,7 @@ impl Scenario for RegistryContentionControl {
         let fence = quiesce_session(&held)?;
         let identities = vec![raw_create_identity(&create)];
         ensure!(
-            fence.fence_version != 0 && fence.accepted_tasks == identities,
+            fence.fence_revision != 0 && fence.accepted_count == identities.len() as u64,
             "held Participation fence changed original Task membership: {fence:?}"
         );
         observe_all_canceled_and_stopped(context, &held, &fence, &identities)?;
@@ -1667,7 +1771,7 @@ fn establish_declared_participation(
         ORDINARY_PATH,
         authorization,
         proto::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
+            response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
             operations: vec![acquisition],
         },
         deadline,
@@ -1762,7 +1866,7 @@ fn establish_declared_participation(
         ORDINARY_PATH,
         authorization,
         proto::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
+            response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
             operations: vec![operation],
         },
         deadline,
@@ -1869,7 +1973,7 @@ fn wait_execution_custody(context: &mut ScenarioContext, expected: f64) -> Resul
 
 fn control_cancel(backend: WorkerProcessId) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
-        response_max_bytes: 0,
+        response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             control: Some(proto::task_control_operation::Control::CancelTask(
@@ -1921,7 +2025,7 @@ fn control_quiesce(
     target_participation: proto::ParticipationRef,
 ) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
-        response_max_bytes: 0,
+        response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             control: Some(
@@ -1939,7 +2043,7 @@ fn control_release(
     target_participation: proto::ParticipationRef,
 ) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
-        response_max_bytes: 0,
+        response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             control: Some(
@@ -2000,7 +2104,7 @@ impl HeldOrdinary {
                     ORDINARY_PATH,
                     &authorization,
                     proto::ApplyTaskOperationsRequest {
-                        response_max_bytes: 0,
+                        response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
                         operations: vec![operation],
                     },
                     Some(&token_for_request),
@@ -2028,7 +2132,7 @@ impl HeldOrdinary {
                 ORDINARY_PATH,
                 &authorization,
                 proto::ApplyTaskOperationsRequest {
-                    response_max_bytes: 0,
+                    response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
                     operations: vec![operation],
                 },
                 None,
@@ -2215,6 +2319,7 @@ fn probe(
 fn pad_ordinary(operation: proto::TaskOperation, target: usize) -> Result<PaddedOperations> {
     let mut request = PaddedOperations {
         operations: vec![operation],
+        response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
         padding: Vec::new(),
     };
     let length = padding_len(target, request.encoded_len())?;
@@ -2229,6 +2334,7 @@ fn pad_ordinary(operation: proto::TaskOperation, target: usize) -> Result<Padded
 fn pad_control(operation: proto::TaskControlOperation, target: usize) -> Result<PaddedControls> {
     let mut request = PaddedControls {
         operations: vec![operation],
+        response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
         padding: Vec::new(),
     };
     let length = padding_len(target, request.encoded_len())?;
