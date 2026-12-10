@@ -163,6 +163,7 @@ impl Scenario for ReplacementMemory {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        let startup_idle = CoordinatorCreationGauges::scrape(context)?;
         let mut session = creation_session(context)?;
         for catalog in ["memory_fixed", "memory_peer"] {
             session.execute(format!("CREATE SCHEMA {catalog}.ns"))?;
@@ -172,6 +173,7 @@ impl Scenario for ReplacementMemory {
                 1,
             )?;
         }
+        await_idle_gauges(context, &startup_idle, "the setup statements")?;
         let baseline = resource_snapshot(context)?;
         let idle = CoordinatorCreationGauges::scrape(context)?;
         let clean = self.intent.take(0)?;
