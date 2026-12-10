@@ -3001,6 +3001,51 @@ fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure()
 }
 
 #[test]
+fn receiver_memory_failure_stops_ingress_and_retains_its_task_origin() {
+    use crate::runtime::task::ExecutionFailure;
+    use crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
+    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExceededMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+    };
+
+    let (fixture, first, _) = stream_fixture();
+    let manager = LocalMemoryManager::for_worker(4096, 100, 100).unwrap();
+    let query = manager.open_query(ExternalRef::new(3, 4), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let failure = ExecutionFailure::task_memory_limit(
+        &scope,
+        ExceededMemoryLimit {
+            limit_bytes: 100,
+            allocated_bytes: 90,
+            delta_bytes: 20,
+        },
+    );
+    fixture
+        .task
+        .view(TaskFailurePhase::Execution)
+        .report_failure(failure.clone());
+
+    assert_eq!(
+        fixture.announce(&first).unwrap_err().failure_fact(),
+        EXCHANGE_ROUTE_FAILURE_STOP
+    );
+    assert_eq!(
+        fixture.receive(first).unwrap_err().failure_fact(),
+        EXCHANGE_ROUTE_FAILURE_STOP
+    );
+    let accepted = fixture.task.accepted().unwrap();
+    let original = accepted.originating_failure().unwrap();
+    assert!(original.same_occurrence(&failure));
+    assert_eq!(original.safe_detail(), failure.safe_detail());
+}
+
+#[test]
 fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
     let (fixture, first, chunk) = stream_fixture();
     assert_eq!(received_rows(&fixture), 0);

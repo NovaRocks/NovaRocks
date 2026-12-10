@@ -26,6 +26,7 @@ use crate::runtime::task::io::exchange_unit::{
     ExchangeDemandEntry, ExchangeDemandOperation, ExchangeStreamObservation, ExchangeUnitReceipt,
     ExchangeUnitReceiverFrame, ExchangeUnitStateListener,
 };
+use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeUnitSequence,
 };
@@ -69,12 +70,26 @@ impl UnitReceiverOwner {
                 .observe_input_work(0)
                 .map_err(ExchangeFailure::from);
         }
-        Err(ExchangeFailure::Execution(error))
+        Err(self.ingress_rejection(error))
     }
 
-    pub(super) fn report_failure(&self, failure: ExchangeFailure) -> ExchangeFailure {
+    pub(super) fn report_failure(&self, failure: ExchangeFailure) -> ExecutionFailure {
         let failure = failure.into_execution();
         self.control.set_error(failure.clone());
+        failure
+    }
+
+    fn ingress_rejection(&self, failure: ExecutionFailure) -> ExchangeFailure {
+        if failure.failure_fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+            && self
+                .control
+                .task_conclusion()
+                .is_some_and(|accepted| accepted.originating_failure().is_some())
+        {
+            // The receiving Task owns the originating memory failure. The
+            // sender observes the stop of its exact route through this reply.
+            return super::failure::failed_route();
+        }
         ExchangeFailure::Execution(failure)
     }
 }
@@ -375,12 +390,16 @@ impl ExecutionExchangeRegistry {
             ExchangeDemandOperation::TerminalEnd(end) => owner.slots.observe_end(entry.stream, end),
             ExchangeDemandOperation::StopSender => owner.slots.stop_sender(entry.stream),
         };
-        if let Err(ExchangeFailure::Execution(failure)) = &result {
-            owner.control.set_error(failure.clone());
-        }
+        let facts = match result {
+            Err(ExchangeFailure::Execution(failure)) => {
+                let original = owner.report_failure(failure.into());
+                return Err(owner.ingress_rejection(original));
+            }
+            result => result?,
+        };
         Ok(ExchangeStreamObservation {
             stream: entry.stream,
-            facts: result?,
+            facts,
         })
     }
 
@@ -453,7 +472,10 @@ impl ExecutionExchangeRegistry {
             }
             Ok((verdict, bytes))
         };
-        let (verdict, bytes) = received().map_err(|failure| owner.report_failure(failure))?;
+        let (verdict, bytes) = received().map_err(|failure| {
+            let original = owner.report_failure(failure);
+            owner.ingress_rejection(original)
+        })?;
         {
             let mut state = receiver.mu.lock().expect("exchange receiver");
             state.recv_request_count = state
@@ -742,9 +764,7 @@ impl ExchangeReceiverPin {
                     .unwrap_or_else(|| failure.into_execution());
                 #[cfg(novarocks_dev_controls)]
                 if let Some(scope) = owner.slots.memory_scope() {
-                    use novarocks_execution_contract::{
-                        failure::FailureProjection, local_memory::LocalMemoryLimitFacts,
-                    };
+                    use novarocks_execution_contract::local_memory::LocalMemoryLimitFacts;
                     let fact = original.failure_fact();
                     let detail = original.safe_detail_for_fact(fact);
                     if let Some(limit) = LocalMemoryLimitFacts::from_failure(fact, detail.as_str())
