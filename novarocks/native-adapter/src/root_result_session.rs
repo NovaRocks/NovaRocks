@@ -1200,19 +1200,17 @@ impl RootSessionState {
         RootCleanupProgress::Exited
     }
 
-    fn run_work<T>(&self, produce: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
-        if let Some(scope) = self.channel.memory_scope() {
-            return scope.run(produce).map_err(|_| {
-                ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(
-                    novarocks_memory::WorkPublicationError::BindingUnavailable,
-                ))
-            })?;
-        }
-        let Some(account) = self.channel.work_account() else {
+    fn run_root_memory<T>(
+        &self,
+        produce: impl FnOnce() -> ExecutionResult<T>,
+    ) -> ExecutionResult<T> {
+        let Some(scope) = self.channel.memory_scope() else {
             return produce();
         };
-        account.run_work_scope(produce).map_err(|cause| {
-            ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(cause))
+        scope.run(produce).map_err(|cause| {
+            ExecutionFailure::from_domain(novarocks_memory_failure::PooledFundingFailure(
+                novarocks_memory::PooledFundingError::Coverage(cause),
+            ))
         })?
     }
 
@@ -1285,7 +1283,7 @@ impl RootSessionState {
                 }
             }
             input.execution = InputExecution::Rendering;
-            let rendering = self.run_work(|| {
+            let rendering = self.run_root_memory(|| {
                 input
                     .encoder
                     .as_mut()
@@ -1470,7 +1468,7 @@ impl RootSessionState {
                     .as_ref()
                     .is_some_and(|proof| proof.is_for(&self.spec().contract, &types))
                 {
-                    let proof = self.run_work(|| {
+                    let proof = self.run_root_memory(|| {
                         let shared = client_types
                             .as_ref()
                             .and_then(|proof| proof.rebind_shared(types.clone()));
@@ -1561,7 +1559,7 @@ impl RootSessionState {
             if state.used != 0 {
                 return Err(RootSessionFailure::ScalarBytesWithoutRow.into());
             }
-            let bytes = self.run_work(|| {
+            let bytes = self.run_root_memory(|| {
                 let output = state.builder.as_mut().unwrap().output_at(0);
                 let written = ScalarLeafCursor::try_new(schema, BorrowedScalarLeaf::NoRows)
                     .and_then(|cursor| cursor.copy_range(0, output))
@@ -2362,7 +2360,7 @@ pub(crate) mod terminal_observation_tests {
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
         observation: &LaneShards,
     ) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
-        open_root_in_preparation_with_work(
+        open_root_in_preparation_with_memory(
             preparation,
             pool,
             spec,
@@ -2375,7 +2373,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn open_root_in_preparation_with_work(
+    pub(super) fn open_root_in_preparation_with_memory(
         preparation: &TaskPreparationContext<'_>,
         pool: &Arc<RootProducerPool>,
         spec: RootResultWriteSpec,
@@ -2392,40 +2390,36 @@ pub(crate) mod terminal_observation_tests {
             )
             .unwrap();
         child.begin_root_birth().unwrap();
-        let open = || {
-            let channel = match RootResultChannel::try_open_with_work(
-            spec, budget, limits, health,
-            crate::worker_task_execution::prepared_owner::BackendPreparationChild::root_birth_metadata_bytes(),
-                crate::root_result_reader::precredited_root_send_metadata_bytes(),
+        use crate::worker_task_execution::prepared_owner::BackendPreparationChild;
+
+        let channel = match RootResultChannel::try_open_with_memory(
+            spec,
+            budget,
+            limits,
+            health,
+            BackendPreparationChild::root_birth_metadata_bytes(),
+            crate::root_result_reader::precredited_root_send_metadata_bytes(),
             binding,
         ) {
             Ok(channel) => channel,
-            Err(error) => { child.root_birth_refused(); return Err(io_error(error)); }
-        };
-            child.record_root_birth(&channel);
-            channel
-                .bind_preparation_exit_waker(preparation.readiness_waker())
-                .unwrap_or_else(|_| panic!("one original Root exit waker"));
-            let result = RpcRootResultSession::try_open_prepared(
-                channel.clone(),
-                pool,
-                preparation,
-                &child,
-                observation,
-            );
-            if result.is_err() {
-                channel.close(RootRetentionClose::ParticipationAborted);
+            Err(error) => {
+                child.root_birth_refused();
+                return Err(io_error(error));
             }
-            result
         };
-        let Some(work) = binding.and_then(|binding| binding.delivery_account()) else {
-            return open();
-        };
-        // RPC preparation enters the Work scope. Root's fixed layout
-        // allocation still uses its explicitly funded backing inside it.
-        let result = work.run_work_scope(open).unwrap();
-        if result.is_ok() {
-            work.check_work_publication().unwrap();
+        child.record_root_birth(&channel);
+        channel
+            .bind_preparation_exit_waker(preparation.readiness_waker())
+            .unwrap_or_else(|_| panic!("one original Root exit waker"));
+        let result = RpcRootResultSession::try_open_prepared(
+            channel.clone(),
+            pool,
+            preparation,
+            &child,
+            observation,
+        );
+        if result.is_err() {
+            channel.close(RootRetentionClose::ParticipationAborted);
         }
         result
     }

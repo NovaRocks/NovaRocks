@@ -161,10 +161,7 @@ fn refund_revision_observes_ordinary_free_and_only_settled_funded_release() {
 fn funded_continuation_keeps_idle_rights_across_a_real_maintenance_request() {
     let authority = common::authority(65_536);
     let work = governed(&authority, 20_000);
-    let RequestOutcome::Granted(domain) = authority.request_domain_for_scope(&work, 2_048, 64)
-    else {
-        panic!("the original Work can fund both phases together");
-    };
+    let domain = work.create_domain(2_048).unwrap();
     let initial = work.work_committed_bytes();
     let revision = work.work_refund_revision();
 
@@ -262,115 +259,6 @@ fn ordinary_commitment_does_not_consume_shared_funding_and_prefund_refusal_is_lo
 }
 
 #[test]
-fn optional_funding_distinguishes_prospective_work_refusal_from_held_first_cause() {
-    let authority = common::authority(160 * MIB);
-    let work = governed(&authority, 100 * MIB);
-    let existing = work.create_domain(90 * MIB - OWNER_METADATA_BYTES).unwrap();
-    let before = work.work_committed_bytes();
-    let peak = work.work_peak_committed_bytes();
-    let shared = authority.root().committed_bytes();
-
-    for decision in [
-        work.create_optional_domain(20 * MIB).unwrap_err(),
-        existing.activate_optional(20 * MIB).unwrap_err(),
-    ] {
-        assert!(
-            matches!(decision, FundingAdmissionError::Declined(CapacityError::QueryLimit(refusal))
-            if refusal.requested == 20 * MIB)
-        );
-        assert_eq!(work.work_committed_bytes(), before);
-        assert_eq!(work.work_peak_committed_bytes(), peak);
-        assert_eq!(authority.root().committed_bytes(), shared);
-        assert_eq!(work.work_terminal_failure(), None);
-        assert!(!existing.snapshot().active);
-    }
-    work.check_work_publication().unwrap();
-
-    let allocator = AttributingAllocator::new(System);
-    let required = Layout::from_size_align((20 * MIB - 8) as usize, 8).unwrap();
-    let pointer = work
-        .run_work_scope(|| unsafe { allocator.alloc(required) })
-        .unwrap();
-    assert!(!pointer.is_null());
-    let first = work.check_work_publication().unwrap_err();
-    assert!(matches!(&first, CapacityError::QueryLimit(refusal)
-        if refusal.requested == 0 && refusal.committed == 110 * MIB));
-    unsafe { allocator.dealloc(pointer, required) };
-    assert_eq!(work.work_committed_bytes(), before);
-    for decision in [
-        work.create_optional_domain(20 * MIB).unwrap_err(),
-        existing.activate_optional(20 * MIB).unwrap_err(),
-    ] {
-        assert_eq!(decision, FundingAdmissionError::Failed(first.clone()));
-    }
-    assert_eq!(work.check_work_publication(), Err(first));
-}
-
-#[test]
-fn optional_funding_shared_decline_leaves_existing_backing_publishable() {
-    let authority = common::authority(100 * MIB);
-    let work = governed(&authority, 100 * MIB);
-    let sibling = governed(&authority, 100 * MIB);
-    let existing = work.create_domain(1).unwrap();
-    let shared_before = authority.root().committed_bytes();
-    sibling.prefund(100 * MIB - shared_before).unwrap();
-    let before = work.work_committed_bytes();
-    let peak = work.work_peak_committed_bytes();
-    assert!(matches!(
-        existing.activate_optional(16),
-        Err(FundingAdmissionError::Declined(
-            CapacityError::ShortageCandidate(_)
-        ))
-    ));
-    assert_eq!(work.work_committed_bytes(), before);
-    assert_eq!(work.work_peak_committed_bytes(), peak);
-    assert!(!existing.snapshot().active);
-    work.check_work_publication().unwrap();
-    assert_eq!(sibling.return_slack(16), 16);
-    assert_eq!(
-        existing.activate_optional(16).unwrap().finish().next_step,
-        Ok(())
-    );
-}
-
-#[test]
-fn optional_funding_qualifies_against_shared_pressure_from_a_sibling_work() {
-    let authority = common::authority(100 * MIB);
-    let work = governed(&authority, 100 * MIB);
-    let sibling = governed(&authority, 100 * MIB);
-    let existing = work.create_domain(1).unwrap();
-    let shared = authority.root().committed_bytes();
-    sibling.prefund(80 * MIB - shared).unwrap();
-    let allocator = AttributingAllocator::new(System);
-    let layout = Layout::from_size_align((20 * MIB - 8) as usize, 8).unwrap();
-    let pointer = sibling
-        .run_work_scope(|| unsafe { allocator.alloc(layout) })
-        .unwrap();
-    assert!(!pointer.is_null());
-    sibling.check_work_publication().unwrap();
-    assert_eq!(authority.root().committed_bytes(), 80 * MIB);
-
-    assert!(matches!(
-        work.create_optional_domain(16),
-        Err(FundingAdmissionError::Declined(
-            CapacityError::ShortageCandidate(_)
-        ))
-    ));
-    assert!(matches!(
-        existing.activate_optional(16),
-        Err(FundingAdmissionError::Declined(
-            CapacityError::ShortageCandidate(_)
-        ))
-    ));
-    work.check_work_publication().unwrap();
-    unsafe { allocator.dealloc(pointer, layout) };
-    assert_eq!(
-        existing.activate_optional(16).unwrap().finish().next_step,
-        Ok(())
-    );
-}
-
-#[test]
 fn shared_pressure_refuses_new_funding_but_preserves_work_publication() {
     let authority = common::authority(65_536);
     let work = governed(&authority, 4_096);
@@ -464,25 +352,41 @@ fn retirement_fences_original_scopes_and_releases_an_already_published_backing()
 }
 
 #[test]
-fn prebacked_credit_checks_only_work_and_refunds_after_retirement() {
-    let authority = common::authority(65_536);
-    let work = governed(&authority, 800);
-    let original = authority.root().committed_bytes();
-    let mut credit = work.reserve_already_funded(700).unwrap();
-    assert_eq!(work.work_committed_bytes(), Some(700));
-    assert_eq!(work.work_independent_funding_bytes(), Some(700));
-    let error = work.reserve_already_funded(101).unwrap_err();
-    assert!(matches!(error, CapacityError::QueryLimit(e) if e.committed == 801));
-    assert_eq!(authority.root().committed_bytes(), original);
+fn root_backing_checks_the_shared_query_limit_and_keeps_the_scope_open() {
+    let manager = LocalMemoryManager::for_worker(4096, 512, 800).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &std::sync::Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let mut credit = WorkBackingCredit::for_scope(&scope, 700).unwrap();
+    assert_eq!(query.accounted_bytes(), 700);
+    assert_eq!(pool.accounted_bytes(), 700);
+    assert_eq!(
+        credit.try_grow(101),
+        Err(PrepaidMemoryError::QueryLimit {
+            requested: 101,
+            limit: 800,
+            allocated: 700,
+        })
+    );
+    assert_eq!(query.peak_bytes(), 700);
     credit.shrink_to(500);
-    assert_eq!(work.work_committed_bytes(), Some(500));
-    assert_eq!(work.work_independent_funding_bytes(), Some(500));
-    work.retire_after_owner_exit().unwrap();
-    assert_eq!(work.work_committed_bytes(), Some(500));
-    assert_eq!(work.work_independent_funding_bytes(), Some(500));
+    assert_eq!(query.accounted_bytes(), 500);
+    drop(scope);
+    drop(query);
+    assert_eq!(manager.live_queries(), 1);
+    assert_eq!(pool.accounted_bytes(), 500);
+    assert_eq!(pool.residual_bytes(), 0);
+    credit.try_grow(1).unwrap();
+    assert_eq!(pool.accounted_bytes(), 501);
     drop(credit);
-    assert_eq!(work.work_committed_bytes(), Some(0));
-    assert_eq!(work.work_independent_funding_bytes(), Some(0));
+    assert_eq!(manager.live_queries(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), 0);
 }
 
 #[test]
@@ -543,7 +447,7 @@ fn service_backing_survives_the_creator_without_debiting_the_borrower() {
     assert!(!borrowed.is_null());
     first.check_work_publication().unwrap();
     first.retire_after_owner_exit().unwrap();
-    assert_eq!(authority.work_memory_sample().residual_records, 0);
+    assert_eq!(first.work_committed_bytes(), Some(0));
     second
         .run_work_scope(|| {
             assert_eq!(unsafe { borrowed.read() }, 0);

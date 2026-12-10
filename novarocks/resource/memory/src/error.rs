@@ -96,13 +96,6 @@ impl FundingAdmissionError {
             Self::Declined(cause) | Self::Failed(cause) => cause,
         }
     }
-
-    pub(crate) fn with_requested(self, requested: u64) -> Self {
-        match self {
-            Self::Declined(cause) => Self::Declined(cause.with_requested(requested)),
-            Self::Failed(cause) => Self::Failed(cause),
-        }
-    }
 }
 
 impl fmt::Display for FundingAdmissionError {

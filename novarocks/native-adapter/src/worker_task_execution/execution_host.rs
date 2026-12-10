@@ -779,7 +779,7 @@ impl RpcTaskExecutionHost {
                     use novarocks_execution_contract::failure::{FailureProjection, memory_reason};
                     loop {
                         let wait = node.watch_pool_decrease();
-                        let channel = novarocks_worker::root_result_channel::RootResultChannel::try_open_with_work(
+                        let channel = novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
                             novarocks_execution::runtime::task::io::RootResultWriteSpec {
                                 task: identity,
                                 contract: Arc::clone(contract),

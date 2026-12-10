@@ -18,9 +18,7 @@
 //! Work-owned comparison amount. Backing refund retains only these facts.
 use crate::domain::pooled::PoolFundingOrigin;
 use crate::error::CapacityError;
-use crate::lane::RecordRef;
 use crate::sync::{Arc, AtomicU64, Mutex, Ordering};
-use std::collections::BTreeMap;
 
 const CLOSED: u64 = 1 << 63;
 const CLEANUP_SEALED: u64 = 1 << 62;
@@ -33,7 +31,6 @@ pub(crate) enum RecordAccounting {
     Live(Arc<crate::query_pool::RecordRoute>),
     Prepaid(Arc<PoolFundingOrigin>),
     Work(WorkCommitmentRef),
-    Funding(WorkCommitmentRef),
 }
 
 #[derive(Clone, Debug)]
@@ -44,25 +41,13 @@ pub(crate) struct WorkCommitmentRef(Arc<WorkCommitment>);
 #[derive(Clone, Debug)]
 pub(crate) struct WorkAuthority(Arc<ObservationVersions>);
 
-impl PartialEq for WorkAuthority {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for WorkAuthority {}
-
 #[derive(Debug, Default)]
 struct ObservationVersions {
-    revision: AtomicU64,
     activity: AtomicU64,
     activity_epoch: AtomicU64,
     // One count covers synchronous scopes as well as cross-thread updates.
     // A completed empty turn cannot wake itself while its blocker remains.
     in_flight: AtomicU64,
-    // The source can outlive its account, but this index retains no record
-    // owner, backing, or account. Reclamation removes the exact generation.
-    sources: Mutex<BTreeMap<u32, RecordRef>>,
 }
 
 impl Default for WorkAuthority {
@@ -72,38 +57,12 @@ impl Default for WorkAuthority {
 }
 
 impl WorkAuthority {
-    pub(crate) fn revision(&self) -> u64 {
-        self.0.revision.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn note_change(&self) {
-        self.0.revision.fetch_add(1, Ordering::Release);
-    }
-
     pub(crate) fn activity_version(&self) -> u64 {
         self.0.activity.load(Ordering::Acquire)
     }
 
     pub(crate) fn activity_epoch(&self) -> u64 {
         self.0.activity_epoch.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn observation_idle(&self) -> bool {
-        self.0.in_flight.load(Ordering::Acquire) == 0
-    }
-
-    pub(crate) fn source_count(&self) -> usize {
-        self.0.sources.lock().unwrap().len()
-    }
-
-    pub(crate) fn next_source(&self, start: u32) -> Option<RecordRef> {
-        self.0
-            .sources
-            .lock()
-            .unwrap()
-            .range(start..)
-            .next()
-            .map(|(_, reference)| *reference)
     }
 
     fn begin_activity(&self) {
@@ -127,14 +86,10 @@ pub(crate) struct WorkCommitment {
     bytes: AtomicU64,
     wide_delta: AtomicU64,
     peak: AtomicU64,
-    independent_funding: AtomicU64,
     refund_revision: AtomicU64,
     coverage_faults: AtomicU64,
     authority: Option<WorkAuthority>,
-    observer_only: bool,
-    published: AtomicU64,
     scopes: AtomicU64,
-    direct_events: AtomicU64,
     pub(crate) decision: Mutex<WorkDecision>,
 }
 
@@ -145,17 +100,6 @@ pub(crate) struct WorkDecision {
 }
 
 impl WorkCommitmentRef {
-    /// The funding lane already retains a record observer. A single shared
-    /// observer per authority supplies sequence freshness, without issuing
-    /// a Work source or doing any Work commitment accounting.
-    pub(crate) fn observation_only(authority: &WorkAuthority) -> Self {
-        Self(Arc::new(WorkCommitment {
-            authority: Some(authority.clone()),
-            observer_only: true,
-            ..WorkCommitment::default()
-        }))
-    }
-
     pub(crate) fn governed(authority: &WorkAuthority) -> Self {
         Self(Arc::new(WorkCommitment {
             authority: Some(authority.clone()),
@@ -167,28 +111,12 @@ impl WorkCommitmentRef {
         &self.0
     }
 
-    pub(crate) fn same_origin(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-
     pub(crate) fn committed_bytes(&self) -> u64 {
         self.get().committed_bytes()
     }
 }
 
 impl WorkCommitment {
-    pub(crate) fn begin_funding_fact(&self) -> Option<FundingFact<'_>> {
-        if !self.observer_only {
-            return None;
-        }
-        let authority = self
-            .authority
-            .as_ref()
-            .expect("funding observer has an authority");
-        authority.0.in_flight.fetch_add(1, Ordering::AcqRel);
-        Some(FundingFact(authority))
-    }
-
     pub(crate) fn committed_bytes(&self) -> u64 {
         let state = self.bytes.load(Ordering::Acquire);
         let base = state & COMPACT_BYTES;
@@ -203,78 +131,16 @@ impl WorkCommitment {
         self.peak.load(Ordering::Acquire)
     }
 
-    pub(crate) fn belongs_to(&self, authority: &WorkAuthority) -> bool {
-        self.published.load(Ordering::Acquire) != 0
-            && self
-                .authority
-                .as_ref()
-                .is_some_and(|original| Arc::ptr_eq(&original.0, &authority.0))
-    }
-
-    pub(crate) fn publish_source(&self, reference: RecordRef) {
-        let authority = self
-            .authority
-            .as_ref()
-            .expect("Work source has an authority");
-        let previous = authority
-            .0
-            .sources
-            .lock()
-            .unwrap()
-            .insert(reference.index, reference);
-        assert!(
-            previous.is_none(),
-            "Work sources require an unindexed generation"
-        );
-        self.published.store(1, Ordering::Release);
-        self.note_observation();
-    }
-
-    pub(crate) fn forget_source(&self, reference: RecordRef) {
-        if self.published.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let authority = self
-            .authority
-            .as_ref()
-            .expect("Work source has an authority");
-        let current = authority.0.sources.lock().unwrap().remove(&reference.index);
-        assert_eq!(
-            current,
-            Some(reference),
-            "reclaim must remove the exact Work source"
-        );
-        self.note_observation();
-    }
-
-    pub(crate) fn note_observation(&self) {
-        if let Some(authority) = &self.authority {
-            authority.note_change();
-        }
-    }
-
-    pub(crate) fn observation_idle(&self) -> bool {
-        self.direct_events.load(Ordering::Acquire) == 0
-            && self.scopes.load(Ordering::Acquire) & SCOPES == 0
-    }
-
     pub(crate) fn begin_direct_event(&self) {
         if let Some(authority) = &self.authority {
             authority.begin_activity();
         }
-        self.direct_events.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(crate) fn finish_direct_event(&self) {
-        self.note_observation();
-        self.direct_events.fetch_sub(1, Ordering::Release);
         if let Some(authority) = &self.authority {
             authority.finish_activity();
         }
-    }
-
-    pub(crate) fn check_growth(&self, bytes: u64, limit: u64) -> Result<(), u64> {
-        Self::checked_charge(self.committed_bytes(), bytes, limit).map(|_| ())
     }
 
     pub(crate) fn charge(&self, bytes: u64, limit: u64) -> Result<u64, u64> {
@@ -370,19 +236,6 @@ impl WorkCommitment {
         self.refund_revision.load(Ordering::Acquire)
     }
 
-    pub(crate) fn add_independent_funding(&self, bytes: u64) {
-        self.independent_funding.fetch_add(bytes, Ordering::AcqRel);
-    }
-
-    pub(crate) fn refund_independent_funding(&self, bytes: u64) {
-        self.independent_funding.fetch_sub(bytes, Ordering::AcqRel);
-        self.refund(bytes);
-    }
-
-    pub(crate) fn independent_funding_bytes(&self) -> u64 {
-        self.independent_funding.load(Ordering::Acquire)
-    }
-
     pub(crate) fn close_scopes(&self) {
         // Actual growth and refunds can still arrive from existing scopes.
         self.bytes.fetch_or(CLOSED, Ordering::AcqRel);
@@ -452,14 +305,6 @@ impl Drop for WorkScope<'_> {
         if let Some(authority) = &self.0.authority {
             authority.finish_activity();
         }
-    }
-}
-
-pub(crate) struct FundingFact<'a>(&'a WorkAuthority);
-
-impl Drop for FundingFact<'_> {
-    fn drop(&mut self) {
-        self.0.0.in_flight.fetch_sub(1, Ordering::Release);
     }
 }
 

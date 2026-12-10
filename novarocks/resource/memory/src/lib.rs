@@ -42,7 +42,7 @@ pub mod protection;
 mod query_pool;
 pub mod snapshot;
 mod sync;
-pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, WorkBackingCredit};
+pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot};
 #[cfg(not(loom))]
 pub use account::{
     ActiveWorkScope, ScopeGrowth, StepBoundary, WorkCleanupBinding, WorkPublicationError,
@@ -62,7 +62,7 @@ pub use query_pool::{
     ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, LocalMemoryManager, MemoryConsumer,
     MemoryConsumerBytes, MemoryLimitStatus, MemoryPool, MemoryScope, MemoryScopeObservation,
     PoolDecreaseWait, PoolMemorySnapshot, PrepaidMemory, PrepaidMemoryError, QueryContext,
-    QueryMemoryError,
+    QueryMemoryError, WorkBackingCredit,
 };
 pub use snapshot::{AccountSnapshot, AuthoritySnapshot};
 
@@ -75,11 +75,7 @@ pub mod lifecycle;
 pub use lifecycle::{IoExitEvidence, TeardownError, TeardownEvidence, TransferReceipt};
 
 pub mod maintenance;
-pub use maintenance::{
-    ConstraintVersion, CoverageReceipt, DomainRequestProgress, DomainRequestStep,
-    MaintenanceReason, RecordVisitBudget, RequestOutcome, SettlementNext, SettlementProgress,
-    ShortageReceipt,
-};
+pub use maintenance::{CoverageReceipt, MaintenanceReason};
 
 pub mod bound;
 pub mod grant;

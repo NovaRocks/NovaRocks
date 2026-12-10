@@ -87,11 +87,8 @@ fn complete_quiescent_successor(authority: &MemoryAuthority) {
     // All race participants have joined. At most four members exist, so a
     // batch of eight finishes an outstanding epoch without retries. Start one
     // successor epoch to cover late frees or dropped pins behind its cursor.
-    let previous = authority.maintain(8);
-    assert!(previous.complete);
-    let successor = authority.maintain(8);
-    assert!(successor.complete);
-    assert!(successor.epoch > previous.epoch);
+    assert!(authority.maintain(8).complete);
+    assert!(authority.maintain(8).complete);
 }
 
 #[test]

@@ -17,7 +17,7 @@
 
 //! One destructor-free TLS slot; byte deltas never substitute for lifetime pins.
 // Design: ADR-0167 (docs/adr/ADR-0167-size-banded-allocation-attribution.md)
-use super::{RecordRegion, record::*, store::RecordStore, token::RecordRef};
+use super::{record::*, store::RecordStore, token::RecordRef};
 use crate::sync::Ordering;
 
 pub const SLOT_QUANTUM_BYTES: u64 = 1024 * 1024;
@@ -173,17 +173,10 @@ impl SlotCore {
             store.faults.pin_removed();
             return;
         }
-        // The retained generation protects its observer until final publication.
-        let observer = unsafe { record.observation_commitment() };
-        let funding = observer.and_then(|w| w.begin_funding_fact());
         record.tagged.fetch_add(tagged, Ordering::AcqRel);
         record.r1_small.fetch_add(small, Ordering::AcqRel);
         unsafe { record.report_live(tagged + small) };
         record.sequence.fetch_add(1, Ordering::Release);
-        if let Some(observer) = observer {
-            observer.note_observation();
-        }
-        drop(funding);
         // LAST record access. The count delta and unpin are one modification;
         // after it a reclaimer may immediately reuse this stable address.
         record
@@ -232,21 +225,10 @@ impl SlotCore {
         let residual_growth = !transfer
             && (i128::from(tagged) + i128::from(r1_small)) > 0
             && record.responsibility_class() == ResponsibilityClass::Residual;
-        // The retained generation protects its observer until final publication.
-        let observer = if store.region_for(reference.index) == Some(RecordRegion::Funding) {
-            unsafe { record.observation_commitment() }
-        } else {
-            None
-        };
-        let funding = observer.and_then(|w| w.begin_funding_fact());
         record.tagged.fetch_add(tagged, Ordering::AcqRel);
         record.r1_small.fetch_add(r1_small, Ordering::AcqRel);
         unsafe { record.report_live(tagged + r1_small) };
         record.sequence.fetch_add(1, Ordering::Release);
-        if let Some(observer) = observer {
-            observer.note_observation();
-        }
-        drop(funding);
         // LAST record access, including when count is zero during resize.
         record
             .state

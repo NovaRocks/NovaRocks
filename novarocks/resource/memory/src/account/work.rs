@@ -22,7 +22,7 @@ use crate::error::{
 };
 use crate::ids::{AccountId, PolicyVersion};
 use crate::lane::work::{WorkCommitmentRef, WorkDecision};
-use crate::lane::{RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass};
+use crate::lane::{RecordOwner, RecordRef, RecordRegion, ResponsibilityClass};
 use crate::policy::LimitDimension;
 use crate::sync::{Mutex, Ordering};
 use std::num::NonZeroU64;
@@ -139,10 +139,6 @@ impl WorkBudget {
         self.commitment.get().seal_cleanup_entry()
     }
 
-    pub(crate) fn publish_source(&self) {
-        self.commitment.get().publish_source(self.ordinary_ref);
-    }
-
     pub(crate) fn mark_retired(&self) {
         if let Some(ordinary) = self.ordinary.lock().unwrap().take() {
             ordinary.record().set_class(ResponsibilityClass::Residual);
@@ -160,28 +156,6 @@ impl WorkBudget {
     ) -> Result<(), FundingAdmissionError> {
         let mut leaf = self.commitment.get().decision.lock().unwrap();
         self.authorize_growth(owner, request, requested, growth, &mut leaf)
-    }
-
-    pub(crate) fn check_funded_attempt(
-        &self,
-        owner: &Account,
-        request: AccountId,
-        requested: u64,
-        growth: u64,
-    ) -> Result<(), FundingAdmissionError> {
-        let work = self.commitment.get();
-        let mut leaf = work.decision.lock().unwrap();
-        self.can_produce(&mut leaf)
-            .map_err(FundingAdmissionError::Failed)?;
-        if growth == 0 {
-            return Ok(());
-        }
-        work.check_growth(growth, self.limit.get())
-            .map_err(|checked| {
-                FundingAdmissionError::Declined(
-                    self.refusal(owner, request, &leaf, checked, requested, growth),
-                )
-            })
     }
 
     fn authorize_growth(
@@ -206,37 +180,6 @@ impl WorkBudget {
             leaf.revision += 1;
         }
         Ok(())
-    }
-
-    fn authorize_independent_funding(
-        &self,
-        owner: &Account,
-        bytes: u64,
-        first_backing: bool,
-    ) -> Result<(), CapacityError> {
-        let mut leaf = self.commitment.get().decision.lock().unwrap();
-        self.can_produce(&mut leaf)?;
-        if bytes == 0 {
-            return Ok(());
-        }
-        // The leaf excludes the Work stop until this published credit pins
-        // the same source that will later account for the last refund.
-        let record = owner
-            .0
-            .shared
-            .record_store
-            .store()
-            .resolve(self.ordinary_ref)
-            .expect("producing Work has its original attribution record");
-        let commitment = self.commitment.get();
-        commitment.begin_direct_event();
-        let authorized = self.authorize_growth(owner, owner.id(), bytes, bytes, &mut leaf);
-        if authorized.is_ok() {
-            commitment.add_independent_funding(bytes);
-            record.adjust_work_credit_pin(i64::from(first_backing));
-        }
-        commitment.finish_direct_event();
-        authorized.map_err(FundingAdmissionError::into_cause)
     }
 
     /// Successful physical work is accounted before deciding whether another
@@ -329,132 +272,6 @@ impl From<CapacityError> for WorkPublicationError {
         Self::Capacity(error)
     }
 }
-/// One independent, already-backed original obligation. The caller keeps it
-/// with the physical holder; this receipt cannot obtain shared funding.
-#[must_use]
-pub struct WorkBackingCredit(BackingCharge);
-
-enum BackingCharge {
-    Legacy(LegacyBackingCredit),
-    Pool {
-        credit: crate::PrepaidMemory,
-        scope: crate::MemoryScope,
-    },
-}
-
-struct LegacyBackingCredit {
-    origin: WorkCommitmentRef,
-    record_store: RecordStorePin,
-    source: RecordRef,
-    bytes: u64,
-}
-
-impl WorkBackingCredit {
-    /// The window author has already prepared actual backing. This credit
-    /// counts only that backing under the original named memory scope.
-    pub fn for_scope(
-        scope: &crate::MemoryScope,
-        bytes: u64,
-    ) -> Result<Self, crate::PrepaidMemoryError> {
-        let credit = scope.try_prepaid(bytes)?;
-        Ok(Self(BackingCharge::Pool {
-            credit,
-            scope: scope.clone(),
-        }))
-    }
-
-    pub fn bytes(&self) -> u64 {
-        match &self.0 {
-            BackingCharge::Legacy(credit) => credit.bytes,
-            BackingCharge::Pool { credit, .. } => credit.bytes(),
-        }
-    }
-
-    /// Extend the same original backing account's credit.
-    pub fn try_grow(&mut self, account: &Account, bytes: u64) -> Result<(), CapacityError> {
-        let BackingCharge::Legacy(credit) = &mut self.0 else {
-            return Err(CapacityError::Invalid {
-                detail: "pool backing credit has no Work account",
-            });
-        };
-        let work = account.0.work.as_ref().ok_or(CapacityError::Invalid {
-            detail: "account does not own a governed Work decision",
-        })?;
-        if !credit.origin.same_origin(&work.commitment) {
-            return Err(CapacityError::Invalid {
-                detail: "backing credit belongs to a different Work",
-            });
-        }
-        let total = credit
-            .bytes
-            .checked_add(bytes)
-            .ok_or(CapacityError::Invalid {
-                detail: "backing credit growth exceeds funding width",
-            })?;
-        work.authorize_independent_funding(account, bytes, credit.bytes == 0)?;
-        credit.bytes = total;
-        Ok(())
-    }
-
-    /// Extend a pool envelope by its newly admitted physical backing.
-    pub fn try_grow_pooled(&mut self, bytes: u64) -> Result<(), crate::PrepaidMemoryError> {
-        let BackingCharge::Pool { credit, scope } = &mut self.0 else {
-            panic!("legacy Work backing credit has no pool scope");
-        };
-        let addition = scope.try_prepaid(bytes)?;
-        credit.merge(addition);
-        Ok(())
-    }
-
-    /// A real reduction returns only the unused part of the original grant.
-    pub fn shrink_to(&mut self, bytes: u64) {
-        let current = self.bytes();
-        assert!(
-            bytes <= current,
-            "a backing credit cannot grow during shrink"
-        );
-        match &mut self.0 {
-            BackingCharge::Legacy(credit) => credit.shrink_to(bytes),
-            BackingCharge::Pool { credit, .. } => credit.refund(current - bytes),
-        }
-    }
-}
-
-impl LegacyBackingCredit {
-    fn shrink_to(&mut self, bytes: u64) {
-        let refund = self.bytes - bytes;
-        if refund == 0 {
-            return;
-        }
-        let record = self
-            .record_store
-            .store()
-            .resolve(self.source)
-            .expect("live credit pins its original Work record");
-        let work = self.origin.get();
-        work.begin_direct_event();
-        work.refund_independent_funding(refund);
-        record.adjust_work_credit_pin(-i64::from(bytes == 0));
-        work.finish_direct_event();
-        self.bytes = bytes;
-    }
-}
-
-impl Drop for LegacyBackingCredit {
-    fn drop(&mut self) {
-        self.shrink_to(0);
-    }
-}
-
-impl std::fmt::Debug for WorkBackingCredit {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("WorkBackingCredit")
-            .field("bytes", &self.bytes())
-            .finish_non_exhaustive()
-    }
-}
-
 /// Attribution for an operation whose original caller still owns actual exit.
 /// This binding cannot start new production or authorize a publication.
 #[cfg(not(loom))]
@@ -477,32 +294,6 @@ impl WorkCleanupBinding {
 }
 
 impl Account {
-    pub(crate) fn check_optional_funding(&self) -> Result<(), FundingAdmissionError> {
-        let work = self
-            .require_work_budget()
-            .map_err(FundingAdmissionError::Failed)?;
-        let mut leaf = work.commitment.get().decision.lock().unwrap();
-        work.can_produce(&mut leaf)
-            .map_err(FundingAdmissionError::Failed)
-    }
-
-    /// Checks the frozen Work limit after the original backing authority has
-    /// prepared its own credit. Neither parent's pool nor ledger is locked.
-    pub fn reserve_already_funded(&self, bytes: u64) -> Result<WorkBackingCredit, CapacityError> {
-        let work = self.0.work.as_ref().ok_or(CapacityError::Invalid {
-            detail: "account does not own a governed Work decision",
-        })?;
-        work.authorize_independent_funding(self, bytes, true)?;
-        Ok(WorkBackingCredit(BackingCharge::Legacy(
-            LegacyBackingCredit {
-                origin: work.commitment.clone(),
-                record_store: self.0.shared.record_store.clone(),
-                source: work.ordinary_ref,
-                bytes,
-            },
-        )))
-    }
-
     pub fn work_limit_bytes(&self) -> Option<u64> {
         self.0.work.as_ref().map(|work| work.limit.get())
     }
@@ -522,14 +313,6 @@ impl Account {
 
     pub fn work_peak_committed_bytes(&self) -> Option<u64> {
         self.0.work.as_ref().map(WorkBudget::peak_committed_bytes)
-    }
-
-    /// The portion of the Work limit funded outside the shared ledger.
-    pub fn work_independent_funding_bytes(&self) -> Option<u64> {
-        self.0
-            .work
-            .as_ref()
-            .map(|work| work.commitment.get().independent_funding_bytes())
     }
 
     pub fn work_terminal_failure(&self) -> Option<CapacityError> {

@@ -27,8 +27,7 @@ use novarocks_failure_types::{
     ResourceScope, domain, memory_reason,
 };
 use novarocks_memory::{
-    CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal, ShortageReceipt,
-    WorkPublicationError,
+    CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal, WorkPublicationError,
 };
 use std::num::NonZeroU16;
 
@@ -40,15 +39,6 @@ impl<'a> CapacityFailureProjection<'a> {
         Self(cause)
     }
 }
-/// Projects the original refusal without asserting that a receipt is fresh.
-#[derive(Clone, Copy, Debug)]
-pub struct ShortageFailureProjection<'a>(&'a ShortageReceipt);
-impl<'a> ShortageFailureProjection<'a> {
-    pub const fn new(receipt: &'a ShortageReceipt) -> Self {
-        Self(receipt)
-    }
-}
-
 /// A post-production decision has no requested allocation size or
 /// simultaneously observed physical live total.
 #[derive(Clone, Copy, Debug)]
@@ -240,12 +230,6 @@ impl FailureProjection for CapacityFailureProjection<'_> {
         }
     }
 }
-impl FailureProjection for ShortageFailureProjection<'_> {
-    fn failure_fact(&self) -> FailureFact {
-        fact(FailureClass::Resource, 7).with_resource(refusal_facts(&self.0.refusal))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,7 +296,6 @@ mod tests {
     fn refusal_measurements_survive_projection_without_guessing_account_scope() {
         use novarocks_memory::{
             AccountKind, AuthorityConfig, ExternalRef, LimitDimension, MemoryAuthority,
-            RequestOutcome,
         };
         const MIB: u64 = 1024 * 1024;
         let authority =
@@ -324,29 +307,21 @@ mod tests {
         let work = group
             .create_child(AccountKind::Work, ExternalRef::NONE)
             .unwrap();
-        let RequestOutcome::Granted(held) = authority.request_domain_for_scope(&work, 11 * MIB, 64)
-        else {
-            panic!("fixture did not acquire its original funding");
+        let held = work.create_domain(11 * MIB).unwrap();
+        let cause = work.create_domain(17 * MIB).unwrap_err();
+        let CapacityError::ShortageCandidate(ref refusal) = cause else {
+            panic!("expected the original resource-group refusal, got {cause:?}");
         };
-        let RequestOutcome::SharedShortage(receipt) =
-            authority.request_domain_for_scope(&work, 17 * MIB, 64)
-        else {
-            panic!("fixture did not produce a resource group shortage");
-        };
-        assert_eq!(receipt.refusal.constraint_account, group.id());
-        let cause = CapacityError::ShortageCandidate(receipt.refusal.clone());
+        assert_eq!(refusal.constraint_account, group.id());
         let fact = CapacityFailureProjection::new(&cause).failure_fact();
         let resource = fact.resource().unwrap();
         assert_eq!(fact.class(), FailureClass::Resource);
         assert_eq!(resource.request_scope, None);
         assert_eq!(resource.constraint_scope, None);
         assert_eq!(resource.requested, Some(17 * MIB));
-        assert_eq!(
-            resource.required_growth,
-            Some(receipt.refusal.required_growth)
-        );
+        assert_eq!(resource.required_growth, Some(refusal.required_growth));
         assert_eq!(resource.limit, Some(20 * MIB));
-        assert_eq!(resource.committed, Some(receipt.refusal.committed));
+        assert_eq!(resource.committed, Some(refusal.committed));
         held.stop_producing().unwrap();
         assert_eq!(resource.live, None);
     }

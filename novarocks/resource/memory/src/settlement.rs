@@ -21,7 +21,6 @@ use crate::{
     account::{MAX_DEPTH, Path, node_publish},
     domain::{FundingDomain, FundingState},
     error::{CapacityError, FundingAdmissionError},
-    stock::FundingScope,
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepReceipt {
@@ -36,7 +35,6 @@ pub struct StepReceipt {
 enum RefillKind {
     Ordinary,
     External,
-    OptionalScope,
 }
 
 impl FundingDomain {
@@ -158,45 +156,18 @@ impl FundingDomain {
     /// Issue new local rights under all ancestor qualifications. The amount
     /// transferred from account slack has exactly one redeeming domain.
     pub fn refill(&self, bytes: u64) -> Result<(), CapacityError> {
-        self.refill_rights(bytes, RefillKind::Ordinary, |_| Ok(()))
+        self.refill_rights(bytes, RefillKind::Ordinary)
             .map_err(|error| error.into_cause().with_requested(bytes))
-    }
-
-    /// Refill and protect optional backing from the same ledger transaction.
-    /// A prospective decline never enters or settles a production scope.
-    pub fn activate_optional(&self, bytes: u64) -> Result<FundingScope, FundingAdmissionError> {
-        let owner = self.affiliation();
-        owner.check_optional_funding()?;
-        self.refill_rights(bytes, RefillKind::OptionalScope, |state| {
-            self.activate_locked(state, 0)
-                .map_err(FundingAdmissionError::Failed)
-        })
-        .map_err(|error| {
-            if matches!(error, FundingAdmissionError::Failed(_)) {
-                // A real lifecycle failure may occur after the positive
-                // qualification and before the exact writer can enter.
-                self.trim_idle_to(0);
-            }
-            owner
-                .check_optional_funding()
-                .err()
-                .unwrap_or_else(|| error.with_requested(bytes))
-        })
     }
 
     /// Fund an increment and immediately bind it to existing external backing
     /// under the same domain lock. Idle reclamation cannot separate the two.
     pub(crate) fn refill_external(&self, bytes: u64) -> Result<(), CapacityError> {
-        self.refill_rights(bytes, RefillKind::External, |_| Ok(()))
+        self.refill_rights(bytes, RefillKind::External)
             .map_err(|error| error.into_cause().with_requested(bytes))
     }
 
-    fn refill_rights<T>(
-        &self,
-        bytes: u64,
-        kind: RefillKind,
-        ready: impl FnOnce(&mut FundingState) -> Result<T, FundingAdmissionError>,
-    ) -> Result<T, FundingAdmissionError> {
+    fn refill_rights(&self, bytes: u64, kind: RefillKind) -> Result<(), FundingAdmissionError> {
         loop {
             let account = self.affiliation();
             let path = Path::new(&account);
@@ -227,11 +198,7 @@ impl FundingDomain {
             }
             let mut states = path.requirement_locks(bytes);
             let growth = bytes.saturating_sub(states[0].as_ref().unwrap().slack);
-            let work_pressure = match kind {
-                RefillKind::OptionalScope => crate::account::WorkPressure::Optional,
-                _ => crate::account::WorkPressure::Excluded,
-            };
-            crate::account::grow_locked(&account, &path, &mut states, growth, true, work_pressure)?;
+            crate::account::grow_locked(&account, &path, &mut states, growth, true)?;
             states[0].as_mut().unwrap().slack -= bytes;
             s.authorized = s
                 .authorized
@@ -244,7 +211,7 @@ impl FundingDomain {
             if bytes != 0 {
                 self.0.lane.bump_sequence();
             }
-            return ready(&mut s);
+            return Ok(());
         }
     }
 }

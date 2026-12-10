@@ -87,8 +87,8 @@ fn byte_budget_exhaustion_preserves_residual_and_a_real_reclaim_restores_admissi
     let before_refusal = a.pressure_projection();
     assert!(
         matches!(
-            a.request_domain(&candidate, 64, 64),
-            RequestOutcome::Refused(CapacityError::MetadataExhausted {
+            candidate.create_domain(64),
+            Err(CapacityError::MetadataExhausted {
                 registry: MetadataRegistryLabel::Owners,
                 ..
             })

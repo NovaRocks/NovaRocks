@@ -102,148 +102,51 @@ fn service_residual_is_disjoint_from_query_origin_subset() {
 }
 
 #[test]
-fn ordinary_and_independent_backing_join_tree_commitment_once_through_retirement() {
-    use novarocks_memory::attribution::AttributingAllocator;
+fn ordinary_prepaid_and_independent_backing_reach_the_residual_pool_once() {
+    use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
     use std::alloc::{GlobalAlloc, Layout, System};
-    use std::num::NonZeroU64;
+    use std::sync::Arc;
 
-    const MIB: u64 = 1024 * 1024;
-    for redeem_all in [false, true] {
-        let authority = common::authority(256 * MIB);
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(200 * MIB).unwrap())
-            .unwrap();
-        work.prefund(80 * MIB + OWNER_METADATA_BYTES).unwrap();
-        let domain = work.create_domain(80 * MIB).unwrap();
-        let mut scope = domain.activate(80 * MIB).unwrap();
-        let first = scope.record_allocation(60 * MIB);
-        let remaining = redeem_all.then(|| scope.record_allocation(20 * MIB));
-        scope.finish();
-        let baseline = authority.root().committed_bytes() - 80 * MIB;
-        let credit = work.reserve_already_funded(20 * MIB).unwrap();
-        let allocator = AttributingAllocator::new(System);
-        let layout = Layout::from_size_align((25 * MIB - 8) as usize, 8).unwrap();
-        let ordinary = work
-            .run_work_scope(|| unsafe { allocator.alloc(layout) })
-            .unwrap();
-        assert!(!ordinary.is_null());
-        assert_eq!(authority.root().committed_bytes(), baseline + 80 * MIB);
-        let active = authority.pressure_projection();
-        assert!(active.classification_complete);
-        assert_eq!(active.root_committed, baseline + 125 * MIB);
-        assert_eq!(active.query_committed - OWNER_METADATA_BYTES, 125 * MIB);
-        assert_eq!(active.work_memory.query_ordinary, i128::from(25 * MIB));
-        assert_eq!(active.work_memory.query_independent, 20 * MIB);
+    let manager = LocalMemoryManager::for_worker(16_384, 4096, 8192).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let task = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let domain = PooledFundingDomain::open(&task, "KernelBacking", 2048).unwrap();
+    let window = task.try_prepaid(2048).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(1024 - ATTRIBUTION_TOKEN_BYTES, 8).unwrap();
 
-        work.retire_after_owner_exit().unwrap();
-        let residual = authority.pressure_projection();
-        let residual_payload = if redeem_all { 125 } else { 105 } * MIB;
-        assert!(residual.classification_complete);
-        assert_eq!(residual.root_committed, baseline + residual_payload);
-        assert_eq!(residual.query_committed, 0);
-        assert_eq!(
-            residual.residual_query_committed - OWNER_METADATA_BYTES,
-            residual_payload
-        );
+    let turn = domain.prepay(2048).unwrap();
+    let funded = turn.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!funded.is_null());
+    turn.check_funded().unwrap();
+    drop(turn);
+    let ordinary = task.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!ordinary.is_null());
+    assert_eq!(query.accounted_bytes(), 5120);
+    assert_eq!(pool.accounted_bytes(), 5120);
+    assert_eq!(pool.residual_bytes(), 0);
 
-        drop(credit);
-        assert_eq!(
-            authority.pressure_projection().root_committed,
-            baseline + residual_payload - 20 * MIB,
-        );
-        unsafe { allocator.dealloc(ordinary, layout) };
-        assert_eq!(
-            authority.pressure_projection().root_committed,
-            baseline + residual_payload - 45 * MIB,
-        );
-        common::free(first, 60 * MIB);
-        if let Some(remaining) = remaining {
-            common::free(remaining, 20 * MIB);
-        }
-        authority.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-        assert!(authority.maintain(64).complete);
-        assert_eq!(authority.pressure_projection().root_committed, baseline);
-        assert_eq!(authority.work_memory_sample().residual_records, 0);
-    }
-}
+    assert_eq!(domain.seal().unwrap(), 1024);
+    drop(domain);
+    assert_eq!(query.accounted_bytes(), 3072);
+    assert_eq!(pool.residual_bytes(), 1024);
+    drop(task);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), 4096);
+    assert_eq!(pool.accounted_bytes(), 4096);
 
-#[test]
-fn early_remote_refund_cannot_be_used_as_capacity_for_a_new_be_request() {
-    use novarocks_memory::RequestOutcome;
-    use novarocks_memory::attribution::AttributingAllocator;
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::num::NonZeroU64;
-    use std::sync::Barrier;
-
-    struct Backing(*mut u8);
-    // SAFETY: this token conveys exclusive release of the live allocation.
-    unsafe impl Send for Backing {}
-    impl Backing {
-        fn free(self, allocator: &AttributingAllocator<System>, layout: Layout) {
-            unsafe { allocator.dealloc(self.0, layout) };
-        }
-    }
-
-    const KIB: u64 = 1024;
-    for settled in [0, 8 * KIB] {
-        let authority = common::authority(32 << 20);
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(2 << 20).unwrap())
-            .unwrap();
-        let requester = authority
-            .create_account(AccountKind::Service, ExternalRef::NONE)
-            .unwrap();
-        let allocator = AttributingAllocator::new(System);
-        let layout = |bytes| Layout::from_size_align(bytes as usize - 8, 8).unwrap();
-        let already_live = (settled != 0).then(|| {
-            work.run_work_scope(|| unsafe { allocator.alloc(layout(settled)) })
-                .unwrap()
-        });
-        let request = 4 * KIB;
-        let limit = authority.root().committed_bytes() + OWNER_METADATA_BYTES + request + 6 * KIB;
-        authority
-            .take_capacity_writer()
-            .unwrap()
-            .set_capacity(limit)
-            .unwrap();
-
-        let (send, recv) = std::sync::mpsc::channel::<Backing>();
-        let refund_done = Barrier::new(2);
-        let measurement_done = Barrier::new(2);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                work.run_work_scope(|| {
-                    let pointer = unsafe { allocator.alloc(layout(4 * KIB)) };
-                    assert!(!pointer.is_null());
-                    send.send(Backing(pointer)).unwrap();
-                    refund_done.wait();
-                    measurement_done.wait();
-                })
-                .unwrap();
-            });
-            recv.recv().unwrap().free(&allocator, layout(4 * KIB));
-            refund_done.wait();
-            let sample = authority.pressure_projection();
-            assert_eq!(
-                sample.work_memory.query_ordinary,
-                i128::from(settled) - i128::from(4 * KIB)
-            );
-            assert!(!sample.classification_complete);
-            assert_eq!(sample.complete_query_pressure(), None);
-            assert_eq!(sample.non_evictable(0), None);
-            if settled != 0 {
-                assert!(matches!(
-                    authority.request_domain(&requester, request, 32),
-                    RequestOutcome::SettlementPending(_)
-                ));
-            }
-            measurement_done.wait();
-        });
-        let latest = authority.pressure_projection();
-        assert!(latest.classification_complete);
-        assert_eq!(latest.work_memory.query_ordinary, i128::from(settled));
-        if let Some(pointer) = already_live {
-            unsafe { allocator.dealloc(pointer, layout(settled)) };
-        }
-    }
+    drop(window);
+    assert_eq!(pool.residual_bytes(), 2048);
+    unsafe { allocator.dealloc(ordinary, layout) };
+    assert_eq!(pool.residual_bytes(), 1024);
+    unsafe { allocator.dealloc(funded, layout) };
+    assert_eq!(pool.residual_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
+    assert_eq!(allocator.snapshot().live_bytes, 0);
 }

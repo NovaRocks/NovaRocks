@@ -17,7 +17,6 @@
 
 //! Account-local balances and ordered hierarchical transactions.
 mod work;
-pub use work::WorkBackingCredit;
 use work::WorkBudget;
 #[cfg(not(loom))]
 pub use work::{
@@ -412,9 +411,6 @@ impl Account {
         drop(registry);
         self.0.members.insert(&member);
         *child.0.membership.lock().unwrap() = Some(member);
-        if let Some(work) = &child.0.work {
-            work.publish_source();
-        }
         // The node was allocated before admission; linking creates no allocation.
         Ok(child)
     }
@@ -564,15 +560,8 @@ impl Account {
         let _gates = path.shared_gates();
         qualify(self, &path, bytes, spare).map_err(FundingAdmissionError::into_cause)?;
         let mut states = path.growth_locks(bytes);
-        grow_locked(
-            self,
-            &path,
-            &mut states,
-            bytes,
-            spare,
-            WorkPressure::Excluded,
-        )
-        .map_err(FundingAdmissionError::into_cause)
+        grow_locked(self, &path, &mut states, bytes, spare)
+            .map_err(FundingAdmissionError::into_cause)
     }
     pub fn return_slack(&self, bytes: u64) -> u64 {
         // The control treasury contains only prepaid floor backing. Uncovered
@@ -594,23 +583,12 @@ impl Account {
 }
 
 // Design: ADR-0166 (docs/adr/ADR-0166-hierarchical-funding-and-stable-allocation-origins.md)
-#[derive(Clone, Copy)]
-pub(crate) enum WorkPressure<'a> {
-    Excluded,
-    Optional,
-    Node {
-        sample: Option<crate::lane::store::WorkMemorySample>,
-        observation_gap: &'a std::cell::Cell<Option<crate::lane::store::ObservationGap>>,
-    },
-}
-
 pub(crate) fn grow_locked(
     request: &Account,
     path: &Path,
     states: &mut [Option<LedgerGuard<'_>>; MAX_DEPTH],
     bytes: u64,
     spare: bool,
-    work_pressure: WorkPressure<'_>,
 ) -> Result<(), FundingAdmissionError> {
     let mut demand = bytes;
     let mut increments = [0; MAX_DEPTH];
@@ -635,63 +613,10 @@ pub(crate) fn grow_locked(
             ));
         }
         increments[i] = demand;
-        let mut committed = s.committed;
-        if !matches!(work_pressure, WorkPressure::Excluded) {
-            if let Some(work) = &node.0.work {
-                work.check_funded_attempt(node, request.id(), bytes, demand)?;
-            }
-            if root && demand != 0 {
-                let shared = &node.0.shared;
-                use crate::lane::store::ObservationGap;
-
-                let (sample, observation_gap) = match work_pressure {
-                    WorkPressure::Excluded => unreachable!("pressure qualification is enabled"),
-                    WorkPressure::Optional => {
-                        // Optional retention makes one reversible attempt. It
-                        // has no request continuation or maintenance authority.
-                        let sample = shared
-                            .record_store
-                            .store()
-                            .sample_work(&shared.work_authority);
-                        (Some(sample), None)
-                    }
-                    WorkPressure::Node {
-                        sample,
-                        observation_gap,
-                    } => (sample, Some(observation_gap)),
-                };
-                let extra = sample.ok_or(ObservationGap::NoSample).and_then(|sample| {
-                    if sample.revision != shared.work_authority.revision() {
-                        return Err(ObservationGap::Revision);
-                    }
-                    if let Some(extra) = shared.covered_work(sample) {
-                        return Ok(extra);
-                    }
-                    // Active work uses the existing conservative sum,
-                    // including already funded amounts.
-                    sample.conservative_extra(shared.work_authority.activity_epoch())
-                });
-                let extra = match extra {
-                    Ok(extra) => extra,
-                    Err(gap) => {
-                        let decision = request.refusal(node, s, bytes, false);
-                        if matches!(decision, CapacityError::ShortageCandidate(_))
-                            && let Some(observation_gap) = observation_gap
-                        {
-                            observation_gap.set(Some(gap));
-                        }
-                        return Err(FundingAdmissionError::Declined(decision));
-                    }
-                };
-                committed = committed.saturating_add(extra);
-            }
-        }
-        if demand > target.saturating_sub(committed) {
-            let mut error = request.refusal(node, s, bytes, false);
-            if let CapacityError::ShortageCandidate(ref mut refusal) = error {
-                refusal.committed = committed;
-            }
-            return Err(FundingAdmissionError::Declined(error));
+        if demand > target.saturating_sub(s.committed) {
+            return Err(FundingAdmissionError::Declined(
+                request.refusal(node, s, bytes, false),
+            ));
         }
         if i + 1 < path.len
             && let Some(parent) = states[i + 1].as_ref()
@@ -724,9 +649,6 @@ pub(crate) fn grow_locked(
         .slack
         .checked_add(bytes)
         .expect("validated slack arithmetic");
-    if bytes != 0 {
-        request.0.shared.funding_authority.note_change();
-    }
     Ok(())
 }
 
@@ -755,9 +677,6 @@ pub(crate) fn release_locked(
 
 pub(crate) fn node_publish(node: &Account, committed: u64) {
     node.0.committed.store(committed, Ordering::Release);
-    if node.0.parent.is_none() {
-        node.0.shared.publish_root_balance(committed, None, false);
-    }
 }
 pub(crate) fn qualify(
     request: &Account,

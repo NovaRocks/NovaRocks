@@ -545,6 +545,41 @@ impl PrepaidMemory {
     }
 }
 
+/// Prepaid physical backing whose holder also retains the original memory scope.
+#[derive(Debug)]
+#[must_use]
+pub struct WorkBackingCredit {
+    credit: PrepaidMemory,
+    scope: MemoryScope,
+}
+
+impl WorkBackingCredit {
+    pub fn for_scope(scope: &MemoryScope, bytes: u64) -> Result<Self, PrepaidMemoryError> {
+        Ok(Self {
+            credit: scope.try_prepaid(bytes)?,
+            scope: scope.clone(),
+        })
+    }
+
+    pub const fn bytes(&self) -> u64 {
+        self.credit.bytes()
+    }
+
+    pub fn try_grow(&mut self, bytes: u64) -> Result<(), PrepaidMemoryError> {
+        let additional = self.scope.try_prepaid(bytes)?;
+        self.credit.merge(additional);
+        Ok(())
+    }
+
+    pub fn shrink_to(&mut self, bytes: u64) {
+        assert!(
+            bytes <= self.bytes(),
+            "a backing credit cannot grow during shrink"
+        );
+        self.credit.refund(self.bytes() - bytes);
+    }
+}
+
 impl Drop for PrepaidMemory {
     fn drop(&mut self) {
         self.route.report(-(self.bytes as i64));

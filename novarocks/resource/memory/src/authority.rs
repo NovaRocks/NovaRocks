@@ -96,8 +96,6 @@ pub(crate) struct Shared {
     pub observation_only: bool,
     pub record_store: crate::lane::RecordStorePin,
     pub work_authority: crate::lane::work::WorkAuthority,
-    pub funding_authority: crate::lane::work::WorkAuthority,
-    pub unbound_funding_accounting: Arc<crate::lane::work::RecordAccounting>,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
     pub target: AtomicU64,
@@ -113,8 +111,6 @@ pub(crate) struct Shared {
     pub metadata_budget: u64,
     pub storage_bytes: AtomicU64,
     pub maintenance: Mutex<crate::maintenance::MaintenanceState>,
-    pub availability: Mutex<crate::maintenance::Availability>,
-    pub legacy_work_observation: Mutex<crate::maintenance::LegacyWorkObservation>,
 }
 #[derive(Debug)]
 /// Process-local funding assembly. Allocation facts live in the independent
@@ -160,18 +156,10 @@ impl MemoryAuthority {
             crate::lane::RecordStorePin::Global => crate::lane::MAX_RECORDS as usize,
             crate::lane::RecordStorePin::Owned(store) => store.capacity() as usize,
         };
-        let funding_authority = crate::lane::work::WorkAuthority::default();
-        let funding_observer =
-            crate::lane::work::WorkCommitmentRef::observation_only(&funding_authority);
-        let unbound_funding_accounting = Arc::new(crate::lane::work::RecordAccounting::Funding(
-            funding_observer,
-        ));
         let shared = Arc::new(Shared {
             observation_only,
             record_store,
             work_authority: crate::lane::work::WorkAuthority::default(),
-            unbound_funding_accounting,
-            funding_authority,
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
             )),
@@ -210,10 +198,6 @@ impl MemoryAuthority {
             metadata_budget: config.metadata_budget_bytes,
             storage_bytes: AtomicU64::new(0),
             maintenance: Mutex::new(crate::maintenance::MaintenanceState::default()),
-            availability: Mutex::new(crate::maintenance::Availability::default()),
-            legacy_work_observation: Mutex::new(
-                crate::maintenance::LegacyWorkObservation::default(),
-            ),
         });
         let root = Account::new_root(shared.clone());
         shared.accounts.lock().unwrap().records[0] = Some(Arc::downgrade(&root.0));
@@ -269,39 +253,13 @@ impl MemoryAuthority {
         let domains = self.shared.domains.lock().unwrap().records.len();
         let accounts = self.shared.accounts.lock().unwrap().records.len();
         let observations = self.shared.observation_lanes.lock().unwrap().span();
-        [
-            domains,
-            accounts,
-            observations,
-            store.draining_len(),
-            self.shared.work_authority.source_count(),
-        ]
-        .into_iter()
-        .try_fold(0usize, usize::checked_add)
-        .ok_or(CapacityError::Invalid {
-            detail: "maintenance registry scan bound overflows usize",
-        })
-    }
-    /// Bound one requester-owned settlement page at current registry spans.
-    /// A page never pins membership or authorizes growth.
-    pub fn settlement_page(&self, pending: usize) -> Result<usize, CapacityError> {
-        let maintenance = self.maintenance_scan_bound()?;
-        let one_request = (2 * Self::admission_visits())
-            .checked_add(self.shared.work_authority.source_count())
-            .and_then(|visits| visits.checked_add(3)); // Freshness and host recheck.
-        one_request
-            .and_then(|request| request.checked_mul(pending))
-            .and_then(|requests| maintenance.checked_add(requests))
+        [domains, accounts, observations, store.draining_len()]
+            .into_iter()
+            .try_fold(0usize, usize::checked_add)
             .ok_or(CapacityError::Invalid {
-                detail: "settlement page scan bound overflows usize",
+                detail: "maintenance registry scan bound overflows usize",
             })
     }
-
-    /// A single admission visits at most the maximum account ancestry depth.
-    pub const fn admission_visits() -> usize {
-        crate::account::MAX_DEPTH
-    }
-
     pub const fn config(&self) -> AuthorityConfig {
         self.config
     }
@@ -332,14 +290,6 @@ impl MemoryAuthority {
             .store()
             .region_bounds(crate::lane::RecordRegion::Observation);
         end - start
-    }
-
-    pub fn work_memory_sample(&self) -> crate::lane::store::WorkMemorySample {
-        let _gate = self.root.0.gate.write().unwrap();
-        self.shared
-            .record_store
-            .store()
-            .sample_work(&self.shared.work_authority)
     }
 
     pub fn live_accounts(&self) -> u32 {
@@ -438,15 +388,12 @@ impl CapacityWriter {
             });
         }
         let _gate = self.root.0.gate.write().unwrap();
-        let root = self.root.0.ledger.lock().unwrap();
         if shared.target.load(Ordering::Acquire) == target {
             return Ok(shared.capacity_revision.load(Ordering::Acquire));
         }
         let previous = shared.target.load(Ordering::Acquire);
         shared.target.store(target, Ordering::Release);
         let revision = shared.capacity_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        shared.publish_root_balance(root.committed, None, target > previous);
-        drop(root);
         drop(_gate);
         if target < previous {
             crate::maintenance::request(
@@ -656,7 +603,7 @@ mod lifetime_tests {
 #[cfg(all(test, not(loom)))]
 mod funding_record_pressure_tests {
     use super::*;
-    use crate::{FundingDomain, RequestOutcome, lane::UNATTRIBUTED_RECORDS};
+    use crate::{FundingDomain, lane::UNATTRIBUTED_RECORDS};
 
     fn authority() -> MemoryAuthority {
         let mut config = AuthorityConfig::new(4 * 1024 * 1024, 4 * 1024 * 1024, 0);
@@ -668,10 +615,8 @@ mod funding_record_pressure_tests {
     }
 
     fn grant(authority: &MemoryAuthority, budget: usize) -> FundingDomain {
-        match authority.request_domain(authority.root(), 64, budget) {
-            RequestOutcome::Granted(domain) => domain,
-            outcome => panic!("expected a funding grant, got {outcome:?}"),
-        }
+        assert!(authority.maintain(budget).complete);
+        authority.root().create_domain(64).unwrap()
     }
 
     #[test]
@@ -710,9 +655,10 @@ mod funding_record_pressure_tests {
         let lane = retained.lane().clone();
         drop(retained);
 
+        assert!(authority.maintain(budget).complete);
         assert!(matches!(
-            authority.request_domain(authority.root(), 64, budget),
-            RequestOutcome::Refused(CapacityError::MetadataExhausted {
+            authority.root().create_domain(64),
+            Err(CapacityError::MetadataExhausted {
                 registry: MetadataRegistryLabel::FundingRecords,
                 limit: 2,
             }),
@@ -731,16 +677,31 @@ mod funding_record_pressure_tests {
     }
 
     #[test]
-    fn zero_budget_leaves_funding_record_maintenance_pending() {
+    fn a_zero_visit_sweep_leaves_closed_records_for_the_maintenance_owner() {
         let authority = authority();
         let budget = authority.maintenance_scan_bound().unwrap();
-        for _ in 0..2 {
-            grant(&authority, budget).stop_producing().unwrap();
-        }
-        assert!(matches!(
-            authority.request_domain(authority.root(), 64, 0),
-            RequestOutcome::SettlementPending(coverage) if !coverage.complete
-        ));
-        grant(&authority, budget).stop_producing().unwrap();
+        let closed = grant(&authority, budget);
+        let reference = closed.lane().reference();
+        closed.stop_producing().unwrap();
+        drop(closed);
+
+        assert!(!authority.maintain(0).complete);
+        assert!(
+            authority
+                .shared
+                .record_store
+                .store()
+                .snapshot_ref(reference)
+                .is_some()
+        );
+        assert!(authority.maintain(budget).complete);
+        assert!(
+            authority
+                .shared
+                .record_store
+                .store()
+                .snapshot_ref(reference)
+                .is_none()
+        );
     }
 }

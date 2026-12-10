@@ -62,31 +62,7 @@ pub enum ResultReservationError {
 }
 pub(crate) enum RootBackingReservationError {
     Retained(ResultReservationError),
-    Work(novarocks_memory::CapacityError),
     Pool(novarocks_memory::PrepaidMemoryError),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum RootBackingSource<'a> {
-    Work(&'a novarocks_memory::Account),
-    Scope(&'a novarocks_memory::MemoryScope),
-}
-
-impl RootBackingSource<'_> {
-    pub(crate) fn reserve(
-        self,
-        bytes: usize,
-    ) -> Result<novarocks_memory::WorkBackingCredit, RootBackingReservationError> {
-        match self {
-            Self::Work(work) => work
-                .reserve_already_funded(bytes as u64)
-                .map_err(RootBackingReservationError::Work),
-            Self::Scope(scope) => {
-                novarocks_memory::WorkBackingCredit::for_scope(scope, bytes as u64)
-                    .map_err(RootBackingReservationError::Pool)
-            }
-        }
-    }
 }
 
 impl From<ResultReservationError> for RootBackingReservationError {
@@ -371,13 +347,13 @@ impl ResultRetainedBudget {
         key: ResultBufferKey,
         stream_byte_cap: usize,
         bytes: usize,
-        source: Option<RootBackingSource<'_>>,
+        scope: Option<&novarocks_memory::MemoryScope>,
     ) -> Result<ResultWriteAdmission, RootBackingReservationError> {
         let (credit, work_credit) = match self.try_reserve_root_envelope(
             key,
             stream_byte_cap,
             bytes,
-            source.map(|source| (source, bytes)),
+            scope.map(|scope| (scope, bytes)),
         ) {
             Ok(Some(grants)) => grants,
             Ok(None)
@@ -401,7 +377,7 @@ impl ResultRetainedBudget {
         key: ResultBufferKey,
         stream_byte_cap: usize,
         bytes: usize,
-        source: Option<(RootBackingSource<'_>, usize)>,
+        source: Option<(&novarocks_memory::MemoryScope, usize)>,
     ) -> Result<
         Option<(
             ResultWriteCredit,
@@ -411,7 +387,10 @@ impl ResultRetainedBudget {
     > {
         let Some(work_credit) = self.try_charge(key, stream_byte_cap, bytes, || {
             source
-                .map(|(source, backing)| source.reserve(backing))
+                .map(|(scope, backing)| {
+                    novarocks_memory::WorkBackingCredit::for_scope(scope, backing as u64)
+                        .map_err(RootBackingReservationError::Pool)
+                })
                 .transpose()
         })?
         else {
@@ -1818,61 +1797,46 @@ mod tests {
     }
 
     #[test]
-    fn result_window_credit_reclassifies_as_residual_and_refunds_once() {
-        use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
-        use std::num::NonZeroU64;
+    fn result_window_credit_keeps_the_query_live_and_refunds_exact_backing() {
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
 
         const MIB: u64 = 1 << 20;
-        let authority = MemoryAuthority::new(AuthorityConfig::new(64 * MIB, 64 * MIB, 0)).unwrap();
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(32 * MIB).unwrap())
+        let manager = LocalMemoryManager::for_worker(64 * MIB, 0, 32 * MIB).unwrap();
+        let pool = manager.pool().unwrap();
+        let query = manager.open_query(ExternalRef::new(725, 1), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Named("RootResult"),
+            )
             .unwrap();
-        let original = authority.pressure_projection();
         let key = ResultBufferKey::Task(test_task_identity(725));
         let cap = NonZeroUsize::new((24 * MIB) as usize).unwrap();
         let budget = ResultRetainedBudget::new(cap);
         let mut credit = granted_result_credit(
             budget
-                .try_reserve_root_backing(
-                    key,
-                    cap.get(),
-                    (20 * MIB) as usize,
-                    Some(RootBackingSource::Work(&work)),
-                )
+                .try_reserve_root_backing(key, cap.get(), (20 * MIB) as usize, Some(&scope))
                 .unwrap_or_else(|_| panic!("original result window must admit 20 MiB")),
         );
-        let active = authority.pressure_projection();
-        assert!(active.classification_complete);
-        assert_eq!(active.root_committed, original.root_committed + 20 * MIB);
-        assert_eq!(active.query_committed, original.query_committed + 20 * MIB);
-        assert_eq!(work.committed_bytes(), 0);
+        assert_eq!(query.accounted_bytes(), (20 * MIB) as i64);
+        assert_eq!(pool.accounted_bytes(), (20 * MIB) as i64);
         assert_eq!(budget.retained_bytes_for_test(), (20 * MIB) as usize);
+        drop(scope);
+        drop(query);
 
-        work.retire_after_owner_exit().unwrap();
-        let retired = authority.pressure_projection();
-        assert!(retired.classification_complete);
-        assert_eq!(retired.root_committed, active.root_committed);
-        assert_eq!(retired.query_committed, original.query_committed);
-        assert_eq!(
-            retired.residual_query_committed,
-            original.residual_query_committed + 20 * MIB
-        );
-
+        let held = manager.pool_snapshot().unwrap();
+        assert_eq!(held.query_contexts, 1);
+        assert_eq!(held.query_accounted_bytes, (20 * MIB) as i128);
+        assert_eq!(held.residual_bytes, 0);
         credit.shrink_to((12 * MIB) as usize).unwrap();
-        let resized = authority.pressure_projection();
-        assert_eq!(resized.root_committed, original.root_committed + 12 * MIB);
-        assert_eq!(
-            resized.residual_query_committed,
-            original.residual_query_committed + 12 * MIB
-        );
+        assert_eq!(pool.accounted_bytes(), (12 * MIB) as i64);
         assert_eq!(budget.retained_bytes_for_test(), (12 * MIB) as usize);
         drop(credit);
-        let released = authority.pressure_projection();
-        assert_eq!(released.root_committed, original.root_committed);
-        assert_eq!(
-            released.residual_query_committed,
-            original.residual_query_committed
-        );
+        assert_eq!(manager.live_queries(), 0);
+        assert_eq!(pool.accounted_bytes(), 0);
+        assert_eq!(pool.residual_bytes(), 0);
         assert_eq!(budget.retained_bytes_for_test(), 0);
     }
 

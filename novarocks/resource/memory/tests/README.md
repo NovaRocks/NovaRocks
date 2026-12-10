@@ -73,7 +73,6 @@ P00 did not run this counterexample on the old implementation.
 | P03 / V1,V2 | `step_settlement` | Workset 4 / stock 1 / allocation 1.5 covered locally; genuine E reported below quantum threshold; funded attach/settle/detach remain local |
 | P03 / V5 | `hook_contract` | Every successful, failed, miss, threshold, remote-free and late-free branch has no heap allocation, blocking lock, parent traversal or callback |
 | P03 / V4,V6 | `idle_drain` | Capacity reduction, shortage candidate and explicit reclaim all progress; no later poll required; active rights/floor protected; one static scan plus bottom-up round converges |
-| P03 / V6 | `shortage_settlement` | Previously published covered free is settled before recheck; incomplete coverage gives Pending; completed shortage carries exact versions, coverage and age; new free starts follow-up |
 | P04 / V6 | `refusal_classification` | QueryLimit, Pool, ImpossibleRequest, Closed, Invalid and MetadataExhausted remain distinct; request and constraint identities/versions survive |
 | P04 / V6 | `snapshot_consistency` | Settled commitment and active live samples are separate; classification is one committed version; no fake instantaneous full-tree sample |
 | P04 / V6 | `pressure_projection` | Historical M02a rule: handoff preserved U/N. Current rule is U=ΣC_query; actual Work teardown can lower U while reclassification preserves root C/N; residual origin is diagnostic |
@@ -199,7 +198,7 @@ MIRI_TOOLCHAIN=nightly-YYYY-MM-DD tools/ci/memory-model-checks.sh --miri
 | V7–V8 遮蔽 | `attribution_shadow`、`attribution_scope`；execution `kernel_memory_observation_tests` | 未覆盖/已封口 owner 嵌套服务与另一查询，构造/poll/Drop 不借用外层；显式 owner 优先，未覆盖 explicit 跨尺寸 resize 仍遮蔽；资金域失败保留原外层回落 |
 | V9 无效证据 | `teardown_deadlines` | 不关闭、不封口、不改资金状态；有效重试保持残留交接与真实释放 |
 | V10–V12 角色与读数 | `attribution_roles`、`attribution_hook_contract`；lib `attribution::roles` / `attribution::readout` | 表错误与显式冻结、角色 token 归属和跨线程/角色释放；锁住表时 hook 仍能完成；真实大块、R1-only小块与零字节强owner验证两区构成；真实块的buffered正负事实抵消后，独占slot pin仍保留记录，flush后才转待回收；按角色之和独立核对 |
-| V13–V14 隔离与恢复 | `lane_region_exhaustion`、`lane_exhaustion` | 真实生产记录容量的观测区占满后资金域与 request_domain 仍可授予；所有分片被 tagged、R1 small 或强句柄保留，释放后在追赶预算推出的调用界内恢复 |
+| V13–V14 隔离与恢复 | `lane_region_exhaustion`、`lane_exhaustion` | 真实生产记录容量的观测区占满后资金域仍可授予；所有分片被 tagged、R1 small 或强句柄保留，释放后在追赶预算推出的调用界内恢复 |
 | V15–V16 存储与配置 | `lane_loom`；lib `lane` / `authority` | 同一边界 segment CAS 唯一发布、旧地址稳定；配置上限不得超过资金区 |
 | V17–V18 出口 | RPC adapter `backend_metrics`；system `memory-attribution/observation-families` | 文本/JSON 保留 signed 样本、role刷新、两区状态；最终场景逐个 BE 检查256条永生记录、unknown>0、容量闭合和故障为零 |
 | V19–V20 消费者与地址安全 | execution 本地 allocator 消费者；`tools/ci/memory-model-checks.sh` | 定向覆盖真实本地 allocator；全部有界Loom和Tree Borrows Miri，模型不替代地址验证 |
