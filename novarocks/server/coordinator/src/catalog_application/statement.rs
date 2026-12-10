@@ -903,10 +903,6 @@ impl ColumnPath {
             segments: self.segments[..self.segments.len() - 1].to_vec(),
         }
     }
-
-    pub(crate) fn dotted(&self) -> String {
-        self.segments.join(".")
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
