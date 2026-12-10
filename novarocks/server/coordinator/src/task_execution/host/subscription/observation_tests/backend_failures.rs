@@ -66,7 +66,6 @@ async fn original_backend_failure(case: Case) {
     );
     let mut peer = Loopback::start().await;
     let participation = f.key.participation;
-    let task = f.input.root_binding().root();
     let descriptor = peer.descriptor(participation.worker_process_id());
     let peer_closed = matches!(case, Case::ClosedEndpoint);
     if peer_closed {

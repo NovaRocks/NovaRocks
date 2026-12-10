@@ -1334,7 +1334,6 @@ fn preinstalled_protocol(
         .map(|task| task.identity)
         .collect::<Vec<_>>();
     let participation = start.plan.graph.tasks[&root.task_id()].participation;
-    let leaf = *tasks.iter().find(|task| **task != root).unwrap();
     let mut core = Core::new(start).unwrap();
     // Pure metadata from the same public Core output, before any actual
     // Actor, Work or Backend source exists. This grants no physical capacity.

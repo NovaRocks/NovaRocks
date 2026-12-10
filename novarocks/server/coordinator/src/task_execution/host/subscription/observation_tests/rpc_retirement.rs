@@ -120,7 +120,6 @@ async fn actual_covered_rpc_abort_keeps_original_publisher_until_future_destruct
         ..f.key
     };
     let phase = f.phase(3);
-    let task = f.input.root_binding().root();
     let request = Arc::new(SubscriptionRequest {
         participation: key.participation,
         generation: key.generation,

@@ -58,7 +58,6 @@ async fn covered_subscription_blackhole_opening_exhausts_its_bounded_budget() {
     let mut peer = Loopback::start().await;
     peer.expect_covered_opening_blackhole();
     let p = f.key.participation;
-    let task = f.input.root_binding().root();
     let (control, mut driver, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))

@@ -792,7 +792,7 @@ impl OperationAcknowledgement {
         }
     }
     #[cfg(test)]
-    pub const fn transport_unknown(operation_id: TaskOperationId, kind: OperationKind) -> Self {
+    pub fn transport_unknown(operation_id: TaskOperationId, kind: OperationKind) -> Self {
         Self::from_dispatch_result(
             operation_id,
             kind,
