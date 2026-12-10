@@ -2672,10 +2672,11 @@ mod tests {
     }
 
     #[test]
-    fn quiesce_control_and_membership_round_trip() {
+    fn quiesce_control_and_receipt_round_trip() {
         use super::operation::{
-            DecodedOperation, decode_control_operation_batch, decode_quiesce_ack,
-            encode_control_operation_batch, encode_quiesce_ack, encode_quiesce_participation,
+            DecodedOperation, decode_control_operation_batch, decode_revision_quiesce_ack,
+            encode_control_operation_batch, encode_quiesce_participation,
+            encode_revision_quiesce_ack,
         };
         use novarocks_execution_contract::task_execution::operation::{
             QuiesceParticipation, QuiesceParticipationReceipt,
@@ -2699,24 +2700,22 @@ mod tests {
             matches!(&decoded[0], DecodedOperation::QuiesceParticipation(value) if value.participation() == participation)
         );
 
-        let receipt = QuiesceParticipationReceipt::new(
+        let receipt = QuiesceParticipationReceipt::new_with_fence(
             participation,
+            std::num::NonZeroU64::MIN,
             1,
-            Vec::new(),
             ParticipationState::Quiescing,
         );
-        let wire = encode_quiesce_ack(&receipt).expect("closing state encodes");
+        let wire = encode_revision_quiesce_ack(&receipt).expect("closing state encodes");
         assert_eq!(
-            decode_quiesce_ack(&wire, FieldPath::root("ack")).expect("receipt decodes"),
+            decode_revision_quiesce_ack(&wire, FieldPath::root("ack")).expect("receipt decodes"),
             receipt
         );
     }
 
     #[test]
     fn revision_quiesce_ack_round_trips_without_accepted_identities() {
-        use crate::operation::{
-            decode_quiesce_ack, decode_revision_quiesce_ack, encode_revision_quiesce_ack,
-        };
+        use crate::operation::{decode_revision_quiesce_ack, encode_revision_quiesce_ack};
         use novarocks_execution_contract::QuiesceParticipationReceipt;
         use std::num::NonZeroU64;
 
@@ -2745,10 +2744,9 @@ mod tests {
                 decode_revision_quiesce_ack(&decoded, path.clone()).unwrap(),
                 sealed
             );
-            assert!(decode_quiesce_ack(&decoded, path.clone()).is_err());
-            decoded.fence_version = 1;
+            decoded.state = novarocks::ParticipationState::Active as i32;
             assert!(decode_revision_quiesce_ack(&decoded, path.clone()).is_err());
-            decoded.fence_version = 0;
+            decoded.state = novarocks::ParticipationState::Quiescing as i32;
             decoded.fence_revision = 0;
             assert!(decode_revision_quiesce_ack(&decoded, path.clone()).is_err());
         }
@@ -3345,43 +3343,6 @@ mod tests {
         };
         failure.phase = novarocks::TaskFailurePhase::Preparation as i32;
         assert!(decode_task_status(&wire, FieldPath::root("inconsistent_history")).is_err());
-    }
-
-    #[test]
-    fn quiesce_wire_rejects_invalid_fence_state_and_membership() {
-        use super::operation::{decode_quiesce_ack, encode_quiesce_ack};
-        use novarocks_execution_contract::task_execution::operation::QuiesceParticipationReceipt;
-        let process = backend();
-        let participation_ref = participation(process);
-        let task = identity(2, 3, process);
-        let wire = encode_quiesce_ack(&QuiesceParticipationReceipt::new(
-            participation_ref,
-            1,
-            vec![task],
-            ParticipationState::Quiescing,
-        ))
-        .unwrap();
-        assert!(decode_quiesce_ack(&wire, FieldPath::root("valid")).is_ok());
-        let mut invalid = wire.clone();
-        invalid.fence_version = 0;
-        assert!(decode_quiesce_ack(&invalid, FieldPath::root("zero_fence")).is_err());
-        invalid = wire.clone();
-        invalid.state = novarocks::ParticipationState::Active as i32;
-        assert!(decode_quiesce_ack(&invalid, FieldPath::root("active_fence")).is_err());
-        invalid = wire.clone();
-        invalid
-            .accepted_tasks
-            .push(invalid.accepted_tasks[0].clone());
-        assert!(decode_quiesce_ack(&invalid, FieldPath::root("duplicate")).is_err());
-        invalid = wire.clone();
-        invalid.accepted_tasks[0] = encode_task_identity(identity(2, 3, backend()));
-        assert!(decode_quiesce_ack(&invalid, FieldPath::root("foreign_member")).is_err());
-        invalid = wire;
-        invalid.accepted_tasks = vec![
-            invalid.accepted_tasks[0].clone();
-            TransportBudget::DEFAULT.max_tasks_per_participation() + 1
-        ];
-        assert!(decode_quiesce_ack(&invalid, FieldPath::root("oversized_membership")).is_err());
     }
 
     #[test]

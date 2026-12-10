@@ -18,13 +18,10 @@
 //! The existing Apply reply grammar's allocation bounds, before prost.
 
 use super::{ResourcePreflightError, ScanResult, Value, checked_increment, finish, for_fields};
-use crate::{
-    TransportBudget,
-    domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES},
-};
+use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
 use novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
 
-/// Reuses the production batch, domain, context-membership and terminal-profile
+/// Reuses the production batch, domain and terminal-profile
 /// limits. Malformed protobuf is still interpreted only by prost. Repeated
 /// singular messages share counters because prost merges their repeated fields.
 pub fn check_operation_reply(
@@ -62,7 +59,6 @@ struct AckCounts {
     create_domains: usize,
     update_domains: usize,
     participation_domains: usize,
-    quiesce_tasks: usize,
     profile_sections: [usize; 4],
 }
 impl AckCounts {
@@ -89,16 +85,6 @@ impl AckCounts {
                 8 => for_fields(ack, |field, value| {
                     if let (5, Value::Bytes(telemetry)) = (field, value) {
                         self.telemetry(telemetry)?;
-                    }
-                    Ok(())
-                }),
-                11 => for_fields(ack, |field, value| {
-                    if let (3, Value::Bytes(_)) = (field, value) {
-                        checked_increment(
-                            &mut self.quiesce_tasks,
-                            TransportBudget::DEFAULT.max_tasks_per_participation(),
-                            "quiesce acknowledgement exceeds participation membership bound",
-                        )?;
                     }
                     Ok(())
                 }),
@@ -172,6 +158,7 @@ fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TransportBudget;
     use novarocks_proto::novarocks as wire;
     use prost::Message;
 

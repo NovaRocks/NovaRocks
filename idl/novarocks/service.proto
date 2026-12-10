@@ -1408,8 +1408,8 @@ enum ParticipationState {
 
 message QuiesceParticipationAck {
   ParticipationRef participation = 1;
-  uint64 fence_version = 2;
-  repeated TaskIdentity accepted_tasks = 3;
+  reserved 2, 3;
+  reserved "fence_version", "accepted_tasks";
   ParticipationState state = 4;
   uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
   uint64 accepted_count = 6;  // count at that cut, including retired Tasks
@@ -1663,12 +1663,6 @@ message TaskStatus {
   TaskExecutionCounters execution_counters = 11;
 }
 
-// The coordinator's observation position for one task.
-message TaskStatusCursor {
-  TaskIdentity identity = 1;
-  uint64 current_version = 2;  // 0 means never observed
-}
-
 enum ParticipationConvergenceState {
   PARTICIPATION_CONVERGENCE_STATE_UNSPECIFIED = 0;
   PARTICIPATION_CONVERGENCE_STATE_WORKER_STOPPED_AND_PARTICIPATION_FENCED = 1;
@@ -1681,43 +1675,18 @@ message ParticipationConvergenceReceipt {
   ParticipationConvergenceState state = 3;
 }
 
-// The coordinator's observation position for one exact worker context.
-message ParticipationConvergenceCursor {
-  ParticipationRef participation = 1;
-  uint64 current_version = 2;  // 0 means never observed
-}
-
 // One logical query-by-worker subscription. It is an observation channel only:
 // it creates no task and no context, freezes no task set, and owns no
 // admission, edge-open, terminal, or cancel authority. A new task joins it
 // automatically.
 message SubscribeTaskStatusRequest {
   ParticipationRef participation = 1;
-  repeated TaskStatusCursor cursors = 2;  // <= 4096
-  ParticipationConvergenceCursor participation_convergence_cursor = 3;
-  // Every subscription requires a nonzero generation. Missing or zero
-  // generation is rejected; cursor-only subscriptions have no wire mode.
+  reserved 2, 3, 5, 6, 7;
+  reserved "cursors", "participation_convergence_cursor", "task_convergence_cursors",
+           "required_identities", "quiesce_cursor";
+  // Every subscription requires a nonzero generation.
   uint64 generation = 4;
-  repeated TaskConvergenceCursor task_convergence_cursors = 5;  // <= 4096
-  repeated TaskIdentity required_identities = 6;               // <= 4096
-  QuiesceParticipationCursor quiesce_cursor = 7;
   uint64 resume_revision = 8;  // applied source prefix, zero for the first subscription
-}
-
-message TaskConvergenceCursor {
-  TaskIdentity identity = 1;
-  uint64 current_version = 2;  // 0 means never observed
-}
-
-message QuiesceParticipationCursor {
-  ParticipationRef participation = 1;
-  uint64 fence_version = 2;  // 0 means never observed
-}
-
-// Retained state for this task was reclaimed. Inside the legal request horizon
-// this cannot rebuild the task.
-message TaskGone {
-  TaskIdentity identity = 1;
 }
 
 message TaskConvergenceReceipt {
@@ -1728,23 +1697,11 @@ message TaskConvergenceReceipt {
 
 message QuiesceParticipationObservation {
   ParticipationRef participation = 1;
-  uint64 fence_version = 2;  // nonzero admission cut
-  repeated TaskIdentity accepted_tasks = 3;  // <= 4096, sorted and unique
+  reserved 2, 3;
+  reserved "fence_version", "accepted_tasks";
   ParticipationState state = 4;
   uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
   uint64 accepted_count = 6;  // count at that cut, including retired Tasks
-}
-
-message TaskStatusUnchanged {
-  TaskIdentity identity = 1;
-}
-
-message TaskConvergenceUnchanged {
-  TaskIdentity identity = 1;
-}
-
-message TaskUnknown {
-  TaskIdentity identity = 1;
 }
 
 message CatchUpComplete {
@@ -1761,15 +1718,13 @@ message ObservationBookmark {
 
 // A full immutable snapshot, never a delta that depends on a previous frame.
 message TaskStatusStreamEvent {
+  reserved 2, 6, 7, 8;
+  reserved "task_gone", "task_status_unchanged", "task_convergence_unchanged", "task_unknown";
   oneof event {
     TaskStatus task_status = 1;
-    TaskGone task_gone = 2;
     ParticipationConvergenceReceipt participation_convergence = 3;
     TaskConvergenceReceipt task_convergence = 4;
     QuiesceParticipationObservation quiesce = 5;
-    TaskStatusUnchanged task_status_unchanged = 6;
-    TaskConvergenceUnchanged task_convergence_unchanged = 7;
-    TaskUnknown task_unknown = 8;
     CatchUpComplete catch_up_complete = 9;
     ObservationBookmark bookmark = 10;
   }

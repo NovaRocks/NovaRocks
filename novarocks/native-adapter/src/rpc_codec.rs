@@ -260,12 +260,14 @@ fn operation_reply_failure(error: resource_preflight::ResourcePreflightError) ->
 }
 
 fn check_resource_shape<U: 'static>(raw: &[u8]) -> Result<(), Status> {
+    if TypeId::of::<U>() == TypeId::of::<proto::SubscribeTaskStatusRequest>() {
+        return resource_preflight::check_status_subscription(raw)
+            .map_err(|error| Status::invalid_argument(format!("RPC codec preflight: {error}")));
+    }
     let result = if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskOperationsRequest>() {
         resource_preflight::check_operation_batch(raw)
     } else if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskControlOperationsRequest>() {
         resource_preflight::check_control_operation_batch(raw)
-    } else if TypeId::of::<U>() == TypeId::of::<proto::SubscribeTaskStatusRequest>() {
-        resource_preflight::check_status_subscription(raw)
     } else {
         Ok(())
     };

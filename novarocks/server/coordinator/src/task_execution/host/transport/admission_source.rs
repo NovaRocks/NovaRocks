@@ -965,8 +965,6 @@ mod tests {
             256 * 1024 * 1024,
             2,
             512 * 1024 * 1024,
-            1,
-            2,
             std::time::Duration::from_secs(1),
         )
         .unwrap()

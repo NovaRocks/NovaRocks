@@ -163,8 +163,6 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         novarocks_task_codec::TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
         4,
         novarocks_task_codec::TransportBudget::DEFAULT.max_backend_queued_bytes(),
-        1,
-        2,
         Duration::from_secs(1),
     )
     .unwrap();

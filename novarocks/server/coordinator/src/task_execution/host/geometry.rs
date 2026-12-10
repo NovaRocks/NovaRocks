@@ -359,8 +359,6 @@ mod tests {
             TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
             6,
             TransportBudget::DEFAULT.max_backend_queued_bytes(),
-            1,
-            2,
             std::time::Duration::from_secs(1),
         )
         .unwrap();

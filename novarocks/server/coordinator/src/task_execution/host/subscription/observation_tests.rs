@@ -3038,8 +3038,6 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
                 novarocks_task_codec::TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
                 4,
                 novarocks_task_codec::TransportBudget::DEFAULT.max_backend_queued_bytes(),
-                1,
-                2,
                 Duration::from_secs(1),
             )
             .unwrap(),

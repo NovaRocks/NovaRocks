@@ -3695,8 +3695,6 @@ fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
         256 * 1024 * 1024,
         4,
         512 * 1024 * 1024,
-        1,
-        2,
         Duration::from_secs(1),
     )
     .expect("one ordinary and one control batch fit");
@@ -4694,8 +4692,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
         256 * 1024 * 1024,
         4,
         512 * 1024 * 1024,
-        1,
-        2,
         Duration::from_secs(1),
     )
     .unwrap();

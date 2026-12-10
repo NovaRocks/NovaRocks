@@ -155,8 +155,6 @@ fn budget(limits: TransportMessageLimits, target: usize) -> TransportBudget {
         defaults.max_query_backend_queued_bytes(),
         defaults.max_backend_queued_operations(),
         defaults.max_backend_queued_bytes(),
-        defaults.max_tasks_per_participation(),
-        defaults.max_active_tasks_per_backend(),
         defaults.coordinator_queue_residence(),
     )
     .unwrap()
@@ -175,8 +173,6 @@ fn minimum_windows(limits: TransportMessageLimits) -> TransportBudget {
         windows.ordinary_queued_max_bytes
             + windows.ordinary_request_max_bytes
             + windows.control_reserved_bytes,
-        initial.max_tasks_per_participation(),
-        initial.max_active_tasks_per_backend(),
         initial.coordinator_queue_residence(),
     )
     .unwrap()
@@ -195,8 +191,6 @@ fn original_queue_bound_is_required_even_when_wire_length_alone_would_fit() {
         transport.max_query_backend_queued_bytes() - 1,
         transport.max_backend_queued_operations(),
         transport.max_backend_queued_bytes(),
-        transport.max_tasks_per_participation(),
-        transport.max_active_tasks_per_backend(),
         transport.coordinator_queue_residence(),
     )
     .unwrap();

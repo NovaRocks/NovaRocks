@@ -1424,30 +1424,12 @@ impl QuiesceParticipation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuiesceParticipationReceipt {
     participation: ParticipationRef,
-    fence_version: u64,
-    accepted_tasks: Vec<TaskIdentity>,
     state: ParticipationState,
     fence_revision: Option<NonZeroU64>,
     accepted_count: u64,
 }
 
 impl QuiesceParticipationReceipt {
-    pub fn new(
-        participation: ParticipationRef,
-        fence_version: u64,
-        accepted_tasks: Vec<TaskIdentity>,
-        state: ParticipationState,
-    ) -> Self {
-        Self {
-            participation,
-            fence_version,
-            accepted_count: accepted_tasks.len() as u64,
-            accepted_tasks,
-            state,
-            fence_revision: None,
-        }
-    }
-
     /// Records the original accepted count before the source commits the fence.
     pub fn new_pending_fence(
         participation: ParticipationRef,
@@ -1456,8 +1438,6 @@ impl QuiesceParticipationReceipt {
     ) -> Self {
         Self {
             participation,
-            fence_version: 0,
-            accepted_tasks: Vec::new(),
             state,
             fence_revision: None,
             accepted_count,
@@ -1486,11 +1466,9 @@ impl QuiesceParticipationReceipt {
 
     /// Seals a count-only receipt at its first observation revision.
     pub fn with_fence_revision(mut self, revision: NonZeroU64) -> Option<Self> {
-        if self.fence_version != 0
-            || !self.accepted_tasks.is_empty()
-            || self
-                .fence_revision
-                .is_some_and(|original| original != revision)
+        if self
+            .fence_revision
+            .is_some_and(|original| original != revision)
         {
             return None;
         }
@@ -1500,12 +1478,6 @@ impl QuiesceParticipationReceipt {
 
     pub const fn participation(&self) -> ParticipationRef {
         self.participation
-    }
-    pub const fn fence_version(&self) -> u64 {
-        self.fence_version
-    }
-    pub fn accepted_tasks(&self) -> &[TaskIdentity] {
-        &self.accepted_tasks
     }
     pub const fn state(&self) -> ParticipationState {
         self.state

@@ -1177,8 +1177,6 @@ mod tests {
             256 * 1024 * 1024,
             4,
             512 * 1024 * 1024,
-            1,
-            2,
             Duration::from_secs(1),
         )
         .expect("one ordinary and one control batch fit exactly");

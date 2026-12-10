@@ -32,9 +32,9 @@ use novarocks_proto::novarocks::task_status_stream_event::Event;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
     CoveredCatchUpComplete, CoveredObservationBookmark, CoveredStatusStreamEvent,
-    CoveredStatusStreamFact, RevisionStatusSubscription, decode_covered_status_event,
-    decode_revision_status_event, decode_revision_status_subscription, encode_covered_status_event,
-    encode_revision_status_event, encode_revision_status_subscription,
+    CoveredStatusStreamFact, RevisionStatusSubscription, decode_revision_status_event,
+    decode_revision_status_subscription, encode_revision_status_event,
+    encode_revision_status_subscription,
 };
 use novarocks_task_codec::status::{decode_final_task_info, encode_final_task_info};
 use novarocks_types::identity::{
@@ -95,11 +95,11 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
     ];
     let path = FieldPath::root("frame");
     for frame in &frames {
-        let wire = encode_covered_status_event(frame).unwrap();
+        let wire = encode_revision_status_event(frame).unwrap();
         let payload = wire.encode_to_vec();
         let wire =
             novarocks_proto::novarocks::TaskStatusStreamEvent::decode(payload.as_slice()).unwrap();
-        let decoded = decode_covered_status_event(&wire, path.clone()).unwrap();
+        let decoded = decode_revision_status_event(&wire, path.clone()).unwrap();
         assert_eq!(&decoded, frame);
     }
 
@@ -107,9 +107,9 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
         source_revision: None,
         ..frames[1].clone()
     };
-    let mut wire = encode_covered_status_event(&replay).unwrap();
+    let mut wire = encode_revision_status_event(&replay).unwrap();
     assert_eq!(
-        decode_covered_status_event(&wire, path.clone()).unwrap(),
+        decode_revision_status_event(&wire, path.clone()).unwrap(),
         replay
     );
 
@@ -117,7 +117,7 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
         panic!("expected task convergence");
     };
     receipt.final_counters = None;
-    let error = decode_covered_status_event(&wire, path).unwrap_err();
+    let error = decode_revision_status_event(&wire, path).unwrap_err();
     assert!(error.to_string().contains("final_counters"));
 }
 
@@ -180,29 +180,13 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
             source_revision: Some(3),
         },
         CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new(
+            fact: CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
                 participation,
+                NonZeroU64::new(4).unwrap(),
                 1,
-                vec![task],
                 ParticipationState::Quiescing,
             )),
             source_revision: Some(4),
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::StatusUnchanged(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::TaskConvergenceUnchanged(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Unknown(task),
-            source_revision: None,
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Gone(task),
-            source_revision: Some(5),
         },
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
@@ -222,16 +206,16 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
         },
     ];
     for frame in &frames {
-        let wire = encode_covered_status_event(frame).unwrap();
-        let decoded = decode_covered_status_event(&wire, FieldPath::root("frame")).unwrap();
+        let wire = encode_revision_status_event(frame).unwrap();
+        let decoded = decode_revision_status_event(&wire, FieldPath::root("frame")).unwrap();
         assert_eq!(&decoded, frame);
     }
-    let mut zero_revision = encode_covered_status_event(&frames[0]).unwrap();
+    let mut zero_revision = encode_revision_status_event(&frames[0]).unwrap();
     zero_revision.source_revision = Some(0);
-    assert!(decode_covered_status_event(&zero_revision, FieldPath::root("zero_rev")).is_err());
-    let mut bad_bookmark = encode_covered_status_event(frames.last().unwrap()).unwrap();
+    assert!(decode_revision_status_event(&zero_revision, FieldPath::root("zero_rev")).is_err());
+    let mut bad_bookmark = encode_revision_status_event(frames.last().unwrap()).unwrap();
     bad_bookmark.source_revision = Some(6);
-    assert!(decode_covered_status_event(&bad_bookmark, FieldPath::root("bad_bookmark")).is_err());
+    assert!(decode_revision_status_event(&bad_bookmark, FieldPath::root("bad_bookmark")).is_err());
     let bad_prefix = CoveredStatusStreamEvent {
         fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
             generation: 7,
@@ -241,7 +225,7 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
         }),
         source_revision: None,
     };
-    assert!(encode_covered_status_event(&bad_prefix).is_err());
+    assert!(encode_revision_status_event(&bad_prefix).is_err());
 }
 
 #[test]
@@ -259,7 +243,7 @@ fn revision_subscription_is_exactly_participation_generation_and_revision() {
         resume_revision: u64,
     }
 
-    let (participation, task) = participation_and_task();
+    let (participation, _) = participation_and_task();
     let path = FieldPath::root("subscribe");
     for resume_revision in [0, 127, 128, u64::MAX] {
         let request = RevisionStatusSubscription {
@@ -283,12 +267,6 @@ fn revision_subscription_is_exactly_participation_generation_and_revision() {
             request
         );
         decoded.generation = 0;
-        assert!(decode_revision_status_subscription(&decoded, path.clone()).is_err());
-        decoded.generation = 10;
-        decoded.cursors.push(wire::TaskStatusCursor {
-            identity: Some(novarocks_task_codec::identity::encode_task_identity(task)),
-            current_version: 0,
-        });
         assert!(decode_revision_status_subscription(&decoded, path.clone()).is_err());
     }
 }

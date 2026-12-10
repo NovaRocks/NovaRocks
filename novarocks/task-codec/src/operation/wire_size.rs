@@ -688,21 +688,18 @@ mod tests {
         use novarocks_proto_codec::ProtocolErrorKind;
         use std::time::Duration;
 
-        // The protocol ceiling still applies before rollout configuration is tightened.
         let budget = TransportBudget::new(
-            33,
+            MAX_APPLY_BATCH_ITEMS,
             1024,
             TransportMessageLimits::DEFAULT,
             64,
             1024,
             128,
             4096,
-            1,
-            1,
             Duration::from_secs(1),
         )
         .unwrap();
-        let (participation, _) = super::super::covered_wire_tests::participation_and_task();
+        let (participation, _) = super::super::observation_test_identity();
         let ticket = AcquireParticipationAdmissionTicket::new(
             TaskOperationId::new_v7(),
             participation,

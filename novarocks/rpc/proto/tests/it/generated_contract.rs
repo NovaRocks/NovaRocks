@@ -1359,6 +1359,43 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
     let resume = subscription.get_field_by_name("resume_revision").unwrap();
     assert_eq!(resume.number(), 8);
     assert_eq!(resume.kind(), prost_reflect::Kind::Uint64);
+    assert_eq!(
+        subscription
+            .fields()
+            .map(|field| field.number())
+            .collect::<Vec<_>>(),
+        [1, 4, 8],
+    );
+    for (tag, name) in [
+        (2, "cursors"),
+        (3, "participation_convergence_cursor"),
+        (5, "task_convergence_cursors"),
+        (6, "required_identities"),
+        (7, "quiesce_cursor"),
+    ] {
+        assert!(
+            subscription
+                .reserved_ranges()
+                .any(|range| range.contains(&tag))
+        );
+        assert!(
+            subscription
+                .reserved_names()
+                .any(|reserved| reserved == name)
+        );
+    }
+    let event = pool
+        .get_message_by_name("novarocks.TaskStatusStreamEvent")
+        .unwrap();
+    for (tag, name) in [
+        (2, "task_gone"),
+        (6, "task_status_unchanged"),
+        (7, "task_convergence_unchanged"),
+        (8, "task_unknown"),
+    ] {
+        assert!(event.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(event.reserved_names().any(|reserved| reserved == name));
+    }
     for message_name in [
         "novarocks.QuiesceParticipationAck",
         "novarocks.QuiesceParticipationObservation",
@@ -1369,19 +1406,11 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
             assert_eq!(field.number(), tag);
             assert_eq!(field.kind(), prost_reflect::Kind::Uint64);
         }
+        for (tag, name) in [(2, "fence_version"), (3, "accepted_tasks")] {
+            assert!(quiesce.reserved_ranges().any(|range| range.contains(&tag)));
+            assert!(quiesce.reserved_names().any(|reserved| reserved == name));
+        }
     }
-    let convergence_cursor = subscription
-        .get_field_by_name("participation_convergence_cursor")
-        .expect("a status subscription must carry an optional context convergence cursor");
-    assert_eq!(convergence_cursor.number(), 3);
-    assert_eq!(
-        convergence_cursor
-            .kind()
-            .as_message()
-            .expect("context convergence cursor message")
-            .full_name(),
-        "novarocks.ParticipationConvergenceCursor"
-    );
 }
 
 /// A frozen exchange endpoint carries both addresses. The task identity is the

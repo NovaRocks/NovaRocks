@@ -130,41 +130,6 @@ impl TaskConvergenceReceipt {
     }
 }
 
-/// A coordinator's replay position for one exact Task identity.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct TaskConvergenceCursor {
-    identity: TaskIdentity,
-    current_version: Option<TaskConvergenceVersion>,
-}
-
-impl TaskConvergenceCursor {
-    pub const fn unobserved(identity: TaskIdentity) -> Self {
-        Self {
-            identity,
-            current_version: None,
-        }
-    }
-
-    pub const fn at(identity: TaskIdentity, version: TaskConvergenceVersion) -> Self {
-        Self {
-            identity,
-            current_version: Some(version),
-        }
-    }
-
-    pub const fn identity(self) -> TaskIdentity {
-        self.identity
-    }
-
-    pub const fn current_version(self) -> Option<TaskConvergenceVersion> {
-        self.current_version
-    }
-
-    pub const fn advanced_to(self, version: TaskConvergenceVersion) -> Self {
-        Self::at(self.identity, version)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
