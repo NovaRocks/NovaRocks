@@ -20,7 +20,7 @@ use novarocks_expression::{CompiledExprSet, CompiledRoot, StaticExprKind};
 use novarocks_expression_types::{ExprId, ExprKind, RootOrdinal, RootScope, UnitError};
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_physical_plan::{FragmentBuilder, NodeId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionArgumentType, FunctionValueType,
     PureCompileControl,
 };

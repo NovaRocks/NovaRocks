@@ -28,7 +28,7 @@ use novarocks_functions::{
     ArithmeticRowResult, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
     PreparedArithmeticRecipe, SelectedValues, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     FunctionValueType, PureCompileControl, arithmetic_result_value_type_with_op,
 };

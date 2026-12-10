@@ -24,7 +24,7 @@ use crate::{
     analysis::cte::CteId,
     planner::{logical::LogicalUnionNode, physical::required_repair_scope::RepairStateCheck},
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
 pub(in super::super) fn admits_layout(layout: &SqlMvAggregateStateTableLayout) -> bool {
     let [relation] = layout.relations.as_slice() else {

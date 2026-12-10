@@ -30,7 +30,7 @@ use arrow_array::ArrayRef;
 use arrow_array::types::{Decimal128Type, DecimalType, validate_decimal_precision_and_scale};
 use arrow_array::{Array, Decimal128Array, UInt64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::Arc;
 pub(super) fn evaluate_abs<'a>(
     input: ScalarCallInput<'_, 'a>,
@@ -200,7 +200,7 @@ mod tests {
     use super::*;
     use crate::{ConstantPolicy, ConstantPool, FunctionValueType, ScalarEvaluationInstance};
     use arrow_array::{Decimal128Array, Float32Array, Float64Array, Int8Array, Int64Array};
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     use std::{sync::Mutex, time::Duration};
 
     #[derive(Default)]

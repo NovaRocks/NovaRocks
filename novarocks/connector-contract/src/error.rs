@@ -153,8 +153,8 @@ impl ConnectorError {
     /// this inline ConnectorError remain with their original source authors.
     pub fn static_domain_backing_bytes<E>(
         detail: &'static str,
-    ) -> Result<usize, novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
-        use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    ) -> Result<usize, novarocks_scalar_types::owned_resources::layout::LayoutResourceError> {
+        use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
         let record = arc_layout(novarocks_failure_types::SharedFailureCause::record_layout::<E>())?;
         let text = novarocks_failure_types::BoundedDetail::truncating_backing_len(detail);
         text.checked_mul(2)
@@ -164,8 +164,8 @@ impl ConnectorError {
 
     /// Preserve the original pure compiler refusal, including a caller-owned
     /// source whose semantic class need not be Control or Resource.
-    pub fn compile_interruption(cause: novarocks_type_contract::CompileControlError) -> Self {
-        use novarocks_type_contract::CompileControlError;
+    pub fn compile_interruption(cause: novarocks_scalar_types::CompileControlError) -> Self {
+        use novarocks_scalar_types::CompileControlError;
         let kind = match &cause {
             CompileControlError::Cancelled => ConnectorErrorKind::Cancelled,
             CompileControlError::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,
@@ -545,7 +545,7 @@ mod domain_source_tests {
     }
     #[test]
     fn compile_interruption_keeps_original_invariant_and_has_no_retry_authority() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let raw = LayoutResourceError::SourceModel;
@@ -661,7 +661,7 @@ mod domain_source_tests {
     #[test]
     fn fixed_domain_quote_covers_actual_record_and_both_owned_diagnostics() {
         use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         const DETAIL: &str = "fixed caller-safe diagnostic";
         let error = ConnectorError::from_domain_static(
             ConnectorErrorKind::Unavailable,

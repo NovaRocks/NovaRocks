@@ -19,7 +19,7 @@ use arrow::datatypes::DataType;
 use novarocks_functions::{
     FunctionBindingRequest, FunctionId, FunctionOverloadId, FunctionResultType,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
     JSON_GROUP_REPRESENTATIVE_NAME, PureCompileControl, ValueLogicalType,
 };

@@ -20,7 +20,7 @@ use super::super::*;
 use crate::{ConstantPolicy, ConstantPool, SelectedValues, Selection};
 use arrow_array::ArrayRef;
 use arrow_buffer::{NullBuffer, i256};
-use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -171,7 +171,7 @@ fn decimal_text_exact_p_s_null_promise_and_other_cast_domains_stay_separate() {
                 FunctionValueType::try_with_logical_type(
                     data_type,
                     true,
-                    novarocks_type_contract::ValueLogicalType::Physical
+                    novarocks_scalar_types::ValueLogicalType::Physical
                 )
                 .is_err()
             );

@@ -19,7 +19,7 @@
 use std::sync::Mutex;
 
 use crate::query_execution::runtime_filter_terminal_rollup::RuntimeFilterTerminalRollup;
-use novarocks_types::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
 
 /// Immutable, query-scoped terminal convergence evidence. It is intentionally
 /// produced by the attempt that owns the execution id, never reconstructed
@@ -161,7 +161,7 @@ mod tests {
         QueryLifecycleConvergenceSnapshot, RuntimeFilterTerminalRollupSnapshot,
         RuntimeFilterTerminalRollupUnavailable,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     #[test]
     fn retains_the_latest_frozen_attempt_without_execution_authority() {

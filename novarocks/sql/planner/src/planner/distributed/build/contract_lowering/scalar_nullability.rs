@@ -351,7 +351,7 @@ mod tests {
     use novarocks_functions::{
         FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType,
     };
-    use novarocks_type_contract::{DecimalOverflowPolicy, ValueKind};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, ValueKind};
 
     #[test]
     fn row_constructor_constraint_rebinds_actual_nullability_in_original_positions() {

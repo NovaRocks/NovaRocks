@@ -29,7 +29,7 @@ use novarocks_plan_codec::{
     physical_type_v2::{EncodedTypeTable, TypeProjectionLimits, encode_type_table_sources},
 };
 use novarocks_query::session_control::{SessionToken, StatementToken};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use novarocks_workload_control::{
@@ -146,7 +146,7 @@ fn source<T>(f: impl FnOnce(&EncodedTypeTable<'_>, &[FunctionBindingInput<'_>]) 
     let mut values = Vec::new();
     let mut ids = Vec::new();
     for v in &binding.argument_types {
-        let novarocks_type_contract::FunctionArgumentType::Value(v) = v else {
+        let novarocks_scalar_types::FunctionArgumentType::Value(v) = v else {
             panic!("actual UPPER value source");
         };
         let id = u32::try_from(values.len() + 100).unwrap();

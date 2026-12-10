@@ -25,8 +25,8 @@
 
 // Design: ADR-0185 (docs/adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md)
 
-use novarocks_execution_contract::PlanNodeId;
-use novarocks_execution_contract::failure::{FailureProjection, SharedFailureCause};
+use novarocks_execution_types::PlanNodeId;
+use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -47,10 +47,10 @@ use novarocks_plan_codec::physical_package_v2::{
     decode_fragment_package_with_factory_and_funding,
 };
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-use novarocks_spi::connector::ConnectorStopView;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
+use novarocks_spi::connector::ConnectorStopView;
 
 pub use crate::type_construction::TypeConstructionError;
 
@@ -59,7 +59,7 @@ use crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints;
 use super::project_materialization::ProjectMetadataHost;
 use super::type_materialization::{TypeMaterializationHost, TypeMaterializationRefusal};
 use novarocks_execution::runtime::preparation_memory::PreparationMemoryRefusal;
-use novarocks_type_contract::MetadataRequestError;
+use novarocks_scalar_types::MetadataRequestError;
 
 /// The task facts a compiled program is specialized for.
 #[derive(Clone, Copy, Debug)]
@@ -117,7 +117,7 @@ impl Error for CompiledPackageError {
 }
 
 impl FailureProjection for CompiledPackageError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Construction(source) => source.failure_fact(),
@@ -307,23 +307,23 @@ impl<'borrow, 'control> CompiledTypeScopes<'borrow, 'control> {
 pub struct CompiledTypeScope<'borrow> {
     inner: crate::type_construction::BackendFactoryScope<'borrow>,
 }
-impl novarocks_type_contract::ValueSchemaCreationScope<TypeConstructionError>
+impl novarocks_scalar_types::ValueSchemaCreationScope<TypeConstructionError>
     for CompiledTypeScope<'_>
 {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
-        novarocks_type_contract::ValueSchemaCreationScope::storage_lifetime(&self.inner)
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
+        novarocks_scalar_types::ValueSchemaCreationScope::storage_lifetime(&self.inner)
     }
     fn request_layout(&mut self, layout: std::alloc::Layout) -> Result<(), TypeConstructionError> {
-        novarocks_type_contract::ValueSchemaCreationScope::request_layout(&mut self.inner, layout)
+        novarocks_scalar_types::ValueSchemaCreationScope::request_layout(&mut self.inner, layout)
     }
     fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), TypeConstructionError> {
-        novarocks_type_contract::ValueSchemaCreationScope::observe_opaque_upper_bound(
+        novarocks_scalar_types::ValueSchemaCreationScope::observe_opaque_upper_bound(
             &mut self.inner,
             bytes,
         )
     }
 }
-impl novarocks_type_contract::ValueSchemaCreationFactory<TypeConstructionError>
+impl novarocks_scalar_types::ValueSchemaCreationFactory<TypeConstructionError>
     for CompiledTypeScopes<'_, '_>
 {
     type Scope<'a>
@@ -335,7 +335,7 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<TypeConstructionError>
         visit: &mut dyn FnMut(std::alloc::Layout) -> Result<(), E>,
     ) -> Result<(), E>
     where
-        E: From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+        E: From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
         self.inner.visit_scope_allocation_layouts(visit)
     }
@@ -349,7 +349,7 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<TypeConstructionError>
         observe: &mut dyn FnMut(std::alloc::Layout) -> Result<(), O>,
     ) -> Result<
         Self::Scope<'_>,
-        novarocks_type_contract::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
+        novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
     > {
         Ok(CompiledTypeScope {
             inner: self.inner.begin_scope_observed(observe)?,
@@ -535,7 +535,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             .value_observation
             .as_ref()
             .map(|_| Arc::clone(validated.package()));
-        use novarocks_type_contract::ValueSchemaCreationFactory;
+        use novarocks_scalar_types::ValueSchemaCreationFactory;
         let mut temporary = type_scopes
             .begin_scope()
             .map_err(CompiledPackageError::Construction)?;
@@ -759,12 +759,12 @@ mod capability_tests {
         PureProviderProgramError,
     };
     use novarocks_execution::runtime::mem_tracker::{MemTracker, MemTrackerLimitExceeded};
-    use novarocks_execution_contract::failure::{FailureClass, RepresentationBoundary, domain};
+    use novarocks_execution_types::failure::{FailureClass, RepresentationBoundary, domain};
     use novarocks_physical_plan::NodeId;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     use novarocks_spi::connector::{
         ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath,
     };
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 
     fn provider(error: PureProviderProgramError<ConnectorCodecError>) -> CompiledPackageError {
         provider_preparation_failure(ProviderPreparationError::Read {
@@ -996,7 +996,7 @@ mod capability_tests {
 
     #[test]
     fn invalid_compiler_content_is_not_a_capability_refusal() {
-        use novarocks_execution_contract::failure::FailureClass;
+        use novarocks_execution_types::failure::FailureClass;
         use novarocks_local_compiler::FragmentCompileError;
         let unsupported = CompiledPackageError::Compile(FragmentCompileError::Unsupported {
             node: Some(NodeId::new(7)),
@@ -1008,7 +1008,7 @@ mod capability_tests {
         );
         assert_eq!(
             unsupported.failure_fact().reason().domain(),
-            novarocks_execution_contract::failure::domain::LOCAL_COMPILER.get()
+            novarocks_execution_types::failure::domain::LOCAL_COMPILER.get()
         );
         assert_eq!(unsupported.failure_fact().reason().code(), 1);
         assert!(

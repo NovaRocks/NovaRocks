@@ -403,7 +403,7 @@ struct Witness {
     _last: Arc<()>,
     _original: ValueTypeStorageLifetime,
 }
-impl novarocks_type_contract::ValueTypeStorageHold for Witness {}
+impl novarocks_scalar_types::ValueTypeStorageHold for Witness {}
 struct WitnessOwner {
     actual: Box<dyn InputConstructionOwner>,
     storage: ValueTypeStorageLifetime,

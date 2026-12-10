@@ -36,7 +36,7 @@ use arrow::{
 };
 use novarocks_failure_types::FailureProjection;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{
     ValueError, decode::ValueConversionContext, reachability::ReachableRows,
 };

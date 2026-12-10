@@ -24,7 +24,7 @@ use novarocks_connector_contract::{
     ConnectorReadRelationRecipeDraft, ConnectorValueType, FrozenConnectorRead, FrozenConnectorScan,
     ScanColumnId, StaticScanAssignment, TupleDomain,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileControlError, CompilePhase, ControlShape,
     EvaluationDemand, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl, SemanticParameterId, SemanticParameterKey, SemanticParameterRef,
@@ -309,13 +309,13 @@ fn let_control_fixture(
     let value_field_root_0 = builder.root_definition(
         node,
         root,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     let value_field_root_1 = builder.root_definition(
         node,
         left,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -415,7 +415,7 @@ struct FailureControl {
 }
 impl PureCompileControl for FailureControl {
     fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         self.work.lock().unwrap().push(units);
         if !self.positive_only || units > 0 {
             Err(self.failure.clone())
@@ -500,7 +500,7 @@ fn package_control_checks_correspondence_without_claiming_literal_content_identi
         unreachable!()
     };
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
             .unwrap();
     assert_eq!(
         constants
@@ -535,7 +535,7 @@ fn package_control_checks_correspondence_without_claiming_literal_content_identi
         unreachable!()
     };
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
             .unwrap();
     assert_eq!(
         package
@@ -565,7 +565,7 @@ fn package_control_checks_correspondence_without_claiming_literal_content_identi
 
 #[test]
 fn package_preserves_actual_case_branch_guards_and_root_occurrences() {
-    use novarocks_type_contract::GuardKind;
+    use novarocks_scalar_types::GuardKind;
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let mut builder = FragmentBuilder::new(FragmentId::new(83));
     let node = builder.reserve_node_id().unwrap();
@@ -686,7 +686,7 @@ fn package_preserves_actual_case_branch_guards_and_root_occurrences() {
         assert_eq!(region.parent, Some(invocation.context.region));
         assert_eq!(
             region.guard,
-            Some(novarocks_type_contract::RegionGuard { owner, kind: guard })
+            Some(novarocks_scalar_types::RegionGuard { owner, kind: guard })
         );
     }
     assert_eq!(flow.uses()[&independent].definition, condition);
@@ -1317,7 +1317,7 @@ fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
     let mut input = package_input(fragment.clone(), &mut fixture_constants);
     input.cuts = fragment_cuts(&plan, fragment.id()).unwrap();
     let mut constant_work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
             .unwrap();
     input.constants =
         crate::project_fragment_constants_observed(plan.constants(), &fragment, &mut constant_work)
@@ -1358,7 +1358,7 @@ fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
     );
 }
 
-fn parameter_fragment(reference: novarocks_type_contract::SemanticParameterRef) -> Fragment {
+fn parameter_fragment(reference: novarocks_scalar_types::SemanticParameterRef) -> Fragment {
     parameter_occurrences_fragment(reference, 1)
 }
 
@@ -1367,14 +1367,14 @@ fn parameter_fragment(reference: novarocks_type_contract::SemanticParameterRef) 
 #[derive(Clone, Copy)]
 struct ParameterClaimSpec {
     reference: SemanticParameterRef,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 }
 
 fn parameter_occurrences_fragment(reference: SemanticParameterRef, occurrences: u32) -> Fragment {
     let claims = vec![
         ParameterClaimSpec {
             reference,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         };
         occurrences as usize
     ];
@@ -1387,7 +1387,7 @@ fn parameter_fragment_with_claims(
     keep_legacy_metadata: bool,
 ) -> Fragment {
     use novarocks_expression_types::{DefinitionControl, ExpressionCallClaim, RootScope};
-    use novarocks_type_contract::CompileCheckpoints;
+    use novarocks_scalar_types::CompileCheckpoints;
     assert!(!claims.is_empty());
     let mut builder = FragmentBuilder::new(FragmentId::new(81));
     let node = builder.reserve_node_id().unwrap();
@@ -1410,7 +1410,7 @@ fn parameter_fragment_with_claims(
                     function_id: FunctionId::try_new("test.parameter").unwrap(),
                     overload: FunctionOverloadId::try_new("test.parameter.zero").unwrap(),
                     kind: FunctionKind::Scalar,
-                    argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                    argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                         Box::default(),
                     ),
                     result_type: value_type.clone(),
@@ -1533,7 +1533,7 @@ fn parameter_unit(fragment: &Fragment) -> &novarocks_expression_types::BoundExpr
 struct FixtureUnitSource {
     _source: Arc<novarocks_expression_types::BoundExprSet>,
 }
-impl novarocks_type_contract::ValueTypeStorageHold for FixtureUnitSource {}
+impl novarocks_scalar_types::ValueTypeStorageHold for FixtureUnitSource {}
 
 fn replace_fixture_unit(
     fragment: Fragment,
@@ -1552,7 +1552,7 @@ fn candidate_fixture_unit(
     change: impl FnOnce(&mut novarocks_expression_types::UnitParts),
 ) -> Result<novarocks_expression_types::BoundExprSet, novarocks_expression_types::UnitError> {
     use novarocks_expression_types::{BoundExprSet, UnitLimits, UnitParts};
-    use novarocks_type_contract::{CompileCheckpoints, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{CompileCheckpoints, ValueTypeStorageLifetime};
     let source = fragment.nodes()[&node]
         .expressions
         .as_ref()
@@ -1763,11 +1763,11 @@ fn package_preserves_same_key_different_lexical_references_for_shared_definition
         &[
             ParameterClaimSpec {
                 reference: first,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
             ParameterClaimSpec {
                 reference: second,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
         ],
         true,
@@ -1781,13 +1781,13 @@ fn package_preserves_same_key_different_lexical_references_for_shared_definition
         (
             first.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         ),
         (
             second.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
             ),
         ),
     ])
@@ -1826,7 +1826,7 @@ fn package_preserves_same_key_different_lexical_references_for_shared_definition
     missing.parameters = SemanticParameters::try_new([(
         first.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -1841,13 +1841,13 @@ fn package_preserves_same_key_different_lexical_references_for_shared_definition
         (
             first.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         ),
         (
             second.id,
             SemanticParameterValue::StatementStartUtc(
-                novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
             ),
         ),
     ])
@@ -1862,19 +1862,19 @@ fn package_preserves_same_key_different_lexical_references_for_shared_definition
         (
             first.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         ),
         (
             second.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
             ),
         ),
         (
             SemanticParameterId::new(8),
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("Europe/London").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("Europe/London").unwrap(),
             ),
         ),
     ])
@@ -1902,7 +1902,7 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
         legacy,
         &[ParameterClaimSpec {
             reference: active,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         }],
         true,
     );
@@ -1910,7 +1910,7 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
     input.parameters = SemanticParameters::try_new([(
         active.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
         ),
     )])
     .unwrap();
@@ -1948,7 +1948,7 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
     let snapshot = SemanticParameters::try_new([(
         active.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
         ),
     )])
     .unwrap();
@@ -1968,7 +1968,7 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
     input.parameters = SemanticParameters::try_new([(
         legacy.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -1997,7 +1997,7 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
 
 #[test]
 fn package_parameters_are_the_exact_call_dependency_closure() {
-    use novarocks_type_contract::{SemanticParameterKey, SemanticParameterRef};
+    use novarocks_scalar_types::{SemanticParameterKey, SemanticParameterRef};
     let reference = SemanticParameterRef {
         id: SemanticParameterId::new(u32::MAX),
         expected_key: SemanticParameterKey::TimeZone,
@@ -2006,7 +2006,7 @@ fn package_parameters_are_the_exact_call_dependency_closure() {
     let parameters = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
         ),
     )])
     .unwrap();
@@ -2019,20 +2019,20 @@ fn package_parameters_are_the_exact_call_dependency_closure() {
     assert_eq!(
         input.parameters.require(reference).unwrap(),
         &SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap()
         )
     );
     input.parameters = SemanticParameters::try_new([
         (
             reference.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
             ),
         ),
         (
             SemanticParameterId::new(1),
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         ),
     ])
@@ -2063,7 +2063,7 @@ fn package_parameters_are_the_exact_call_dependency_closure() {
     input.parameters = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+            novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
         ),
     )])
     .unwrap();
@@ -2290,7 +2290,7 @@ fn writer_package_separates_declared_value_binding_from_provider_dictionary_fact
 
 #[test]
 fn extraction_preserves_per_occurrence_decimal_policy_and_package_receipt_identity() {
-    use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+    use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let reference = SemanticParameterRef {
         id: SemanticParameterId::new(7),
@@ -2313,7 +2313,7 @@ fn extraction_preserves_per_occurrence_decimal_policy_and_package_receipt_identi
     let parameters = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -2415,7 +2415,7 @@ fn parameter_free_actual_definitions_keep_original_control_at_every_package_boun
     }
     impl PureCompileControl for Trace {
         fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+            assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
             let mut calls = self.calls.lock().unwrap();
             calls.push(units);
             match self.refusal.clone() {
@@ -2439,7 +2439,7 @@ fn parameter_free_actual_definitions_keep_original_control_at_every_package_boun
     assert!(
         trace
             .iter()
-            .filter(|&&units| units == novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK)
+            .filter(|&&units| units == novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK)
             .count()
             >= 2
     );
@@ -2529,7 +2529,7 @@ fn exact_signature_without_legacy_metadata_uses_fresh_frozen_package_authority()
         reference,
         &[ParameterClaimSpec {
             reference,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         }],
         false,
     );
@@ -2549,7 +2549,7 @@ fn exact_signature_without_legacy_metadata_uses_fresh_frozen_package_authority()
     input.parameters = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -2584,7 +2584,7 @@ mod borrowed_constructor_tests {
 }
 
 fn package_window_fragment() -> Fragment {
-    use novarocks_type_contract::{RelationCallId, RelationEffectContext};
+    use novarocks_scalar_types::{RelationCallId, RelationEffectContext};
     let mut builder = FragmentBuilder::new(FragmentId::new(81));
     let input = builder.reserve_node_id().unwrap();
     builder
@@ -2605,7 +2605,7 @@ fn package_window_fragment() -> Fragment {
         FunctionId::try_new("test.package.window").unwrap(),
         FunctionOverloadId::try_new("test.package.window.zero").unwrap(),
         FunctionKind::Window,
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         value_type,
     );
     let properties = builder.node_output_properties(input).unwrap().clone();
@@ -2668,7 +2668,7 @@ fn package_window_fragment() -> Fragment {
                 site,
                 context,
                 materialized_writer_input: None,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 effects: CallEffects {
                     value_stability: FunctionVolatility::Immutable,
                     own_row_error: FunctionIntrinsicRowError::NotRowEvaluated,

@@ -608,7 +608,7 @@ fn validate_legacy_topn_boundary_contract(
     ) && !matches!(
         data_type,
         DataType::FixedSizeBinary(width)
-            if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH
+            if *width == novarocks_scalar_types::LARGEINT_BYTE_WIDTH
     ) {
         return Err(AggregateTopNBoundaryError::UnsupportedOrderKeyType {
             actual: topn_type_description(data_type),
@@ -839,7 +839,7 @@ pub(crate) fn visit_key_read_page<'a>(
             visit!(TimestampNanosecondArray, OrderedScalarRef::Timestamp)
         }
         DataType::FixedSizeBinary(width)
-            if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH =>
+            if *width == novarocks_scalar_types::LARGEINT_BYTE_WIDTH =>
         {
             let array = array
                 .as_any()
@@ -945,7 +945,7 @@ fn scalar_from_group_array(
         }
         DataType::Decimal128(_, _) => primitive!(Decimal128Array, Decimal128),
         DataType::FixedSizeBinary(width)
-            if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH =>
+            if *width == novarocks_scalar_types::LARGEINT_BYTE_WIDTH =>
         {
             require_exact_array_type(expected, array)?;
             let array = array
@@ -1224,7 +1224,7 @@ mod tests {
                 vec![OrderedScalar::Int64(4), OrderedScalar::Int64(-2)],
             ),
             (
-                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
                 vec![OrderedScalar::LargeInt(4), OrderedScalar::LargeInt(-2)],
             ),
             (
@@ -1437,7 +1437,7 @@ mod tests {
                 OrderedScalar::Int64(-2),
             ),
             (
-                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
                 largeint,
                 OrderedScalar::LargeInt(-2),
             ),

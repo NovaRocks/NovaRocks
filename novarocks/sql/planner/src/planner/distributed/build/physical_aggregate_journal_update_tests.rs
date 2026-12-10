@@ -22,7 +22,7 @@ use super::super::lowered_draft::{
 };
 use super::*;
 use novarocks_functions::FunctionResultType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ExpressionEffects, FunctionArgumentEvaluation, FunctionFailureBehavior,
     FunctionIntrinsicRowError, FunctionVolatility, PureCompileControl,
 };

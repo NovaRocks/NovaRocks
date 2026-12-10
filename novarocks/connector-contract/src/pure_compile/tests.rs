@@ -19,7 +19,7 @@ use super::*;
 use crate::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, ValueLogicalType,
 };
 use std::sync::{
@@ -50,7 +50,7 @@ struct Control {
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert_eq!(phase, CompilePhase::ProviderValidation);
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         let private = self.calls.in_hook.load(Ordering::Relaxed);
         self.work.lock().unwrap().push((private, units));
         let target = match self.target {

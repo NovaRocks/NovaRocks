@@ -369,7 +369,7 @@ mod plan_tests {
         let cols = vec![OutputColumn {
             column_id: ColumnId::UNSET,
             name: "x".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }];
@@ -393,7 +393,7 @@ mod plan_tests {
         let cols = vec![OutputColumn {
             column_id: ColumnId::UNSET,
             name: "y".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
 
             is_internal: false,
         }];
@@ -411,7 +411,7 @@ mod plan_tests {
         let cols = vec![OutputColumn {
             column_id: ColumnId::UNSET,
             name: "z".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             is_internal: false,
         }];

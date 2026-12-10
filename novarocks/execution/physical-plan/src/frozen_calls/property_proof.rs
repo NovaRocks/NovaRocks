@@ -135,26 +135,26 @@ fn source_floor_in(
             (unit.roots().len(), std::mem::size_of::<crate::ExprRoot>()),
             (
                 unit.root_use_ids().len(),
-                std::mem::size_of::<novarocks_type_contract::ExpressionUseId>(),
+                std::mem::size_of::<novarocks_scalar_types::ExpressionUseId>(),
             ),
             (
                 unit.control_flow().uses().len(),
                 std::mem::size_of::<(
-                    novarocks_type_contract::ExpressionUseId,
-                    novarocks_type_contract::ExpressionInvocation<ExprId>,
+                    novarocks_scalar_types::ExpressionUseId,
+                    novarocks_scalar_types::ExpressionInvocation<ExprId>,
                 )>(),
             ),
             (
                 unit.control_flow().regions().len(),
                 std::mem::size_of::<(
-                    novarocks_type_contract::EvaluationRegionId,
-                    novarocks_type_contract::ExpressionEvaluationRegion,
+                    novarocks_scalar_types::EvaluationRegionId,
+                    novarocks_scalar_types::ExpressionEvaluationRegion,
                 )>(),
             ),
             (
                 unit.claims().len(),
                 std::mem::size_of::<(
-                    novarocks_type_contract::ExpressionUseId,
+                    novarocks_scalar_types::ExpressionUseId,
                     novarocks_expression_types::ExpressionCallClaim,
                 )>(),
             ),
@@ -207,7 +207,7 @@ pub(super) fn source_floor(
 pub(super) enum OccurrenceSite {
     Expression {
         node: NodeId,
-        invocation: novarocks_type_contract::ExpressionUseId,
+        invocation: novarocks_scalar_types::ExpressionUseId,
     },
     Relation(PhysicalCallSite),
 }
@@ -438,7 +438,7 @@ impl FrozenFragmentCalls {
         source_retained_bytes: usize,
         projection_limits: PropertyProofProjectionLimits,
         admit: &mut dyn FnMut(
-            &novarocks_type_contract::ControlOwnedResourceFacts,
+            &novarocks_scalar_types::ControlOwnedResourceFacts,
         ) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<OccurrencePropertyProof<'a>, FrozenCallError> {
@@ -523,10 +523,9 @@ impl FrozenFragmentCalls {
             })();
             work.step()?;
             let mut facts = projected?;
-            let source_lookups = novarocks_type_contract::ControlResourceCounter::lookup_work(
-                fragment.nodes().len(),
-            )
-            .map_err(resource_error)?;
+            let source_lookups =
+                novarocks_scalar_types::ControlResourceCounter::lookup_work(fragment.nodes().len())
+                    .map_err(resource_error)?;
             facts.projection_work = facts
                 .projection_work
                 .checked_add(
@@ -584,7 +583,7 @@ impl FrozenFragmentCalls {
             }
             work.flush()?;
             if let Some(admit) = admit.as_deref_mut() {
-                let mut child = novarocks_type_contract::ControlOwnedResourceFacts::default();
+                let mut child = novarocks_scalar_types::ControlOwnedResourceFacts::default();
                 self.validate_fragment_in(
                     fragment,
                     &mut |facts| {
@@ -594,7 +593,7 @@ impl FrozenFragmentCalls {
                     work,
                 )?;
                 if admission.is_none() {
-                    let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+                    let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
                     resources.merge(child).map_err(resource_error)?;
                     resources
                         .buffer::<NodeProof>(fragment.nodes().len(), 1)

@@ -32,7 +32,7 @@ use crate::{
 use arrow::datatypes::Field;
 use novarocks_physical_plan::{ConstantPoolId, ConstantPools};
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
     arrow_data_types_exact_borrowed_observed, arrow_fields_exact_borrowed_observed,
 };

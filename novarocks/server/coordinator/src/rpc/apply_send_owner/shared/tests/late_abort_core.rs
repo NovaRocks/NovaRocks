@@ -30,16 +30,16 @@ use novarocks_attempt::{
     },
     start::{AttemptSources, AttemptStart},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::obligation::StepRegistration;
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, LogicalToAttempt, LogicalToAttemptBody,
     MonotonicInstant,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortParticipation, OperationKind, OperationOutcome, ParticipationReceipt, ParticipationState,
     SafeDetail,
 };
-use novarocks_types::WorkerProcessId;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 fn positive(value: u64) -> NonZeroU64 {

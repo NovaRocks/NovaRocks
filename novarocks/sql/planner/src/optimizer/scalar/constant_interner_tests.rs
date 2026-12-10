@@ -21,7 +21,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{Field, Int8Type};
 use novarocks_functions::{ConstantPool, ConstantValidation};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::{Arc, Mutex};
 
 struct Control {
@@ -58,8 +58,8 @@ impl PureCompileControl for Control {
     }
 }
 fn policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 1024,
             max_array_nodes: 4096,
             max_logical_elements: 1_000_000,

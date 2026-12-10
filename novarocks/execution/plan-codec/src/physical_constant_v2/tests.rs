@@ -30,7 +30,7 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
-use novarocks_type_contract::{FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 use std::{collections::HashMap, sync::Mutex};
 
 const SOURCE: usize = 1024 * 1024;

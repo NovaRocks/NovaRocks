@@ -736,7 +736,7 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
                                 arrow::datatypes::DataType::Int64,
                                 true,
                             ),
-                            novarocks_type_contract::FunctionValueType::new(
+                            novarocks_scalar_types::FunctionValueType::new(
                                 arrow::datatypes::DataType::Int64,
                                 true,
                             ),
@@ -751,7 +751,7 @@ impl novarocks_spi::connector::write_stack::ConnectorWriteControl for FakeSessio
                     StatisticsScanColumn::try_new(
                         0,
                         "v",
-                        novarocks_type_contract::FunctionValueType::new(
+                        novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Int64,
                             true,
                         ),
@@ -1220,7 +1220,7 @@ fn begin_request() -> ConnectorWriteBeginRequest {
             fields: vec![
                 novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                     arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Int64, true),
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         true,
                     ),

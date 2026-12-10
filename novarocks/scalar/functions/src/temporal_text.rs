@@ -19,7 +19,7 @@
 
 use std::fmt::{self, Write};
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     IntervalField, IntervalQualifier, PICOS_PER_DAY, PICOS_PER_SECOND, TemporalMicros,
     TemporalPrecision, TemporalType, TemporalValue,
 };

@@ -17,7 +17,7 @@
 
 //! Nominal source wire facts are never inferred from missing fields.
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, TemporalCastKind as C, TemporalSourceFacts as F, TemporalSourceOccurrence,
     TemporalSourcePlan,
 };
@@ -139,7 +139,7 @@ fn missing_unknown_reordered_duplicate_and_overdepth_wire_facts_are_rejected() {
     let mut dto = original.clone();
     dto.cast_chain = vec![
         wire::TemporalCastKind::Ordinary as i32;
-        novarocks_type_contract::MAX_CONTROL_DEPTH + 1
+        novarocks_scalar_types::MAX_CONTROL_DEPTH + 1
     ];
     cases.push(dto);
     for dto in cases {

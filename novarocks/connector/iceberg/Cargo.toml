@@ -32,6 +32,9 @@ reader-test-fixture = []
 rest-test-catalog = ["dep:tempfile"]
 
 [dependencies]
+novarocks-catalog-types.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-execution.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }
 anyhow.workspace = true
 apache-avro.workspace = true
@@ -71,8 +74,7 @@ novarocks-iceberg-functions.workspace = true
 novarocks-proto-codec.workspace = true
 novarocks-proto.workspace = true
 novarocks-spi.workspace = true
-novarocks-types.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
 
 [dev-dependencies]

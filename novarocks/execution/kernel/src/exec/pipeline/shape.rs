@@ -628,7 +628,7 @@ mod tests {
         array::{ArrayRef, Int32Array},
         datatypes::{DataType, Field},
     };
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
     use std::{
         num::NonZeroU64,
         sync::{

@@ -18,7 +18,7 @@
 use super::*;
 use crate::{ConstantPolicy, ConstantPool, RowDataError, SelectedValues, Selection};
 use arrow_schema::Field;
-use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -130,7 +130,7 @@ fn policy() -> ConstantPolicy {
 
 #[test]
 fn declared_timestamp_has_total_null_safe_comparison() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -469,7 +469,7 @@ fn recursive_json_identity_and_equality_preserve_sql_null_and_original_capacity_
     use arrow_array::{LargeBinaryArray, ListArray};
     use arrow_buffer::{NullBuffer, OffsetBuffer};
     use novarocks_failure_types::{FailureReason, domain};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         KeyRelation, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
     use std::{

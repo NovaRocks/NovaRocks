@@ -27,7 +27,7 @@ use crate::column_id::ColumnId;
 use crate::common::{BinOp, LiteralValue};
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CompileCheckpoints, CompilePhase, PureCompileControl, ValueKind,
 };
 
@@ -462,7 +462,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -482,14 +482,14 @@ mod tests {
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn string_lit(v: &str) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(v.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         }
     }
 
@@ -502,7 +502,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -529,16 +529,16 @@ mod tests {
     /// The query's same-named `a` resolved in a different, string domain.
     fn ge_a_str(v: &str) -> TypedExpr {
         let mut source = col_ref(&a());
-        source.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true);
+        source.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true);
         bin(source, BinOp::Ge, string_lit(v))
     }
 
     /// `a LIKE 'pat'`
     fn like_a(pat: &str) -> TypedExpr {
         let mut source = col_ref(&a());
-        source.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true);
+        source.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true);
         crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::Like,
+            novarocks_scalar_types::OperatorFunction::Like,
             vec![source, string_lit(pat)],
         )
     }
@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn view_rows_can_be_removed_only_by_the_initial_pure_query_prefix() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
 
         let control = crate::optimizer::test_optimizer_control();
         let mut arena = ScalarArena::new();
@@ -684,17 +684,17 @@ mod tests {
         let text = OutputColumn {
             column_id: ColumnId(2),
             name: "s".into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
             is_internal: false,
         };
         let checked = bin(
             TypedExpr {
                 kind: ExprKind::Cast {
-                    cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                    cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                     expr: novarocks_sql_parser::ast::AstBox::new(col_ref(&text)),
                     target: DataType::Int64,
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 },
                 value_type: a().value_type,
             },
@@ -745,7 +745,7 @@ mod tests {
     }
 
     fn check_varchar_ranges(layout: DataType) {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CharacterType, FunctionValueType, TrinoCastMode, ValueLayout, ValueTypeRef,
             ValueTypeStorageLifetime,
         };
@@ -774,7 +774,7 @@ mod tests {
                     value_type: bounded.clone(),
                 }),
                 target: layout.clone(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
             value_type: unbounded.clone(),
         };
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn membership_containment_keeps_later_errors_and_cannot_bypass_an_earlier_error() {
         use crate::common::binary_operator::test_predicate;
-        use novarocks_type_contract::OperatorFunction;
+        use novarocks_scalar_types::OperatorFunction;
 
         let column = col_ref(&a());
         let membership = test_predicate(

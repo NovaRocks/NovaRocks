@@ -75,7 +75,7 @@ fn input(program: &LocalProgram) -> Chunk {
 
 fn zero_program() -> Arc<LocalProgram> {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = extrema_catalog();
     let fragment = FragmentId::new(1);

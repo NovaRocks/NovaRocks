@@ -39,7 +39,7 @@ use novarocks_attempt::{
     },
 };
 use novarocks_control_runtime::history::HistoryCapture;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationConvergenceReceipt, ParticipationConvergenceState,
     ParticipationConvergenceVersion, TaskStatus,
 };

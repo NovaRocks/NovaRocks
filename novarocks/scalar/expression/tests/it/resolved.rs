@@ -89,7 +89,7 @@ fn argument_types(overload: &FunctionOverloadId) -> Vec<FunctionArgument> {
         vec![
             value(),
             FunctionArgument::Lambda {
-                parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     Box::from([input_type()]),
                 ),
                 result_type: result_type(),
@@ -201,7 +201,7 @@ impl Owner {
                 },
                 FunctionArgument::Lambda {
                     parameter_types:
-                        novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                             types.clone(),
                         ),
                     result_type: result_type(),
@@ -245,7 +245,7 @@ impl FunctionBindingResolver for Owner {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         let overload = self
             .declaration
@@ -256,7 +256,7 @@ impl FunctionBindingResolver for Owner {
             .clone();
         let selected = FunctionBindingSelection {
             overload,
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 request
                     .arguments
                     .iter()
@@ -288,7 +288,7 @@ impl FunctionBindingResolver for Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         self.declaration.effect_declaration(&selected.overload)?;
         let expected = self.arguments(&selected.overload);
@@ -297,7 +297,7 @@ impl FunctionBindingResolver for Owner {
             for (actual, expected) in request.arguments.iter().zip(&expected) {
                 if !actual.equals_observed(
                     expected,
-                    novarocks_type_contract::CompilePhase::Validate,
+                    novarocks_scalar_types::CompilePhase::Validate,
                     _control,
                 )? {
                     arguments_equal = false;

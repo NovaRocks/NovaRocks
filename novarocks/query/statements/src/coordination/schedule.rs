@@ -22,17 +22,16 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CatalogManagementMode, ExchangeEdgeId, ParticipationRef, SafeDetail, TaskIdentity,
     failure::FailureProjection,
 };
+use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 use novarocks_spi::connector::CatalogHandle;
-use novarocks_types::identity::{
-    CoordinatorProcessId, QueryExecutionId, StageId, TaskId, WorkerProcessId,
-};
 
 use crate::api::{
     BackendScanWork, CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity,
@@ -861,7 +860,7 @@ mod tests {
     }
     use super::*;
     use crate::api::{FragmentSchedulingFacts, PlanSeal, SchedulingEdgeFacts};
-    use novarocks_types::identity::{AttemptId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     fn execution(attempt: u64) -> QueryExecutionId {
         QueryExecutionId::new(QueryId::new(91, 92), AttemptId::new(attempt).unwrap()).unwrap()

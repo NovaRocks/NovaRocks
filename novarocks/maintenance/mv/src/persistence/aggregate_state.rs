@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use bytes::Bytes;
 pub use novarocks_functions::AggregateMaintenanceEncoding as AggregateStateEncoding;
 use novarocks_functions::{AggregateStateFormatIdentity, PersistentAggregateContract};
+use novarocks_scalar_types::{FunctionValueType, PartitionHashAlgorithm};
 pub(crate) use novarocks_spi::connector::AGGREGATE_STATE_LAYOUT_NAME as LAYOUT_NAME;
 pub use novarocks_spi::connector::{AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_RECORD_NAME};
 use novarocks_spi::connector::{
@@ -17,7 +18,6 @@ use novarocks_spi::connector::{
     ConnectorSnapshotRecord, ConnectorTableIdentity, ConnectorTableObjectId, DocumentIdentity,
     KeyedDocumentView, KeyedPublication, ProviderSourceType,
 };
-use novarocks_type_contract::{FunctionValueType, PartitionHashAlgorithm};
 use uuid::Uuid;
 
 use super::codec::{

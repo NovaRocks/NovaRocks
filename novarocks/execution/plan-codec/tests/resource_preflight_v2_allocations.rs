@@ -25,7 +25,7 @@ use novarocks_plan_codec::resource_preflight_v2::{
 };
 use novarocks_proto::physical_package_v2::FragmentPackage;
 use novarocks_proto::physical_type_v2::carrier_type_definition::Kind;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use prost::Message;
 use std::{
     alloc::{GlobalAlloc, Layout, System},

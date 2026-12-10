@@ -21,11 +21,11 @@
 use std::{collections::HashMap, sync::Arc};
 
 use novarocks_functions::ConstantValue;
+use novarocks_scalar_types::{CompilePhase, PureCompileControl, TemporalValue, ValueKind};
 use novarocks_sql_parser::{
     Span,
     ast::{self, Fold, Visit},
 };
-use novarocks_type_contract::{CompilePhase, PureCompileControl, TemporalValue, ValueKind};
 
 use super::{RequiredConstantInput, RequiredConstantTarget, SqlCompileControl, SqlCompileError};
 use crate::analyze_error::AnalyzeError;
@@ -288,7 +288,7 @@ impl PreparedContextNeed<'_> {
         }
         if value_type.temporal().is_none()
             && value.value_type().logical_type()
-                == novarocks_type_contract::ValueLogicalType::Physical
+                == novarocks_scalar_types::ValueLogicalType::Physical
             && let Some(value) = value.signed_integer_observed(phase, control)?
         {
             return Ok(long(value));

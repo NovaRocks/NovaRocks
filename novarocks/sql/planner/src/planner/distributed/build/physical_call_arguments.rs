@@ -19,7 +19,7 @@
 //! This leaf does not resolve names, evaluate expressions or author effects.
 
 use novarocks_functions::{ConstantError, ConstantValidation, FunctionArgument};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ValueTypeError,
 };
 use {
@@ -121,7 +121,7 @@ pub(crate) fn author_physical_argument_observed(
         work.step()?;
         work.flush()?;
         let parameter_types =
-            novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(parameters);
+            novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(parameters);
         work.step()?;
         work.flush()?;
         let argument = FunctionArgument::Lambda {
@@ -153,14 +153,14 @@ mod tests;
 /// The sole borrowed exact argument signature comparison, shared by
 /// original journal consumers. It grants neither source identity nor effects.
 pub(crate) fn argument_types_exact_observed<E>(
-    left: &novarocks_type_contract::FunctionArgumentType,
-    right: &novarocks_type_contract::FunctionArgumentType,
+    left: &novarocks_scalar_types::FunctionArgumentType,
+    right: &novarocks_scalar_types::FunctionArgumentType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, E>
 where
-    E: From<CompileControlError> + From<novarocks_type_contract::ValueTypeError>,
+    E: From<CompileControlError> + From<novarocks_scalar_types::ValueTypeError>,
 {
-    use novarocks_type_contract::FunctionArgumentType;
+    use novarocks_scalar_types::FunctionArgumentType;
     work.step().map_err(E::from)?;
     match (left, right) {
         (FunctionArgumentType::Value(left), FunctionArgumentType::Value(right)) => {
@@ -198,8 +198,8 @@ where
     }
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for PhysicalArgumentError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for PhysicalArgumentError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(ConstantReferenceError::from(error))
     }
 }

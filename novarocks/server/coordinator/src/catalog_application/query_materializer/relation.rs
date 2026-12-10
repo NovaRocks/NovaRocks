@@ -36,7 +36,7 @@ fn original_relation_error(
     match error.original_provider() {
         Some((provider, source)) => {
             let control = source
-                .downcast_ref::<novarocks_type_contract::CompileControlError>()
+                .downcast_ref::<novarocks_scalar_types::CompileControlError>()
                 .cloned();
             MvApplicationError::new(
                 crate::query_execution::mv_assembly::refresh_preparation::io_gate::provider_error_kind(provider),
@@ -534,7 +534,7 @@ impl CatalogServiceMaterializer<'_> {
                 "local view snapshot is not installed for this catalog capture".into(),
             )));
         };
-        let local = novarocks_types::naming::TableIdentity::new(
+        let local = novarocks_catalog_types::naming::TableIdentity::new(
             "default_catalog",
             &relation.namespace,
             &relation.table,
@@ -1102,7 +1102,7 @@ mod tests {
         )
         .with_catalog_application(Some(&application))
         .with_local_views(views.catalog_snapshot().unwrap());
-        let database = novarocks_types::naming::DEFAULT_DATABASE;
+        let database = novarocks_catalog_types::naming::DEFAULT_DATABASE;
         let (query, source) = query_source("SELECT * FROM local_probe", None, database);
         let fact = materializer
             .resolve_relation_fact_async(&source.needs()[0])
@@ -1167,7 +1167,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_original_statement_retries_typed_control_failures_across_materializer_rounds() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let service = crate::catalog_application::query_catalog::new_query_catalog_service();

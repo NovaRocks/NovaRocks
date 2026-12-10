@@ -112,7 +112,7 @@ fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
             };
             assert_eq!(item.data_type(), &DataType::FixedSizeBinary(16));
             assert!(item.is_nullable());
-            let novarocks_type_contract::ValueKind::List(child) = chunk.chunk_schema().slots()
+            let novarocks_scalar_types::ValueKind::List(child) = chunk.chunk_schema().slots()
                 [column]
                 .typed_binding()
                 .value_type()

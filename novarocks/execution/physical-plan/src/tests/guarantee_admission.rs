@@ -22,7 +22,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompileControlError,
     CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionControlFlow, ExpressionDefinitionMembership, ExpressionUseId, FunctionInstanceState,
@@ -87,7 +87,7 @@ fn function(volatility: FunctionVolatility) -> BoundFunction {
         function_id: FunctionId::try_new("fixture/guarantee/boolean").unwrap(),
         overload: FunctionOverloadId::try_new("fixture/guarantee/boolean/zero").unwrap(),
         kind: FunctionKind::Scalar,
-        argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         result_type: ty(DataType::Boolean, false),
         legacy_metadata: Some(crate::LegacyBindingMetadata {
             volatility,
@@ -198,7 +198,7 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
             };
             let mut effects =
                 occurrence_effects(function.legacy_metadata.as_ref().unwrap().volatility);
-            if novarocks_type_contract::OperatorFunction::from_function_id(&function.function_id)
+            if novarocks_scalar_types::OperatorFunction::from_function_id(&function.function_id)
                 .is_some()
             {
                 effects.null_behavior = FunctionNullBehavior::Strict;
@@ -372,7 +372,7 @@ fn fixture_with_guarantee_count(
             wrong_overload,
             bound,
         } => {
-            use novarocks_type_contract::{FunctionArgumentType, OperatorFunction, TypedFactSlice};
+            use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction, TypedFactSlice};
             let operand = ty(DataType::Int64, false);
             let left = builder
                 .define(scan, operand.clone(), ExprKind::input(source))
@@ -575,7 +575,7 @@ fn fixture_with_guarantee_count(
         fragment,
         cuts: FragmentCuts::default(),
         result: None,
-        parameters: novarocks_type_contract::SemanticParameters::default(),
+        parameters: novarocks_scalar_types::SemanticParameters::default(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
         layouts: Default::default(),

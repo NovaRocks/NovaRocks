@@ -16,7 +16,7 @@
 // under the License.
 
 //! NULLIF comparison setup and the compatibility entry for already evaluated inputs.
-use novarocks_type_contract::{KeyRelation, OperatorFunction, PureCompileControl, TrinoCastMode};
+use novarocks_scalar_types::{KeyRelation, OperatorFunction, PureCompileControl, TrinoCastMode};
 
 #[derive(Clone, Debug)]
 pub enum PreparedNullIfEquality {

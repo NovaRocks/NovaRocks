@@ -19,7 +19,7 @@ use arrow_array::{
     Array, ArrayRef, Date32Array, Int32Array, Int64Array, StringArray, StringViewArray,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, SemanticParameterValue, TemporalType};
+use novarocks_scalar_types::{FunctionValueType, SemanticParameterValue, TemporalType};
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
@@ -314,8 +314,8 @@ impl TemporalTextCast {
 pub(super) const TEMPORAL_CAST_TEXT_SCRATCH: usize = 512;
 
 fn format_cast_text(
-    ty: novarocks_type_contract::TemporalType,
-    value: novarocks_type_contract::TemporalValue,
+    ty: novarocks_scalar_types::TemporalType,
+    value: novarocks_scalar_types::TemporalValue,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<String, KernelFailure> {
     let mut text = String::new();

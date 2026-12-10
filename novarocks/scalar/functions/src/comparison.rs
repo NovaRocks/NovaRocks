@@ -20,7 +20,7 @@
 
 use arrow_array::{types::*, *};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CompileCheckpoints, CompileControlError, CompilePhase, ExpressionEffectContext,
     ExpressionEffects, FunctionValueType, NumberRef, PureCompileControl, ValueKind,
     ValueLogicalType, arrow_data_types_exact_observed,
@@ -33,7 +33,7 @@ use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::{EvaluationCheckpoints, validate_type_observed};
 use crate::{EvaluatedArgument, KernelEvaluationControl, KernelFailure, ScopedExpressionEffects};
 
-pub use novarocks_type_contract::ComparisonOperator;
+pub use novarocks_scalar_types::ComparisonOperator;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComparisonPrepareError {
@@ -87,8 +87,8 @@ impl From<CompileControlError> for ComparisonPrepareError {
         Self::Control(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for ComparisonPrepareError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ComparisonPrepareError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Kernel(error.into())
     }
 }
@@ -167,7 +167,7 @@ impl IntegerItem {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FlatLeaf {
-    Temporal(novarocks_type_contract::TemporalType),
+    Temporal(novarocks_scalar_types::TemporalType),
     Null,
     Boolean,
     Int8,
@@ -835,7 +835,7 @@ fn byte_order(
     Ok(length_order)
 }
 
-fn char_declaration(ty: &FunctionValueType) -> Option<novarocks_type_contract::CharacterType> {
+fn char_declaration(ty: &FunctionValueType) -> Option<novarocks_scalar_types::CharacterType> {
     match ty.value_type().kind() {
         ValueKind::BoundedCharacter(ty) if ty.kind() == CharacterKind::Char => Some(*ty),
         _ => None,

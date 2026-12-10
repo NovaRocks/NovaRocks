@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use arrow::array::{Array, Int64Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 use super::{Chunk, ChunkSchema};
 use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;

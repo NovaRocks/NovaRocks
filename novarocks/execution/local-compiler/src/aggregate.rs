@@ -34,6 +34,7 @@ use novarocks_functions::{
     PureCallPreparation, PureCallSpecialization, PureEngineFunctionCatalog,
     ResolvedAggregateSignature, ScopedRelationalEffects,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     CompiledAggregate, CompiledAggregateGrouping, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
     StaticAggregateCall, StaticAggregateOrder, StaticLayout,
@@ -42,11 +43,10 @@ use novarocks_physical_plan::{
     AggregateCall, AggregateGrouping, AggregatePhase, FragmentPackage, FunctionArgumentType,
     NodeId, NodeKind, PhysicalCallSite, PhysicalNode,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, ExpressionEffects, FunctionKind,
     PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The local kernel phase of one physical call phase. Sequence identity stays
@@ -77,7 +77,7 @@ pub(crate) fn lower_aggregate_with_creation<H>(
     slots: &[SlotId],
     topn_filters: novarocks_local_program::AggregateTopNFilters,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredAggregate, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -101,7 +101,7 @@ fn lower_core_with_creation<H>(
     slots: &[SlotId],
     topn_filters: novarocks_local_program::AggregateTopNFilters,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredAggregate, crate::FragmentCreationError<H>> {
     let NodeKind::Aggregate {
         group_by,
@@ -228,7 +228,7 @@ pub(crate) fn lower_output_layout_with_creation<H>(
     width: usize,
     family: &str,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<StaticLayout, crate::FragmentCreationError<H>> {
     let values = package.fragment().values();
     let result = package
@@ -283,10 +283,10 @@ pub(crate) fn lower_output_layout_with_creation<H>(
 pub(crate) fn freeze_binding_with_creation<H>(
     binding: &novarocks_physical_plan::AggregateBinding,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<Arc<novarocks_local_program::FrozenAggregateSelection>, crate::FragmentCreationError<H>>
 {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let function = &binding.function;
     if function.kind != FunctionKind::Aggregate {
         return Err(FragmentCompileError::Invalid(
@@ -311,7 +311,7 @@ pub(crate) fn freeze_binding_with_creation<H>(
         .merge_state
         .as_ref()
         .map(|state| {
-            Ok::<_, novarocks_type_contract::CompileControlError>(AggregateBindingSelection {
+            Ok::<_, novarocks_scalar_types::CompileControlError>(AggregateBindingSelection {
                 state_argument_contract: state.state_argument_contract,
                 intermediate_type: state.intermediate_type.clone_observed(|| work.step())?,
                 state_format: state.state_format.clone_observed(|| work.step())?,
@@ -351,7 +351,7 @@ pub(crate) fn lower_call<H>(
     call: &AggregateCall,
     expressions: &crate::expressions::RootMap,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<StaticAggregateCall, crate::FragmentCreationError<H>> {
     let binding = &call.binding;
     let function = &binding.function;
@@ -466,7 +466,7 @@ pub(crate) fn lower_call<H>(
 /// names the local node each physical aggregate lowers to.
 pub(crate) fn prepare_aggregate_calls<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
@@ -549,7 +549,7 @@ impl AggregateCallFamily {
     }
 }
 
-fn prepare_call<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     functions: &PureEngineFunctionCatalog,
     effects: &crate::expressions::LoweredExpressions,

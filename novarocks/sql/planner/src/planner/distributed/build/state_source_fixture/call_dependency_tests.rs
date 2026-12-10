@@ -18,7 +18,7 @@
 use crate::compiler::{
     AggregateRuntimeDemand, SqlCallDependencyProvenance, SqlCallDependencySite, SqlCompileControl,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
 #[test]
 fn sql_call_dependency_loan_original_aggregate_all_phases_keep_source_and_state_channels() {

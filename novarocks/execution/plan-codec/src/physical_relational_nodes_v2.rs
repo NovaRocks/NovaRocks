@@ -43,7 +43,7 @@ use crate::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 type Error = RelationalNodeCodecError;
 fn required(id: Option<u32>, w: &mut CompileCheckpoints<'_>) -> Result<u32, Error> {
     w.step()?;
@@ -322,16 +322,16 @@ fn encode_join_keys(
             right_root: Some(key.right.get()),
             null_safe: key.null_safe,
             match_relation: match key.match_relation {
-                novarocks_type_contract::JoinKeyMatch::Grouping => {
+                novarocks_scalar_types::JoinKeyMatch::Grouping => {
                     wire::JoinKeyMatch::Grouping as i32
                 }
-                novarocks_type_contract::JoinKeyMatch::IeeeFloat => {
+                novarocks_scalar_types::JoinKeyMatch::IeeeFloat => {
                     wire::JoinKeyMatch::IeeeFloat as i32
                 }
-                novarocks_type_contract::JoinKeyMatch::VariantV1 => {
+                novarocks_scalar_types::JoinKeyMatch::VariantV1 => {
                     wire::JoinKeyMatch::VariantV1 as i32
                 }
-                novarocks_type_contract::JoinKeyMatch::JsonCanonical => {
+                novarocks_scalar_types::JoinKeyMatch::JsonCanonical => {
                     wire::JoinKeyMatch::JsonCanonical as i32
                 }
             },
@@ -348,16 +348,16 @@ fn decode_join_keys(
     let mut output = reserve(keys.len(), w)?;
     for key in keys {
         let match_relation = match wire::JoinKeyMatch::try_from(key.match_relation) {
-            Ok(wire::JoinKeyMatch::Grouping) => novarocks_type_contract::JoinKeyMatch::Grouping,
-            Ok(wire::JoinKeyMatch::VariantV1) => novarocks_type_contract::JoinKeyMatch::VariantV1,
+            Ok(wire::JoinKeyMatch::Grouping) => novarocks_scalar_types::JoinKeyMatch::Grouping,
+            Ok(wire::JoinKeyMatch::VariantV1) => novarocks_scalar_types::JoinKeyMatch::VariantV1,
             Ok(wire::JoinKeyMatch::IeeeFloat) if !key.null_safe => {
-                novarocks_type_contract::JoinKeyMatch::IeeeFloat
+                novarocks_scalar_types::JoinKeyMatch::IeeeFloat
             }
             Ok(wire::JoinKeyMatch::IeeeFloat) => {
                 return Err(invalid("IEEE hash equality cannot be null-safe"));
             }
             Ok(wire::JoinKeyMatch::JsonCanonical) if !key.null_safe => {
-                novarocks_type_contract::JoinKeyMatch::JsonCanonical
+                novarocks_scalar_types::JoinKeyMatch::JsonCanonical
             }
             Ok(wire::JoinKeyMatch::JsonCanonical) => {
                 return Err(invalid("JSON canonical join equality cannot be null-safe"));

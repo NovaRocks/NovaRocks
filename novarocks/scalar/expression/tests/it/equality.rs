@@ -68,7 +68,7 @@ fn ordinary_eq_and_not_eq_use_ieee_float_equality_in_sparse_rows() {
         let occurrence = &unit.control_flow().uses()[&root_use(&program)];
         assert_eq!(
             occurrence.control,
-            novarocks_type_contract::ControlShape::OrderedNull
+            novarocks_scalar_types::ControlShape::OrderedNull
         );
         assert_eq!(occurrence.arguments.len(), 2);
         let input = float_batch(&program, left.clone(), right.clone(), vec![None; 10]);

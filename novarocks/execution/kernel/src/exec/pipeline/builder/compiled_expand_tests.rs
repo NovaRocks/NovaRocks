@@ -32,8 +32,8 @@ use novarocks_physical_plan::{
     ChangeEventSpec, ConstantPoolId, ConstantPools, ConstantReference, FragmentId, GroupingOutput,
     NodeId, NodeKind, UnpivotConstant, UnpivotSpec, UnpivotValueMapping, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::EvaluationDemand;
-use novarocks_type_contract::{CompilePhase, FunctionValueType};
+use novarocks_scalar_types::EvaluationDemand;
+use novarocks_scalar_types::{CompilePhase, FunctionValueType};
 
 use super::family_fixture::{
     FixtureControl, boolean, cell, compile, constant_policy, int64, int64_rows, package, run,
@@ -1317,7 +1317,7 @@ fn licensed_change_program(
                     assignments: Box::from([novarocks_physical_plan::ChangeAssignment {
                         output,
                         expression: Some(assignment),
-                        write_input: Some(novarocks_type_contract::WriteInputDeclaration {
+                        write_input: Some(novarocks_scalar_types::WriteInputDeclaration {
                             input,
                             storage: Some(storage),
                         }),

@@ -444,9 +444,9 @@ fn bytes_to_i64(bytes: usize) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_failure_types::{FailureProjection, ResourceScope, domain};
     use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, OWNER_METADATA_BYTES};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
     use std::num::NonZeroU64;
 
     fn funded_fixture(limit: u64) -> (QueryMemoryBinding, AggregateAllocator) {

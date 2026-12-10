@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table};
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::{
     alloc::Layout,
     collections::HashMap,
@@ -317,11 +317,11 @@ fn materialization_requests_have_independent_layout_oracle() {
         let results = Layout::array::<FunctionValueType>(3).unwrap().size();
         // Vec-to-Box backing plus one actual private holder for each nonempty
         // collection; both identities have a Box and an Arc per definition.
-        let arguments = novarocks_type_contract::FunctionArgumentTypes::storage_allocation_layout()
+        let arguments = novarocks_scalar_types::FunctionArgumentTypes::storage_allocation_layout()
             .unwrap()
             .size();
         let parameters =
-            novarocks_type_contract::FunctionParameterTypes::storage_allocation_layout()
+            novarocks_scalar_types::FunctionParameterTypes::storage_allocation_layout()
                 .unwrap()
                 .size();
         let identities = FunctionId::storage_allocation_layout().unwrap().size()
@@ -739,7 +739,7 @@ fn real_signature_collections_cannot_bypass_tighter_containing_node_items() {
     for lambda in [false, true] {
         let args = if lambda {
             vec![FunctionArgumentType::Lambda {
-                parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     vec![ty.clone(); 320].into_boxed_slice(),
                 ),
                 result_type: ty.clone(),
@@ -751,9 +751,7 @@ fn real_signature_collections_cannot_bypass_tighter_containing_node_items() {
             FunctionId::try_new("test/f").unwrap(),
             FunctionOverloadId::try_new("test/o").unwrap(),
             FunctionKind::Scalar,
-            novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
-                args.into_boxed_slice(),
-            ),
+            novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(args.into_boxed_slice()),
             ty.clone(),
         );
         let mut l = node_limits();

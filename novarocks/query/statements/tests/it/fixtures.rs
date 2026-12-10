@@ -46,8 +46,8 @@ pub(super) fn table_free_sql(sql: &str) -> novarocks_sql::compiler::SqlAuthoredP
         builtin_sql_function_catalog().snapshot(),
         novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
         // Explicit fixture admission; neither capacity grant nor defaults.
-        novarocks_constant_contract::ConstantValidation::bounded(
-            novarocks_constant_contract::ConstantPolicy {
+        novarocks_constant_types::ConstantValidation::bounded(
+            novarocks_constant_types::ConstantPolicy {
                 max_rows: 64,
                 max_array_nodes: 1024,
                 max_logical_elements: 4096,

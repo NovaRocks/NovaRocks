@@ -45,7 +45,8 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use novarocks_types::{QueryExecutionId, UniqueId};
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryExecutionId;
 
 use crate::runtime::observable::Observable;
 
@@ -1009,7 +1010,7 @@ impl<S: ScheduledSplitFacts> Default for SplitQueueRegistry<S> {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    use novarocks_types::{AttemptId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     use super::*;
 

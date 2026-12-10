@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::execution::ack_phase::emit_quiesce;
-use novarocks_execution_contract::{EdgeOpenVersion, OperationKind, QuiesceParticipationReceipt};
+use novarocks_execution_types::{EdgeOpenVersion, OperationKind, QuiesceParticipationReceipt};
 use std::sync::Arc;
 
 #[test]

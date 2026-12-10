@@ -24,12 +24,12 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_failure_types::FailureProjection;
 use novarocks_functions::{KernelDiagnostic, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, TypedValueBinding, ValueKind,
     ValueLayout, ValueTypeRef,
 };
-use novarocks_types::SlotId;
 use std::sync::Mutex;
 
 fn assert_failed_instance(error: ExecutionFailure) {

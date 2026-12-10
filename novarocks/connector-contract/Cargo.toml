@@ -11,10 +11,11 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-catalog-types.workspace = true
 novarocks-failure-types.workspace = true
 arrow-schema.workspace = true
 bytes.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

@@ -416,7 +416,7 @@ fn invalid(path: ConnectorFieldPath, detail: impl AsRef<str>) -> ConnectorCodecE
 #[cfg(test)]
 mod compile_control_adapter_tests {
     use super::*;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     use std::error::Error;
 
     #[test]
@@ -453,7 +453,7 @@ mod compile_control_adapter_tests {
 
     #[test]
     fn connector_error_domain_keeps_whole_source_and_both_field_paths() {
-        use novarocks_execution_contract::failure::{FailureProjection, SharedFailureCause};
+        use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
         let raw = novarocks_spi::connector::ConnectorError::new(
             novarocks_spi::connector::ConnectorErrorKind::CorruptData,
             "provider detail",
@@ -474,7 +474,7 @@ mod compile_control_adapter_tests {
 
     #[test]
     fn nominal_capacity_and_unsupported_keep_original_fact_quantities_and_source() {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, SharedFailureCause,
         };
         use novarocks_spi::connector::{

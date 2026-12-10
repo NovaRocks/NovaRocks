@@ -21,7 +21,7 @@ use crate::{
     specialize_scalar,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
     ExpressionUseId, SemanticParameters,
 };
@@ -82,7 +82,7 @@ pub(crate) fn prepared_for_test(
 pub(crate) fn prepared_with_control(
     name: &str,
     sources: &[FunctionValueType],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Arc<dyn PreparedScalarKernel>, FunctionSpecializationFailure> {
     if !operation(name) {
         return Err(FunctionSpecializationFailure::Binding(

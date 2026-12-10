@@ -29,7 +29,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{OperationOutcome, ParticipationRef};
+use novarocks_execution_types::{OperationOutcome, ParticipationRef};
 use novarocks_worker_decisions::creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal};
 use std::collections::BTreeMap;
 
@@ -192,12 +192,10 @@ impl AdmissionPort for ScopeAdmissionPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::transaction::RuntimeLedger;
-    use novarocks_execution_contract::TaskIdentity;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
+    use novarocks_execution_types::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     fn participation() -> ParticipationRef {
         ParticipationRef::new(

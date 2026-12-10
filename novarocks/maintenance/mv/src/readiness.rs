@@ -1499,7 +1499,7 @@ mod keyed_original_failure_tests {
     #[test]
     fn document_projection_keeps_connector_origin_for_both_actual_envelopes() {
         let error = ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled,
         );
         let cause = std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<SharedFailureCause>())

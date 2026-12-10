@@ -64,7 +64,7 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::{
     AttemptCompletionPolicy, AttemptLifecyclePolicy, MonotonicClock,
 };
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
     api::{AttemptPreparationFailure, StatementBackendHealthFailure},
     coordination::ReplacementWorkerAdmissionEvidence,

@@ -49,8 +49,8 @@ use novarocks_physical_plan::{
     RuntimeFilterLifecycle, RuntimeFilterNullSemantics, RuntimeFilterProducerTarget,
     RuntimeFilterReduction, ValueType,
 };
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ValueSchemaCreationFactory, ValueSchemaCreationScope,
 };
 use std::collections::{BTreeMap, BTreeSet};

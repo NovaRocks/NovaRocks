@@ -22,7 +22,7 @@ use super::{
 };
 use crate::host_projection_v2::ProjectionFailure;
 use crate::physical_type_v2::TypeCodecError;
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 type HostError<H> = ProjectionFailure<TypeCodecError, H>;
 pub(crate) struct Admission<'a, 'b, H> {
     pub parent: &'a mut (dyn FnMut(&FlatPoolWriteFacts) -> Result<(), HostError<H>> + 'b),

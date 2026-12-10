@@ -19,12 +19,12 @@
 //! Allocations remain subject to the caller's formal preparation scope.
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     ChangeEventOutputExpr, ChangeEventSpec, ProgramNodeId, ProgramNodeKind, StaticLayout,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeKind, PhysicalNode};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_types::SlotId;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::collections::BTreeMap;
 
 pub(crate) fn lower_change_events_with_creation<H>(
@@ -35,7 +35,7 @@ pub(crate) fn lower_change_events_with_creation<H>(
     slots: &[SlotId],
     expressions: &crate::expressions::RootMap,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -57,7 +57,7 @@ fn lower_core_with_creation<H>(
     input: (ProgramNodeId, &crate::expressions::RootMap),
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
     let (child, expressions) = input;
     let NodeKind::ChangeEventExpand {
@@ -162,7 +162,7 @@ fn lower_core_with_creation<H>(
                     .as_ref()
                     .map(|declaration| {
                         Ok::<_, crate::FragmentCreationError<H>>(
-                            novarocks_type_contract::WriteInputDeclaration {
+                            novarocks_scalar_types::WriteInputDeclaration {
                                 input: declaration.input.clone_observed(|| work.step())?,
                                 storage: declaration
                                     .storage

@@ -20,7 +20,7 @@ use arrow::datatypes::DataType;
 use novarocks_expression_types::ExprKind;
 use novarocks_physical_plan::StaticFunctionArgument;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, FunctionArgumentType, FunctionValueType, ValueKind, ValueLayout,
     ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };

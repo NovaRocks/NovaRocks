@@ -20,7 +20,7 @@ use super::all_property_derivation_tests::{
 };
 use super::*;
 use arrow_schema::Field;
-use novarocks_type_contract::{SemanticParameterValue, SemanticParameters};
+use novarocks_scalar_types::{SemanticParameterValue, SemanticParameters};
 
 const SOURCE: usize = 4 * 1024 * 1024;
 const PROJECTION: PropertyProofProjectionLimits = PropertyProofProjectionLimits {
@@ -346,7 +346,7 @@ fn owned_finalization_runs_final_package_constants_parameters_pruning_and_cuts()
                 source.parameters = SemanticParameters::try_new([(
                     SemanticParameterId::new(u32::MAX),
                     SemanticParameterValue::TimeZone(
-                        novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                        novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                     ),
                 )])
                 .unwrap()

@@ -31,7 +31,7 @@ use novarocks_functions::{
     AggregateStateAllocator, EvaluationCheckpoints, KernelEvaluationControl, SourceBackingOwner,
     opaque_memory::OpaqueRetainedCharge, retain_source_backing, source_custody_prefix_facts,
 };
-use novarocks_type_contract::{FunctionValueType, ValueLayout, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueLayout, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ByteLayout, ValueViolation,
     batch::{OwnedBytesPage, compare::compare_owned_pairs_into, selected::visit_selected},
@@ -63,7 +63,7 @@ pub(super) struct OwnedByteColumn {
 /// Nominal byte values may use raw private view storage, but that storage is
 /// never a legal replacement for their separately retained logical carrier.
 pub(super) fn is_nominal_byte(binding: &FunctionValueType) -> bool {
-    binding.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+    binding.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         && ByteLayout::from_data_type(binding.data_type()).is_some()
 }
 struct KeyColumnCreator {
@@ -467,11 +467,11 @@ pub(super) fn retain_created_array(
 }
 
 pub(super) enum BindingFailure {
-    Type(novarocks_type_contract::ExecutionValueTypeError),
+    Type(novarocks_scalar_types::ExecutionValueTypeError),
     Caller(ExecutionFailure),
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for BindingFailure {
-    fn from(cause: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for BindingFailure {
+    fn from(cause: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Type(cause)
     }
 }

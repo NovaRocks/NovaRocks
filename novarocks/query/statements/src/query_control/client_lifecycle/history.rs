@@ -25,7 +25,7 @@ use super::{
     StatementStageSnapshot,
 };
 use novarocks_memory::{Account, ExternalBound, FundingDomain};
-use novarocks_type_contract::owned_resources::{btree, layout::arc_layout};
+use novarocks_scalar_types::owned_resources::{btree, layout::arc_layout};
 use novarocks_workload_control::ResultPayloadBytes;
 use std::alloc::Layout;
 use std::collections::{BTreeMap, BTreeSet};

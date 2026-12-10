@@ -28,7 +28,7 @@ use crate::{
     operation::OperationDispatchResult,
 };
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_contract::{OperationKind, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{OperationKind, TaskIdentity, TaskOperationId};
 use std::ops::Bound::{Excluded, Unbounded};
 
 /// One pre-registered row per original Create operation. Its passive result

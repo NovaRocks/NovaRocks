@@ -24,6 +24,7 @@ use crate::view::{
     CreateExternalViewRequest, CreateViewCommand, ViewEngine, ViewRequestContext,
     ViewStatementResult, ViewTarget,
 };
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_spi::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, DropPolicy,
 };
@@ -33,7 +34,6 @@ use novarocks_sql_parser::{
     build::{ident_from_catalog, object_name},
     printer::print_create_view_definition,
 };
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 use crate::view_service::DEFAULT_CATALOG;
 
@@ -41,7 +41,7 @@ pub(crate) fn require_mutable_view_target(
     parts: &[String],
     context: ViewRequestContext<'_>,
 ) -> Result<(), crate::api::CommandError> {
-    let target = novarocks_types::naming::resolve_catalog_table_name(
+    let target = novarocks_catalog_types::naming::resolve_catalog_table_name(
         parts,
         Some(context.current_catalog.unwrap_or(DEFAULT_CATALOG)),
         context.current_database,

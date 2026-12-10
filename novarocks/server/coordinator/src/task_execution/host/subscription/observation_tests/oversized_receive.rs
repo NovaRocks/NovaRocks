@@ -19,7 +19,7 @@ use super::*;
 use crate::task_execution::host::subscriptions::{
     SubscriptionFailureCustody, SubscriptionFailureRecord,
 };
-use novarocks_execution_contract::{ParticipationState, QuiesceParticipationReceipt};
+use novarocks_execution_types::{ParticipationState, QuiesceParticipationReceipt};
 use std::error::Error;
 
 #[test]

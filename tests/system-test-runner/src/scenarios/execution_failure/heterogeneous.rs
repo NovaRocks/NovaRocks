@@ -322,7 +322,7 @@ fn observer_process(
     context: &mut ScenarioContext,
     backend: usize,
     selected: &SelectedStatement,
-) -> Result<novarocks_types::WorkerProcessId> {
+) -> Result<novarocks_cluster_types::WorkerProcessId> {
     Ok(context
         .handle()
         .selected_execution_observation_binding(

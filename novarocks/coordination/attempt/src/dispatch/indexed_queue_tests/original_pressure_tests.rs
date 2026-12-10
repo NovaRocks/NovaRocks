@@ -19,8 +19,8 @@
 //! Grants are test inputs; settling a generation is not physical Source exit.
 
 use super::*;
-use novarocks_execution_contract::{ReleaseParticipation, TaskIdentity};
-use novarocks_types::{StageId, TaskId};
+use novarocks_execution_types::{ReleaseParticipation, TaskIdentity};
+use novarocks_execution_types::{StageId, TaskId};
 
 fn original_create(
     index: u32,
@@ -269,6 +269,6 @@ fn original_sixty_six_large_quotes_wait_at_the_target_bound_and_drain_without_du
     assert_eq!(dispatcher.queued_bytes(), 0);
     assert_eq!(
         CapacityBound::BackendBytes { limit: 1 }.as_operation_outcome(),
-        novarocks_execution_contract::OperationOutcome::ResourceExhausted
+        novarocks_execution_types::OperationOutcome::ResourceExhausted
     );
 }

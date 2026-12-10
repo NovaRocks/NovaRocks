@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::{BoundFunction, ExprId, ExprKind, UnitError, UnitTypeEditor, ValueType};
-use novarocks_type_contract::{CompileCheckpoints, arrow_data_types_exact_borrowed_observed};
+use novarocks_scalar_types::{CompileCheckpoints, arrow_data_types_exact_borrowed_observed};
 
 impl UnitTypeEditor<'_> {
     pub fn expression_type(
@@ -163,12 +163,12 @@ fn binding_equal(
     Ok(true)
 }
 fn argument_type(
-    a: &novarocks_type_contract::FunctionArgumentType,
-    b: &novarocks_type_contract::FunctionArgumentType,
+    a: &novarocks_scalar_types::FunctionArgumentType,
+    b: &novarocks_scalar_types::FunctionArgumentType,
     exact: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), UnitError> {
-    use novarocks_type_contract::FunctionArgumentType;
+    use novarocks_scalar_types::FunctionArgumentType;
     work.step()?;
     let compare = if exact { exact_type } else { root_admission };
     match (a, b) {

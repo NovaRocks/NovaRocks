@@ -23,7 +23,7 @@ use super::mv_sketch_kernel::{
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, ArgumentControl, CallEffects, CallProofScope,
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionEffectDeclaration,
     FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl, ValueKind,

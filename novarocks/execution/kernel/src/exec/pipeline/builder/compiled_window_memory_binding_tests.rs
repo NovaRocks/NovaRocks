@@ -20,12 +20,10 @@ use super::*;
 use crate::runtime::execution_runtime::test_execution_runtime;
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::task::runtime_state::{RuntimeStateInputs, build_runtime_state};
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_memory::{AccountKind, ExternalRef};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId},
-};
 
 #[test]
 fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task_capability() {

@@ -25,7 +25,7 @@ use crate::planner::table::{
     SqlTableVersionSelector, TableDef,
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
 struct Catalog {
@@ -74,7 +74,7 @@ impl IcebergMetadataTableProvider for Catalog {
         let derived = IcebergMetadataDerivedTypes::try_new(partition, None).unwrap();
         let columns = metadata_table_schema_with(kind, &derived)
             .into_iter()
-            .map(|c| novarocks_types::schema::ColumnDef {
+            .map(|c| novarocks_catalog_types::schema::ColumnDef {
                 name: c.name,
                 data_type: c.data_type,
                 nullable: c.nullable,

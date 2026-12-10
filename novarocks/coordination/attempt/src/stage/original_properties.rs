@@ -28,13 +28,13 @@ use crate::{
     },
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
 };
+use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CreateTaskReceipt, DomainProgression, EdgeOpenVersion, ExchangeDeliveryRequirement,
     OperationOutcome, ParticipationRef, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
     descriptor::FragmentNodeId, operation::OperationResult,
 };
-use novarocks_types::{CoordinatorProcessId, UniqueId};
 use std::num::NonZeroU64;
 
 struct Multicast {

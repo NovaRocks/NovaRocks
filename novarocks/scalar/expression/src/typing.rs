@@ -20,13 +20,13 @@
 use std::fmt;
 
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::{ConstantError, ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantError, ConstantValidation, ConstantValue};
 use novarocks_functions::{
     EngineFunctionCatalog, FunctionArgument, FunctionArgumentType, FunctionBindingError,
     FunctionBindingRequest, FunctionResultType, HigherOrderBindingCandidate, PureKernelAbi,
     ResolvedFunctionBinding,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AssignmentCommonTypeError, CompileCheckpoints, CompileControlError, DecimalOverflowPolicy,
     FunctionId, FunctionKind, FunctionOverloadId, FunctionValueType, OperatorFunction,
     PureCompileControl, ValueTypeError,
@@ -297,7 +297,7 @@ impl ChildTyping {
 #[derive(Debug)]
 pub struct CarrierConversion {
     pub target: FunctionValueType,
-    pub mode: Option<novarocks_type_contract::TrinoCastMode>,
+    pub mode: Option<novarocks_scalar_types::TrinoCastMode>,
     pub decimal_overflow_policy: DecimalOverflowPolicy,
 }
 
@@ -411,8 +411,8 @@ impl From<ValueTypeError> for TypingError {
     }
 }
 
-impl From<novarocks_type_contract::ExecutionValueTypeError> for TypingError {
-    fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for TypingError {
+    fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::ValueType(error.into())
     }
 }
@@ -466,11 +466,11 @@ impl std::error::Error for TypingError {
 
 /// Select the temporal operator for typed binary operands shared by SQL and EXL.
 pub fn temporal_binary_operator(
-    operator: novarocks_type_contract::ArithmeticOperator,
+    operator: novarocks_scalar_types::ArithmeticOperator,
     left: &FunctionValueType,
     right: &FunctionValueType,
 ) -> Result<Option<OperatorFunction>, TypingError> {
-    use novarocks_type_contract::ArithmeticOperator as A;
+    use novarocks_scalar_types::ArithmeticOperator as A;
     if !temporal_arithmetic_type(left) && !temporal_arithmetic_type(right) {
         return Ok(None);
     }
@@ -504,7 +504,7 @@ pub fn validate_temporal_unary_plus(operand: &FunctionValueType) -> Result<(), T
 pub fn negation_operator(operand: &FunctionValueType) -> OperatorFunction {
     if matches!(
         operand.value_type().temporal(),
-        Some(novarocks_type_contract::TemporalType::Interval(_))
+        Some(novarocks_scalar_types::TemporalType::Interval(_))
     ) {
         OperatorFunction::TemporalNegation
     } else {
@@ -526,7 +526,7 @@ pub fn resolve_row_field_name<E>(
     requested: &str,
     mut observe: impl FnMut() -> Result<(), E>,
 ) -> Result<RowFieldResolution, E> {
-    let novarocks_type_contract::ValueKind::Struct(fields) = source.value_type().kind() else {
+    let novarocks_scalar_types::ValueKind::Struct(fields) = source.value_type().kind() else {
         return Ok(RowFieldResolution::NotRow);
     };
     let mut selected = None;
@@ -572,7 +572,7 @@ pub fn row_constructor_result<'a>(
     fields: impl ExactSizeIterator<Item = (Option<&'a str>, &'a FunctionValueType)>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<FunctionValueType, TypingError> {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
 
@@ -616,7 +616,7 @@ pub fn row_constructor_result<'a>(
         storage,
         &mut observe,
     )?;
-    let binding = novarocks_type_contract::TypedValueBinding::try_new_observed(
+    let binding = novarocks_scalar_types::TypedValueBinding::try_new_observed(
         semantic,
         layout,
         &mut observe,
@@ -629,7 +629,7 @@ pub fn rebind_row_constructor_result(
     arguments: &[FunctionArgument],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<FunctionValueType, TypingError> {
-    let novarocks_type_contract::ValueKind::Struct(fields) = original.value_type().kind() else {
+    let novarocks_scalar_types::ValueKind::Struct(fields) = original.value_type().kind() else {
         return Err(TypingError::InvalidShape(
             "ROW constructor lacks its original ROW declaration",
         ));
@@ -701,7 +701,7 @@ pub fn type_node(
             remaining
                 .iter()
                 .try_fold(first.value_type.clone(), |common, child| {
-                    novarocks_type_contract::assignment_common_value_type(
+                    novarocks_scalar_types::assignment_common_value_type(
                         &common,
                         &child.value_type,
                         work,
@@ -797,7 +797,7 @@ pub fn type_node(
                 NodeShape::Operator(operator) => operator,
                 _ if children.first().is_some_and(|base| {
                     base.value_type.logical_type()
-                        == novarocks_type_contract::ValueLogicalType::Variant
+                        == novarocks_scalar_types::ValueLogicalType::Variant
                 }) =>
                 {
                     OperatorFunction::VariantSubscript
@@ -916,8 +916,7 @@ pub fn type_node(
                 return Err(TypingError::InvalidShape("unary plus requires one operand"));
             };
             validate_temporal_unary_plus(&child.value_type)?;
-            if child.value_type.logical_type()
-                != novarocks_type_contract::ValueLogicalType::Physical
+            if child.value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
                 || !matches!(
                     child.value_type.data_type(),
                     DataType::Int8
@@ -1126,7 +1125,7 @@ pub fn type_cast(
     context: &TypingContext<'_>,
     source: &FunctionValueType,
     target: FunctionValueType,
-    mode: novarocks_type_contract::TrinoCastMode,
+    mode: novarocks_scalar_types::TrinoCastMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<CarrierConversion, TypingError> {
     use novarocks_functions::{CastPrepareError, PreparedCastRecipe};
@@ -1329,7 +1328,7 @@ fn type_searched_case(
     let mut result = FunctionValueType::new(DataType::Null, true);
     for branch in cases.iter().map(|[_, branch]| branch).chain(otherwise) {
         work.step()?;
-        result = novarocks_type_contract::assignment_common_value_type(
+        result = novarocks_scalar_types::assignment_common_value_type(
             &result,
             &branch.value_type,
             work,

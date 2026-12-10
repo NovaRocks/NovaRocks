@@ -20,6 +20,7 @@ use crate::{
     rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
     task_execution::host::transport::EncodingWindow,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     completion::ReportSlot,
     exit_custody::{ExitCustody, ExitCustodyPhase, ExitObligation},
@@ -32,7 +33,6 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, ReservationId},
     scope::WorkKind,
 };
-use novarocks_types::WorkerProcessId;
 
 pub(super) struct EncodingChild {
     pub(super) custody: ExitCustody,
@@ -139,9 +139,9 @@ impl TransportJoinRegistration {
 
 pub(crate) fn owned_layouts() -> Result<
     [std::alloc::Layout; 2],
-    novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+    novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
 > {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     Ok([
         arc_layout(ExitCustody::backing_payload_layout())?,
         arc_layout(OwnedReturnSender::<ReservationObligation>::backing_payload_layout())?,

@@ -18,7 +18,7 @@
 use super::support::*;
 use arrow_schema::DataType;
 use novarocks_expression_types::*;
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 fn ty(data_type: DataType, nullable: bool) -> ValueType {
     ValueType::new(data_type, nullable)
 }
@@ -59,14 +59,14 @@ fn higher_order_function_fragment(fixture: HigherOrderFixture) -> Result<BoundEx
         | HigherOrderFixture::ReusedAsExpressionChild
         | HigherOrderFixture::ReusedAsValueArgument
         | HigherOrderFixture::LambdaOperatorRoot => FunctionArgumentType::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 parameter_type.clone(),
             ])),
             result_type: parameter_type.clone(),
         },
         HigherOrderFixture::ScalarBinding => FunctionArgumentType::Value(parameter_type.clone()),
         HigherOrderFixture::ParameterTypeDrift => FunctionArgumentType::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 ty(DataType::Utf8, false),
             ])),
             result_type: parameter_type.clone(),
@@ -96,12 +96,12 @@ fn higher_order_function_fragment(fixture: HigherOrderFixture) -> Result<BoundEx
                         argument_evaluation: FunctionArgumentEvaluation::Eager,
                         failure_behavior: FunctionFailureBehavior::Propagate,
                         intrinsic_row_error:
-                            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError,
+                            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
                     }),
                     function_id: FunctionId::try_new("builtin/test_higher_order/v1").unwrap(),
                     overload: FunctionOverloadId::try_new("lambda-i64-to-i64").unwrap(),
                     kind: FunctionKind::Scalar,
-                    argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         argument_types,
                     ),
                     result_type: parameter_type.clone(),

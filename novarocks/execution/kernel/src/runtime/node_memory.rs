@@ -19,7 +19,7 @@
 //! admission. An observable tells the original holder to recheck.
 
 use crate::runtime::observable::Observable;
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_memory::{
     Account, AccountId, ConstraintVersion, CoverageReceipt, MemoryAuthority, RecordVisitBudget,
     Refusal, ShortageReceipt,

@@ -82,7 +82,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_contract::{AdmittedWorkParts, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{AdmittedWorkParts, ParticipationRef, TaskIdentity};
 use novarocks_worker_decisions::proposal_summary::CutId;
 use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
 use std::{
@@ -460,7 +460,7 @@ impl TaskHostResources {
 #[must_use = "The original preparation request and input require actual exit"]
 pub(crate) struct TaskPreparationJob {
     job: Option<PreparationJob>,
-    request: Option<Arc<novarocks_execution_contract::CreateTask>>,
+    request: Option<Arc<novarocks_execution_types::CreateTask>>,
     host: Option<HostPreparationBinding>,
 }
 struct HostPreparationBinding {
@@ -502,8 +502,8 @@ impl TaskPreparationJob {
     pub(crate) fn run<T>(
         mut self,
         host: impl FnOnce(
-            &novarocks_execution_contract::CreateTask,
-            novarocks_execution_contract::TaskCreationInput,
+            &novarocks_execution_types::CreateTask,
+            novarocks_execution_types::TaskCreationInput,
             PreparationParent,
         ) -> T,
     ) -> PreparationOutcome<T> {
@@ -1828,8 +1828,8 @@ impl TaskHostRecord {
                 task: self.task,
                 pending: self.pending.clone(),
                 health: self.health.clone(),
-                unresolved: novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                unresolved: novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Invariant,
                     crate::failure_reason::WorkerFailureReason::CausalInputUnresolved.reason(),
                 ),
             },
@@ -2181,13 +2181,13 @@ struct ProductionPreparedState {
     installation_observed: bool,
     installation_failed: bool,
     root_closed: bool,
-    root_close_reason: Option<novarocks_execution_contract::root_lifetime::RootRetentionClose>,
+    root_close_reason: Option<novarocks_execution_types::root_lifetime::RootRetentionClose>,
     root_ownership_reported: bool,
     root_idle_author: Option<InputAuthor>,
     root: Option<std::sync::Weak<RootRetentionCustody>>,
     root_handoff: Option<RootParticipationRetention>,
     runnable: Option<std::mem::ManuallyDrop<Arc<dyn crate::RunnableTask>>>,
-    descriptor: Option<novarocks_execution_contract::TaskDescriptor>,
+    descriptor: Option<novarocks_execution_types::TaskDescriptor>,
     refusal: Option<HostPreparationRefusal>,
     activated: bool,
     activation_queued: bool,
@@ -2547,8 +2547,8 @@ impl TaskPreparationJob {
         mut self,
         host: Arc<dyn crate::TaskExecutionHost>,
         reporter: crate::TaskStatusReporter,
-        progressions: Arc<Vec<novarocks_execution_contract::DomainProgression>>,
-        initial_refusal: Option<novarocks_execution_contract::DomainConflict>,
+        progressions: Arc<Vec<novarocks_execution_types::DomainProgression>>,
+        initial_refusal: Option<novarocks_execution_types::DomainConflict>,
         installed: InputAuthor,
         owner: Arc<ProductionPreparation>,
     ) -> PreparationOutcome<()> {
@@ -2613,7 +2613,7 @@ impl TaskPreparationJob {
             let prepared = (|| {
                 let admission = parent.admission_proof().map_err(|_| {
                     crate::HostRejection::from_domain(
-                        novarocks_execution_contract::TaskFailureCategory::Internal,
+                        novarocks_execution_types::TaskFailureCategory::Internal,
                         crate::host::PreparationOwnerUnavailable,
                     )
                 })?;
@@ -2640,7 +2640,7 @@ impl TaskPreparationJob {
                         work = ?diagnostic_key, installed_cut = ?installed_cut, ?conflict,
                         "Original initial preparation refusal entered physical body");
                     return Err(crate::HostRejection::from_domain(
-                        novarocks_execution_contract::TaskFailureCategory::Protocol,
+                        novarocks_execution_types::TaskFailureCategory::Protocol,
                         conflict,
                     ));
                 }
@@ -2788,7 +2788,7 @@ impl TaskPreparationJob {
                     .into_retained_source();
                 reporter.failing(
                     failure,
-                    novarocks_execution_contract::TaskFailurePhase::Preparation,
+                    novarocks_execution_types::TaskFailurePhase::Preparation,
                 );
                 binding.children.request_rollback();
                 binding
@@ -3473,7 +3473,7 @@ impl ProductionPreparation {
 impl ProductionPreparation {
     pub(crate) fn close_root_issuance(
         &self,
-        reason: novarocks_execution_contract::root_lifetime::RootRetentionClose,
+        reason: novarocks_execution_types::root_lifetime::RootRetentionClose,
     ) -> bool {
         let mut state = self.state.lock().expect("original Root issuance fence");
         state.root_closed = true;
@@ -3484,7 +3484,7 @@ impl ProductionPreparation {
 impl TaskHostRecord {
     pub(crate) fn close_root_issuance(
         &self,
-        reason: novarocks_execution_contract::root_lifetime::RootRetentionClose,
+        reason: novarocks_execution_types::root_lifetime::RootRetentionClose,
     ) -> bool {
         self.resources
             .production
@@ -3503,7 +3503,7 @@ pub(crate) enum TaskRootReadError {
 impl ProductionPreparation {
     fn begin_original_root_read(
         &self,
-        read: &novarocks_execution_contract::root_result::RootResultRead,
+        read: &novarocks_execution_types::root_result::RootResultRead,
     ) -> Result<crate::root_result_channel::RootChannelRead, TaskRootReadError> {
         let state = self.state.lock().expect("original admitted Root read");
         if !state.installation_observed {
@@ -3524,7 +3524,7 @@ impl TaskHostRecord {
     /// Root, input, capacity or foreign execution capability by itself.
     pub(crate) fn begin_original_root_read(
         &self,
-        read: &novarocks_execution_contract::root_result::RootResultRead,
+        read: &novarocks_execution_types::root_result::RootResultRead,
     ) -> Result<crate::root_result_channel::RootChannelRead, TaskRootReadError> {
         if !self.resources.port.current().installed() {
             return Err(TaskRootReadError::NotInstalled);

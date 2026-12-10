@@ -33,7 +33,7 @@ use novarocks_execution::{
     },
 };
 use novarocks_local_program::LocalProgram;
-use novarocks_type_contract::{MetadataRequestError, PureCompileControl};
+use novarocks_scalar_types::{MetadataRequestError, PureCompileControl};
 use novarocks_worker::PreparationControlLoan;
 use std::sync::Arc;
 

@@ -36,7 +36,7 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{ValueViolation, batch::hash::HashScratch};
 use std::{ops::Range, sync::Arc};
 

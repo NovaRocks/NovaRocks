@@ -227,8 +227,8 @@ fn shared_shortage_fails_with_original_receipt_before_enforcement() {
 
 #[test]
 fn release_observations_keep_original_work_and_constraint_separate_from_cpu_readiness() {
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     let authority = authority();
     let node = Arc::new(NodeMemory::new(authority.clone()));

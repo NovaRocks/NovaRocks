@@ -28,8 +28,8 @@ use arrow::array::ArrayRef;
 use arrow::datatypes::{DataType, Field, TimeUnit};
 
 use crate::semantic::Literal;
+use novarocks_catalog_types::schema::{ColumnDefault, SqlType, validate_column_default};
 use novarocks_sql_parser::ast;
-use novarocks_types::schema::{ColumnDefault, SqlType, validate_column_default};
 
 #[path = "literal_failure.rs"]
 mod failure;
@@ -477,9 +477,9 @@ pub(crate) fn function_expr_args(
 #[cfg(test)]
 pub(crate) fn cast_literal(
     value: Literal,
-    data_type: &novarocks_types::schema::SqlType,
+    data_type: &novarocks_catalog_types::schema::SqlType,
 ) -> Result<Literal, LiteralFailure> {
-    use novarocks_types::schema::SqlType;
+    use novarocks_catalog_types::schema::SqlType;
     match data_type {
         SqlType::String | SqlType::Json => match &value {
             Literal::Null => Ok(Literal::Null),
@@ -558,7 +558,7 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         SqlType::Int => Ok(DataType::Int32),
         SqlType::BigInt => Ok(DataType::Int64),
         SqlType::LargeInt => Ok(DataType::FixedSizeBinary(
-            novarocks_type_contract::LARGEINT_BYTE_WIDTH,
+            novarocks_scalar_types::LARGEINT_BYTE_WIDTH,
         )),
         SqlType::Float => Ok(DataType::Float32),
         SqlType::Double => Ok(DataType::Float64),
@@ -610,10 +610,10 @@ fn sql_type_to_arrow_field(
     sql_type: &SqlType,
     nullable: bool,
 ) -> Result<Field, String> {
-    use novarocks_types::logical::{LogicalType as L, field_with_logical_type};
+    use novarocks_scalar_types::arrow_logical_type::{LogicalType as L, field_with_logical_type};
     let field = Field::new(name, sql_type_to_arrow_type(sql_type)?, nullable);
     if *sql_type == SqlType::Number {
-        use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+        use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 
         let marker = ValueLogicalType::Number
             .metadata_value()
@@ -659,7 +659,7 @@ pub fn arrow_data_type_to_sql_type(dt: &DataType) -> Result<SqlType, String> {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => SqlType::String,
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => SqlType::Binary,
         // StarRocks LARGEINT is stored as a fixed 16-byte signed integer.
-        DataType::FixedSizeBinary(w) if *w == novarocks_type_contract::LARGEINT_BYTE_WIDTH => {
+        DataType::FixedSizeBinary(w) if *w == novarocks_scalar_types::LARGEINT_BYTE_WIDTH => {
             SqlType::LargeInt
         }
         DataType::Date32 => SqlType::Date,
@@ -725,7 +725,7 @@ pub fn arrow_data_type_to_sql_type(dt: &DataType) -> Result<SqlType, String> {
 /// Callers that need top-level column nullability enforcement must keep
 /// their own `Field::is_nullable()` check; this helper deliberately operates
 /// on `DataType` only.
-pub use novarocks_type_contract::arrow_type_equals_ignoring_metadata;
+pub use novarocks_scalar_types::arrow_type_equals_ignoring_metadata;
 
 pub fn compare_literals(left: &Literal, right: &Literal) -> Result<std::cmp::Ordering, String> {
     use std::cmp::Ordering;
@@ -1113,15 +1113,15 @@ mod tests {
         let nested = map_value(&carrier);
         assert_eq!(map_value(nested.data_type()).data_type(), &DataType::Int64);
 
-        let binding = novarocks_types::execution_value_type_from_declaration(
+        let binding = crate::execution_value_type::execution_value_type_from_declaration(
             &declaration,
             &carrier,
             true,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let value =
-            novarocks_type_contract::FunctionValueType::try_from_typed_binding(binding).unwrap();
+            novarocks_scalar_types::FunctionValueType::try_from_typed_binding(binding).unwrap();
         assert!(value.nullable());
         assert_eq!(value.data_type(), &carrier);
     }
@@ -1148,7 +1148,7 @@ mod tests {
 
     #[test]
     fn m07_internal_opaque_facts_do_not_admit_public_casts_or_defaults() {
-        use novarocks_types::logical::{LogicalType, logical_type_of_field};
+        use novarocks_scalar_types::arrow_logical_type::{LogicalType, logical_type_of_field};
         for (sql_type, logical, spelling) in [
             (SqlType::Object, LogicalType::Object, "OBJECT"),
             (SqlType::Percentile, LogicalType::Percentile, "PERCENTILE"),
@@ -1602,7 +1602,8 @@ mod source_failure_tests {
     #[test]
     fn literal_source_keeps_original_bitmap_facts_without_text_classification() {
         if let Some(entries) = (u32::MAX as usize).checked_add(1) {
-            let bitmap = novarocks_functions::bitmap_value::BitmapValueFailure::EntryCount { entries };
+            let bitmap =
+                novarocks_functions::bitmap_value::BitmapValueFailure::EntryCount { entries };
             let expected = bitmap.failure_fact();
             let error = LiteralFailure::from(bitmap);
             assert_eq!(error.failure_fact(), expected);

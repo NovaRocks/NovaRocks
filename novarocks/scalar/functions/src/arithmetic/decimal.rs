@@ -25,7 +25,7 @@ use arrow_array::{
 };
 use arrow_buffer::i256;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, CompileCheckpoints, DecimalOverflowPolicy, ExpressionEffects,
     FunctionValueType, ValueLogicalType, arithmetic_result_value_shape_with_op,
 };

@@ -22,8 +22,8 @@ use crate::{
     execution::ReleaseCheck,
     input::{ExecutorFact, SendGeneration},
 };
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity, TaskOperationId};
-use novarocks_types::TaskId;
+use novarocks_execution_types::TaskId;
+use novarocks_execution_types::{ParticipationRef, TaskIdentity, TaskOperationId};
 
 #[derive(Debug)]
 pub(super) enum Authorization {

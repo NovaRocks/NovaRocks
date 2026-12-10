@@ -39,6 +39,7 @@ use novarocks_attempt::{
     },
     start::{AttemptSources, FrozenEstablish, PayloadRef},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::logical_port::{
     AttemptTerminal as PassiveTerminal, AttemptToLogical as PassivePort,
     AttemptToLogicalBody as PassiveBody,
@@ -47,7 +48,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptRequestToken, LogicalToAttempt,
     LogicalToAttemptBody, MonotonicInstant, ResultParticipationWithdrawal, SelectedTaskTermination,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AbortParticipation, AdmissionEpochCapability, ExchangeDeliveryRequirement,
     OperationKind, OperationOutcome, ParticipationRef, SafeDetail, TaskFailure, TaskFailurePhase,
     TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
@@ -60,7 +61,6 @@ use novarocks_query::{
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
 use novarocks_result_types::{PerKind, SummaryKind};
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::{
     CancellationReason, ResourceConfig, WorkCancellationRequestOutcome, WorkClass, WorkRequest,
     WorkloadConfig, WorkloadControl,

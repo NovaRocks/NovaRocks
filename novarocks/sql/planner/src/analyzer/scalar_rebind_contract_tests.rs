@@ -29,13 +29,13 @@ use novarocks_functions::{
     FunctionResultType, FunctionVisibility, FunctionVolatility, ResolvedAggregateSignature,
     ResolvedFunctionBinding, ResolvedFunctionSignature,
 };
-use novarocks_sql_parser::Span;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionIntrinsicRowError, FunctionKind,
     FunctionNullBehavior, FunctionValueType, ObservableEffects, PureCompileControl,
     ValueLogicalType,
 };
+use novarocks_sql_parser::Span;
 
 use crate::analysis::{ExprKind, LambdaParam, TypedExpr};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
@@ -127,7 +127,7 @@ impl Resolver {
                 FunctionArgument::Value { value_type, .. } => {
                     let mut target = value_type.clone();
                     if !matches!(self.0, Behavior::Echo) {
-                        target = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                        target = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                             match value_type.data_type() {
                                 DataType::Int32 => DataType::Int64,
                                 DataType::Int64 if matches!(self.0, Behavior::Drift) => {
@@ -167,7 +167,7 @@ impl Resolver {
             };
             Ok(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("test.scalar/rebind/0/v1").unwrap(),
-                argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![argument].into_boxed_slice(),
                 ),
                 result_type: FunctionResultType::Scalar(result),
@@ -414,7 +414,7 @@ fn scalar_rebind_lawful_canonical_source_keeps_policy_and_catalog_owned_changed_
             assert_eq!(*target, DataType::Int64);
             let expected_mode = match path {
                 Path::Ordinary | Path::Shared => {
-                    Some(novarocks_type_contract::TrinoCastMode::Implicit)
+                    Some(novarocks_scalar_types::TrinoCastMode::Implicit)
                 }
                 Path::Resolved => None,
             };
@@ -524,14 +524,14 @@ impl FaultCatalog {
             Fault::Kind => bound.kind = FunctionKind::Window,
             Fault::Relation => {
                 bound.selected.result_type = FunctionResultType::Relation(
-                    novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         vec![FunctionValueType::new(DataType::Int64, false)].into_boxed_slice(),
                     ),
                 )
             }
             Fault::Shape => {
                 arguments[0] = FunctionArgumentType::Lambda {
-                    parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::new([]),
                     ),
                     result_type: FunctionValueType::new(DataType::Int64, false),
@@ -577,7 +577,7 @@ impl FaultCatalog {
                     field.is_nullable(),
                 )
                 .with_metadata(field.metadata().clone());
-                *ty = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                *ty = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                     DataType::Struct(vec![Arc::new(field)].into()),
                     ty.nullable(),
                     ty.logical_type(),
@@ -595,7 +595,7 @@ impl FaultCatalog {
                 if matches!(self.fault, Fault::LambdaParameter) {
                     let mut parameters = parameter_types.to_vec();
                     parameters[0] = FunctionValueType::new(DataType::Int32, false);
-                    *parameter_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    *parameter_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         parameters.into_boxed_slice(),
                     );
                 } else {
@@ -605,7 +605,7 @@ impl FaultCatalog {
             Fault::Control(_) => unreachable!(),
         }
         bound.selected.argument_types =
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
         Ok(bound)
     }
 }
@@ -764,7 +764,7 @@ fn scalar_rebind_full_value_and_callable_targets_match_actual_coerced_ast() {
         assert_eq!(
             binding.selected.argument_types[0],
             FunctionArgumentType::Lambda {
-                parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![FunctionValueType::new(DataType::Int64, false)].into_boxed_slice()
                 ),
                 result_type: FunctionValueType::new(DataType::Int64, false),

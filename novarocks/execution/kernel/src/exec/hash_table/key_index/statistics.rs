@@ -268,7 +268,7 @@ where
 fn add(left: usize, right: usize) -> ExecutionResult<usize> {
     left.checked_add(right).ok_or_else(|| {
         ExecutionFailure::from(ConstructionFailure::from(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ))
     })
 }

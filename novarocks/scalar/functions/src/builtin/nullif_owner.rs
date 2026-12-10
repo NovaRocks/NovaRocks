@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,

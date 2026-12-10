@@ -22,7 +22,7 @@ use crate::aggregate_maintenance::extremum_admission;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, PureCompileControl, ValueField, ValueKind, ValueLayout,
     ValueTypeRef, ValueTypeStorageLifetime, arrow_data_types_exact_observed,

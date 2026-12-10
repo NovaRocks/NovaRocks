@@ -23,7 +23,7 @@ use crate::{
     PhysicalNode, PipelineDopDomain, PlanLimits, RuntimeFilterId, ValidationError,
     ValidationErrors, ValueDef, ValueId,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::collections::BTreeMap;
 
 /// Exact sparse owners produced by a receiving composition. This input is not

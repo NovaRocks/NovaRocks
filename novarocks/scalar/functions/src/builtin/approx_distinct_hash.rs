@@ -29,7 +29,7 @@ use arrow_array::{
     StringArray, StringViewArray, StructArray,
 };
 use arrow_schema::{DataType, Fields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CompileCheckpoints, CompileControlError, PICOS_PER_DAY, PICOS_PER_MINUTE,
     TemporalType, TemporalValue, ValueField, ValueKind, ValueLogicalType, ValueTypeRef,
 };
@@ -144,7 +144,7 @@ impl HashProfile {
     pub(super) fn prepare(value: &FunctionValueType) -> Option<Self> {
         let mut work = CompileCheckpoints::try_new(
             crate::binding_test_control(),
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         )
         .unwrap();
         let prepared = Self::prepare_observed(value, &mut work).unwrap();

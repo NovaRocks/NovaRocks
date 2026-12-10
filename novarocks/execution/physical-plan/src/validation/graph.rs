@@ -128,7 +128,7 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
 /// Verify that every receiver-side signed key really imports the exact output
 /// of a canonical projection, independently of its physical byte carrier.
 pub(crate) fn validate_json_join_key_lineage(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    use novarocks_type_contract::JoinKeyMatch;
+    use novarocks_scalar_types::JoinKeyMatch;
     let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
     for fragment in plan.fragments().values() {
         for node in fragment.nodes().values() {
@@ -413,7 +413,7 @@ pub(crate) enum NodeGraphEvent {
     Ready(NodeId),
 }
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
     ControlResourceError, control_resource_add, control_resource_mul,
     owned_resources::vec::reserve_for_push_in,
@@ -1068,7 +1068,7 @@ pub(crate) fn validate_mapped_partitioning(
             ) => {
                 source_scheme == destination_scheme
                     && source_scheme.definition.algorithm
-                        == novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                        == novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
                     && source_keys.as_ref() == [*source]
                     && destination_keys.as_ref() == [*destination]
                     && !mapping.iter().any(|(s, d)| s == source || d == destination)
@@ -1383,7 +1383,7 @@ pub(crate) fn validate_router_partitioning(
                 && !required.is_empty()
                 && keys.as_ref() == required.as_ref()
                 && scheme.definition.algorithm
-                    == novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1
+                    == novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
         }
         _ => false,
     };
@@ -1665,7 +1665,7 @@ pub(crate) fn validate_result_port_fields(
             let name = field.alias.as_deref().unwrap_or(&field.name);
             if column.source_ordinal as usize != ordinal
                 || column.name != name
-                || !novarocks_type_contract::result_render_type::render_field_matches_declaration(
+                || !novarocks_scalar_types::result_render_type::render_field_matches_declaration(
                     &column.field,
                     &field.ty,
                 )
@@ -1681,11 +1681,19 @@ pub(crate) fn validate_result_port_fields(
         && let novarocks_result_types::FrozenRootOutput::ScalarValue(schema) = contract.output()
     {
         match result.fields.as_ref() {
-            [field] if result.scalar_schema.as_ref().is_some_and(|frozen| frozen.field() == schema.field()) && field.domain.matches_scalar(&schema.field().value_type) && novarocks_type_contract::result_scalar_type::scalar_field_matches_binding(
-                schema.field(), field.ty.typed_binding()
-            ) => {}
+            [field]
+                if result
+                    .scalar_schema
+                    .as_ref()
+                    .is_some_and(|frozen| frozen.field() == schema.field())
+                    && field.domain.matches_scalar(&schema.field().value_type)
+                    && novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
+                        schema.field(),
+                        field.ty.typed_binding(),
+                    ) => {}
             _ => errors.push(ValidationError::new(
-                "result_port.scalar_schema", "scalar schema differs from the sole ordered root occurrence"
+                "result_port.scalar_schema",
+                "scalar schema differs from the sole ordered root occurrence",
             )),
         }
     }
@@ -1693,7 +1701,7 @@ pub(crate) fn validate_result_port_fields(
         let consistent = match result.fields.as_ref() {
             [field] => {
                 field.domain.matches_scalar(&schema.field().value_type)
-                    && novarocks_type_contract::result_scalar_type::scalar_field_matches_binding(
+                    && novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
                         schema.field(),
                         field.ty.typed_binding(),
                     )
@@ -1879,7 +1887,7 @@ mod scalar_binding_tests {
     use super::*;
     use crate::{FragmentBuilder, PipelineDopDomain, ResultField, ResultPort, ResultValueDomain};
     use novarocks_result_types::{ScalarField, ScalarSchema, ScalarValueType};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime as Hold,
     };

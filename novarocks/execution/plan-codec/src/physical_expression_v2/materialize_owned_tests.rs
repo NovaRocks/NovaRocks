@@ -344,7 +344,7 @@ fn caller_owned_captured_value_literal_and_signature_pairs_preserve_facts_and_pr
             assert!(matches!(
                 baseline,
                 Err(Error::Constant(p::ConstantReferenceError::Table(
-                    novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(_)
+                    novarocks_constant_types::ConstantTableError::SourceTypeMismatch(_)
                 )))
             ));
         }

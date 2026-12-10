@@ -85,7 +85,7 @@ pub(crate) struct PhysicalHashJoinEqCondition {
     pub left: TypedExpr,
     pub right: TypedExpr,
     pub null_safe: bool,
-    pub match_relation: novarocks_type_contract::JoinKeyMatch,
+    pub match_relation: novarocks_scalar_types::JoinKeyMatch,
 }
 
 #[allow(dead_code)]
@@ -132,7 +132,7 @@ pub(crate) struct DistributedChangeEventSpec {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct DistributedChangeEventOutputExpr {
-    pub(crate) write_input: Option<novarocks_type_contract::WriteInputDeclaration>,
+    pub(crate) write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub(crate) output_column_id: ColumnId,
     pub(crate) expr: Option<TypedExpr>,
 }
@@ -335,8 +335,7 @@ pub enum RedistributeMode {
 // ---------------------------------------------------------------------------
 //
 // Planner-typed adapters bridging a `PhysicalHashAggregateNode`'s calls/mode to
-// the canonical aggregate type contract in `novarocks_types::aggregate` (which stays
-// a pure, planner-free leaf). Consumed by the distributed planner's aggregate
+// the canonical aggregate type contract. Consumed by the distributed planner's aggregate
 // output finalization (`sql::planner::distributed::output::finalize_hash_aggregate_wire`).
 
 #[cfg(test)]
@@ -354,15 +353,13 @@ mod aggregate_wire_tests {
         AggregateCall {
             name: name.to_string(),
             distinct,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             output_column_id: ColumnId::new_for_test(1),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 args.into_iter()
                     .map(|data_type| TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
-                            data_type, true,
-                        ),
+                        value_type: novarocks_scalar_types::FunctionValueType::new(data_type, true),
                     })
                     .collect(),
                 Vec::new(),

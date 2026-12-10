@@ -27,7 +27,7 @@ use novarocks_sql_parser::printer::print_object_name;
 
 use crate::analysis::*;
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
-use novarocks_type_contract::{ArithmeticOperator, arithmetic_result_value_type_with_op};
+use novarocks_scalar_types::{ArithmeticOperator, arithmetic_result_value_type_with_op};
 
 use super::functions::*;
 use super::helpers::{eval_const_i64, expr_display_name};
@@ -382,7 +382,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 let left = self.cast_to_value_type(left, left_type, node.left.span())?;
                 let right = self.cast_to_value_type(right, right_type, node.right.span())?;
                 let difference = self.analyze_temporal_operator(
-                    novarocks_type_contract::OperatorFunction::TemporalSubtract,
+                    novarocks_scalar_types::OperatorFunction::TemporalSubtract,
                     vec![left, right],
                     node.span,
                 )?;
@@ -463,7 +463,7 @@ impl<'a> super::AnalyzerContext<'a> {
             )),
 
             ast::Expr::Cast(cast) => {
-                use novarocks_type_contract::TrinoCastMode;
+                use novarocks_scalar_types::TrinoCastMode;
                 let source = self.analyze_expr(&cast.expression, scope)?;
                 let target =
                     super::helpers::sql_type_to_value_type(&cast.data_type, true, self.control)?;
@@ -510,7 +510,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     let mut parts = Vec::new();
                     parts.try_reserve_exact(chain.len()).map_err(|_| {
                         AnalyzeError::control(
-                            novarocks_type_contract::CompileControlError::ResourceExhausted,
+                            novarocks_scalar_types::CompileControlError::ResourceExhausted,
                         )
                     })?;
                     for ident in chain.iter_rev() {
@@ -618,12 +618,12 @@ impl<'a> super::AnalyzerContext<'a> {
         let output_type = match &base.value_type.data_type() {
             kind if matches!(kind, DataType::List(_))
                 || base.value_type.logical_type()
-                    == novarocks_type_contract::ValueLogicalType::Variant =>
+                    == novarocks_scalar_types::ValueLogicalType::Variant =>
             {
                 let operator = if matches!(kind, DataType::List(_)) {
-                    novarocks_type_contract::OperatorFunction::ArraySubscript
+                    novarocks_scalar_types::OperatorFunction::ArraySubscript
                 } else {
-                    novarocks_type_contract::OperatorFunction::VariantSubscript
+                    novarocks_scalar_types::OperatorFunction::VariantSubscript
                 };
                 let bound = self.type_scalar_call(
                     NodeShape::ArrayOrVariantSubscript,
@@ -689,7 +689,7 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         subquery: &ast::Query,
         outer_scope: &AnalyzerScope,
-    ) -> Result<novarocks_type_contract::FunctionValueType, AnalyzeError> {
+    ) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
         // `analyze_query` re-enters `analyze_select` which calls
         // `rewrite_subqueries` whenever `collected_subqueries` is non-empty.
         // That rewrite *drains* the shared `collected_subqueries` vec, so any
@@ -860,7 +860,7 @@ impl<'a> super::AnalyzerContext<'a> {
             .map_err(|_| AnalyzeError::internal("ROW field ordinal exceeds INTEGER"))?;
         let ordinal = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(i64::from(ordinal))),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         };
         let bound = self.type_scalar_call(NodeShape::RowField, vec![base, ordinal], span)?;
         let value_type = bound.value_type().clone();
@@ -882,7 +882,7 @@ impl<'a> super::AnalyzerContext<'a> {
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
         let mut args = Vec::with_capacity(array.values.len());
-        let mut common = novarocks_type_contract::FunctionValueType::new(DataType::Null, true);
+        let mut common = novarocks_scalar_types::FunctionValueType::new(DataType::Null, true);
         for item in &array.values {
             let value = self.analyze_expr(item, scope)?;
             common = self.require_common_trino_type(&common, &value.value_type, item.span())?;
@@ -952,7 +952,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     "Boolean test operand must be BOOLEAN",
                 )?;
                 let value_type =
-                    novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false);
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false);
                 match predicate.truth_value {
                     ast::TruthValue::Unknown => Ok(TypedExpr {
                         value_type,
@@ -969,7 +969,7 @@ impl<'a> super::AnalyzerContext<'a> {
                             value_type: value_type.clone(),
                         };
                         let equality = self.analyze_binary_operator(
-                            novarocks_type_contract::OperatorFunction::Identical,
+                            novarocks_scalar_types::OperatorFunction::Identical,
                             inner,
                             literal,
                             span,
@@ -1106,7 +1106,7 @@ impl<'a> super::AnalyzerContext<'a> {
         use novarocks_functions::{
             FunctionArgument, FunctionArgumentType, FunctionBindingRequest, FunctionResultType,
         };
-        use novarocks_type_contract::OperatorFunction;
+        use novarocks_scalar_types::OperatorFunction;
 
         // The CASE controller materializes its subject and the label before
         // matching. The selected comparison sees those original typed values.
@@ -1212,12 +1212,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 Some(binding),
             )
         };
-        let compare = novarocks_type_contract::OperatorFunction::LessThanOrEqual;
+        let compare = novarocks_scalar_types::OperatorFunction::LessThanOrEqual;
         let left =
             self.analyze_binary_operator(compare, low_typed, probe.clone(), predicate.min.span())?;
         let right =
             self.analyze_binary_operator(compare, probe, high_typed, predicate.max.span())?;
-        let value_type = novarocks_type_contract::FunctionValueType::new(
+        let value_type = novarocks_scalar_types::FunctionValueType::new(
             DataType::Boolean,
             left.value_type.nullable() || right.value_type.nullable(),
         );
@@ -1256,7 +1256,7 @@ impl<'a> super::AnalyzerContext<'a> {
         predicate: &ast::LikePredicate,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CharacterKind, FunctionValueType, ValueKind, ValueLogicalType,
         };
 
@@ -1313,7 +1313,7 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(escape) = &predicate.escape {
             args.push(self.coerce_common_value(operand(escape)?, &varchar, escape.span())?);
         }
-        let operator = novarocks_type_contract::OperatorFunction::Like;
+        let operator = novarocks_scalar_types::OperatorFunction::Like;
         let call = self.type_scalar_call(NodeShape::Operator(operator), args, predicate.span)?;
         let positive = crate::common::binary_operator::typed_call(call.binding, call.args);
         if predicate.negated {
@@ -1328,7 +1328,7 @@ impl<'a> super::AnalyzerContext<'a> {
         operand: TypedExpr,
         span: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
-        let operator = novarocks_type_contract::OperatorFunction::BooleanNot;
+        let operator = novarocks_scalar_types::OperatorFunction::BooleanNot;
         let call = self.type_scalar_call(NodeShape::Operator(operator), vec![operand], span)?;
         Ok(crate::common::binary_operator::typed_call(
             call.binding,
@@ -1410,7 +1410,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 kind,
                 data_type: DataType::Boolean,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Boolean,
                 json_probe,
             ),
@@ -1419,7 +1419,7 @@ impl<'a> super::AnalyzerContext<'a> {
     fn analyze_comparison_predicate(
         &self,
         left: &ast::Expr,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         right: &ast::Expr,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
@@ -1545,7 +1545,7 @@ impl<'a> super::AnalyzerContext<'a> {
 
     pub(super) fn analyze_binary_operator(
         &self,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         left: TypedExpr,
         right: TypedExpr,
         span: Span,
@@ -1604,7 +1604,7 @@ impl<'a> super::AnalyzerContext<'a> {
                             op: bin_op,
                             right: novarocks_sql_parser::ast::AstBox::new(right),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Boolean,
                             nullable,
                         ),
@@ -1624,10 +1624,10 @@ impl<'a> super::AnalyzerContext<'a> {
 
     pub(super) fn require_common_trino_type(
         &self,
-        left: &novarocks_type_contract::FunctionValueType,
-        right: &novarocks_type_contract::FunctionValueType,
+        left: &novarocks_scalar_types::FunctionValueType,
+        right: &novarocks_scalar_types::FunctionValueType,
         span: Span,
-    ) -> Result<novarocks_type_contract::FunctionValueType, AnalyzeError> {
+    ) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
         super::helpers::assignment_common_value_type(left, right, self.control)
             .map_err(|error| error.at_type_mismatch(span))
     }
@@ -1635,7 +1635,7 @@ impl<'a> super::AnalyzerContext<'a> {
     pub(super) fn coerce_common_value(
         &self,
         source: TypedExpr,
-        common: &novarocks_type_contract::FunctionValueType,
+        common: &novarocks_scalar_types::FunctionValueType,
         span: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
         let target = super::helpers::with_nullability(common.clone(), source.value_type.nullable());
@@ -1645,7 +1645,7 @@ impl<'a> super::AnalyzerContext<'a> {
         self.cast_with_trino_mode(
             source,
             target,
-            novarocks_type_contract::TrinoCastMode::Implicit,
+            novarocks_scalar_types::TrinoCastMode::Implicit,
             span,
         )
     }
@@ -1675,7 +1675,7 @@ impl<'a> super::AnalyzerContext<'a> {
             );
         }
         let has_internal_largeint = [&left_typed, &right_typed].into_iter().any(|operand| {
-            operand.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::LargeInt
+            operand.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::LargeInt
         });
         let (left, right) = if has_internal_largeint {
             self.cast_operands_to_numbers(
@@ -1697,7 +1697,7 @@ impl<'a> super::AnalyzerContext<'a> {
 
     fn analyze_temporal_operator(
         &self,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         args: Vec<TypedExpr>,
         span: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
@@ -1746,7 +1746,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 kind,
                 data_type: DataType::Boolean,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         })
     }
 
@@ -1819,7 +1819,7 @@ impl<'a> super::AnalyzerContext<'a> {
         };
 
         let mut when_then = Vec::with_capacity(clauses.len());
-        let mut result_type = novarocks_type_contract::FunctionValueType::new(DataType::Null, true);
+        let mut result_type = novarocks_scalar_types::FunctionValueType::new(DataType::Null, true);
         for clause in clauses {
             let ast::WhenMatch::Operand(condition) = &clause.match_value else {
                 return Err(AnalyzeError::unsupported_expression(
@@ -1859,7 +1859,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 common = self.require_common_trino_type(&common, &label.value_type, span)?;
             }
             ieee_float_equality = common.logical_type()
-                == novarocks_type_contract::ValueLogicalType::Physical
+                == novarocks_scalar_types::ValueLogicalType::Physical
                 && matches!(common.data_type(), DataType::Float32 | DataType::Float64);
 
             let cast = |input: TypedExpr| {
@@ -2134,7 +2134,7 @@ impl<'a> super::AnalyzerContext<'a> {
         span: Span,
         message: &str,
     ) -> Result<TypedExpr, AnalyzeError> {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         if is_strict_null_value_type(&value.value_type) {
             self.cast_to_value_type(value, FunctionValueType::new(DataType::Boolean, true), span)
         } else if value.value_type.logical_type() == ValueLogicalType::Physical
@@ -2292,7 +2292,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         arg,
                         TypedExpr {
                             kind: ExprKind::Literal(LiteralValue::Null),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Null,
                                 true,
                             ),
@@ -2308,7 +2308,7 @@ impl<'a> super::AnalyzerContext<'a> {
                                 .sql_mode()
                                 .decimal_overflow_policy(),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Float64,
                             true,
                         ),
@@ -2329,8 +2329,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 return Err(AnalyzeError::invalid_argument("Unknown error", func.span));
             }
             if let Some(semantic_type) = args_typed.first().and_then(|arg| {
-                if arg.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Json
-                {
+                if arg.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json {
                     return None;
                 }
                 // Metadata output adapters must preserve the composite JSON
@@ -2353,7 +2352,7 @@ impl<'a> super::AnalyzerContext<'a> {
 
         let needs_boolean_args = matches!(name.as_str(), "bool_or" | "bool_and" | "count_if");
         if needs_boolean_args {
-            let boolean = novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true);
+            let boolean = novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true);
             args_typed = args_typed
                 .into_iter()
                 .map(|arg| {
@@ -2384,7 +2383,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         arg_types.len(),
                         &argument.value_type,
                     ) {
-                        let target = novarocks_type_contract::FunctionValueType::new(
+                        let target = novarocks_scalar_types::FunctionValueType::new(
                             data_type,
                             argument.value_type.nullable(),
                         );
@@ -2404,7 +2403,7 @@ impl<'a> super::AnalyzerContext<'a> {
             let text = args_typed[0].value_type.data_type().clone();
             if !matches!(text, DataType::Utf8 | DataType::Utf8View)
                 || args_typed[0].value_type.logical_type()
-                    != novarocks_type_contract::ValueLogicalType::Physical
+                    != novarocks_scalar_types::ValueLogicalType::Physical
             {
                 return Err(AnalyzeError::type_mismatch(
                     "LISTAGG requires VARCHAR input",
@@ -2419,7 +2418,7 @@ impl<'a> super::AnalyzerContext<'a> {
             ] {
                 if args_typed[index].value_type.data_type() == &DataType::Null {
                     let target =
-                        novarocks_type_contract::FunctionValueType::new(expected.clone(), true);
+                        novarocks_scalar_types::FunctionValueType::new(expected.clone(), true);
                     let argument =
                         self.coerce_common_value(args_typed.remove(index), &target, func.span)?;
                     args_typed.insert(index, argument);
@@ -2430,14 +2429,14 @@ impl<'a> super::AnalyzerContext<'a> {
 
         if matches!(name.as_str(), "min" | "max") && args_typed.len() == 2 {
             let n = &args_typed[1].value_type;
-            if n.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+            if n.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
                 && matches!(
                     n.data_type(),
                     DataType::Null | DataType::Int8 | DataType::Int16 | DataType::Int32
                 )
             {
                 let bigint =
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, n.nullable());
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, n.nullable());
                 let limit = self.coerce_common_value(args_typed.remove(1), &bigint, func.span)?;
                 args_typed.push(limit);
                 arg_types[1] = DataType::Int64;
@@ -2754,7 +2753,7 @@ impl<'a> super::AnalyzerContext<'a> {
         distinct: bool,
         order_by: &[SortItem],
     ) -> Result<crate::binding::SqlFunctionBinding, AnalyzeError> {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             AggregateStateInterpretation, AggregateStateOrderKey, AggregateStateOrderKeys,
             CompileCheckpoints, CompileControlError, CompilePhase,
         };
@@ -3144,8 +3143,8 @@ impl<'a> super::AnalyzerContext<'a> {
 }
 
 fn json_semantic_group_by_type_name(expr: &TypedExpr) -> Option<String> {
-    fn declared(value: &novarocks_type_contract::ValueTypeRef) -> Option<String> {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+    fn declared(value: &novarocks_scalar_types::ValueTypeRef) -> Option<String> {
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
         match value.kind() {
             ValueKind::Nominal(ValueLogicalType::Json) => Some("json".to_string()),
             ValueKind::List(child) => declared(child).map(|inner| format!("array<{inner}>")),
@@ -3157,20 +3156,19 @@ fn json_semantic_group_by_type_name(expr: &TypedExpr) -> Option<String> {
 
 /// A carrier-compatible value is not authority to cross the JSON domain.
 fn check_json_comparison_domains(
-    left: &novarocks_type_contract::FunctionValueType,
-    right: &novarocks_type_contract::FunctionValueType,
+    left: &novarocks_scalar_types::FunctionValueType,
+    right: &novarocks_scalar_types::FunctionValueType,
     operator: &str,
     span: novarocks_sql_parser::Span,
 ) -> Result<(), AnalyzeError> {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     let left_json = left.logical_type() == ValueLogicalType::Json;
     let right_json = right.logical_type() == ValueLogicalType::Json;
     if left_json != right_json
         && left.data_type() != &DataType::Null
         && right.data_type() != &DataType::Null
     {
-        let label = |value: &novarocks_type_contract::FunctionValueType| match value.logical_type()
-        {
+        let label = |value: &novarocks_scalar_types::FunctionValueType| match value.logical_type() {
             ValueLogicalType::Json => "json".to_string(),
             ValueLogicalType::Variant => "variant".to_string(),
             _ => format!("{:?}", value.data_type()),
@@ -3188,13 +3186,14 @@ fn check_json_comparison_domains(
 }
 
 pub(super) fn is_json_in_subquery_operand(expr: &TypedExpr, _scope: &AnalyzerScope) -> bool {
-    expr.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Json
+    expr.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
 }
 
-fn is_bitmap_or_hll_type(sql_type: &novarocks_types::schema::SqlType) -> bool {
+fn is_bitmap_or_hll_type(sql_type: &novarocks_catalog_types::schema::SqlType) -> bool {
     matches!(
         sql_type,
-        novarocks_types::schema::SqlType::Bitmap | novarocks_types::schema::SqlType::Hll
+        novarocks_catalog_types::schema::SqlType::Bitmap
+            | novarocks_catalog_types::schema::SqlType::Hll
     )
 }
 
@@ -3236,8 +3235,8 @@ const fn arithmetic_operator_of(op: &ast::BinaryOperator) -> ArithmeticOperator 
 }
 
 /// Strict unary operators retain NULL's own domain and still evaluate its child.
-fn is_strict_null_value_type(value: &novarocks_type_contract::FunctionValueType) -> bool {
-    value.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+fn is_strict_null_value_type(value: &novarocks_scalar_types::FunctionValueType) -> bool {
+    value.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
         && *value.data_type() == DataType::Null
         && value.nullable()
 }
@@ -3249,7 +3248,7 @@ fn cast_boolean_operand_to_number(expr: TypedExpr) -> TypedExpr {
         return cast_null_preserving_target_type(
             expr,
             &DataType::Int8,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
     }
     expr
@@ -3268,7 +3267,7 @@ impl super::AnalyzerContext<'_> {
     ) -> Result<(TypedExpr, TypedExpr), AnalyzeError> {
         let decided = match (&left.value_type.data_type(), &right.value_type.data_type()) {
             (DataType::Null, DataType::Null) => {
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true)
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true)
             }
             (DataType::Null, _) => right.value_type.clone(),
             (_, DataType::Null) => left.value_type.clone(),
@@ -3296,7 +3295,7 @@ impl super::AnalyzerContext<'_> {
 pub(super) fn cast_null_preserving_target_type(
     expr: TypedExpr,
     target: &DataType,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> TypedExpr {
     if *expr.value_type.data_type() == *target {
         return expr;
@@ -3313,7 +3312,7 @@ pub(super) fn cast_null_preserving_target_type(
             target: target.clone(),
             decimal_overflow_policy,
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(target.clone(), nullable),
+        value_type: novarocks_scalar_types::FunctionValueType::new(target.clone(), nullable),
     }
 }
 
@@ -3324,7 +3323,7 @@ pub(super) struct BoundScalarCall {
 }
 
 impl BoundScalarCall {
-    pub(super) fn value_type(&self) -> &novarocks_type_contract::FunctionValueType {
+    pub(super) fn value_type(&self) -> &novarocks_scalar_types::FunctionValueType {
         match &self.binding.selected.result_type {
             novarocks_functions::FunctionResultType::Scalar(result) => result,
             novarocks_functions::FunctionResultType::Relation(_) => {
@@ -3339,7 +3338,7 @@ fn select_scalar_binding_with_catalog(
     name: &str,
     args: &[TypedExpr],
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::ResolvedFunctionBinding, AnalyzeError> {
     crate::analysis::select_scalar_function(function_catalog, name, args, constant_policy, control)
         .map_err(AnalyzeError::function_binding)
@@ -3368,7 +3367,7 @@ fn finish_selected_scalar_call(
     selected: &novarocks_functions::ResolvedFunctionBinding,
     args: &[TypedExpr],
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::ResolvedFunctionBinding, AnalyzeError> {
     let arguments = args
         .iter()
@@ -3496,7 +3495,7 @@ pub(super) fn signed_int_literal_value(expr: &TypedExpr) -> Option<i64> {
     // Each original operation must fit its declared signed width before a
     // consuming parameter can widen the value.
     let value = signed_int_literal_value(operand)?.checked_neg()?;
-    if expr.value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+    if expr.value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         || !matches!(
             expr.value_type.data_type(),
             DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
@@ -3535,7 +3534,7 @@ fn checked_int_literal_for_target(value: i64, target: &DataType) -> Result<(), S
 fn coerce_function_argument(
     expr: TypedExpr,
     target: &DataType,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<TypedExpr, String> {
     if *expr.value_type.data_type() == *target {
         return Ok(expr);
@@ -3549,7 +3548,7 @@ fn coerce_function_argument(
         checked_int_literal_for_target(value, target)?;
         return Ok(TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 target.clone(),
                 expr.value_type.nullable(),
             ),
@@ -3563,11 +3562,11 @@ fn coerce_function_argument(
                 target: target.clone(),
                 decimal_overflow_policy,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(target.clone(), true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(target.clone(), true),
         });
     }
     let nullable = expr.value_type.nullable()
-        || (expr.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+        || (expr.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
             && novarocks_functions::carrier_cast_can_produce_null_with_policy(
                 expr.value_type.data_type(),
                 target,
@@ -3582,7 +3581,7 @@ fn coerce_function_argument(
             target: target.clone(),
             decimal_overflow_policy,
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(target.clone(), nullable),
+        value_type: novarocks_scalar_types::FunctionValueType::new(target.clone(), nullable),
     })
 }
 
@@ -3590,7 +3589,7 @@ fn coerce_function_argument(
 fn coerce_selected_function_argument(
     finalizer: &super::BindingFinalizer<'_>,
     expr: TypedExpr,
-    target: &novarocks_type_contract::FunctionValueType,
+    target: &novarocks_scalar_types::FunctionValueType,
     constant_policy: novarocks_functions::ConstantValidation,
     span: Span,
 ) -> Result<TypedExpr, AnalyzeError> {
@@ -3605,8 +3604,8 @@ fn coerce_selected_function_argument(
         return Ok(coerced);
     }
     let nullable = expr.value_type.nullable()
-        || (expr.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
-            && target.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+        || (expr.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
+            && target.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
             && novarocks_functions::carrier_cast_can_produce_null_with_policy(
                 expr.value_type.data_type(),
                 target.data_type(),
@@ -3614,21 +3613,21 @@ fn coerce_selected_function_argument(
                 false,
             ))
         || timestamp_unit_cast_can_return_null(expr.value_type.data_type(), target.data_type())
-        || (expr.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::LargeInt
-            && target.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+        || (expr.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::LargeInt
+            && target.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
             && matches!(
                 target.data_type(),
                 DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
             ));
     let value_type = super::helpers::with_nullability(target.clone(), nullable);
     if super::value_conversion::constant_is_null(&expr, constant_policy, control)?
-        || !novarocks_type_contract::preserves_value_domains_observed(
+        || !novarocks_scalar_types::preserves_value_domains_observed(
             expr.value_type.value_type(),
             target.value_type(),
             |units| {
                 control
                     .checkpoint(
-                        novarocks_type_contract::CompilePhase::Validate,
+                        novarocks_scalar_types::CompilePhase::Validate,
                         u32::try_from(units).expect("one checked semantic node"),
                     )
                     .map_err(AnalyzeError::control)
@@ -3695,11 +3694,11 @@ fn selected_call_shape_matches_observed(
     binding: &novarocks_functions::ResolvedFunctionBinding,
     arity: usize,
     kind: novarocks_functions::FunctionKind,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, AnalyzeError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )
     .map_err(AnalyzeError::control)?;
     let matches = binding.kind == kind
@@ -3719,11 +3718,11 @@ fn rebound_call_matches_observed(
     first: &novarocks_functions::ResolvedFunctionBinding,
     exact: &novarocks_functions::ResolvedFunctionBinding,
     args: &[TypedExpr],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, AnalyzeError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )
     .map_err(AnalyzeError::control)?;
     let matches = (|| -> Result<bool, novarocks_functions::FunctionBindingError> {
@@ -3810,9 +3809,9 @@ pub(super) fn bind_window_function_call_with_catalog(
     name: &str,
     args: Vec<TypedExpr>,
     span: Span,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(Vec<TypedExpr>, crate::binding::SqlFunctionBinding), AnalyzeError> {
     let finalizer =
         super::BindingFinalizer::ordinary(function_catalog, decimal_overflow_policy, control);
@@ -3889,7 +3888,7 @@ fn bind_window_call(
                 super::value_conversion::cast_with_trino_mode(
                     arg,
                     value.clone(),
-                    novarocks_type_contract::TrinoCastMode::Implicit,
+                    novarocks_scalar_types::TrinoCastMode::Implicit,
                     span,
                     finalizer,
                     constant_policy,
@@ -3929,9 +3928,9 @@ pub(super) fn bind_scalar_function_call_with_catalog(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     name: &str,
     args: Vec<TypedExpr>,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<BoundScalarCall, AnalyzeError> {
     let finalizer =
         super::BindingFinalizer::ordinary(function_catalog, decimal_overflow_policy, control);
@@ -3954,9 +3953,9 @@ pub(super) fn resolve_aggregate_function_call(
     name: &str,
     args: &[TypedExpr],
     span: Span,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::binding::SqlFunctionBinding, AnalyzeError> {
     let finalizer =
         super::BindingFinalizer::ordinary(function_catalog, decimal_overflow_policy, control);
@@ -3981,9 +3980,9 @@ fn approximate_aggregate_target(
     name: &str,
     index: usize,
     arity: usize,
-    input: &novarocks_type_contract::FunctionValueType,
+    input: &novarocks_scalar_types::FunctionValueType,
 ) -> Option<DataType> {
-    if input.logical_type() != novarocks_type_contract::ValueLogicalType::Physical {
+    if input.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return None;
     }
     let data_type = input.data_type();
@@ -4084,7 +4083,7 @@ pub(super) fn resolve_aggregate_function_call_with_order(
             error,
             novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
                 | novarocks_functions::FunctionBindingError::ValueType(
-                    novarocks_type_contract::ValueTypeError::TooDeep
+                    novarocks_scalar_types::ValueTypeError::TooDeep
                 )
         ) {
             return AnalyzeError::function_binding(error).at_type_mismatch(span);
@@ -4249,7 +4248,7 @@ mod tests {
             }
             let planner = crate::planner::table::TableDef {
                 name: table.to_string(),
-                columns: vec![novarocks_types::schema::ColumnDef {
+                columns: vec![novarocks_catalog_types::schema::ColumnDef {
                     name: "offset".to_string(),
                     data_type: DataType::Int64,
                     nullable: false,
@@ -4518,7 +4517,7 @@ mod tests {
         assert!(matches!(logical.terms[1], ast::Expr::Logical(_)));
         assert_eq!(
             terms[1].value_type,
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true)
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true)
         );
         assert_eq!(inner.value_type, terms[1].value_type);
         let ExprKind::BooleanConnective {
@@ -4582,7 +4581,7 @@ mod tests {
         let json = analyze_projection_expr("SELECT JSON '{\"a\": 1}'").unwrap();
         assert_eq!(
             json.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Json
+            novarocks_scalar_types::ValueLogicalType::Json
         );
         let ExprKind::Constant(value) = json.kind else {
             panic!("A typed JSON literal must have its frozen binary value");
@@ -4669,7 +4668,7 @@ mod tests {
         };
         assert_eq!(
             expression.value_type,
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8View, false)
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8View, false)
         );
         assert_eq!(
             binding.selected.argument_types[0],
@@ -4699,7 +4698,7 @@ mod tests {
 
     #[test]
     fn explicit_boolean_casts_keep_types_and_original_bound_children() {
-        use novarocks_type_contract::{FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{FunctionValueType, TrinoCastMode};
 
         // The nullable and required STRING declarations represent c8 and c20
         // in aggregate/sql/compressed_key.sql, not a guessed carrier domain.
@@ -4914,7 +4913,7 @@ mod tests {
         use crate::compiler::materialized_values::MaterializedSourceBorrow;
         use arrow::array::{Array, StringArray};
         use novarocks_functions::ConstantPool;
-        use novarocks_type_contract::{CompilePhase, FunctionValueType};
+        use novarocks_scalar_types::{CompilePhase, FunctionValueType};
         use std::sync::Arc;
 
         let control = crate::compiler::SqlCompileControl::unbounded();
@@ -5019,7 +5018,7 @@ mod tests {
 
     #[test]
     fn computed_arithmetic_operands_keep_complete_types_source_bindings_and_effects() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, OperatorFunction};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, OperatorFunction};
         for nullable in [false, true] {
             let catalog = UnaryInputCatalog {
                 key_type: DataType::Int32,
@@ -5120,7 +5119,7 @@ mod tests {
                             assert_eq!(*target, DataType::Decimal128(4, 1));
                             assert_eq!(
                                 *cast_mode,
-                                Some(novarocks_type_contract::TrinoCastMode::Explicit)
+                                Some(novarocks_scalar_types::TrinoCastMode::Explicit)
                             );
                             assert_eq!(*decimal_overflow_policy, policy);
                             expr.as_ref()
@@ -5227,7 +5226,7 @@ mod tests {
         use crate::compiler::materialized_values::MaterializedSourceBorrow;
         use arrow::array::{Array, Int32Array};
         use novarocks_functions::ConstantPool;
-        use novarocks_type_contract::{CompilePhase, FunctionValueType};
+        use novarocks_scalar_types::{CompilePhase, FunctionValueType};
         use std::sync::Arc;
         let control = crate::compiler::SqlCompileControl::unbounded();
         let source_type = FunctionValueType::new(DataType::Int32, false);
@@ -5289,12 +5288,9 @@ mod tests {
         for expression in [&actual, &rebuilt[0]] {
             let operands = crate::common::binary_operator::typed_operands;
             let (operator, [left, _]) = operands(expression).expect("original product");
-            assert_eq!(
-                operator,
-                novarocks_type_contract::OperatorFunction::Multiply
-            );
+            assert_eq!(operator, novarocks_scalar_types::OperatorFunction::Multiply);
             let (operator, [left, _]) = operands(left).expect("original computed sum");
-            assert_eq!(operator, novarocks_type_contract::OperatorFunction::Add);
+            assert_eq!(operator, novarocks_scalar_types::OperatorFunction::Add);
             let ExprKind::Constant(retained) = &left.kind else {
                 panic!("original source");
             };
@@ -5317,7 +5313,7 @@ mod tests {
             let expression = analyze_projection_expr(sql).expect("analyze string boolean coercion");
             assert_eq!(
                 expression.value_type,
-                novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
                 "complete nullable Boolean declaration: {sql}",
             );
         }
@@ -5329,7 +5325,7 @@ mod tests {
             let expression = analyze_projection_expr(sql).unwrap();
             assert_eq!(
                 expression.value_type,
-                novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
                 "{sql}"
             );
         }
@@ -5460,14 +5456,14 @@ mod tests {
     #[test]
     fn derived_char_concat_width_preserves_type_resolution_failure() {
         use crate::analyze_error::AnalyzeErrorKind;
-        use novarocks_type_contract::{CharacterKind, ValueTypeError};
+        use novarocks_scalar_types::{CharacterKind, ValueTypeError};
 
         for (left, right) in [("'a'", "'b'"), ("NULL", "NULL")] {
             let query = format!(
                 "SELECT typeof(concat(CAST({left} AS CHAR(32768)), CAST({right} AS CHAR(32768))))"
             );
             let expression = analyze_projection_expr(&query).unwrap();
-            let novarocks_type_contract::ValueKind::BoundedCharacter(character) =
+            let novarocks_scalar_types::ValueKind::BoundedCharacter(character) =
                 typeof_argument(&expression).value_type.value_type().kind()
             else {
                 panic!("expected bounded character operand");
@@ -5590,7 +5586,7 @@ mod tests {
 
     #[test]
     fn map_constructor_preserves_json_and_string_child_declarations() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         let mut outputs = Vec::new();
         for (input, domain) in [
             ("json_parse('{}')", Some(ValueLogicalType::Json)),
@@ -5658,14 +5654,14 @@ mod tests {
         assert!(fields[1].is_nullable());
         assert_eq!(
             actual.value_type().child_type_at(0).unwrap().domain(),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
     }
 
     #[test]
     fn map_complete_child_projection_keeps_original_control_at_every_poll() {
         use crate::compiler::{SqlCancellationObservation, SqlCompileControl};
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -5735,7 +5731,7 @@ mod tests {
             assert!(
                 argument
                     .value_type
-                    .fits_physical_binding_observed::<novarocks_type_contract::ValueTypeError>(
+                    .fits_physical_binding_observed::<novarocks_scalar_types::ValueTypeError>(
                         selected,
                         || Ok(())
                     )
@@ -5755,7 +5751,7 @@ mod tests {
                 .child_type_at(0)
                 .unwrap()
                 .domain(),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
         assert!(item.metadata().as_arc().is_none());
     }
@@ -5774,17 +5770,17 @@ mod tests {
             (
                 "select CAST([JSON_OBJECT('k' VALUE 1 RETURNING JSON), null] AS ARRAY<json>)",
                 DataType::LargeBinary,
-                novarocks_type_contract::ValueLogicalType::Json,
+                novarocks_scalar_types::ValueLogicalType::Json,
             ),
             (
                 "select CAST([] AS ARRAY<json>)",
                 DataType::Null,
-                novarocks_type_contract::ValueLogicalType::Physical,
+                novarocks_scalar_types::ValueLogicalType::Physical,
             ),
             (
                 "select CAST([null] AS ARRAY<json>)",
                 DataType::Null,
-                novarocks_type_contract::ValueLogicalType::Physical,
+                novarocks_scalar_types::ValueLogicalType::Physical,
             ),
         ] {
             let expression = analyze_projection_expr(sql).unwrap();
@@ -5797,7 +5793,7 @@ mod tests {
             };
             assert_eq!(
                 *cast_mode,
-                Some(novarocks_type_contract::TrinoCastMode::Explicit)
+                Some(novarocks_scalar_types::TrinoCastMode::Explicit)
             );
             assert_exact_list_scalar_owner(expr, "builtin.scalar/__array_literal/v1");
             let child = expr.value_type.child_at(0).unwrap();
@@ -5848,10 +5844,13 @@ mod tests {
             let DataType::List(item) = expression.value_type.data_type() else {
                 panic!("expected List")
             };
-            assert_eq!(novarocks_types::logical::logical_type_of_field(item), None);
+            assert_eq!(
+                novarocks_scalar_types::arrow_logical_type::logical_type_of_field(item),
+                None
+            );
             assert_eq!(
                 expression.value_type.child_at(0).unwrap().logical_type(),
-                novarocks_type_contract::ValueLogicalType::Physical
+                novarocks_scalar_types::ValueLogicalType::Physical
             );
             if cast_boundary {
                 let ExprKind::Cast {
@@ -5862,7 +5861,7 @@ mod tests {
                 };
                 assert_eq!(
                     *cast_mode,
-                    Some(novarocks_type_contract::TrinoCastMode::Explicit)
+                    Some(novarocks_scalar_types::TrinoCastMode::Explicit)
                 );
                 assert_json_list_scalar_owner(expr, owner_id);
             } else {
@@ -5921,7 +5920,7 @@ mod tests {
                 .child_type_at(0)
                 .unwrap()
                 .domain(),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
         assert!(item.metadata().as_arc().is_none());
         let (binding, arguments) = match &expression.kind {
@@ -5937,7 +5936,7 @@ mod tests {
         assert_eq!(&expression.value_type, result);
         assert_eq!(
             arguments[0].value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Json
+            novarocks_scalar_types::ValueLogicalType::Json
         );
         if binding.logical_argument_count == binding.selected.argument_types.len() {
             let state = binding.selected.aggregate.as_ref().unwrap();
@@ -6071,7 +6070,7 @@ mod tests {
 
     #[test]
     fn array_agg_string_values_do_not_gain_json_semantics() {
-        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
         for sql in [
             "select array_agg('{\"k\":1}')",
             "select array_agg(cast(cast('not JSON' as json) as varchar))",
@@ -6124,23 +6123,23 @@ mod tests {
                 let planner = crate::planner::table::TableDef {
                     name: table.into(),
                     columns: vec![
-                        novarocks_types::schema::ColumnDef {
+                        novarocks_catalog_types::schema::ColumnDef {
                             name: "j".into(),
                             data_type: DataType::LargeBinary,
                             nullable: true,
                             write_default: None,
-                            logical_type: Some(novarocks_types::schema::SqlType::Json),
+                            logical_type: Some(novarocks_catalog_types::schema::SqlType::Json),
                         },
-                        novarocks_types::schema::ColumnDef {
+                        novarocks_catalog_types::schema::ColumnDef {
                             name: "ja".into(),
                             data_type: DataType::List(std::sync::Arc::new(
                                 arrow::datatypes::Field::new("item", DataType::LargeBinary, true),
                             )),
                             nullable: true,
                             write_default: None,
-                            logical_type: Some(novarocks_types::schema::SqlType::Array(Box::new(
-                                novarocks_types::schema::SqlType::Json,
-                            ))),
+                            logical_type: Some(novarocks_catalog_types::schema::SqlType::Array(
+                                Box::new(novarocks_catalog_types::schema::SqlType::Json),
+                            )),
                         },
                     ],
                     iceberg_row_lineage_metadata_columns: vec![],
@@ -6195,7 +6194,7 @@ mod tests {
     struct UnaryInputCatalog {
         key_type: DataType,
         nullable: bool,
-        logical_type: Option<novarocks_types::schema::SqlType>,
+        logical_type: Option<novarocks_catalog_types::schema::SqlType>,
     }
 
     impl PlannerTableProvider for UnaryInputCatalog {
@@ -6208,18 +6207,19 @@ mod tests {
             if table != "unary_input" {
                 return Err(format!("table not found: {table}"));
             }
-            let column = |name: &str, data_type, nullable| novarocks_types::schema::ColumnDef {
-                name: name.to_string(),
-                data_type,
-                nullable,
-                write_default: None,
-                logical_type: None,
-            };
+            let column =
+                |name: &str, data_type, nullable| novarocks_catalog_types::schema::ColumnDef {
+                    name: name.to_string(),
+                    data_type,
+                    nullable,
+                    write_default: None,
+                    logical_type: None,
+                };
             let planner = crate::planner::table::TableDef {
                 name: table.to_string(),
                 columns: vec![
                     column("v", DataType::Int64, false),
-                    novarocks_types::schema::ColumnDef {
+                    novarocks_catalog_types::schema::ColumnDef {
                         logical_type: self.logical_type.clone(),
                         ..column("k", self.key_type.clone(), self.nullable)
                     },
@@ -6329,7 +6329,7 @@ mod tests {
     fn checked_largeint_null(
         control: &crate::compiler::SqlCompileControl,
     ) -> novarocks_functions::ConstantValue {
-        use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 
         let value_type = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
@@ -6349,11 +6349,11 @@ mod tests {
 
     #[test]
     fn arithmetic_preserves_authored_largeint_and_nullable_null_lifts() {
-        use novarocks_type_contract::{FunctionValueType, OperatorFunction, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, OperatorFunction, ValueLogicalType};
         let catalog = UnaryInputCatalog {
             key_type: DataType::FixedSizeBinary(16),
             nullable: false,
-            logical_type: Some(novarocks_types::schema::SqlType::LargeInt),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
         let expected = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
@@ -6517,13 +6517,13 @@ mod tests {
 
     #[test]
     fn comparisons_freeze_exact_largeint_domains_without_identity_casts() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for nullable in [false, true] {
             let catalog = UnaryInputCatalog {
                 key_type: DataType::FixedSizeBinary(16),
                 nullable,
-                logical_type: Some(novarocks_types::schema::SqlType::LargeInt),
+                logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
             };
             let analyze = |sql| {
                 analyze_projection_expr_with_catalog(
@@ -6590,12 +6590,12 @@ mod tests {
 
     #[test]
     fn comparison_null_targets_keep_largeint_identity_and_original_nullability() {
-        use novarocks_type_contract::{FunctionValueType, TrinoCastMode, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, TrinoCastMode, ValueLogicalType};
 
         let catalog = UnaryInputCatalog {
             key_type: DataType::FixedSizeBinary(16),
             nullable: false,
-            logical_type: Some(novarocks_types::schema::SqlType::LargeInt),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
         let original_type = FunctionValueType::try_with_logical_type(
             catalog.key_type.clone(),
@@ -6693,11 +6693,11 @@ mod tests {
 
     #[test]
     fn explicit_json_text_comparison_channels_invoke_exact_semantic_conversion() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         let catalog = UnaryInputCatalog {
             key_type: DataType::LargeBinary,
             nullable: false,
-            logical_type: Some(novarocks_types::schema::SqlType::Json),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::Json),
         };
         for sql in [
             "select CAST(k AS VARCHAR)='text' from unary_input",
@@ -6729,7 +6729,7 @@ mod tests {
             }
             let ExprKind::Cast {
                 expr: original,
-                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                 target: DataType::Utf8View,
                 ..
             } = &operands[0].kind
@@ -6741,7 +6741,7 @@ mod tests {
             for label in operands.iter().skip(1) {
                 let ExprKind::Cast {
                     expr: original,
-                    cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+                    cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
                     ..
                 } = &label.kind
                 else {
@@ -6753,7 +6753,7 @@ mod tests {
                 ));
                 assert!(matches!(
                     original.value_type.value_type().kind(),
-                    novarocks_type_contract::ValueKind::BoundedCharacter(_)
+                    novarocks_scalar_types::ValueKind::BoundedCharacter(_)
                 ));
             }
         }
@@ -6764,7 +6764,7 @@ mod tests {
         let catalog = UnaryInputCatalog {
             key_type: DataType::LargeBinary,
             nullable: false,
-            logical_type: Some(novarocks_types::schema::SqlType::Json),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::Json),
         };
         for sql in [
             "select k='text' from unary_input",
@@ -6806,7 +6806,7 @@ mod tests {
             assert!(error.message().contains("ambiguously"), "{sql}: {error}");
         }
 
-        let expected = novarocks_type_contract::FunctionValueType::new(DataType::Int16, true);
+        let expected = novarocks_scalar_types::FunctionValueType::new(DataType::Int16, true);
         for sql_operand in [
             "cast(NULL as smallint)",
             "cast(element_at([],1) as smallint)",
@@ -6829,7 +6829,7 @@ mod tests {
 
     #[test]
     fn named_bitwise_not_resolves_unknown_null_without_erasing_a_nonliteral_argument() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
 
         let expected = FunctionValueType::new(DataType::Int64, true);
         let literal = analyze_projection_expr("select bitwise_not(NULL)").unwrap();
@@ -6891,7 +6891,7 @@ mod tests {
     #[test]
     fn arithmetic_and_unary_do_not_infer_numeric_identity_from_fixed_binary() {
         use crate::analyze_error::AnalyzeErrorKind;
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         use std::{
             cell::{Cell, RefCell},
             collections::{HashMap, HashSet},
@@ -6958,7 +6958,7 @@ mod tests {
         let catalog = UnaryInputCatalog {
             key_type: DataType::FixedSizeBinary(16),
             nullable: false,
-            logical_type: Some(novarocks_types::schema::SqlType::LargeInt),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
         let registry = crate::functions::builtin_sql_function_catalog();
         let negate =
@@ -7104,14 +7104,14 @@ mod tests {
     #[test]
     fn signed_unary_plus_retains_admitted_constant_creator_field_and_selected_ordinal() {
         use arrow::array::Array;
-        let value_type = novarocks_type_contract::FunctionValueType::new(DataType::Int32, true);
+        let value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true);
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let pool = novarocks_constant_contract::ConstantPool::try_new(
+        let pool = novarocks_constant_types::ConstantPool::try_new(
             std::sync::Arc::new(value_type.try_to_field("original_positive").unwrap()),
             value_type.clone(),
             arrow::array::Int32Array::from(vec![None, Some(7), None]).to_data(),
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             &control,
         )
         .unwrap();
@@ -7134,7 +7134,7 @@ mod tests {
                 crate::functions::builtin_sql_function_catalog(),
                 novarocks_expression::typing::NodeShape::UnaryPlus,
                 vec![source],
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 crate::constant::test_constant_policy(),
                 &control,
                 syntax.span(),
@@ -7301,7 +7301,7 @@ mod tests {
             i64::MIN as i128 - 1,
             i64::MAX as i128 + 1,
         ] {
-            use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+            use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
             let retired = format!("SELECT CAST('{value}' AS LARGEINT)");
             assert!(
@@ -7314,7 +7314,7 @@ mod tests {
             let ctx = logical_context(&control);
             let source = analyze_projection_expr(&format!("SELECT '{value}'")).unwrap();
             let target = FunctionValueType::try_with_logical_type(
-                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
                 true,
                 ValueLogicalType::LargeInt,
             )
@@ -7511,7 +7511,7 @@ mod tests {
     #[test]
     fn array_sort_comparator_keeps_integer_body_and_statement_clock() {
         use crate::analyze_error::AnalyzeErrorKind;
-        use novarocks_type_contract::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
+        use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 
         let settings = crate::sql_mode::SqlSemanticSettings::default().with_statement_time(
             StatementTimeEnvironment {
@@ -7584,7 +7584,7 @@ mod tests {
         fn plus(
             value: &crate::analysis::TypedExpr,
         ) -> (&crate::analysis::TypedExpr, &crate::analysis::TypedExpr) {
-            let Some((novarocks_type_contract::OperatorFunction::Add, [left, right])) =
+            let Some((novarocks_scalar_types::OperatorFunction::Add, [left, right])) =
                 crate::common::binary_operator::typed_operands(value)
             else {
                 panic!("bound addition");
@@ -7721,7 +7721,7 @@ mod tests {
     }
 
     fn assert_substring_bigint_literal(argument: &TypedExpr, expected: i64) {
-        use novarocks_type_contract::TrinoCastMode;
+        use novarocks_scalar_types::TrinoCastMode;
 
         assert_eq!(argument.value_type.data_type(), &DataType::Int64);
         assert!(!argument.value_type.nullable());
@@ -7747,7 +7747,7 @@ mod tests {
     #[test]
     fn statement_clock_syntax_keeps_the_original_statement_parameters() {
         use novarocks_functions::builtin::temporal_context::TemporalSyntax;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             SemanticParameterValue, StatementStartUtc, StatementTimeEnvironment, TimeZoneKey,
         };
 
@@ -7826,7 +7826,7 @@ mod tests {
 
     #[test]
     fn substring_normal_and_special_syntax_bind_identical_arguments() {
-        use novarocks_type_contract::{CharacterKind, ValueKind};
+        use novarocks_scalar_types::{CharacterKind, ValueKind};
 
         let ordinary = analyze_projection_expr("SELECT substring('x', 2, 3)").unwrap();
         let special = analyze_projection_expr("SELECT substring('x' FROM 2 FOR 3)").unwrap();
@@ -7900,7 +7900,7 @@ mod tests {
 
     #[test]
     fn substring_keeps_explicit_integer_casts_for_out_of_range_positions() {
-        use novarocks_type_contract::TrinoCastMode;
+        use novarocks_scalar_types::TrinoCastMode;
 
         for (sql, value) in [
             (
@@ -8020,7 +8020,7 @@ mod tests {
         let crate::analysis::ExprKind::Cast {
             expr,
             target: DataType::Int32,
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
             ..
         } = &integer.kind
         else {
@@ -8077,7 +8077,7 @@ mod tests {
         let ExprKind::Cast {
             expr: original,
             target: DataType::Int64,
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
             ..
         } = &args[1].kind
         else {
@@ -8096,13 +8096,13 @@ mod tests {
         use arrow::array::Array;
         let control = crate::compiler::SqlCompileControl::unbounded();
         let policy = crate::constant::test_constant_policy();
-        let source_type = novarocks_type_contract::FunctionValueType::new(DataType::Int32, false);
-        let pool = novarocks_constant_contract::ConstantPool::try_new(
+        let source_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false);
+        let pool = novarocks_constant_types::ConstantPool::try_new(
             std::sync::Arc::new(source_type.try_to_field("original").unwrap()),
             source_type.clone(),
             arrow::array::Int32Array::from(vec![99, 7]).to_data(),
             policy,
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             &control,
         )
         .unwrap();
@@ -8111,11 +8111,11 @@ mod tests {
             kind: ExprKind::Constant(original.clone()),
             value_type: source_type.clone(),
         };
-        let target = novarocks_type_contract::FunctionValueType::new(DataType::Int64, false);
+        let target = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
         let converted = super::coerce_selected_function_argument(
             &super::super::BindingFinalizer::ordinary(
                 crate::functions::builtin_sql_function_catalog(),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 &control,
             ),
             source,
@@ -8198,7 +8198,7 @@ mod tests {
         ] {
             let literal = TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::Int(minimum)),
-                value_type: novarocks_type_contract::FunctionValueType::new(carrier.clone(), false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(carrier.clone(), false),
             };
             let unary = crate::analyzer::negation_for_test(
                 literal,
@@ -8228,7 +8228,7 @@ mod tests {
         assert_eq!(arithmetic.value_type.data_type(), &DataType::Int32);
         let (operator, [left, right]) =
             crate::common::binary_operator::typed_operands(arithmetic).expect("runtime arithmetic");
-        assert_eq!(operator, novarocks_type_contract::OperatorFunction::Add);
+        assert_eq!(operator, novarocks_scalar_types::OperatorFunction::Add);
         assert_eq!(left.value_type.data_type(), &DataType::Int32);
         assert_eq!(right.value_type.data_type(), &DataType::Int32);
         assert!(matches!(
@@ -8426,7 +8426,7 @@ mod tests {
         let catalog = UnaryInputCatalog {
             key_type: DataType::FixedSizeBinary(16),
             nullable: false,
-            logical_type: Some(novarocks_types::schema::SqlType::LargeInt),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
         let registry = crate::functions::builtin_sql_function_catalog();
         let nominal = analyze_projection_expr_with_catalog(
@@ -8437,7 +8437,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             nominal.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::LargeInt,
+            novarocks_scalar_types::ValueLogicalType::LargeInt,
         );
         assert_eq!(
             nominal.value_type.data_type(),
@@ -8610,10 +8610,7 @@ mod tests {
             assert_eq!(expression.value_type.data_type(), &expected, "{sql}");
             let (operator, _) = crate::common::binary_operator::typed_operands(&expression)
                 .expect("original selected multiplication");
-            assert_eq!(
-                operator,
-                novarocks_type_contract::OperatorFunction::Multiply
-            );
+            assert_eq!(operator, novarocks_scalar_types::OperatorFunction::Multiply);
         }
         assert!(
             analyze_projection_expr("SELECT CAST(1 AS DECIMAL(76,0))*CAST(1 AS DECIMAL(76,0))")
@@ -8771,7 +8768,7 @@ mod tests {
 
     #[test]
     fn standard_arithmetic_and_cast_types_survive_root_mode_inheritance() {
-        use novarocks_type_contract::{OperatorFunction, TrinoCastMode};
+        use novarocks_scalar_types::{OperatorFunction, TrinoCastMode};
         fn resolve(
             sql: &str,
             settings: &crate::sql_mode::SqlSemanticSettings,
@@ -8901,11 +8898,11 @@ mod tests {
             };
             assert_eq!(
                 *cast_mode,
-                Some(novarocks_type_contract::TrinoCastMode::Explicit)
+                Some(novarocks_scalar_types::TrinoCastMode::Explicit)
             );
             assert_eq!(
                 *decimal_overflow_policy,
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError
             );
             let DataType::List(field) = target else {
                 panic!("array target")
@@ -8924,7 +8921,7 @@ mod tests {
 
     #[test]
     fn nested_decimal_cast_admits_array_map_and_row_child_conversion() {
-        use novarocks_type_contract::TrinoCastMode;
+        use novarocks_scalar_types::TrinoCastMode;
 
         for (name, mode) in [
             ("CAST", TrinoCastMode::Explicit),
@@ -8961,13 +8958,13 @@ mod tests {
 
     #[test]
     fn decimal_largeint_add_sub_seal_exact_result_without_operand_retagging() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         let largeint = DataType::FixedSizeBinary(16);
         let catalog = UnaryInputCatalog {
             key_type: largeint.clone(),
             nullable: false,
-            logical_type: Some(novarocks_types::schema::SqlType::LargeInt),
+            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
         let expected_largeint =
             FunctionValueType::try_with_logical_type(largeint, false, ValueLogicalType::LargeInt)
@@ -9081,7 +9078,7 @@ mod tests {
             assert_eq!(resolved.kind, novarocks_functions::FunctionKind::Aggregate);
             assert_eq!(
                 resolved.semantics.intrinsic_row_error,
-                novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated
+                novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
             );
         }
         let typed = analyze_projection_expr("select row_number() over ()").unwrap();
@@ -9091,7 +9088,7 @@ mod tests {
         assert_eq!(binding.kind, novarocks_functions::FunctionKind::Window);
         assert_eq!(
             binding.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated
+            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
         );
         let typeof_call = analyze_projection_expr("select typeof(cast(1 as tinyint))").unwrap();
         assert_eq!(
@@ -9121,7 +9118,7 @@ mod tests {
     #[test]
     fn full_outer_using_freezes_the_common_decimal_type_and_operand_conversions() {
         use crate::analysis::ExprKind;
-        use novarocks_type_contract::TrinoCastMode;
+        use novarocks_scalar_types::TrinoCastMode;
 
         let sql = "SELECT k AS merged FROM (SELECT CAST(1 AS DECIMAL(3,0)) k) l FULL OUTER JOIN (SELECT CAST(1000 AS BIGINT) k) r USING(k)";
         let typed = analyze_projection_expr(sql).unwrap();
@@ -9207,7 +9204,7 @@ mod tests {
 
     #[test]
     fn query_policy_is_frozen_for_nested_scalar_aggregate_window_and_empty_array_calls() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let strict = "WITH SESSION sql_mode='ERROR_IF_OVERFLOW'";
         let relaxed = "WITH SESSION sql_mode=32";
         for expression in [
@@ -9245,7 +9242,7 @@ mod tests {
 
     #[test]
     fn unnest_and_nested_array_calls_inherit_query_policy() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let strict = "WITH SESSION sql_mode='ERROR_IF_OVERFLOW'";
         let relaxed = "WITH SESSION sql_mode=32";
         for (root, expected) in [(strict, ReportError), (relaxed, OutputNull)] {
@@ -9283,7 +9280,7 @@ mod tests {
     }
     #[test]
     fn implicit_common_numeric_coercions_preserve_nonnull_literals_before_folding() {
-        use novarocks_type_contract::{FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{FunctionValueType, TrinoCastMode};
         let control = crate::compiler::SqlCompileControl::unbounded();
         for sql in [
             "SELECT 0.1 = 0.25",
@@ -9347,7 +9344,7 @@ mod tests {
 
     #[test]
     fn decimal_sink_guard_comparison_preserves_the_numeric_literal_cast_contract() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let query = resolve_call_policy_query(
             "SELECT ABS(CAST(99999999.9949 AS DECIMAL(13,4))) > 99999999.9999",
         );
@@ -9365,7 +9362,7 @@ mod tests {
         );
         let ExprKind::Cast {
             expr,
-            cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+            cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
             target: DataType::Decimal128(13, 4),
             ..
         } = &right.kind
@@ -9387,20 +9384,20 @@ mod aggregate_state_source_tests;
 /// pure SQL construction body and the original cancellation/deadline observer.
 #[cfg(test)]
 fn container_child_value_type_observed(
-    source: &novarocks_type_contract::FunctionValueType,
+    source: &novarocks_scalar_types::FunctionValueType,
     index: usize,
     control: &crate::compiler::SqlCompileControl,
-) -> Result<novarocks_type_contract::FunctionValueType, AnalyzeError> {
-    use novarocks_type_contract::{
+) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompilePhase, TypedValueBinding, ValueLayout,
     };
     enum Error {
-        Type(novarocks_type_contract::ExecutionValueTypeError),
-        Wrapper(novarocks_type_contract::ValueTypeError),
-        Control(novarocks_type_contract::CompileControlError),
+        Type(novarocks_scalar_types::ExecutionValueTypeError),
+        Wrapper(novarocks_scalar_types::ValueTypeError),
+        Control(novarocks_scalar_types::CompileControlError),
     }
-    impl From<novarocks_type_contract::ExecutionValueTypeError> for Error {
-        fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+    impl From<novarocks_scalar_types::ExecutionValueTypeError> for Error {
+        fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
             Self::Type(error)
         }
     }
@@ -9428,7 +9425,7 @@ fn container_child_value_type_observed(
         let layout =
             ValueLayout::try_from_normalized_arrow_observed(carrier, storage, &mut observe)?;
         let binding = TypedValueBinding::try_new_observed(value, layout, &mut observe)?;
-        novarocks_type_contract::FunctionValueType::try_from_typed_binding(binding)
+        novarocks_scalar_types::FunctionValueType::try_from_typed_binding(binding)
             .map_err(Error::Wrapper)
     })();
     if let Err(Error::Control(error)) = &result {

@@ -17,7 +17,7 @@
 
 use arrow::{datatypes::SchemaRef, record_batch::RecordBatch};
 use novarocks_functions::KernelFailure;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueTypeStorageLifetime, owned_resources::layout::LayoutResourceError,
 };
 use std::{
@@ -105,7 +105,7 @@ impl<'a> EvaluationBatch<'a> {
             {
                 let mut equal = true;
                 for (left, right) in previous.fields().iter().zip(schema.fields()) {
-                    if !novarocks_type_contract::arrow_fields_exact_observed(
+                    if !novarocks_scalar_types::arrow_fields_exact_observed(
                         left,
                         right,
                         &mut observe,
@@ -235,7 +235,7 @@ impl InputColumnProjection {
     }
 }
 
-pub(super) use novarocks_type_contract::{
+pub(super) use novarocks_scalar_types::{
     arrow_fields_match_execution_carrier_observed as match_input_field_observed,
     execution_string_dictionary_matches_layout as is_direct_string_dictionary,
 };

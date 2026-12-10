@@ -36,7 +36,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_proto_codec::rpc::{CoordinatorRpcLane, RpcMethod};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 

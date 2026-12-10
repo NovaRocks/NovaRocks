@@ -28,7 +28,7 @@ use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryF
 use crate::session_control::GovernedStatementFinishOutcome;
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use crate::sql::session::SessionSqlState;
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_workload_control::CancellationReason as WorkCancellationReason;
 
 pub fn governed_query_deadline(
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn canonical_execution_error_keeps_resource_facts_site_and_descriptor() {
         use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             SafeDetail,
             failure::{
                 FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts,
@@ -535,11 +535,10 @@ mod tests {
 
     #[test]
     fn selected_task_and_root_inputs_survive_statement_completion_outcomes() {
-        use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity};
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+        use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
         use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 9), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
@@ -629,7 +628,7 @@ mod tests {
             assert_eq!(input.fact(), original.failure_fact());
             assert_eq!(
                 input.fact().class(),
-                novarocks_execution_contract::failure::FailureClass::Resource
+                novarocks_execution_types::failure::FailureClass::Resource
             );
             assert_eq!(
                 error.failure_cause().unwrap().downcast_ref::<WorkError>(),

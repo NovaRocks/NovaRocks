@@ -124,7 +124,7 @@ pub(super) fn system_declarations(
         description: "Time Zone Id for the current session".into(),
         hidden: true,
         validate: Arc::new(|value, _| match value {
-            V::Varchar(zone) if novarocks_type_contract::TimeZoneKey::parse(zone).is_some() => {
+            V::Varchar(zone) if novarocks_scalar_types::TimeZoneKey::parse(zone).is_some() => {
                 Ok(())
             }
             _ => Err("Expected a supported time zone".into()),
@@ -133,7 +133,7 @@ pub(super) fn system_declarations(
             let V::Varchar(zone) = value else {
                 return Err(SessionPropertyError::ProjectionInvariant);
             };
-            let key = novarocks_type_contract::TimeZoneKey::parse(zone)
+            let key = novarocks_scalar_types::TimeZoneKey::parse(zone)
                 .ok_or(SessionPropertyError::ProjectionInvariant)?;
             state.time_zone_override = Some(key);
             Ok(())

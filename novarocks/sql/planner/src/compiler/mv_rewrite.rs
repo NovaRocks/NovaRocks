@@ -322,7 +322,7 @@ use super::{SqlCompileError, SqlFunctionCatalog, SqlStatisticsPlan, SqlStatistic
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlImvBaseSnapshotFacts {
     occurrence_id: SqlMvRelationOccurrenceId,
-    table: novarocks_types::naming::TableIdentity,
+    table: novarocks_catalog_types::naming::TableIdentity,
     qualifier_at_binding: String,
     snapshot_id: i64,
     table_object_id: ConnectorTableObjectId,
@@ -332,7 +332,7 @@ pub struct SqlImvBaseSnapshotFacts {
 impl SqlImvBaseSnapshotFacts {
     pub fn try_new(
         occurrence_id: SqlMvRelationOccurrenceId,
-        table: novarocks_types::naming::TableIdentity,
+        table: novarocks_catalog_types::naming::TableIdentity,
         qualifier_at_binding: String,
         snapshot_id: i64,
         table_object_id: ConnectorTableObjectId,
@@ -376,11 +376,13 @@ impl SqlImvBaseSnapshotFacts {
 /// Defaults and provider metadata are intentionally absent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SqlImvTargetColumnsFacts {
-    columns: Arc<[novarocks_types::schema::ColumnDef]>,
+    columns: Arc<[novarocks_catalog_types::schema::ColumnDef]>,
 }
 
 impl SqlImvTargetColumnsFacts {
-    pub fn try_new(columns: Vec<novarocks_types::schema::ColumnDef>) -> Result<Self, String> {
+    pub fn try_new(
+        columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
+    ) -> Result<Self, String> {
         if columns.is_empty()
             || columns.iter().any(|column| column.name.trim().is_empty())
             || columns.iter().enumerate().any(|(index, column)| {
@@ -396,7 +398,7 @@ impl SqlImvTargetColumnsFacts {
         })
     }
 
-    fn into_columns(self) -> Arc<[novarocks_types::schema::ColumnDef]> {
+    fn into_columns(self) -> Arc<[novarocks_catalog_types::schema::ColumnDef]> {
         self.columns
     }
 }
@@ -405,7 +407,7 @@ impl SqlImvTargetColumnsFacts {
 /// contract facts are supplied by the SQL-owned builder; applications can
 /// never recover or mutate the resulting planner snapshot.
 pub struct SqlImvRewriteSnapshotBuilder {
-    target: novarocks_types::naming::TableIdentity,
+    target: novarocks_catalog_types::naming::TableIdentity,
     target_binding: SqlTableBindingId,
     mv_id: i64,
     base_snapshots: Vec<SqlImvBaseSnapshotFacts>,
@@ -417,7 +419,7 @@ pub struct SqlImvRewriteSnapshotBuilder {
 
 impl SqlImvRewriteSnapshotBuilder {
     pub fn try_new(
-        target: novarocks_types::naming::TableIdentity,
+        target: novarocks_catalog_types::naming::TableIdentity,
         target_binding: SqlTableBindingId,
         mv_id: i64,
     ) -> Result<Self, String> {
@@ -451,7 +453,7 @@ impl SqlImvRewriteSnapshotBuilder {
         Ok(())
     }
 
-    pub fn target(&self) -> &novarocks_types::naming::TableIdentity {
+    pub fn target(&self) -> &novarocks_catalog_types::naming::TableIdentity {
         &self.target
     }
 
@@ -560,7 +562,9 @@ impl SqlImvRewriteSnapshotBuilder {
         ))
     }
 
-    fn take_target_columns(&mut self) -> Result<Arc<[novarocks_types::schema::ColumnDef]>, String> {
+    fn take_target_columns(
+        &mut self,
+    ) -> Result<Arc<[novarocks_catalog_types::schema::ColumnDef]>, String> {
         self.target_columns
             .take()
             .map(SqlImvTargetColumnsFacts::into_columns)
@@ -577,31 +581,31 @@ pub struct SqlImvRewriteSnapshotHandle(Arc<SqlImvRewriteSnapshot>);
 #[derive(Clone, Debug)]
 pub struct SqlImvContentField {
     pub storage_field_id: bytes::Bytes,
-    pub read_column: novarocks_types::schema::ColumnDef,
+    pub read_column: novarocks_catalog_types::schema::ColumnDef,
 }
 
 /// Exact storage read facts for applying signed visible tuples or verifying
 /// their withdrawals. No source-query rewrite facts are required.
 #[derive(Clone)]
 pub struct SqlMvContentApplyTarget {
-    pub(crate) table: novarocks_types::naming::TableIdentity,
+    pub(crate) table: novarocks_catalog_types::naming::TableIdentity,
     pub(crate) binding: crate::binding::SqlTableBindingId,
     pub(crate) table_uuid: String,
     pub(crate) snapshot: i64,
     pub(crate) output_names: Vec<String>,
-    pub(crate) read_columns: Vec<novarocks_types::schema::ColumnDef>,
-    pub(crate) file_metadata: [novarocks_types::schema::ColumnDef; 2],
+    pub(crate) read_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
+    pub(crate) file_metadata: [novarocks_catalog_types::schema::ColumnDef; 2],
     pub(crate) demand_ordinals: Vec<u32>,
 }
 
 impl SqlMvContentApplyTarget {
     pub fn try_new(
-        table: novarocks_types::naming::TableIdentity,
+        table: novarocks_catalog_types::naming::TableIdentity,
         binding: crate::binding::SqlTableBindingId,
         table_uuid: String,
         snapshot: i64,
-        columns: Vec<(String, novarocks_types::schema::ColumnDef)>,
-        file_metadata: [novarocks_types::schema::ColumnDef; 2],
+        columns: Vec<(String, novarocks_catalog_types::schema::ColumnDef)>,
+        file_metadata: [novarocks_catalog_types::schema::ColumnDef; 2],
         demand_ordinals: Vec<u32>,
     ) -> Result<Self, String> {
         let [spec, partition] = &file_metadata;
@@ -692,7 +696,7 @@ impl SqlImvRewriteSnapshotHandle {
 
     pub fn with_target_file_metadata(
         mut self,
-        metadata: [novarocks_types::schema::ColumnDef; 2],
+        metadata: [novarocks_catalog_types::schema::ColumnDef; 2],
     ) -> Result<Self, String> {
         let [spec, partition] = &metadata;
         if spec.name != "_spec_id"
@@ -761,7 +765,7 @@ impl SqlImvRefreshHistoryFacts {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvBaseSnapshot {
     pub(crate) occurrence_id: SqlMvRelationOccurrenceId,
-    pub(crate) table: novarocks_types::naming::TableIdentity,
+    pub(crate) table: novarocks_catalog_types::naming::TableIdentity,
     pub(crate) qualifier_at_binding: String,
     pub(crate) snapshot_id: i64,
     pub(crate) table_object_id: ConnectorTableObjectId,
@@ -782,14 +786,14 @@ pub(crate) enum SqlImvAggregateStateRole {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvAggregateVisibleColumn {
     pub(crate) name: String,
-    pub(crate) value_type: novarocks_type_contract::FunctionValueType,
+    pub(crate) value_type: novarocks_scalar_types::FunctionValueType,
 }
 
 /// One physical state column in an aggregate refresh layout.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvAggregateStateColumn {
     pub(crate) name: String,
-    pub(crate) value_type: novarocks_type_contract::FunctionValueType,
+    pub(crate) value_type: novarocks_scalar_types::FunctionValueType,
     pub(crate) visible_source_index: usize,
     pub(crate) aggregate_index: usize,
     pub(crate) function: crate::mv_refresh::AggregateFunctionKind,
@@ -1589,7 +1593,7 @@ pub struct SqlImvAggregateVisibleColumnFacts {
 impl SqlImvAggregateVisibleColumnFacts {
     pub fn try_new(
         name: String,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, String> {
         if name.trim().is_empty() {
             return Err("IMV aggregate visible-column facts are invalid".to_string());
@@ -1608,7 +1612,7 @@ pub struct SqlImvAggregateExecutionStateColumnFacts {
 impl SqlImvAggregateExecutionStateColumnFacts {
     pub fn try_new(
         name: String,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
         visible_source_index: usize,
         aggregate_index: usize,
         function: crate::mv_refresh::AggregateFunctionKind,
@@ -1696,7 +1700,7 @@ impl SqlImvAggregateExecutionFacts {
 /// compiler never uses it to access application state.
 #[derive(Clone, Debug)]
 pub(crate) struct SqlImvRewriteSnapshot {
-    pub(crate) target: novarocks_types::naming::TableIdentity,
+    pub(crate) target: novarocks_catalog_types::naming::TableIdentity,
     /// Exact request-local target materialization. Every target-state and
     /// target-locator scan produced by the rewrite carries this token, so
     /// preparation cannot silently reacquire a newer target generation.
@@ -1718,9 +1722,9 @@ pub(crate) struct SqlImvRewriteSnapshot {
     pub(crate) target_table_uuid: String,
     /// SQL-safe target field facts projected by the application.  This avoids
     /// exposing an Iceberg schema or Iceberg default-literal values to SQL.
-    pub(crate) target_columns: Arc<[novarocks_types::schema::ColumnDef]>,
-    pub(crate) target_file_metadata: Option<Arc<[novarocks_types::schema::ColumnDef; 2]>>,
-    pub(crate) content_target: Option<Arc<[novarocks_types::schema::ColumnDef]>>,
+    pub(crate) target_columns: Arc<[novarocks_catalog_types::schema::ColumnDef]>,
+    pub(crate) target_file_metadata: Option<Arc<[novarocks_catalog_types::schema::ColumnDef; 2]>>,
+    pub(crate) content_target: Option<Arc<[novarocks_catalog_types::schema::ColumnDef]>>,
     pub(crate) content_demand_ordinals: Option<Arc<[u32]>>,
     /// SQL projection of the persisted MV planning contract frozen at
     /// admission. Resolving or mutating the serialized contract remains in
@@ -1737,7 +1741,7 @@ impl SqlImvRewriteSnapshot {
         reason = "The constructor validates each frozen field against occurrence identity before publishing the snapshot; a bundle would obscure those cross-field checks."
     )]
     pub(crate) fn from_frozen_parts(
-        target: novarocks_types::naming::TableIdentity,
+        target: novarocks_catalog_types::naming::TableIdentity,
         target_binding: SqlTableBindingId,
         mv_id: i64,
         base_snapshots: Arc<[SqlImvBaseSnapshot]>,
@@ -1745,7 +1749,7 @@ impl SqlImvRewriteSnapshot {
         previous_table_object_ids: BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
         target_snapshot_id: Option<i64>,
         target_table_uuid: String,
-        target_columns: Arc<[novarocks_types::schema::ColumnDef]>,
+        target_columns: Arc<[novarocks_catalog_types::schema::ColumnDef]>,
         schema_contract: Arc<SqlImvSchemaContract>,
         aggregate_execution: Option<SqlImvAggregateExecutionLayout>,
     ) -> Result<Self, String> {
@@ -1860,8 +1864,8 @@ fn test_object_id(value: &str) -> ConnectorTableObjectId {
 /// never rely on a synthetic first-refresh fallback.
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn test_incremental_snapshot() -> Arc<SqlImvRewriteSnapshot> {
-    let base = novarocks_types::naming::TableIdentity::new("ice", "db", "b");
-    let target = novarocks_types::naming::TableIdentity::new("ice", "db", "mv");
+    let base = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "b");
+    let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
     let mut previous_snapshot_ids = BTreeMap::new();
     previous_snapshot_ids.insert(SqlMvRelationOccurrenceId::new(7), 11);
     let mut previous_table_object_ids = BTreeMap::new();
@@ -1887,14 +1891,14 @@ pub(crate) fn test_incremental_snapshot() -> Arc<SqlImvRewriteSnapshot> {
             Some(1),
             "target-uuid".to_string(),
             Arc::from(vec![
-                novarocks_types::schema::ColumnDef {
+                novarocks_catalog_types::schema::ColumnDef {
                     name: "k".to_string(),
                     data_type: arrow::datatypes::DataType::Int64,
                     nullable: false,
                     write_default: None,
                     logical_type: None,
                 },
-                novarocks_types::schema::ColumnDef {
+                novarocks_catalog_types::schema::ColumnDef {
                     name: "__nova_base_row_id".to_string(),
                     data_type: arrow::datatypes::DataType::Int64,
                     nullable: false,
@@ -2082,14 +2086,14 @@ pub(crate) fn test_aggregate_snapshot(
             visible_columns: vec![
                 SqlImvAggregateVisibleColumn {
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
                     ),
                 },
                 SqlImvAggregateVisibleColumn {
                     name: "s".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         true,
                     ),
@@ -2100,7 +2104,7 @@ pub(crate) fn test_aggregate_snapshot(
                 .enumerate()
                 .map(|(index, column)| SqlImvAggregateStateColumn {
                     name: column.column_name.clone(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         if column.iceberg_primitive()
                             == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
                         {
@@ -2143,21 +2147,21 @@ pub(crate) fn test_aggregate_snapshot(
         },
     });
     let mut target_columns = vec![
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "k".to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: false,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "s".to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: true,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "__row_id__".to_string(),
             data_type: arrow::datatypes::DataType::Utf8,
             nullable: false,
@@ -2165,25 +2169,23 @@ pub(crate) fn test_aggregate_snapshot(
             logical_type: None,
         },
     ];
-    target_columns.extend(
-        state_columns
-            .iter()
-            .map(|column| novarocks_types::schema::ColumnDef {
-                name: column.column_name.clone(),
-                data_type: if column.iceberg_primitive()
-                    == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
-                {
-                    arrow::datatypes::DataType::Int64
-                } else {
-                    arrow::datatypes::DataType::Binary
-                },
-                nullable: column.role == SqlImvAggregateStateRoleContract::Single,
-                write_default: None,
-                logical_type: None,
-            }),
-    );
+    target_columns.extend(state_columns.iter().map(|column| {
+        novarocks_catalog_types::schema::ColumnDef {
+            name: column.column_name.clone(),
+            data_type: if column.iceberg_primitive()
+                == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
+            {
+                arrow::datatypes::DataType::Int64
+            } else {
+                arrow::datatypes::DataType::Binary
+            },
+            nullable: column.role == SqlImvAggregateStateRoleContract::Single,
+            write_default: None,
+            logical_type: None,
+        }
+    }));
     if let Some(branch) = snapshot.schema_contract.branch.as_ref() {
-        target_columns.push(novarocks_types::schema::ColumnDef {
+        target_columns.push(novarocks_catalog_types::schema::ColumnDef {
             name: branch.branch_id_column_name.clone(),
             data_type: arrow::datatypes::DataType::Int32,
             nullable: false,
@@ -2306,14 +2308,14 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
             visible_columns: vec![
                 SqlImvAggregateVisibleColumn {
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
                     ),
                 },
                 SqlImvAggregateVisibleColumn {
                     name: "s".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         true,
                     ),
@@ -2324,7 +2326,7 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
                 .enumerate()
                 .map(|(aggregate_index, column)| SqlImvAggregateStateColumn {
                     name: column.column_name.clone(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         if column.iceberg_primitive()
                             == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
                         {
@@ -2367,28 +2369,28 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
         },
     });
     let mut target_columns = vec![
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "k".to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: false,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "s".to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: true,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "__row_id__".to_string(),
             data_type: arrow::datatypes::DataType::Utf8,
             nullable: false,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "__branch_id__".to_string(),
             data_type: arrow::datatypes::DataType::Int32,
             nullable: false,
@@ -2396,32 +2398,30 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
             logical_type: None,
         },
     ];
-    target_columns.extend(
-        state_columns
-            .iter()
-            .map(|column| novarocks_types::schema::ColumnDef {
-                name: column.column_name.clone(),
-                data_type: if column.iceberg_primitive()
-                    == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
-                {
-                    arrow::datatypes::DataType::Int64
-                } else {
-                    arrow::datatypes::DataType::Binary
-                },
-                nullable: column.role == SqlImvAggregateStateRoleContract::Single,
-                write_default: None,
-                logical_type: None,
-            }),
-    );
+    target_columns.extend(state_columns.iter().map(|column| {
+        novarocks_catalog_types::schema::ColumnDef {
+            name: column.column_name.clone(),
+            data_type: if column.iceberg_primitive()
+                == Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
+            {
+                arrow::datatypes::DataType::Int64
+            } else {
+                arrow::datatypes::DataType::Binary
+            },
+            nullable: column.role == SqlImvAggregateStateRoleContract::Single,
+            write_default: None,
+            logical_type: None,
+        }
+    }));
     Arc::new(
         SqlImvRewriteSnapshot::from_frozen_parts(
-            novarocks_types::naming::TableIdentity::new("ice", "db", "mv"),
+            novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv"),
             test_target_binding(),
             42,
             Arc::from(vec![
                 SqlImvBaseSnapshot {
                     occurrence_id: SqlMvRelationOccurrenceId::new(7),
-                    table: novarocks_types::naming::TableIdentity::new("ice", "db", "l"),
+                    table: novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "l"),
                     qualifier_at_binding: "l".to_string(),
                     snapshot_id: 22,
                     table_object_id: test_object_id("object-l"),
@@ -2429,7 +2429,7 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
                 },
                 SqlImvBaseSnapshot {
                     occurrence_id: SqlMvRelationOccurrenceId::new(42),
-                    table: novarocks_types::naming::TableIdentity::new("ice", "db", "r"),
+                    table: novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "r"),
                     qualifier_at_binding: "r".to_string(),
                     snapshot_id: 44,
                     table_object_id: test_object_id("object-r"),
@@ -2528,42 +2528,42 @@ pub(crate) fn test_branch_union_snapshot() -> Arc<SqlImvRewriteSnapshot> {
         layout.layout.visible_columns[1].name = "s".to_string();
     }
     snapshot.target_columns = Arc::from(vec![
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "region".to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: false,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "s".to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: true,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "__row_id__".to_string(),
             data_type: arrow::datatypes::DataType::Utf8,
             nullable: false,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "__agg_state_s".to_string(),
             data_type: arrow::datatypes::DataType::Binary,
             nullable: true,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "__agg_state___ivm_row_count".to_string(),
             data_type: arrow::datatypes::DataType::Int64,
             nullable: false,
             write_default: None,
             logical_type: None,
         },
-        novarocks_types::schema::ColumnDef {
+        novarocks_catalog_types::schema::ColumnDef {
             name: "__branch_id__".to_string(),
             data_type: arrow::datatypes::DataType::Int32,
             nullable: false,
@@ -2691,7 +2691,7 @@ impl SqlMvDefinitionResolutionContext {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlMvRewriteSourceOccurrenceFacts {
     occurrence_id: SqlMvRelationOccurrenceId,
-    table: novarocks_types::naming::TableIdentity,
+    table: novarocks_catalog_types::naming::TableIdentity,
     qualifier_at_binding: String,
     published_revision: Option<ConnectorExactSemanticRevision>,
     observed_state: SqlMvRewriteBaseTableFacts,
@@ -2700,7 +2700,7 @@ pub struct SqlMvRewriteSourceOccurrenceFacts {
 impl SqlMvRewriteSourceOccurrenceFacts {
     pub fn try_new(
         occurrence_id: SqlMvRelationOccurrenceId,
-        table: novarocks_types::naming::TableIdentity,
+        table: novarocks_catalog_types::naming::TableIdentity,
         qualifier_at_binding: String,
         published_revision: Option<ConnectorExactSemanticRevision>,
         observed_state: SqlMvRewriteBaseTableFacts,
@@ -2725,7 +2725,7 @@ impl SqlMvRewriteSourceOccurrenceFacts {
     pub const fn occurrence_id(&self) -> SqlMvRelationOccurrenceId {
         self.occurrence_id
     }
-    pub const fn table(&self) -> &novarocks_types::naming::TableIdentity {
+    pub const fn table(&self) -> &novarocks_catalog_types::naming::TableIdentity {
         &self.table
     }
 }
@@ -2739,7 +2739,7 @@ pub struct SqlMvRewriteDefinitionFacts {
     select_query: Query,
     resolution: SqlMvDefinitionResolutionContext,
     storage_engine: String,
-    target: Option<novarocks_types::naming::TableIdentity>,
+    target: Option<novarocks_catalog_types::naming::TableIdentity>,
     sources: Vec<SqlMvRewriteSourceOccurrenceFacts>,
     selection: Option<SqlMvRewriteSelectionFacts>,
     selection_unavailable: Option<String>,
@@ -2751,8 +2751,8 @@ pub struct SqlMvRewriteDefinitionFacts {
 struct PublicMvOutputMapping {
     name: String,
     target_ordinals: Box<[usize]>,
-    definition_relations: Vec<novarocks_types::naming::TableIdentity>,
-    requested_relations: Vec<novarocks_types::naming::TableIdentity>,
+    definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
+    requested_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
 }
 
 impl SqlMvRewriteDefinitionFacts {
@@ -2762,7 +2762,7 @@ impl SqlMvRewriteDefinitionFacts {
         select_query: Query,
         resolution: SqlMvDefinitionResolutionContext,
         storage_engine: String,
-        target: Option<novarocks_types::naming::TableIdentity>,
+        target: Option<novarocks_catalog_types::naming::TableIdentity>,
         sources: Vec<SqlMvRewriteSourceOccurrenceFacts>,
     ) -> Result<Self, String> {
         if mv_id < 0
@@ -2881,8 +2881,8 @@ impl SqlMvRewriteDefinitionFacts {
         mut self,
         name: String,
         storage_names: &[String],
-        definition_relations: Vec<novarocks_types::naming::TableIdentity>,
-        requested_relations: Vec<novarocks_types::naming::TableIdentity>,
+        definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
+        requested_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
     ) -> Result<Self, String> {
         let target = self
             .target_scan
@@ -2979,10 +2979,10 @@ impl SqlMvRewriteDefinitionFacts {
                     .len()
                     .saturating_mul(std::mem::size_of::<usize>()),
             );
-            bytes.add_vec_capacity::<novarocks_types::naming::TableIdentity>(
+            bytes.add_vec_capacity::<novarocks_catalog_types::naming::TableIdentity>(
                 mapping.definition_relations.capacity(),
             );
-            bytes.add_vec_capacity::<novarocks_types::naming::TableIdentity>(
+            bytes.add_vec_capacity::<novarocks_catalog_types::naming::TableIdentity>(
                 mapping.requested_relations.capacity(),
             );
             for relation in mapping
@@ -3005,7 +3005,7 @@ impl SqlMvRewriteDefinitionFacts {
             return mapping
                 .requested_relations
                 .iter()
-                .map(novarocks_types::naming::TableIdentity::fqn)
+                .map(novarocks_catalog_types::naming::TableIdentity::fqn)
                 .collect();
         }
         self.sources
@@ -3027,7 +3027,7 @@ impl SqlMvRewriteDefinitionFacts {
 
     pub(super) fn completion_catalog_relations(
         &self,
-    ) -> Vec<novarocks_types::naming::TableIdentity> {
+    ) -> Vec<novarocks_catalog_types::naming::TableIdentity> {
         if let Some(mapping) = &self.public_output_mapping {
             return mapping.definition_relations.clone();
         }
@@ -3049,7 +3049,7 @@ struct CompletionRetainedBytes {
 }
 
 impl CompletionRetainedBytes {
-    fn add_table_identity(&mut self, table: &novarocks_types::naming::TableIdentity) {
+    fn add_table_identity(&mut self, table: &novarocks_catalog_types::naming::TableIdentity) {
         self.add(table.catalog.capacity());
         self.add(table.namespace.capacity());
         self.add(table.table.capacity());
@@ -3830,7 +3830,7 @@ pub(super) fn completion_statistics_tables(
 
 pub(super) struct SqlMvCandidateNormalization {
     pub(super) settings: crate::optimizer::options::SessionOptimizerSettings,
-    pub(super) decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    pub(super) decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     pub(super) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
 }
 
@@ -4225,7 +4225,7 @@ impl PlannerTableProvider for DefinitionResolutionCatalog<'_> {
         )
     }
 
-    fn view_definition_target(&self) -> Option<&novarocks_types::naming::TableIdentity> {
+    fn view_definition_target(&self) -> Option<&novarocks_catalog_types::naming::TableIdentity> {
         self.inner.view_definition_target()
     }
 
@@ -4565,7 +4565,7 @@ mod tests {
         fn table(table: &str, binding: u32) -> crate::planner::table::TableDef {
             crate::planner::table::TableDef {
                 name: table.to_string(),
-                columns: vec![novarocks_types::schema::ColumnDef {
+                columns: vec![novarocks_catalog_types::schema::ColumnDef {
                     name: "k".to_string(),
                     data_type: arrow::datatypes::DataType::Int64,
                     nullable: false,
@@ -4630,7 +4630,7 @@ mod tests {
             .clone();
         let source = SqlMvRewriteSourceOccurrenceFacts::try_new(
             SqlMvRelationOccurrenceId::new(0),
-            novarocks_types::naming::TableIdentity::new("iceberg", "db", "base"),
+            novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "base"),
             "base".to_string(),
             Some(revision.clone()),
             SqlMvRewriteBaseTableFacts::resolved(revision),
@@ -4649,7 +4649,7 @@ mod tests {
                 test_query("select k from iceberg.db.base"),
                 test_resolution(),
                 "iceberg".to_string(),
-                Some(novarocks_types::naming::TableIdentity::new(
+                Some(novarocks_catalog_types::naming::TableIdentity::new(
                     "iceberg",
                     "db",
                     "mv_target",
@@ -4709,7 +4709,7 @@ mod tests {
     fn test_source(state: SqlMvRewriteBaseTableFacts) -> SqlMvRewriteSourceOccurrenceFacts {
         SqlMvRewriteSourceOccurrenceFacts::try_new(
             SqlMvRelationOccurrenceId::new(7),
-            novarocks_types::naming::TableIdentity::new("iceberg", "db", "base"),
+            novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "base"),
             "base".to_string(),
             Some(test_revision("original-object", 42)),
             state,
@@ -4738,7 +4738,7 @@ mod tests {
             test_query("select k from iceberg.db.base"),
             test_resolution(),
             "iceberg".to_string(),
-            Some(novarocks_types::naming::TableIdentity::new(
+            Some(novarocks_catalog_types::naming::TableIdentity::new(
                 "iceberg",
                 "db",
                 "mv_target",
@@ -4885,8 +4885,8 @@ mod tests {
             name: &str,
             data_type: arrow::datatypes::DataType,
             nullable: bool,
-        ) -> novarocks_types::schema::ColumnDef {
-            novarocks_types::schema::ColumnDef {
+        ) -> novarocks_catalog_types::schema::ColumnDef {
+            novarocks_catalog_types::schema::ColumnDef {
                 name: name.into(),
                 data_type,
                 nullable,
@@ -5047,7 +5047,7 @@ mod tests {
         };
         use novarocks_expression_types::ExprKind;
         use novarocks_functions::ConstantValue;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
         };
         use std::cell::RefCell;
@@ -5618,7 +5618,7 @@ mod tests {
     fn frozen_mv_rewrite_facts_reject_empty_unavailable_observation() {
         let invalid = SqlMvRewriteSourceOccurrenceFacts::try_new(
             SqlMvRelationOccurrenceId::new(7),
-            novarocks_types::naming::TableIdentity::new("iceberg", "db", "base"),
+            novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "base"),
             "base".to_string(),
             None,
             SqlMvRewriteBaseTableFacts::unavailable(String::new()),
@@ -5628,12 +5628,12 @@ mod tests {
 
     #[test]
     fn sealed_snapshot_builder_rejects_incomplete_and_duplicate_base_facts() {
-        let target = novarocks_types::naming::TableIdentity {
+        let target = novarocks_catalog_types::naming::TableIdentity {
             catalog: "iceberg".to_string(),
             namespace: "db".to_string(),
             table: "mv".to_string(),
         };
-        let base = novarocks_types::naming::TableIdentity {
+        let base = novarocks_catalog_types::naming::TableIdentity {
             catalog: "iceberg".to_string(),
             namespace: "db".to_string(),
             table: "base".to_string(),
@@ -5684,8 +5684,8 @@ mod tests {
 
     #[test]
     fn sealed_snapshot_builder_accepts_complete_value_only_facts() {
-        let target = novarocks_types::naming::TableIdentity::new("iceberg", "db", "mv");
-        let base = novarocks_types::naming::TableIdentity::new("iceberg", "db", "base");
+        let target = novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "mv");
+        let base = novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "base");
         let mut builder =
             SqlImvRewriteSnapshotBuilder::try_new(target.clone(), test_target_binding(), 7)
                 .expect("builder");
@@ -5703,13 +5703,15 @@ mod tests {
             .expect("base accepted");
         builder
             .set_target_columns(
-                SqlImvTargetColumnsFacts::try_new(vec![novarocks_types::schema::ColumnDef {
-                    name: "k".to_string(),
-                    data_type: arrow::datatypes::DataType::Int64,
-                    nullable: false,
-                    write_default: None,
-                    logical_type: None,
-                }])
+                SqlImvTargetColumnsFacts::try_new(vec![
+                    novarocks_catalog_types::schema::ColumnDef {
+                        name: "k".to_string(),
+                        data_type: arrow::datatypes::DataType::Int64,
+                        nullable: false,
+                        write_default: None,
+                        logical_type: None,
+                    },
+                ])
                 .expect("target columns"),
             )
             .expect("target columns accepted");

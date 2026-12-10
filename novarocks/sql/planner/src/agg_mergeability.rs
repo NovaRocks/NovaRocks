@@ -61,7 +61,7 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
         ) | (
             // A local state keeps one complete original tuple. The final
             // aggregate may select any of those tuples from the same group.
-            novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID,
+            novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID,
             "builtin.aggregate/__json_group_representative/derived-v1"
         ) | (
             "builtin.aggregate/approx_distinct/v1",
@@ -84,7 +84,7 @@ pub(crate) fn aggregate_mergeability(call: &AggregateCall) -> AggMergeability {
 pub(crate) fn scalar_aggregate_mergeability(
     call: &ScalarAggregateSpec,
     arena: &crate::optimizer::scalar::ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<AggMergeability, crate::compiler::SqlCompileError> {
     let binding = call.source.binding();
     if call.distinct || !call.source.order_by().is_empty() || binding.selected.aggregate.is_none() {
@@ -106,7 +106,7 @@ pub(crate) fn scalar_aggregate_mergeability(
 pub(crate) fn approx_distinct_split_eligibility(
     call: &ScalarAggregateSpec,
     arena: &crate::optimizer::scalar::ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<bool>, crate::compiler::SqlCompileError> {
     let binding = call.source.binding();
     if binding.function_id.as_str() != "builtin.aggregate/approx_distinct/v1" {
@@ -155,7 +155,7 @@ mod tests {
                 qualifier: None,
                 column: "v".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
         }
     }
 
@@ -178,7 +178,7 @@ mod tests {
         AggregateCall {
             name: name.into(),
             distinct,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Float64, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, true),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 args,
                 if ordered {

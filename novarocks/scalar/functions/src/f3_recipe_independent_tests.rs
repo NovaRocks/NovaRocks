@@ -21,7 +21,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, Date32Array, TimestampMicrosecondArray};
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, PureCompileControl,
 };
 use std::{sync::Arc, time::Duration};

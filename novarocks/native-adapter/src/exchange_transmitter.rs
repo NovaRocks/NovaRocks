@@ -60,7 +60,7 @@ struct GrpcExchangeFrameTransmitter {
 #[cfg(novarocks_dev_controls)]
 fn observe_grant_only(
     observer: Option<&dyn novarocks_execution::runtime::exchange::TestEventObserver>,
-    stream: novarocks_execution_contract::ExchangeStreamIdentity,
+    stream: novarocks_execution_types::ExchangeStreamIdentity,
     event: &str,
 ) {
     observe_grant_probe(observer, stream, event, format_args!(""));
@@ -69,7 +69,7 @@ fn observe_grant_only(
 #[cfg(novarocks_dev_controls)]
 fn observe_grant_probe(
     observer: Option<&dyn novarocks_execution::runtime::exchange::TestEventObserver>,
-    stream: novarocks_execution_contract::ExchangeStreamIdentity,
+    stream: novarocks_execution_types::ExchangeStreamIdentity,
     event: &str,
     suffix: std::fmt::Arguments<'_>,
 ) {
@@ -93,7 +93,7 @@ fn observe_grant_probe(
 impl GrpcExchangeFrameTransmitter {
     fn grant_probe(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
         self.claim_dispatch_probe(
             stream,
@@ -103,7 +103,7 @@ impl GrpcExchangeFrameTransmitter {
 
     fn claim_dispatch_probe(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         kind: QueryLifecycleFaultKind,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
         self.test.as_ref().map_or(Ok(None), |test| {
@@ -135,7 +135,7 @@ impl GrpcExchangeFrameTransmitter {
     /// The earlier pre-dispatch control still owns strict-delivery scenarios.
     fn selected_probe_call_hold(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
         let Some(scope) = self.grant_probe(stream)? else {
             return Ok(None);
@@ -157,7 +157,7 @@ impl GrpcExchangeFrameTransmitter {
 
     fn probe_observer(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
     ) -> Result<Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>, String>
     {
         self.test
@@ -248,7 +248,7 @@ struct RpcDispatchTestHold {
     runtime: WorkerDataRuntime,
     scope: crate::test_controls::RpcFaultClaim,
     observer: Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>,
-    stream: novarocks_execution_contract::ExchangeStreamIdentity,
+    stream: novarocks_execution_types::ExchangeStreamIdentity,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -260,7 +260,7 @@ impl novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold
         stop: CancellationToken,
         activity: ExchangeCallActivity,
         release: Box<
-            dyn FnOnce(Result<(), novarocks_execution_contract::failure::FailureFact>) + Send,
+            dyn FnOnce(Result<(), novarocks_execution_types::failure::FailureFact>) + Send,
         >,
     ) {
         let Self {
@@ -279,7 +279,7 @@ impl novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold
                 result = scope.wait_for_action_end() => {
                     observe_grant_only(observer.as_deref(), stream, "dispatch_unparked");
                     release(result.map_err(|_| unit_failure(
-                        novarocks_execution_contract::failure::FailureClass::Invariant, 464,
+                        novarocks_execution_types::failure::FailureClass::Invariant, 464,
                     )));
                 }
             }
@@ -306,8 +306,8 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
 
     fn exchange_backlog_fits(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
-        backlog: &novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeBacklog,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
+        backlog: &novarocks_execution_types::ordered_retained_stream::exchange::ExchangeBacklog,
     ) -> bool {
         novarocks_task_codec::exchange_unit_codec::backlog_registration_encoded_len(stream, backlog)
             <= self.runtime.message_limits().control_request_max_bytes
@@ -316,15 +316,15 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     #[cfg(novarocks_dev_controls)]
     fn test_dispatch_hold(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         phase: ExchangeDispatchTestPhase,
     ) -> Result<
         Option<Box<dyn novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold>>,
-        novarocks_execution_contract::failure::FailureFact,
+        novarocks_execution_types::failure::FailureFact,
     > {
         let control_failure = |_| {
             unit_failure(
-                novarocks_execution_contract::failure::FailureClass::Invariant,
+                novarocks_execution_types::failure::FailureClass::Invariant,
                 464,
             )
         };
@@ -362,7 +362,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     #[cfg(novarocks_dev_controls)]
     fn test_dispatch_backlog_sealed(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         retained_units: usize,
         retained_wire_bytes: usize,
     ) {
@@ -432,13 +432,13 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         let (Some(first), Some(last)) = (frame.receiver.units.first(), frame.receiver.units.last())
         else {
             done(ExchangeCallOutcome::Refused(unit_failure(
-                novarocks_execution_contract::failure::FailureClass::Invariant,
+                novarocks_execution_types::failure::FailureClass::Invariant,
                 464,
             )));
             return;
         };
         let request_range =
-            novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeBatchRange {
+            novarocks_execution_types::ordered_retained_stream::exchange::ExchangeBatchRange {
                 first: first.range.sequence,
                 last: last.range.sequence,
             };
@@ -449,7 +449,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             Ok(observer) => observer,
             Err(_) => {
                 done(ExchangeCallOutcome::Refused(unit_failure(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                    novarocks_execution_types::failure::FailureClass::Invariant,
                     464,
                 )));
                 drop(activity);
@@ -463,7 +463,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             ))
         {
             done(ExchangeCallOutcome::Refused(unit_failure(
-                novarocks_execution_contract::failure::FailureClass::Data,
+                novarocks_execution_types::failure::FailureClass::Data,
                 451,
             )));
             drop(activity);
@@ -474,7 +474,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             Ok(hold) => hold,
             Err(_) => {
                 done(ExchangeCallOutcome::Refused(unit_failure(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                    novarocks_execution_types::failure::FailureClass::Invariant,
                     464,
                 )));
                 return;
@@ -509,7 +509,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         .is_err()
         {
             done(ExchangeCallOutcome::Refused(unit_failure(
-                novarocks_execution_contract::failure::FailureClass::Invariant,
+                novarocks_execution_types::failure::FailureClass::Invariant,
                 464,
             )));
             drop(activity);
@@ -534,7 +534,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                         observe_grant_only(observer.as_deref(), stream, "dispatch_unparked");
                         if released.is_err() {
                             done(ExchangeCallOutcome::Refused(unit_failure(
-                                novarocks_execution_contract::failure::FailureClass::Invariant,
+                                novarocks_execution_types::failure::FailureClass::Invariant,
                                 464,
                             )));
                             return;
@@ -607,7 +607,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         let streams = entries.iter().map(|entry| entry.stream).collect::<Vec<_>>();
         let Some(first) = streams.first().copied() else {
             done(ExchangeDemandCallOutcome::Refused(unit_failure(
-                novarocks_execution_contract::failure::FailureClass::Invariant,
+                novarocks_execution_types::failure::FailureClass::Invariant,
                 464,
             )));
             return;
@@ -620,7 +620,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 ))
         }) {
             done(ExchangeDemandCallOutcome::Refused(unit_failure(
-                novarocks_execution_contract::failure::FailureClass::Data,
+                novarocks_execution_types::failure::FailureClass::Data,
                 451,
             )));
             return;
@@ -651,7 +651,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             Ok(request) => request,
             Err(_) => {
                 done(ExchangeDemandCallOutcome::Refused(unit_failure(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                    novarocks_execution_types::failure::FailureClass::Invariant,
                     464,
                 )));
                 return;
@@ -754,9 +754,9 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     fn watch_unit_facts(
         &self,
         destination: novarocks_execution::runtime::endpoint::RuntimeEndpoint,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: novarocks_execution::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
         #[cfg(novarocks_dev_controls)]
         if self.grant_probe(stream).ok().flatten().is_some()
             && let Ok(Some(observer)) = self.probe_observer(stream)
@@ -771,7 +771,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         self.grants.watch(destination, stream, wake)
     }
 
-    fn forget_unit_facts(&self, stream: novarocks_execution_contract::ExchangeStreamIdentity) {
+    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
         self.grants.forget(stream);
     }
 
@@ -780,7 +780,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         delay: Duration,
         activity: novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity,
         task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
         spawn_exchange_call(&self.runtime, activity, async move {
             tokio::time::sleep(delay).await;
             task();
@@ -790,26 +790,26 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
 }
 
 fn unit_failure(
-    class: novarocks_execution_contract::failure::FailureClass,
+    class: novarocks_execution_types::failure::FailureClass,
     code: u16,
-) -> novarocks_execution_contract::failure::FailureFact {
+) -> novarocks_execution_types::failure::FailureFact {
     crate::exchange_grant_subscription::exchange_failure(class, code)
 }
 
 fn checked_envelope(
     value: &impl Message,
     limits: crate::TransportMessageLimits,
-) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+) -> Result<(), novarocks_execution_types::failure::FailureFact> {
     checked_envelope_size(value, limits.ordinary_request_max_bytes)
 }
 
 fn checked_envelope_size(
     value: &impl Message,
     limit: usize,
-) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+) -> Result<(), novarocks_execution_types::failure::FailureFact> {
     if value.encoded_len() > limit {
         Err(unit_failure(
-            novarocks_execution_contract::failure::FailureClass::Resource,
+            novarocks_execution_types::failure::FailureClass::Resource,
             463,
         ))
     } else {
@@ -821,24 +821,23 @@ fn checked_envelope_size(
 pub(crate) mod tests {
     use super::*;
     use bytes::Bytes;
+    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
     use novarocks_execution::runtime::task::io::exchange_unit::{
         ExchangeCallActivity, ExchangeCallOutcome, ExchangeUnitFrame, ExchangeUnitReceiverFrame,
     };
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
+    use novarocks_execution_types::ordered_retained_stream::exchange::{
         ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeStreamFacts,
         ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
     };
     use novarocks_task_codec::exchange_unit_codec as codec;
-    use novarocks_types::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId, WorkerProcessId,
-    };
 
     #[test]
     fn checked_envelope_uses_the_runtime_request_limit() {
-        use novarocks_execution_contract::failure::FailureClass;
+        use novarocks_execution_types::failure::FailureClass;
         let source = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
@@ -927,8 +926,8 @@ pub(crate) mod tests {
 
     pub(crate) fn unit_frame_descriptor(
         stream: ExchangeStreamIdentity,
-    ) -> novarocks_execution_contract::TaskDescriptor {
-        use novarocks_execution_contract::{
+    ) -> novarocks_execution_types::TaskDescriptor {
+        use novarocks_execution_types::{
             ExchangeDeliveryRequirement, ExchangeInbound, ExchangeTopology, TaskDescriptor,
         };
         let other = TaskIdentity::new(
@@ -1349,9 +1348,9 @@ pub(crate) mod tests {
             );
             rx.recv_timeout(Duration::from_secs(2)).unwrap()
         };
-        let participation = novarocks_execution_contract::ParticipationRef::new(
+        let participation = novarocks_execution_types::ParticipationRef::new(
             stream.destination().query_execution_id(),
-            novarocks_types::identity::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
             stream.destination().worker_process_id(),
         );
         // Missing metadata and normal quiesce provide no retirement proof.
@@ -1371,7 +1370,7 @@ pub(crate) mod tests {
             AttemptId::new(2).unwrap(),
         )
         .unwrap();
-        capabilities.abort_participation(novarocks_execution_contract::ParticipationRef::new(
+        capabilities.abort_participation(novarocks_execution_types::ParticipationRef::new(
             other_execution,
             participation.coordinator_process_id(),
             participation.worker_process_id(),

@@ -28,7 +28,7 @@ use crate::control_runtime::{
     establish_ingress::{EstablishIngressJob, EstablishIngressOutcome},
     host_executor::{HostExecutor, HostExecutorLimits, HostSubmitError},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation,
 };

@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::Schema;
 use novarocks_connector_contract::{ConnectorReadExecutionSchema, ConnectorSourceSchemaFacts};
-use novarocks_type_contract::{CompileControlError, ValueLogicalType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{CompileControlError, ValueLogicalType, ValueTypeStorageLifetime};
 
 use crate::connector::{ConnectorError, ConnectorErrorKind};
 
@@ -91,7 +91,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
         value: T,
     ) -> Result<Arc<T>, novarocks_connector_contract::PureProviderCompileError<ConnectorError>>
     {
-        let layout = novarocks_type_contract::owned_resources::layout::arc_layout(
+        let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
             std::alloc::Layout::new::<T>(),
         )
         .map_err(|_| creation_extent())?;
@@ -115,7 +115,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
         }
         let payload =
             std::alloc::Layout::array::<T>(values.len()).map_err(|_| creation_extent())?;
-        let layout = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+        let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
             .map_err(|_| creation_extent())?;
         self.request(layout)?;
         self.work(payload.size())?;
@@ -154,7 +154,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
         }
         let payload = std::alloc::Layout::array::<Arc<arrow::datatypes::Field>>(fields.len())
             .map_err(|_| creation_extent())?;
-        let layout = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+        let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
             .map_err(|_| creation_extent())?;
         self.request(layout)?;
         self.work(payload.size())?;
@@ -232,7 +232,7 @@ impl ConnectorReadPublicSchema {
         if layout.size() != 0 {
             request(layout)?;
         }
-        let arc_layout = novarocks_type_contract::owned_resources::layout::arc_layout(layout)
+        let arc_layout = novarocks_scalar_types::owned_resources::layout::arc_layout(layout)
             .map_err(|_| {
                 E::from(ConnectorError::new(
                     ConnectorErrorKind::ResourceExhausted,
@@ -318,7 +318,7 @@ mod tests {
     use super::*;
 
     use novarocks_connector_contract::{ConnectorSourceFieldFacts, ConnectorSourceSchemaShape};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     fn execution(count: usize) -> ConnectorReadExecutionSchema {
         let fields = (0..count)
@@ -417,7 +417,7 @@ mod typed_tests {
     use super::*;
     use arrow::datatypes::{DataType, Field};
     use novarocks_connector_contract::{ConnectorSourceFieldFacts, ConnectorSourceSchemaShape};
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageHold};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageHold};
     use std::{
         collections::HashMap,
         sync::atomic::{AtomicUsize, Ordering},
@@ -539,7 +539,7 @@ mod typed_tests {
         );
         assert_eq!(
             requests[1],
-            novarocks_type_contract::owned_resources::layout::arc_layout(requests[0]).unwrap()
+            novarocks_scalar_types::owned_resources::layout::arc_layout(requests[0]).unwrap()
         );
         assert_eq!(
             public.execution_schema().unwrap().binding(0).unwrap(),

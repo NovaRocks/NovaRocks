@@ -42,7 +42,8 @@ mod count_handoff_tests {
         session_error::QueryServiceError,
     };
     use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-    use novarocks_types::identity::{CoordinatorProcessId, QueryProcessNamespace};
+    use novarocks_cluster_types::CoordinatorProcessId;
+    use novarocks_execution_types::QueryProcessNamespace;
     use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::{NonZeroU32, NonZeroUsize},
@@ -99,7 +100,7 @@ mod count_handoff_tests {
                 Err(
                     AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
                         QueryFailureReason::PreparationFailed.failure_fact(),
-                        novarocks_execution_contract::SafeDetail::truncating(
+                        novarocks_execution_types::SafeDetail::truncating(
                             "original held preparation refused after actual release",
                         ),
                         ExecutionFailureSite::Coordinator,

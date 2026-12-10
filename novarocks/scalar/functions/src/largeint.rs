@@ -81,7 +81,7 @@ impl From<LargeIntCarrierFailure> for crate::KernelFailure {
     }
 }
 
-pub use novarocks_type_contract::{LARGEINT_BYTE_WIDTH, is_largeint_data_type};
+pub use novarocks_scalar_types::{LARGEINT_BYTE_WIDTH, is_largeint_data_type};
 
 pub fn i128_to_be_bytes(value: i128) -> [u8; 16] {
     value.to_be_bytes()

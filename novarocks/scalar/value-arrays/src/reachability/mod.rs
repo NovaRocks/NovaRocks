@@ -130,7 +130,7 @@ impl<'a> ReachableRows<'a> {
         // one structural mapping per accepted type level. Count those author
         // wrappers without charging a type twice; this is a composition bound,
         // not an additional value-size or admitted type-depth limit.
-        let composition_bound = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH
+        let composition_bound = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH
             .saturating_mul(2)
             .saturating_add(1);
         if depth > composition_bound {
@@ -665,7 +665,7 @@ mod tests {
             descend(remaining - 1, &list);
         }
         descend(
-            novarocks_type_contract::MAX_VALUE_TYPE_DEPTH,
+            novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH,
             &ReachableRows::all(1),
         );
     }

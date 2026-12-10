@@ -20,10 +20,10 @@
 use super::source::{MaterializedSystemTableBatch, SystemTableRow, SystemValue, SystemValueRef};
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{compiler::SqlCompileControl, system_table::SystemTableDeclaration};
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, CompilePhase};
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError, WorkScope};
 use std::{alloc::Layout, fmt, sync::Arc};
 
@@ -228,7 +228,7 @@ impl SystemTableCpuStaging {
             return Err(work_error(WorkError::ForeignAuthority));
         }
         root.check().map_err(work_error)?;
-        novarocks_type_contract::PureCompileControl::checkpoint(
+        novarocks_scalar_types::PureCompileControl::checkpoint(
             &control,
             CompilePhase::LowerProgram,
             0,
@@ -278,7 +278,7 @@ impl SystemTableCpuStaging {
         values: &[SystemValueRef<'_>],
     ) -> Result<RowStage, SystemTableError> {
         self.root.check().map_err(work_error)?;
-        novarocks_type_contract::PureCompileControl::checkpoint(
+        novarocks_scalar_types::PureCompileControl::checkpoint(
             &self.control,
             CompilePhase::LowerProgram,
             0,
@@ -572,7 +572,7 @@ mod tests {
     fn view_snapshot_funds_text_and_nested_views_for_the_last_alias() {
         use arrow::array::{Array, ListArray, StringViewArray};
         use arrow::datatypes::{DataType, Field};
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
 
         let (_control, root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();

@@ -33,12 +33,12 @@ use novarocks_cluster_harness::rpc_root_reply_fault::{
 use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, LaunchProfile, TestClusterOwner,
 };
-use novarocks_execution_contract::identity::TaskIdentity;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::identity::TaskIdentity;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::budget::TransportBudget;
 use novarocks_task_codec::identity::decode_task_identity;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

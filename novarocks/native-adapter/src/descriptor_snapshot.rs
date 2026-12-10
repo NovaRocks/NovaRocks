@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use arrow::datatypes::Field;
 
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 #[allow(
     dead_code,
@@ -277,7 +277,7 @@ mod tests {
     use arrow::datatypes::{DataType, Field};
 
     use super::*;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     fn descriptor_slot(tuple_id: i32, slot_id: u32, name: &str) -> DescriptorSlot {
         DescriptorSlot {

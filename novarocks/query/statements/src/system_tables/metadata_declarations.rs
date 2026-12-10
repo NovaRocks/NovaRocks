@@ -18,9 +18,9 @@
 //! Public column declarations for the catalog discovery relations.
 use super::{SystemTableRegistration, SystemTableScope};
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::naming::INFORMATION_SCHEMA;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::system_table::SystemTableColumn;
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::naming::INFORMATION_SCHEMA;
 use std::sync::Arc;
 
 fn column(name: &str, data_type: DataType, hidden: bool) -> SystemTableColumn {
@@ -323,13 +323,13 @@ pub(super) fn jdbc_registrations() -> [SystemTableRegistration; 13] {
     ]
 }
 
-pub const QUERY_OBSERVATION_TIME: novarocks_type_contract::TemporalType =
-    novarocks_type_contract::TemporalType::TimestampWithTimeZone(
-        novarocks_type_contract::TemporalPrecision::DEFAULT,
+pub const QUERY_OBSERVATION_TIME: novarocks_scalar_types::TemporalType =
+    novarocks_scalar_types::TemporalType::TimestampWithTimeZone(
+        novarocks_scalar_types::TemporalPrecision::DEFAULT,
     );
 
 fn query_time(name: &str) -> SystemTableColumn {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let semantic = ValueTypeRef::try_new(
         ValueKind::Temporal(QUERY_OBSERVATION_TIME),

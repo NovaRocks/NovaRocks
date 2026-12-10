@@ -20,7 +20,7 @@ use arrow::{
     datatypes::Schema,
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
     ExprEvaluationFailure, ScalarCallFailure, ScalarCallHost, ScalarCallPhase,
@@ -38,7 +38,7 @@ use novarocks_functions::{
     PreparedPureKernel, ScalarInvocationActivation, ScalarInvocationScope, Selection,
     json_value::{Kind, Node},
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
@@ -101,7 +101,7 @@ fn fixture(name: &str, values: Vec<ArrayRef>) -> (Arc<CompiledExprSet>, RootOrdi
             .collect::<Vec<_>>(),
     ));
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     let arguments = port
         .values

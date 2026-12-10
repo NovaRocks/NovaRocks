@@ -23,7 +23,7 @@ use crate::{
     Fragment, FrozenCallError, FunctionArgumentType, PhysicalCallBinding, PhysicalCallRequest,
     StaticFunctionArgument,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 /// Attach one original request per relational call site of `fragment`, keeping
 /// any expression requests it already carries.

@@ -27,7 +27,7 @@ use crate::optimizer::scalar::HashableLiteral;
 use crate::optimizer::{BINDING_AUTHORITY, test_optimizer_control};
 use arrow::datatypes::Field;
 use novarocks_functions::{FunctionBindingRequest, FunctionKind, FunctionResultType};
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 use std::sync::Arc;
 
 fn column(arena: &mut ScalarArena, ordinal: u32, ty: FunctionValueType) -> ScalarId {
@@ -194,7 +194,7 @@ fn no_arguments_call_contributes_no_uses_and_keeps_its_original_arguments() {
         arena
             .call_argument_control(no_arguments, test_optimizer_control())
             .unwrap(),
-        Some(novarocks_type_contract::ArgumentControl::NoArguments)
+        Some(novarocks_scalar_types::ArgumentControl::NoArguments)
     );
 
     let inspect = |arena: &ScalarArena, roots| {

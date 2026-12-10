@@ -19,7 +19,7 @@
 use super::proposal_wait::ProposalWait;
 use crate::task_execution::host::custody::TransportJoinRegistration;
 use novarocks_attempt::input::SendGeneration;
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_types::TaskOperationId;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{

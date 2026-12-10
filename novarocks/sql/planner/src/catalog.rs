@@ -17,9 +17,9 @@
 
 use crate::planner::table::TableDef;
 use crate::planning::catalog::MetadataTableKind;
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_catalog_types::schema::CatalogTable;
 use novarocks_sql_parser::ast;
-use novarocks_types::naming::TableIdentity;
-use novarocks_types::schema::CatalogTable;
 use std::sync::Arc;
 
 pub(crate) mod memory;

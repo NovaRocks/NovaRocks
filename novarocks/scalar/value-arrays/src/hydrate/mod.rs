@@ -25,7 +25,7 @@ use crate::{
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::{DataType, Field};
 use novarocks_failure_types::RepresentationFacts;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     BorrowedTypedValueBinding, CheckedWriteInputProjection, TypedValueBinding,
 };
 use std::{alloc::Layout, sync::Arc};
@@ -177,7 +177,7 @@ pub struct HydratePlan {
     requirements: HydrateRequirements,
     claims: Vec<AllocationClaim>,
     claim_counter_layout: Option<Layout>,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl HydratePlan {
     pub fn plan_observed<E>(
@@ -215,7 +215,7 @@ impl HydratePlan {
             binding,
             options,
             context,
-            &novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            &novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             keep_encoded,
             growth,
             work,
@@ -227,7 +227,7 @@ impl HydratePlan {
         binding: &TypedValueBinding,
         options: HydrateOptions,
         context: &mut ValueConversionContext,
-        storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
         keep_encoded: &mut impl FnMut(&[HydratePathStep], &DataType) -> bool,
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
@@ -255,7 +255,7 @@ impl HydratePlan {
         binding: &TypedValueBinding,
         proof: CheckedWriteInputProjection<'_>,
         context: &mut ValueConversionContext,
-        storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
         observe: &mut HydrateObserver<'_, E>,
@@ -290,7 +290,7 @@ impl HydratePlan {
         options: HydrateOptions,
         proof: Option<CheckedWriteInputProjection<'_>>,
         context: &mut ValueConversionContext,
-        storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
         keep_encoded: &mut impl FnMut(&[HydratePathStep], &DataType) -> bool,
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
@@ -301,7 +301,7 @@ impl HydratePlan {
         } else {
             validation::validate_with_options(source, binding, options, work, observe)?;
         }
-        let mut path = [HydratePathStep::ListItem; novarocks_type_contract::MAX_VALUE_TYPE_DEPTH];
+        let mut path = [HydratePathStep::ListItem; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];
         let mut root = Node::plan(
             source,
             binding.borrowed(),
@@ -530,7 +530,7 @@ impl HydratePlan {
         let mut checked_work = |units| work(units).map_err(ValueFailure::Caller);
         let mut checked_observe =
             |event: HydrateEvent<'_>| observe(event).map_err(ValueFailure::Caller);
-        let mut path = [HydratePathStep::ListItem; novarocks_type_contract::MAX_VALUE_TYPE_DEPTH];
+        let mut path = [HydratePathStep::ListItem; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];
         self.root
             .execute(
                 self.binding.borrowed(),

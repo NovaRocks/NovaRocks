@@ -37,7 +37,7 @@ use novarocks_control_runtime_core::{
     completion::Consumption,
     identity::{ActorId, Generation, InputId, ScopedWorkRef},
 };
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::SourceId};
 use std::{mem::ManuallyDrop, sync::Arc};
 
@@ -556,7 +556,7 @@ mod tests {
         mailbox::InputClass,
     };
     use novarocks_execution::runtime::task::ExecutionFailure;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         CancelReason, TaskConclusionProposal, TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     };
@@ -766,7 +766,7 @@ mod tests {
             owned_storage::OwnedSlotNeed,
             scope::WorkKind,
         };
-        use novarocks_execution_contract::AbortCause;
+        use novarocks_execution_types::AbortCause;
         use novarocks_worker_decisions::participation::{ParticipationEffect, TaskCloseIntent};
 
         fn commit(

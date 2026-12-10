@@ -39,7 +39,7 @@ use crate::exec::{
     },
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::alloc::Layout;
 
 pub(super) enum Finalize {

@@ -1132,12 +1132,12 @@ mod compile_control_tests {
     use super::*;
     use std::sync::Mutex;
 
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_spi::connector::read_stack::SplitWeight;
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 
     #[derive(Default)]
     struct Control {

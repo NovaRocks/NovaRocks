@@ -344,10 +344,10 @@ pub(super) fn signed_input<E>(
 mod signed_input_type_tests {
     use super::*;
     use arrow::datatypes::{DataType, Field};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     use novarocks_spi::connector::{
         ConnectorPayloadRetentionGuard, ConnectorWriteFieldRequest, ConnectorWriteInputRequest,
     };
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
     use std::cell::RefCell;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -36,7 +36,7 @@ use novarocks_functions::{
     FunctionOverloadId, FunctionResultType, PureCallPreparation, PureEngineFunctionCatalog,
     PurePreparationSource, ScopedExpressionEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, FunctionValueType, MAX_UNOBSERVED_COMPILE_WORK,
     NR_LOGICAL_TYPE_KEY, ValueLogicalType,

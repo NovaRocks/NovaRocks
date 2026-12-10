@@ -29,15 +29,14 @@ use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
 use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{OperationKind, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, TaskId};
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto::novarocks as wire;
 use novarocks_task_codec::TransportBudget;
 use novarocks_task_codec::descriptor::encode_task_descriptor;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, TaskId, WorkerProcessId,
-};
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -52,7 +51,7 @@ pub(crate) fn unstarted_chain_graph() -> TaskGraph {
 }
 
 pub(crate) fn delivery_chain_graph(
-    delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 ) -> TaskGraph {
     let schedule = chain_schedule(&[0], &[1]);
     let mut edges = chain_edges();
@@ -152,7 +151,7 @@ fn multicast_sink(
                         novarocks_physical_plan::EdgeId::new(u32::MAX),
                         fragment,
                         node,
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                        novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     )
                 })
         })
@@ -295,7 +294,7 @@ fn stream_edge(
         target_fragment_id: target,
         target_exchange_node_id: node_id,
         partition_kind: AttemptPartitionKind::Hash,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
     }
 }
 
@@ -454,7 +453,7 @@ fn a_fragment_is_frozen_once_however_many_instances_it_has() {
 
 #[test]
 fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
-    use novarocks_execution_contract::operation::OperationEnvelope;
+    use novarocks_execution_types::operation::OperationEnvelope;
 
     let schedule = chain_schedule(&[0, 1], &[1]);
     let graph = build_graph(&schedule, &chain_edges(), &backends(2), 64).expect("manifest graph");

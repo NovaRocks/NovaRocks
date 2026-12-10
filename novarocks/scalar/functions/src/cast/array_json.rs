@@ -21,7 +21,7 @@ use crate::kernel_input::EvaluationCheckpoints;
 #[cfg(test)]
 use arrow_schema::DataType;
 #[cfg(test)]
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::{error::Error, fmt, ops::Range};
 
 #[path = "array_json_structure.rs"]

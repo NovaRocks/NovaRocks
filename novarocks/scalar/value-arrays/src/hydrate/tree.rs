@@ -30,7 +30,7 @@ use crate::{
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use novarocks_failure_types::{RepresentationBoundary, RepresentationFacts};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     BorrowedTypedValueBinding, CheckedWriteInputProjection, WriteInputLeafProjection,
 };
 use std::{alloc::Layout, ops::Range, sync::Arc};
@@ -300,7 +300,7 @@ impl Node {
         &mut self,
         binding: BorrowedTypedValueBinding<'_>,
         context: &mut ValueConversionContext,
-        storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
         path: &mut [HydratePathStep],
         depth: usize,
         growth: &mut Growth<'_, E>,

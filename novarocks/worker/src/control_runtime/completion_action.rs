@@ -29,7 +29,7 @@ use crate::{
 };
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_worker_decisions::{
     participation::{ParticipationInput, TerminalStatistics},
     proposal_summary::CutId,
@@ -65,8 +65,8 @@ impl CompletionActionCustody {
                 task,
                 pending,
                 health,
-                unresolved: novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                unresolved: novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Invariant,
                     crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
                 ),
             },

@@ -29,7 +29,7 @@ use novarocks_coordination_types::{
     ExecutionFailureSite,
     logical_port::{AbortIssueSettlement, AttemptAuthorization, AttemptAuthorizationFailure},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationOutcome, ParticipationRef,
     failure::{FailureClass, FailureEvidence, FailureReason, domain},
 };

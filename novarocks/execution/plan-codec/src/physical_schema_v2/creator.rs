@@ -94,7 +94,7 @@ mod tests {
         PackageTypeProjectionLimits, decode_package_type_table_with_creator_in,
     };
     use novarocks_proto::arrow_type::ArrowFieldMetadataEntry;
-    use novarocks_type_contract::ValueTypeStorageHold;
+    use novarocks_scalar_types::ValueTypeStorageHold;
     use std::sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -287,7 +287,7 @@ mod tests {
             .iter()
             .find(|loan| loan.lends(&original_source_field))
             .unwrap();
-        assert!(loan.original_backing_observed::<novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError>(
+        assert!(loan.original_backing_observed::<novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError>(
             &original_source_field, &mut || Ok(())
         ).unwrap().unwrap() > 0);
         let dropped = Arc::new(AtomicUsize::new(0));

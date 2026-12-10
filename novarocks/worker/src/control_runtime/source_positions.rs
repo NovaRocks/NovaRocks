@@ -30,7 +30,7 @@ use crate::task_port::TaskPendingNotice;
 use novarocks_control_runtime::exit_custody::ExitCustodyPhase;
 use novarocks_control_runtime::{reported_work::ReportedWork, transaction::ScopeHandle};
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_contract::{RetainedTaskSource, TaskFailurePhase, TaskIdentity};
+use novarocks_execution_types::{RetainedTaskSource, TaskFailurePhase, TaskIdentity};
 use novarocks_worker_decisions::proposal_summary::SourceId;
 use std::{
     collections::BTreeMap,
@@ -1103,6 +1103,7 @@ mod tests {
     mod slot_storage;
     use super::*;
     use crate::task_completion_set::AdmittedCompletionTransfer;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::{
         completion::ReportSlot,
         obligation::{ReservationObligation, WorkObligation},
@@ -1114,11 +1115,11 @@ mod tests {
         identity::{ConsumerId, DimensionId, Generation},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcceptedConclusion, AcceptedTaskConclusion, TaskConclusion, TaskFailure, TerminationDetail,
         failure::{FailureClass, FailureFact, FailureProjection},
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::{
         num::NonZeroU64,
         panic::{AssertUnwindSafe, catch_unwind},

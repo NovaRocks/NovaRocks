@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_connector_contract::PureProviderProgramCatalog;
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, declare_call_controls, finish_unit, register_call_requests,
 };
@@ -36,7 +36,7 @@ use novarocks_physical_plan::{
     PropertyProofProjectionLimits, ResultField, ResultPort, StagePlacementPolicy, ValueId,
     ValueOrigin, ValueType,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, SemanticParameters,
 };
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};

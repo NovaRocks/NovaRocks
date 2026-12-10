@@ -22,7 +22,7 @@ use crate::{
     ExprNode, ExprPort, ExprRoot, ExpressionCallClaim, PhysicalCallRequest, RootOrdinal, RootScope,
     UnitError, UnitLimits, UnitParts,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, EvaluationDemand, ExpressionUseId,
     ValueTypeStorageLifetime,
 };
@@ -126,8 +126,8 @@ impl BoundExprSetBuilder {
         Ok(id)
     }
     fn next_definition_id(&self) -> Result<ExprId, UnitError> {
-        if self.definitions.len() == novarocks_type_contract::MAX_CONTROL_DEFINITIONS {
-            return Err(novarocks_type_contract::ExpressionControlFlowError::TooManyItems.into());
+        if self.definitions.len() == novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
+            return Err(novarocks_scalar_types::ExpressionControlFlowError::TooManyItems.into());
         }
         Ok(ExprId::new(
             u32::try_from(self.definitions.len())
@@ -138,7 +138,7 @@ impl BoundExprSetBuilder {
     /// The supplied scope is retained even when a later operation refuses.
     pub fn reserve_with_creator_in<H>(
         &mut self,
-        scope: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        scope: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ExprId, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::single(scope);
@@ -156,7 +156,7 @@ impl BoundExprSetBuilder {
         lambda_scope: Option<ExprId>,
         ty: crate::ValueType,
         kind: ExprKind,
-        scope: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        scope: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ExprId, crate::UnitConstructionFailure<H>> {
         let id = self.reserve_with_creator_in(scope, work)?;
@@ -252,7 +252,7 @@ impl BoundExprSetBuilder {
         definition: ExprId,
         demand: EvaluationDemand,
         scope: RootScope,
-        creator: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creator: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<RootOrdinal, crate::UnitConstructionFailure<H>> {
         let ordinal = RootOrdinal::new(
@@ -331,7 +331,7 @@ impl BoundExprSetBuilder {
     pub fn record_control_expansion_with_creator_in<H>(
         &mut self,
         expansion: ControlExpansion,
-        creator: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creator: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::single(creator);
@@ -359,8 +359,8 @@ impl BoundExprSetBuilder {
     pub fn seal_with_creator_in<H>(
         self,
         ports: Vec<ExprPort>,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<SealedUnit, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::new(temporary, retained);
@@ -372,7 +372,7 @@ impl BoundExprSetBuilder {
     pub fn seal_with_single_creator_in<H>(
         self,
         ports: Vec<ExprPort>,
-        scope: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        scope: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<SealedUnit, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::single(scope);
@@ -462,10 +462,9 @@ pub struct SealedUnit {
     definitions: Box<[ExprNode]>,
     roots: Box<[ExprRoot]>,
     root_uses: Box<[ExpressionUseId]>,
-    control: novarocks_type_contract::ExpressionControlFlow<ExprId>,
+    control: novarocks_scalar_types::ExpressionControlFlow<ExprId>,
     expansions: ControlExpansions,
-    temporal_sources:
-        BTreeMap<ExpressionUseId, novarocks_type_contract::TemporalSourcePlan<ExprId>>,
+    temporal_sources: BTreeMap<ExpressionUseId, novarocks_scalar_types::TemporalSourcePlan<ExprId>>,
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: ValueTypeStorageLifetime,
 }
@@ -485,12 +484,12 @@ impl SealedUnit {
     pub fn root_use_ids(&self) -> &[ExpressionUseId] {
         &self.root_uses
     }
-    pub fn control_flow(&self) -> &novarocks_type_contract::ExpressionControlFlow<ExprId> {
+    pub fn control_flow(&self) -> &novarocks_scalar_types::ExpressionControlFlow<ExprId> {
         &self.control
     }
     pub fn uses(
         &self,
-    ) -> &BTreeMap<ExpressionUseId, novarocks_type_contract::ExpressionInvocation<ExprId>> {
+    ) -> &BTreeMap<ExpressionUseId, novarocks_scalar_types::ExpressionInvocation<ExprId>> {
         self.control.uses()
     }
     pub fn requests(&self) -> &BTreeMap<ExprId, PhysicalCallRequest> {
@@ -499,7 +498,7 @@ impl SealedUnit {
     pub fn temporal_source(
         &self,
         use_id: ExpressionUseId,
-    ) -> Option<&novarocks_type_contract::TemporalSourcePlan<ExprId>> {
+    ) -> Option<&novarocks_scalar_types::TemporalSourcePlan<ExprId>> {
         self.temporal_sources.get(&use_id)
     }
     /// Finish the original sealed control and definitions using the enclosing
@@ -507,8 +506,8 @@ impl SealedUnit {
     pub fn finish_with_creator_in<H>(
         self,
         claims: BTreeMap<ExpressionUseId, ExpressionCallClaim>,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<BoundExprSet, crate::UnitConstructionFailure<H>> {
         let parts = UnitParts::new(

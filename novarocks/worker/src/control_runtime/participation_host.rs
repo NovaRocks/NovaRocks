@@ -69,7 +69,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationCore};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -1257,6 +1257,7 @@ mod tests {
     };
     use crate::control_runtime::service::WorkerService;
     use crate::control_runtime_policy::IngressPositionLimits;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::{
         actor::ActorConfig,
         actor_turn::StandingInputObligation,
@@ -1268,14 +1269,12 @@ mod tests {
         identity::{Generation, InputId, Tick},
         mailbox::InputClass,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
         ContentFingerprint, CredentialDomainId, CredentialEpoch, LeaseValidFor, OperationOutcome,
         ParticipationState, TaskOperationId,
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_worker_decisions::{
         admission::AdmissionTicketConfig,
         control::{ControlConfig, ControlCore, ControlInput, EstablishSemanticFacts},

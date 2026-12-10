@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow_array::{Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompileControlError,
     DecimalOverflowPolicy, ExpressionUseId, FunctionEffectDeclaration, FunctionFailureBehavior,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
@@ -153,14 +153,14 @@ impl Fixture {
             id: FunctionId::try_new("fixture/table/exact-owner").unwrap(),
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/table/exact-relation").unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
                         .collect::<Box<[_]>>(),
                 ),
                 result_type: FunctionResultType::Relation(
-                    novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                    novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                         results.to_vec().into_boxed_slice(),
                     ),
                 ),
@@ -185,8 +185,8 @@ impl Fixture {
     }
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
-            context: (novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(0),
+            context: (novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(0),
             ))
             .into(),
             argument_uses: crate::CallArgumentUses::SelectedChannels(&self.uses),
@@ -270,7 +270,7 @@ impl FunctionBindingResolver for Fixture {
     fn resolve(
         &self,
         _: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         panic!("must not reselect")
     }
@@ -278,7 +278,7 @@ impl FunctionBindingResolver for Fixture {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if !std::ptr::eq(selected, self.selected.as_ref())
             || !crate::binding::arguments_equal_for_test(
@@ -1229,7 +1229,7 @@ fn fresh_frozen_owner_refines_prepares_once_without_cursor_and_rejects_forged_id
         Err(FunctionSpecializationFailure::InvalidInput(_))
     ));
     let mut context = input.context.relation().unwrap();
-    context.identity.call = novarocks_type_contract::RelationCallId::new(99);
+    context.identity.call = novarocks_scalar_types::RelationCallId::new(99);
     assert!(matches!(
         specialize_table(
             &owner,

@@ -11,6 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-query.workspace = true
 novarocks-failure-types.workspace = true
 async-trait.workspace = true
 bytes.workspace = true

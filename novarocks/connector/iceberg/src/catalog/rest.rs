@@ -1696,7 +1696,7 @@ mod tests {
                             arrow::datatypes::DataType::Int64,
                             false,
                         ),
-                        novarocks_type_contract::FunctionValueType::new(
+                        novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Int64,
                             false,
                         ),

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::OperationShape;
+use novarocks_execution_types::OperationShape;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct DispatchBudget {

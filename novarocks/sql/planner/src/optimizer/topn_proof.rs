@@ -281,7 +281,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
@@ -292,7 +292,7 @@ mod tests {
                 qualifier: Some(qualifier.to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, nullable),
         }
     }
 
@@ -315,7 +315,7 @@ mod tests {
     fn scalar_col(arena: &mut ScalarArena, id: u32, ty: DataType, nullable: bool) -> ScalarSortKey {
         let expr = arena.intern(
             ScalarNode::ColumnRef(ColumnId(id)),
-            novarocks_type_contract::FunctionValueType::new(ty, nullable),
+            novarocks_scalar_types::FunctionValueType::new(ty, nullable),
         );
         ScalarSortKey {
             expr,
@@ -361,17 +361,17 @@ mod tests {
         let mut arena = ScalarArena::new();
         let left = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let right = arena.intern(
             ScalarNode::ColumnRef(ColumnId(2)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let expr = arena.test_intern_operator(
             crate::common::BinOp::Add,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
 
         let columns = collect_column_ids(&arena, expr);
@@ -386,11 +386,11 @@ mod tests {
         let mut arena = ScalarArena::new();
         let unset = arena.intern(
             ScalarNode::ColumnRef(ColumnId::UNSET),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let lit = arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(7))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         assert!(collect_column_ids(&arena, unset).is_empty());
         assert!(collect_column_ids(&arena, lit).is_empty());
@@ -497,7 +497,7 @@ mod tests {
             ProjectItem {
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(7)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -548,7 +548,7 @@ mod tests {
         let output_key = scalar_col(&mut arena, 10, DataType::Utf8, false);
         let literal = arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(7))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let project_items = vec![
             ScalarProjectItem {

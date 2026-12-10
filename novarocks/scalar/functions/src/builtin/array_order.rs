@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, ListArray};
 use arrow_schema::{DataType, FieldRef};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, ValueKind, ValueLogicalType, ValueTypeRef, arrow_data_types_exact_observed,
 };
 
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn orderability_uses_nominal_child_semantics_and_keeps_unknown() {
         use arrow_schema::Field;
-        use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+        use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
 
         let typed_field = |logical| {
             let mut item = Field::new_list_field(DataType::LargeBinary, true);

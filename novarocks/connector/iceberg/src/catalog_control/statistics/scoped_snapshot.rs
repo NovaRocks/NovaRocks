@@ -635,7 +635,7 @@ pub(crate) fn raw_read_failure_backing_bytes(
 }
 
 pub(super) fn reader_backing_bytes() -> Result<usize, ConnectorError> {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     fn bytes<A, B, C, D, E, F, G>(_: fn(A, B, C, D, E, F) -> G) -> usize {
         std::mem::size_of::<G>()
     }
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn referenced_spec_sort_retains_the_original_interruption() {
         let original = ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         );
         let mut inventory = ReferencedSpecInventory {
             ids: vec![5, 4, 3, 2, 1],
@@ -809,7 +809,7 @@ mod tests {
     #[test]
     fn spec_slot_receiver_keeps_the_exact_original_refusal() {
         let original = ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::DeadlineExceeded,
+            novarocks_scalar_types::CompileControlError::DeadlineExceeded,
         );
         let gate = SnapshotIoGate::new();
         let waker = futures::task::noop_waker();

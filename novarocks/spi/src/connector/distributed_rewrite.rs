@@ -218,11 +218,11 @@ fn complete_schema_digest(
         for name in field.name().as_bytes().chunks(1024) {
             emit(name)?;
         }
-        novarocks_type_contract::write_value_type_identity_observed(
+        novarocks_scalar_types::write_value_type_identity_observed(
             binding.value_type(),
             &mut emit,
         )?;
-        novarocks_type_contract::write_value_layout_identity_observed(
+        novarocks_scalar_types::write_value_layout_identity_observed(
             binding.typed_binding().layout(),
             &mut emit,
         )?;
@@ -263,7 +263,7 @@ pub struct ConnectorDistributedRewriteCohortPlan {
     scan_schema: SchemaRef,
     scan_execution_schema: novarocks_connector_contract::ConnectorReadExecutionSchema,
     execution_schema_digest: [u8; 32],
-    _source_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _source_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     scan_schema_digest: [u8; 32],
     preparation: ConnectorWritePreparation,
     group_digest: [u8; 32],
@@ -991,7 +991,7 @@ mod tests {
     fn execution_schema(
         schema: &Schema,
     ) -> novarocks_connector_contract::ConnectorReadExecutionSchema {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
         };
         // These fixture columns are explicitly declared physical Int64 values.
@@ -1096,7 +1096,7 @@ mod tests {
             let mut request_layout = |_| Ok(());
             let mut work = |_| Ok(());
             let mut creation = crate::connector::read_stack::ConnectorReadSchemaCreation::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut request_layout,
                 &mut work,
             );
@@ -1142,13 +1142,13 @@ mod tests {
     }
 
     fn nested_execution_schema(
-        domain: novarocks_type_contract::ValueLogicalType,
+        domain: novarocks_scalar_types::ValueLogicalType,
         large: bool,
         root_nullable: bool,
         child_nullable: bool,
         name: &str,
     ) -> novarocks_connector_contract::ConnectorReadExecutionSchema {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let storage = ValueTypeStorageLifetime::pure();
@@ -1185,7 +1185,7 @@ mod tests {
 
     #[test]
     fn cohort_execution_digest_covers_nested_domain_nulls_names_and_exact_offsets() {
-        use novarocks_type_contract::{ValueLogicalType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{ValueLogicalType, ValueTypeStorageLifetime};
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = crate::connector::read_stack::ConnectorReadSchemaCreation::new(
@@ -1215,7 +1215,7 @@ mod tests {
 
     #[test]
     fn cohort_execution_digest_preserves_first_control_refusal() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, ValueLogicalType, ValueTypeStorageLifetime,
         };
         let schema = nested_execution_schema(ValueLogicalType::Json, false, true, true, "value");
@@ -1259,7 +1259,7 @@ mod tests {
             let mut request_layout = |_| Ok(());
             let mut work = |_| Ok(());
             let mut creation = crate::connector::read_stack::ConnectorReadSchemaCreation::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut request_layout,
                 &mut work,
             );

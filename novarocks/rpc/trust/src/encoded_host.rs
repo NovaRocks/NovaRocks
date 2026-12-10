@@ -17,7 +17,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use novarocks_types::ReferenceHost;
+use novarocks_cluster_types::ReferenceHost;
 
 /// Recognize the wildcard dial addresses in published RPC reference hosts.
 /// DNS reference names may encode a literal or use a legacy numeric spelling.

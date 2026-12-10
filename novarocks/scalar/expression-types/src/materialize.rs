@@ -20,12 +20,12 @@
 //! same meter. This is neither physical-shape inference nor pure preparation.
 
 use crate::PhysicalCallRequest;
-use novarocks_constant_contract::{
+use novarocks_constant_types::{
     ConstantPools, ConstantReference, ConstantTableError, ConstantValue,
 };
 use novarocks_function_types::FunctionArgument as StaticFunctionArgument;
 use novarocks_function_types::{FunctionArgument, FunctionBindingRequest, FunctionCandidate};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionValueType, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueTypeStorageLifetime,
 };
@@ -48,10 +48,10 @@ impl From<ConstantTableError> for CallRequestMaterializationError {
     fn from(value: ConstantTableError) -> Self {
         match value {
             ConstantTableError::Control(cause)
-            | ConstantTableError::Constant(novarocks_constant_contract::ConstantError::Control(
+            | ConstantTableError::Constant(novarocks_constant_types::ConstantError::Control(
                 cause,
             )) => Self::Control(cause),
-            ConstantTableError::Constant(novarocks_constant_contract::ConstantError::Limit(_)) => {
+            ConstantTableError::Constant(novarocks_constant_types::ConstantError::Limit(_)) => {
                 Self::Control(CompileControlError::ResourceExhausted)
             }
             other => Self::Reference(other),

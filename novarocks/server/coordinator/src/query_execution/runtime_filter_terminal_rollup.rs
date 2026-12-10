@@ -22,8 +22,8 @@
 //! participant's validated wire facts and computes diagnostic query totals
 //! without introducing another owner of participant identity.
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_proto::novarocks;
-use novarocks_types::WorkerProcessId;
 
 /// A deterministic, query-scoped projection of Runtime Filter terminal facts.
 #[derive(Clone, Debug, PartialEq)]
@@ -314,7 +314,7 @@ mod tests {
         participant_seed: u64,
         telemetry: QueryTerminalProfileContributionTelemetry,
     ) -> (
-        novarocks_types::WorkerProcessId,
+        novarocks_cluster_types::WorkerProcessId,
         QueryTerminalProfileContributionTelemetry,
     ) {
         let bytes: [u8; 16] = test_worker_process_id(participant_seed)
@@ -322,7 +322,8 @@ mod tests {
             .try_into()
             .expect("sixteen bytes");
         (
-            novarocks_types::WorkerProcessId::try_from_bytes(bytes).expect("a legal UUIDv7"),
+            novarocks_cluster_types::WorkerProcessId::try_from_bytes(bytes)
+                .expect("a legal UUIDv7"),
             telemetry,
         )
     }

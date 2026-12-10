@@ -746,7 +746,7 @@ mod tests {
         let frozen = frozen();
         let domain = domain(&frozen, 20);
         let original = ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         );
         let refuse = || RefuseAt {
             at: 1,

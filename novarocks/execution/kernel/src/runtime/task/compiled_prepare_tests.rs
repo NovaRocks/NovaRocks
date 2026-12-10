@@ -20,7 +20,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use arrow::array::{Int32Array, Int64Array};
-use novarocks_types::{QueryId, UniqueId};
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryId;
 
 use super::*;
 use crate::exec::chunk::Chunk;
@@ -554,7 +555,7 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
 #[test]
 fn incomplete_or_foreign_task_capabilities_are_refused_before_host_acquisition() {
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
     use std::sync::atomic::{AtomicUsize, Ordering};
     // Result-writer open is the first host acquisition. A submission-boundary
     // refusal must not reach it.
@@ -816,8 +817,9 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
         }),
         ..LocalTaskPrepareContext::default()
     };
-    use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity};
-    use novarocks_types::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
+    use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
     let execution =
         QueryExecutionId::new(submission.instance().query_id(), AttemptId::new(1).unwrap())
             .unwrap();
@@ -1073,7 +1075,7 @@ fn project_metadata_refusal_keeps_nominal_cause_through_the_original_prepare_cha
         preparation_memory::{PreparationMemoryRefusal, PreparationMemoryStop},
         preparation_metadata::PreparationMetadataFailure,
     };
-    use novarocks_execution_contract::task_execution::status::AbortCause;
+    use novarocks_execution_types::task_execution::status::AbortCause;
     let causes = [
         PreparationMetadataFailure::Host(PreparationMemoryRefusal::Interrupted(
             crate::runtime::task::ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
@@ -1081,7 +1083,7 @@ fn project_metadata_refusal_keeps_nominal_cause_through_the_original_prepare_cha
             )),
         )),
         PreparationMetadataFailure::Request(
-            novarocks_type_contract::MetadataRequestError::SourceModel("original source refusal"),
+            novarocks_scalar_types::MetadataRequestError::SourceModel("original source refusal"),
         ),
     ];
     for cause in causes {
@@ -1144,7 +1146,7 @@ fn project_metadata_borrow_reaches_the_actual_final_result_boundary() {
             .unwrap();
             let context = super::super::compiled_root_result_context_fixture();
             let cause = PreparationMetadataFailure::Request(
-                novarocks_type_contract::MetadataRequestError::Arithmetic,
+                novarocks_scalar_types::MetadataRequestError::Arithmetic,
             );
             let expected = 1 + usize::from(project.is_some());
             let mut host = RecordingProjectSchemaHost {

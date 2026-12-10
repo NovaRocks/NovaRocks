@@ -19,7 +19,7 @@
 use crate::{
     CompiledExprId, ExpressionsCompileError, ImmutableExpressions, StaticExprKind, StaticExprNode,
 };
-use novarocks_constant_contract::ConstantTableError as ConstantReferenceError;
+use novarocks_constant_types::ConstantTableError as ConstantReferenceError;
 use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, ExprNode};
 use novarocks_functions::{
     CallEffectInput, ConstantError, ConstantValidation, ConstantValue, FunctionBindingError,
@@ -27,7 +27,7 @@ use novarocks_functions::{
     PureCallPreparation, PureCallSpecialization, PureEngineFunctionCatalog,
     ScopedExpressionEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, ControlShape,
     EffectContractError, ExpressionUseId, FunctionArgumentType, FunctionKind,
     MAX_CONTROL_DEFINITIONS, MAX_CONTROL_DEPTH, OperatorFunction, PureCompileControl,
@@ -44,16 +44,16 @@ pub(crate) mod lambda;
 pub(crate) struct LoweredExpressions {
     pub arena: Arc<ImmutableExpressions>,
     pub ids: BTreeMap<ExprId, CompiledExprId>,
-    pub types: novarocks_type_contract::FunctionArgumentTypes,
+    pub types: novarocks_scalar_types::FunctionArgumentTypes,
     pub source_positions: Vec<Option<u32>>,
 }
 #[derive(Debug)]
 pub enum ExprCompileError {
-    Construction(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
-    BTree(novarocks_type_contract::owned_resources::btree::BTreeResourceError),
+    Construction(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
+    BTree(novarocks_scalar_types::owned_resources::btree::BTreeResourceError),
     Publication(crate::ProgramCreationFailure<std::convert::Infallible, std::convert::Infallible>),
     Control(CompileControlError),
-    Flow(novarocks_type_contract::ExpressionControlFlowError),
+    Flow(novarocks_scalar_types::ExpressionControlFlowError),
     Primitive(crate::primitives::ProgramPrimitiveError),
     Constant(ConstantError),
     Reference(ConstantReferenceError),
@@ -147,10 +147,8 @@ impl Error for ExprCompileError {
         }
     }
 }
-impl From<novarocks_type_contract::owned_resources::btree::BTreeResourceError>
-    for ExprCompileError
-{
-    fn from(source: novarocks_type_contract::owned_resources::btree::BTreeResourceError) -> Self {
+impl From<novarocks_scalar_types::owned_resources::btree::BTreeResourceError> for ExprCompileError {
+    fn from(source: novarocks_scalar_types::owned_resources::btree::BTreeResourceError) -> Self {
         Self::BTree(source)
     }
 }
@@ -286,7 +284,7 @@ fn case_arity(
             count.checked_add(usize::from(operand.is_some()) + usize::from(else_expr.is_some()))
         })
         .filter(|count| {
-            !when_then.is_empty() && *count <= novarocks_type_contract::MAX_CONTROL_USE_REFERENCES
+            !when_then.is_empty() && *count <= novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES
         })
         .ok_or(ExprCompileError::Invalid(
             "CASE arity is invalid or exceeds the expression bound",
@@ -320,7 +318,7 @@ fn case_child(
 pub enum ExprCompileFailure<H> {
     Control(CompileControlError),
     Creator(H),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     Owner(ExprCompileError),
 }
 impl<H> From<CompileControlError> for ExprCompileFailure<H> {
@@ -346,7 +344,7 @@ macro_rules! expression_creation_cause {
     };
 }
 expression_creation_cause!(ValueTypeError);
-expression_creation_cause!(novarocks_type_contract::owned_resources::btree::BTreeResourceError);
+expression_creation_cause!(novarocks_scalar_types::owned_resources::btree::BTreeResourceError);
 expression_creation_cause!(ConstantError);
 expression_creation_cause!(ConstantReferenceError);
 expression_creation_cause!(ExpressionsCompileError);
@@ -387,7 +385,7 @@ impl<H> From<novarocks_functions::FunctionBindingCreationFailure<H>> for ExprCom
         use novarocks_functions::{
             FunctionBindingConstructionResource as R, FunctionBindingCreationFailure as F,
         };
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ControlResourceError,
             owned_resources::{hashmap::HashMapResourceError, layout::LayoutResourceError as L},
         };
@@ -424,10 +422,7 @@ impl<H> From<novarocks_functions::CheckedCallPreparationFailure<H>> for ExprComp
 }
 
 pub(crate) type CallCreation<'a, F> = Option<(&'a F, &'a ConstantValidation)>;
-pub(crate) fn validate_call_created<
-    H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
->(
+pub(crate) fn validate_call_created<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     catalog: &novarocks_functions::EngineFunctionCatalog,
     function: &novarocks_functions::FunctionId,
     kind: FunctionKind,
@@ -447,11 +442,11 @@ pub(crate) fn validate_call_created<
             .map_err(Into::into),
     }
 }
-pub(crate) fn prepare_call_created<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn prepare_call_created<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     catalog: &PureEngineFunctionCatalog,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
-    frozen: &novarocks_type_contract::CallEffects,
+    frozen: &novarocks_scalar_types::CallEffects,
     options: PureCallPreparation,
     control: &dyn PureCompileControl,
     creation: CallCreation<'_, F>,
@@ -485,7 +480,7 @@ impl ExprCompileFailure<std::convert::Infallible> {
 }
 fn observe_type_layout<H>(
     layout: std::alloc::Layout,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ExprCompileFailure<H>> {
     if let Some(c) = creation {
@@ -497,26 +492,26 @@ fn observe_type_layout<H>(
 }
 fn observe_type_push<H>(
     types: &Vec<FunctionArgumentType>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ExprCompileFailure<H>> {
     if creation.is_none() {
         return Ok(());
     }
     let facts =
-        novarocks_type_contract::owned_resources::vec::push_growth::<FunctionArgumentType>(types)
+        novarocks_scalar_types::owned_resources::vec::push_growth::<FunctionArgumentType>(types)
             .map_err(|e| {
-            match e {
-        novarocks_type_contract::ControlResourceError::Control(c) => {
+                match e {
+        novarocks_scalar_types::ControlResourceError::Control(c) => {
             ExprCompileFailure::Control(c)
         }
-        novarocks_type_contract::ControlResourceError::SourceModel(_) => {
+        novarocks_scalar_types::ControlResourceError::SourceModel(_) => {
             ExprCompileFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             )
         }
     }
-        })?;
+            })?;
     if let Some(layout) = facts.requested_backing {
         observe_type_layout(layout, creation, work)?;
     }
@@ -527,7 +522,7 @@ pub(crate) fn lower_core<H>(
     environment: crate::EvaluationEnvironment<'_>,
     control: &dyn PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<LoweredExpressions, ExprCompileFailure<H>> {
     let source = unit;
     let count = unit.definitions().len();
@@ -602,7 +597,7 @@ pub(crate) fn lower_core<H>(
                     }
                     source_depth += usize::from(!expansions.shares_source_position(id, child));
                     if source_depth > MAX_CONTROL_DEPTH
-                        || stack.len() >= novarocks_type_contract::MAX_EXPANDED_CONTROL_DEPTH
+                        || stack.len() >= novarocks_scalar_types::MAX_EXPANDED_CONTROL_DEPTH
                     {
                         return Err(ExprCompileError::Invalid(
                             "expression dependency depth exceeded",
@@ -700,12 +695,12 @@ pub(crate) fn lower_core<H>(
                     let child = *ids
                         .get(expr)
                         .ok_or(ExprCompileError::Invalid("cast operand was not lowered"))?;
-                    if !novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
+                    if !novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<
                         ExprCompileError,
                     >(
                         target,
                         node.ty.data_type(),
-                        novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+                        novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
                         || work.step().map_err(ExprCompileError::Control),
                     )? {
                         return Err(
@@ -815,7 +810,7 @@ pub(crate) fn lower_core<H>(
     let storage = creation
         .as_ref()
         .map(|owner| owner.storage_lifetime())
-        .unwrap_or_else(novarocks_type_contract::ValueTypeStorageLifetime::pure);
+        .unwrap_or_else(novarocks_scalar_types::ValueTypeStorageLifetime::pure);
     let arena = Arc::new(
         ImmutableExpressions::try_new_for_lowering(nodes, &source_positions, control)?
             .with_storage_lifetime(storage),
@@ -853,13 +848,13 @@ pub(crate) type PreparedUnitCalls = (
     BTreeMap<
         CompiledExprId,
         novarocks_functions::json_path::PreparedJsonPath<
-            novarocks_constant_contract::ConstantReference,
+            novarocks_constant_types::ConstantReference,
         >,
     >,
 );
 mod json_path;
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     unit: &BoundExprSet,
     environment: crate::EvaluationEnvironment<'_>,
     lowered: &LoweredExpressions,
@@ -867,8 +862,8 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
     control: &dyn PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
     creation: CallCreation<'_, F>,
-    temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
-    retained: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+    retained: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     path_allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
 ) -> Result<PreparedUnitCalls, ExprCompileFailure<H>> {
     if lowered.ids.len() != unit.definitions().len()
@@ -1368,12 +1363,12 @@ pub(crate) fn prepare_core<H, F: novarocks_type_contract::ValueSchemaCreationFac
                         )
                         .into());
                     }
-                    if !novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
+                    if !novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<
                         ExprCompileError,
                     >(
                         target,
                         source.ty.data_type(),
-                        novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+                        novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
                         || work.step().map_err(ExprCompileError::Control),
                     )? {
                         return Err(ExprCompileError::Invalid(
@@ -1865,10 +1860,10 @@ fn literal_argument(
     finish(result, &mut work)
 }
 
-impl From<novarocks_type_contract::ExpressionControlFlowError> for ExprCompileError {
-    fn from(e: novarocks_type_contract::ExpressionControlFlowError) -> Self {
+impl From<novarocks_scalar_types::ExpressionControlFlowError> for ExprCompileError {
+    fn from(e: novarocks_scalar_types::ExpressionControlFlowError) -> Self {
         match e {
-            novarocks_type_contract::ExpressionControlFlowError::Control(c) => Self::Control(c),
+            novarocks_scalar_types::ExpressionControlFlowError::Control(c) => Self::Control(c),
             e => Self::Flow(e),
         }
     }
@@ -1899,7 +1894,7 @@ impl<H: Error + 'static> Error for ExprCompileFailure<H> {
 /// no public constructor, but a selected owner's token still must correspond.
 fn validate_prepared_call(
     token: &PureCallSpecialization,
-    invocation: &novarocks_type_contract::ExpressionInvocation<ExprId>,
+    invocation: &novarocks_scalar_types::ExpressionInvocation<ExprId>,
     function: &novarocks_expression_types::BoundFunction,
     arity: usize,
     work: &mut CompileCheckpoints<'_>,

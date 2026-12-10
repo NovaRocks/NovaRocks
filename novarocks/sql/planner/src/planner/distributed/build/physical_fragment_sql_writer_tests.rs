@@ -37,7 +37,7 @@ use novarocks_functions::{
 use novarocks_iceberg_functions::{
     ICEBERG_THETA_STATE_FORMAT_IDENTITY, iceberg_theta_registration,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, ArgumentControl, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, ObservableEffects,
 };
@@ -236,12 +236,12 @@ fn assert_fresh(owner: &SqlAuthoredPhysicalPlan, expected: (usize, usize)) {
             assert!(value_context.is_materialized_input_of(context));
             assert_eq!(
                 value_context.demand,
-                novarocks_type_contract::EvaluationDemand::Value
+                novarocks_scalar_types::EvaluationDemand::Value
             );
             // Materialized relation inputs have their own typed role. They
             // cannot masquerade as scalar uses or callable relation contexts.
             assert!(
-                !novarocks_type_contract::CallEffectContext::Relation(value_context)
+                !novarocks_scalar_types::CallEffectContext::Relation(value_context)
                     .matches_kind(FunctionKind::Scalar)
             );
             assert!(!value_context.is_call());
@@ -265,7 +265,7 @@ fn assert_fresh(owner: &SqlAuthoredPhysicalPlan, expected: (usize, usize)) {
             assert_eq!(frozen.materialized_writer_input, Some(original));
             assert!(original.is_materialized_input_of(frozen.context));
             assert!(
-                !novarocks_type_contract::CallEffectContext::Relation(original)
+                !novarocks_scalar_types::CallEffectContext::Relation(original)
                     .matches_kind(FunctionKind::Aggregate)
             );
 
@@ -622,10 +622,10 @@ impl SqlFunctionCatalog for LateSelectionCatalog {
             }
             SelectionFault::NominalState => {
                 state.intermediate_type =
-                    novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                    novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         state.intermediate_type.data_type().clone(),
                         state.intermediate_type.nullable(),
-                        novarocks_type_contract::ValueLogicalType::Bitmap,
+                        novarocks_scalar_types::ValueLogicalType::Bitmap,
                     )
                     .unwrap()
             }
@@ -672,7 +672,7 @@ impl SqlFunctionCatalog for LateSelectionCatalog {
         &self,
         name: &str,
         args: &[FunctionArgument],
-        expected: &novarocks_type_contract::FunctionValueType,
+        expected: &novarocks_scalar_types::FunctionValueType,
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.inner
@@ -681,7 +681,7 @@ impl SqlFunctionCatalog for LateSelectionCatalog {
     fn resolve_value_conversion_binding(
         &self,
         arg: &FunctionArgument,
-        target: &novarocks_type_contract::FunctionValueType,
+        target: &novarocks_scalar_types::FunctionValueType,
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.inner
@@ -982,7 +982,7 @@ fn real_writer_frozen_materialized_receipt_rejects_absence_foreign_domain_and_du
         absent[0].materialized_writer_input = None;
         assert!(matches!(check(absent), Err(FrozenCallError::WrongContext)));
         let mut foreign = original.clone();
-        let foreign_call = novarocks_type_contract::RelationCallId::new(u32::MAX);
+        let foreign_call = novarocks_scalar_types::RelationCallId::new(u32::MAX);
         assert!(
             !occurrences
                 .relational_contexts

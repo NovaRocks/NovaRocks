@@ -20,7 +20,7 @@ use crate::host_projection_v2::{AdmissionRefusal, ProjectionFailure};
 type HostError<H> = ProjectionFailure<BindingCodecError, H>;
 use super::*;
 use crate::borrowed_type_resources::verify_type_binding;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionArgumentType, FunctionKind, FunctionValueType,
 };
 use std::{alloc::Layout, mem::size_of};

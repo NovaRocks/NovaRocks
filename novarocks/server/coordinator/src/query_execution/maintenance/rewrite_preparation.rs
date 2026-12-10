@@ -268,7 +268,7 @@ impl RewritePlanCpuSource for RewriteCohortCpuOriginal {
             OriginalInput::BeginRequest {plan,rewrite,table,context,capture} => (|| {
                 use crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession as Session;
                 capture.check_active().map_err(|e| novarocks_sql::compiler::SqlCompileError::from(
-                    novarocks_type_contract::CompileControlError::from_domain(e)))?;
+                    novarocks_scalar_types::CompileControlError::from_domain(e)))?;
                 let properties=rewrite.planning_pin().binding().catalog_properties().map_err(original_provider_error)?.clone();
                 let context=crate::query_execution::write_session::context_for_write_begin(context.clone(),&properties).map_err(original_provider_error)?;
                 let request=Session::original_begin_request_from_identity(plan,table,context).map_err(novarocks_sql::compiler::SqlCompileError::from)?;

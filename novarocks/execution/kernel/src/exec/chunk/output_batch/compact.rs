@@ -84,7 +84,7 @@ pub(super) fn try_compact_view_window(
         return Ok(None);
     }
     let allocations = plan.output_layouts();
-    let mut peak = novarocks_type_contract::owned_resources::layout::arc_layout(wrapper)
+    let mut peak = novarocks_scalar_types::owned_resources::layout::arc_layout(wrapper)
         .map_err(super::ConstructionFailure::from)?
         .size();
     for layout in allocations {

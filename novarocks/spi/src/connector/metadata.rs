@@ -623,7 +623,7 @@ fn validate_column_facts(
                 ));
             }
             if !novarocks_connector_contract::write_field_matches_execution_type_observed::<
-                novarocks_type_contract::ValueTypeError,
+                novarocks_scalar_types::ValueTypeError,
             >(input.field(), value, |_| Ok(()))
             .map_err(|error| corrupt_definition(error.to_string()))?
             {
@@ -668,10 +668,10 @@ fn validate_column_default(
     value: &ConnectorColumnDefault,
     depth: usize,
 ) -> Result<usize, ConnectorError> {
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(corrupt_column_default(format!(
             "connector column write default: {}",
-            novarocks_type_contract::ValueTypeError::TooDeep,
+            novarocks_scalar_types::ValueTypeError::TooDeep,
         )));
     }
 
@@ -949,7 +949,7 @@ fn compare_foreign_key_constraints(
 }
 
 fn write_input_representation_bytes(input: &super::ConnectorWriteFieldRequest) -> Option<usize> {
-    use novarocks_type_contract::owned_resources::type_representation as representation;
+    use novarocks_scalar_types::owned_resources::type_representation as representation;
     let mut bytes = std::mem::size_of::<super::ConnectorWriteFieldRequest>().checked_add(
         representation::arrow_field_value_retained_bytes(input.field())?,
     )?;
@@ -1220,10 +1220,10 @@ fn validate_definition_type(
     data_type: &ConnectorTableDefinitionType,
     depth: usize,
 ) -> Result<usize, ConnectorError> {
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(corrupt_definition(format!(
             "connector table definition: {}",
-            novarocks_type_contract::ValueTypeError::TooDeep,
+            novarocks_scalar_types::ValueTypeError::TooDeep,
         )));
     }
 
@@ -1305,7 +1305,7 @@ pub struct ConnectorTableMetadata {
     pub table: ConnectorTableHandle,
     source_read_facts: Option<super::ConnectorProcessLocalPayload>,
     derived_view: Option<Arc<ConnectorDerivedView>>,
-    _source_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _source_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl ConnectorTableMetadata {
     pub fn with_derived_view(mut self, view: Arc<ConnectorDerivedView>) -> Self {
@@ -1365,7 +1365,7 @@ impl ConnectorTableMetadata {
         mut matches_projection: impl FnMut(
             usize,
             &arrow::datatypes::DataType,
-            &novarocks_type_contract::FunctionValueType,
+            &novarocks_scalar_types::FunctionValueType,
             &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             bool,
@@ -1449,7 +1449,7 @@ impl ConnectorTableMetadata {
                         "catalog writer declaration differs from its original storage or checked read binding").into());
                 }
             }
-            let same = novarocks_type_contract::value_layout_matches_carrier_observed(
+            let same = novarocks_scalar_types::value_layout_matches_carrier_observed(
                 original_binding.typed_binding().layout(),
                 source.data_type(),
                 |units| creation.work(units).map_err(CatalogLayoutError::Caller),
@@ -1483,10 +1483,10 @@ impl ConnectorTableMetadata {
 #[derive(Debug)]
 enum CatalogLayoutError {
     Caller(novarocks_connector_contract::PureProviderCompileError<ConnectorError>),
-    Source(novarocks_type_contract::ValueTypeError),
+    Source(novarocks_scalar_types::ValueTypeError),
 }
-impl From<novarocks_type_contract::ValueTypeError> for CatalogLayoutError {
-    fn from(cause: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for CatalogLayoutError {
+    fn from(cause: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(cause)
     }
 }
@@ -1837,7 +1837,7 @@ pub trait ConnectorMetadata: Send + Sync {
         &self,
         _table: &ConnectorTableMetadata,
         _columns: &[super::ConnectorColumnDefinition],
-        _output_types: &[novarocks_type_contract::ValueTypeRef],
+        _output_types: &[novarocks_scalar_types::ValueTypeRef],
         _context: &ConnectorRequestContext,
     ) -> Result<(), ConnectorError> {
         Err(ConnectorError::new(
@@ -2429,9 +2429,9 @@ mod tests {
         }
     }
     fn typed_catalog_execution(
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> novarocks_connector_contract::ConnectorReadExecutionSchema {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, ValueLayout, ValueLogicalType, ValueTypeRef,
         };
         let layout = ValueLayout::try_new(&DataType::Binary, storage.clone()).unwrap();
@@ -2456,7 +2456,7 @@ mod tests {
     }
     #[test]
     fn catalog_metadata_keeps_full_binding_and_creator_without_attribute_hydration() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ValueLogicalType, ValueTypeStorageHold, ValueTypeStorageLifetime,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2473,7 +2473,7 @@ mod tests {
         let source = Arc::new(Schema::new(vec![
             Field::new("payload", DataType::Binary, true).with_metadata(
                 std::collections::HashMap::from([(
-                    novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+                    novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
                     "hll".into(),
                 )]),
             ),
@@ -2501,7 +2501,7 @@ mod tests {
             ValueLogicalType::Physical
         );
         assert_eq!(
-            metadata.schema().field(0).metadata()[novarocks_type_contract::NR_LOGICAL_TYPE_KEY],
+            metadata.schema().field(0).metadata()[novarocks_scalar_types::NR_LOGICAL_TYPE_KEY],
             "hll"
         );
         let independent = metadata.execution_schema().binding(0).unwrap().clone();
@@ -2512,7 +2512,7 @@ mod tests {
     }
     #[test]
     fn catalog_metadata_rejects_actual_name_null_and_layout_drift() {
-        use novarocks_type_contract::ValueTypeStorageLifetime;
+        use novarocks_scalar_types::ValueTypeStorageLifetime;
         for source in [
             Field::new("other", DataType::Binary, true),
             Field::new("payload", DataType::Binary, false),
@@ -2539,7 +2539,7 @@ mod tests {
 
     #[test]
     fn catalog_metadata_checks_fixed_byte_projection_against_original_domain_and_width() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
         };
         let storage = ValueTypeStorageLifetime::pure();
@@ -2601,7 +2601,7 @@ mod tests {
     }
     #[test]
     fn catalog_metadata_keeps_nested_fixed_read_view_and_offsets_writer() {
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 
         let fixed = DataType::FixedSizeBinary(4);
         let struct_type = |payload, text, nullable| {
@@ -2689,7 +2689,7 @@ mod tests {
 
     #[test]
     fn catalog_metadata_preserves_each_original_control_cause_before_source_work() {
-        use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -3152,7 +3152,7 @@ mod tests {
     #[test]
     fn spi5g_write_default_rejects_excessive_depth() {
         let mut nested = ConnectorColumnDefault::Int32(1);
-        for _ in 0..novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        for _ in 0..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             nested = ConnectorColumnDefault::Array(vec![nested]);
         }
         let error = facts_with_write_default(nested, 1 << 20)
@@ -3406,7 +3406,7 @@ mod tests {
             .field(1)
             .clone()
             .with_data_type(DataType::LargeBinary);
-        let value = novarocks_type_contract::FunctionValueType::new(
+        let value = novarocks_scalar_types::FunctionValueType::new(
             DataType::LargeBinary,
             field.is_nullable(),
         );
@@ -3635,7 +3635,7 @@ mod tests {
     fn spi5ef_table_definition_facts_enforce_depth_and_payload_budget() {
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, true)]));
         let mut nested = ConnectorTableDefinitionType::String;
-        for _ in 0..novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        for _ in 0..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             nested = ConnectorTableDefinitionType::Array(Box::new(nested));
         }
         let depth = ConnectorTableDefinitionFacts::try_new(

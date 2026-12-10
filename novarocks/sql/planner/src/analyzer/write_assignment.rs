@@ -22,10 +22,10 @@
 use crate::analysis::TypedExpr;
 use crate::analyze_error::AnalyzeError;
 use crate::compiler::{SqlCompileControl, SqlCompileError, SqlWriteAssignmentSite};
-use novarocks_sql_parser::Span;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CheckedWriteInputProjection, CompilePhase, PureCompileControl, ValueKind,
 };
+use novarocks_sql_parser::Span;
 
 impl super::AnalyzerContext<'_> {
     pub(super) fn bind_write_assignment_value(
@@ -94,11 +94,11 @@ fn bind_assignment(
     // through ordinary safe CAST, which would turn bad widths into NULL.
     let mut fixed_target = false;
     let mut map_target = false;
-    novarocks_type_contract::visit_value_type_observed(site.input().value_type(), |event| {
+    novarocks_scalar_types::visit_value_type_observed(site.input().value_type(), |event| {
         control
             .checkpoint(CompilePhase::Validate, 1)
             .map_err(AnalyzeError::control)?;
-        if let novarocks_type_contract::ValueSemanticVisit::Node(value) = event {
+        if let novarocks_scalar_types::ValueSemanticVisit::Node(value) = event {
             fixed_target |= matches!(
                 value.kind(),
                 ValueKind::Scalar(arrow::datatypes::DataType::FixedSizeBinary(_))
@@ -160,9 +160,9 @@ fn bind_assignment(
         bind_nested_temporal_assignment(source, target, finalizer, constant_policy, span)?
     } else {
         let mut work =
-            novarocks_type_contract::CompileCheckpoints::try_new(control, CompilePhase::Validate)
+            novarocks_scalar_types::CompileCheckpoints::try_new(control, CompilePhase::Validate)
                 .map_err(AnalyzeError::control)?;
-        let compatible = novarocks_type_contract::trino_can_store_assign(
+        let compatible = novarocks_scalar_types::trino_can_store_assign(
             source.value_type.value_type(),
             target.value_type(),
             &mut work,
@@ -182,7 +182,7 @@ fn bind_assignment(
         super::value_conversion::cast_with_trino_mode(
             source,
             target,
-            novarocks_type_contract::TrinoCastMode::StoreAssignment,
+            novarocks_scalar_types::TrinoCastMode::StoreAssignment,
             span,
             finalizer,
             constant_policy,
@@ -199,7 +199,7 @@ fn bind_assignment(
 
 fn bind_nested_temporal_assignment(
     source: TypedExpr,
-    target: novarocks_type_contract::FunctionValueType,
+    target: novarocks_scalar_types::FunctionValueType,
     finalizer: &super::BindingFinalizer<'_>,
     constant_policy: novarocks_functions::ConstantValidation,
     span: Span,
@@ -208,7 +208,7 @@ fn bind_nested_temporal_assignment(
     use crate::analysis::{ExprKind, function_argument};
     use novarocks_functions::FunctionBindingRequest;
     use novarocks_functions::builtin::value_conversion as owner;
-    use novarocks_type_contract::{FunctionId, FunctionOverloadId};
+    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
 
     let argument = function_argument(&source, constant_policy, control)
         .map_err(AnalyzeError::function_binding)?;
@@ -253,8 +253,8 @@ fn bind_nested_temporal_assignment(
 
 pub(crate) fn write_assignment_site_for_column(
     ordinal: usize,
-    column: &novarocks_types::schema::ColumnDef,
-    storage: Option<novarocks_type_contract::FunctionValueType>,
+    column: &novarocks_catalog_types::schema::ColumnDef,
+    storage: Option<novarocks_scalar_types::FunctionValueType>,
     control: &SqlCompileControl,
 ) -> Result<SqlWriteAssignmentSite, SqlCompileError> {
     let input = super::helpers::column_value_type(column, control)?;
@@ -426,7 +426,7 @@ impl super::AnalyzerContext<'_> {
 // Walk only children already authorized by the checked T/W proof. This is not
 // another logical/layout matcher or a new nested cast implementation.
 fn pending_fixed_projection(
-    source: novarocks_type_contract::BorrowedTypedValueBinding<'_>,
+    source: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
     projection: CheckedWriteInputProjection<'_>,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<bool, AnalyzeError> {
@@ -435,7 +435,7 @@ fn pending_fixed_projection(
         .map_err(AnalyzeError::control)?;
     if matches!(
         projection.leaf_projection(),
-        novarocks_type_contract::WriteInputLeafProjection::FixedBytesToBinary { .. }
+        novarocks_scalar_types::WriteInputLeafProjection::FixedBytesToBinary { .. }
     ) && matches!(
         source.data_type(),
         arrow::datatypes::DataType::FixedSizeBinary(_)
@@ -464,7 +464,7 @@ fn assignment_allocation(cause: std::collections::TryReserveError) -> AnalyzeErr
 }
 
 fn original_analysis_error(error: SqlCompileError) -> AnalyzeError {
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     match error {
         SqlCompileError::Cancelled => AnalyzeError::control(CompileControlError::Cancelled),
         SqlCompileError::DeadlineExceeded => {

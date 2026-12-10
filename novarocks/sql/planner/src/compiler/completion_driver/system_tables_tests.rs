@@ -28,12 +28,12 @@ use crate::system_table::{
     SystemTableBinding, SystemTableColumn, SystemTableDeclaration, SystemTableLookupError,
 };
 use novarocks_physical_plan::{NodeKind, SystemRelationData};
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageHold, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageHold, ValueTypeStorageLifetime};
 
 fn declaration(need: &CatalogRelationNeed) -> Arc<SystemTableDeclaration> {
     let text = FunctionValueType::new(DataType::Utf8, false);
     let key_type = if need.relation().table == "bounded_fixture" {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
         };
         let storage = ValueTypeStorageLifetime::pure();
@@ -622,7 +622,7 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
         vec!["schema_name", "payload"]
     );
     let view = Arc::new(crate::catalog::SqlViewDefinition {
-        identity: novarocks_types::naming::TableIdentity::new("ice", "db", "v"),
+        identity: novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "v"),
         origin: crate::catalog::SqlViewOrigin::Session,
         dialect: crate::catalog::SqlViewDialect::Trino,
         version: "v1".into(),

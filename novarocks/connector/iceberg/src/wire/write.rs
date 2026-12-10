@@ -465,7 +465,7 @@ impl FragmentWireLayout<'_> {
         // For locked Rust's B=6 tree, each non-root node has at least five
         // entries. The node source model also covers the internal-node edges.
         let nodes = 1 + (count - 1) / 5;
-        let node = novarocks_type_contract::owned_resources::btree::node_layout::<i32, V>()
+        let node = novarocks_scalar_types::owned_resources::btree::node_layout::<i32, V>()
             .map_err(|detail| capacity(path.clone(), detail))?;
         self.add(
             node.size()
@@ -534,7 +534,7 @@ fn reserve_map_key_scan(
         return Ok(None);
     }
     let nodes = 1 + (entries - 1) / 5;
-    let node = novarocks_type_contract::owned_resources::btree::node_layout::<(u32, u64), ()>()
+    let node = novarocks_scalar_types::owned_resources::btree::node_layout::<(u32, u64), ()>()
         .map_err(|detail| capacity(path.clone(), detail))?;
     let bytes = node
         .size()
@@ -1741,11 +1741,11 @@ mod compile_control_tests {
     use super::*;
     use std::sync::Mutex;
 
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use parquet::basic::Compression;
 
     use crate::commit::report::IcebergColumnStats;

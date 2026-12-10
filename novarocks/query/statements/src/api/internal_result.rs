@@ -22,9 +22,7 @@
 use std::{future::Future, num::NonZeroUsize, pin::Pin, sync::Arc, time::Duration};
 
 use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
-use novarocks_execution_contract::{
-    ResultPacketSequence, TaskIdentity, root_result::RootResultEnd,
-};
+use novarocks_execution_types::{ResultPacketSequence, TaskIdentity, root_result::RootResultEnd};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::result::{DeliverySignal, ResultOwnerObservation};

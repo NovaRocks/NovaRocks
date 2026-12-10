@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, PureCompileControl,
     owned_resources::{btree, copy::copy_string},
 };
@@ -62,7 +62,7 @@ fn function(kind: FunctionKind, lambda: bool) -> BoundFunction {
         Box::from([
             FunctionArgumentType::Value(ty()),
             FunctionArgumentType::Lambda {
-                parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     Box::from([ty(), ty()]),
                 ),
                 result_type: ty(),
@@ -72,10 +72,10 @@ fn function(kind: FunctionKind, lambda: bool) -> BoundFunction {
         Box::from([FunctionArgumentType::Value(ty())])
     };
     BoundFunction::from_exact_signature(
-        novarocks_type_contract::FunctionId::try_new("test.resource.signature").unwrap(),
-        novarocks_type_contract::FunctionOverloadId::try_new("test.resource.overload").unwrap(),
+        novarocks_scalar_types::FunctionId::try_new("test.resource.signature").unwrap(),
+        novarocks_scalar_types::FunctionOverloadId::try_new("test.resource.overload").unwrap(),
         kind,
-        novarocks_type_contract::TypedFactSlice::from_pure_boxed(arguments),
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(arguments),
         ty(),
     )
 }
@@ -87,9 +87,9 @@ fn binding() -> AggregateBinding {
         merge_state: Some(crate::AggregateMergeBinding {
             state_interpretation: None,
             state_argument_contract:
-                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
             intermediate_type: ty(),
-            state_format: novarocks_type_contract::AggregateStateFormatId::try_new(
+            state_format: novarocks_scalar_types::AggregateStateFormatId::try_new(
                 "test.resource.state",
             )
             .unwrap(),
@@ -137,8 +137,8 @@ impl PureCompileControl for UnitControl {
         Ok(())
     }
 }
-fn fixture_policy() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+fn fixture_policy() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 1024,
         max_array_nodes: 4096,
         max_logical_elements: 1_000_000,
@@ -158,9 +158,9 @@ fn fixture_policy() -> novarocks_constant_contract::ConstantPolicy {
 struct SourceQuote {
     bytes: usize,
 }
-impl novarocks_type_contract::ValueSchemaCreationScope<std::convert::Infallible> for SourceQuote {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
-        novarocks_type_contract::ValueTypeStorageLifetime::pure()
+impl novarocks_scalar_types::ValueSchemaCreationScope<std::convert::Infallible> for SourceQuote {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure()
     }
     fn request_layout(&mut self, layout: Layout) -> Result<(), std::convert::Infallible> {
         self.bytes = self.bytes.checked_add(layout.size()).unwrap();
@@ -172,7 +172,7 @@ impl novarocks_type_contract::ValueSchemaCreationScope<std::convert::Infallible>
     }
 }
 struct Definitions(usize);
-impl novarocks_type_contract::ExpressionDefinitionMembership<ExprId> for Definitions {
+impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Definitions {
     fn definition_count(&self) -> usize {
         self.0
     }
@@ -189,13 +189,13 @@ fn checked_scalar_unit() -> (
         BoundExprSet, BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim,
         PhysicalCallRequest, RootScope, UnitLimits,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, ControlShape, EvaluationDemand,
         FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
         FunctionNullBehavior, FunctionVolatility, ObservableEffects,
     };
     let policy = fixture_policy();
-    let value = novarocks_constant_contract::ConstantValue::from_i64(
+    let value = novarocks_constant_types::ConstantValue::from_i64(
         std::sync::Arc::new(arrow_schema::Field::new("source", DataType::Int64, false)),
         ty(),
         11,
@@ -211,7 +211,7 @@ fn checked_scalar_unit() -> (
     let mut pools = ConstantPools::empty();
     pools.insert(reference.pool, value.pool().clone()).unwrap();
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     let lambda = builder.reserve().unwrap();
     let body = builder
@@ -285,7 +285,7 @@ fn checked_scalar_unit() -> (
             None,
             ValueType::new(DataType::Int32, false),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                 expr: call,
                 target: DataType::Int32,
             },
@@ -323,7 +323,7 @@ fn checked_scalar_unit() -> (
                         proof_scope: CallProofScope::Region(invocation.context.region),
                     },
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
                     temporal_source: None,
                 },
             )
@@ -342,7 +342,7 @@ fn checked_scalar_unit() -> (
     let mut temporary = SourceQuote::default();
     let mut retained = SourceQuote::default();
     let mut work = CompileCheckpoints::try_new(&UnitControl, CompilePhase::Validate).unwrap();
-    parts.control = novarocks_type_contract::ExpressionControlFlow::try_new_with_creator_in(
+    parts.control = novarocks_scalar_types::ExpressionControlFlow::try_new_with_creator_in(
         parts.control.regions().values().copied().collect(),
         parts.control.uses().values().cloned().collect(),
         &Definitions(parts.definitions.len()),
@@ -357,13 +357,13 @@ fn checked_scalar_unit() -> (
         .control
         .uses()
         .values()
-        .map(|u| u.arguments.len() * size_of::<novarocks_type_contract::ExpressionUseId>())
+        .map(|u| u.arguments.len() * size_of::<novarocks_scalar_types::ExpressionUseId>())
         .sum::<usize>();
     source += parts.definitions.len() * size_of::<ExprNode>()
         + parts.roots.len() * size_of::<novarocks_expression_types::ExprRoot>()
-        + parts.root_uses.len() * size_of::<novarocks_type_contract::ExpressionUseId>();
+        + parts.root_uses.len() * size_of::<novarocks_scalar_types::ExpressionUseId>();
     source +=
-        btree::insertion_only::<novarocks_type_contract::ExpressionUseId, ExpressionCallClaim>(
+        btree::insertion_only::<novarocks_scalar_types::ExpressionUseId, ExpressionCallClaim>(
             parts.claims.len(),
         )
         .unwrap()
@@ -373,13 +373,13 @@ fn checked_scalar_unit() -> (
         .request_bytes_upper_bound;
     source += 2 * size_of::<novarocks_function_types::FunctionArgument<ConstantReference>>();
     source +=
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<BoundExprSet>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<BoundExprSet>())
             .unwrap()
             .size();
     let unit = BoundExprSet::try_from_parts_in(
         parts,
         UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
         },
         &mut work,
     )
@@ -449,18 +449,18 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
             ),
         );
         let table = BoundTableFunction::from_exact_signature(
-            novarocks_type_contract::FunctionId::try_new("test.resource.table").unwrap(),
-            novarocks_type_contract::FunctionOverloadId::try_new("test.resource.table.overload")
+            novarocks_scalar_types::FunctionId::try_new("test.resource.table").unwrap(),
+            novarocks_scalar_types::FunctionOverloadId::try_new("test.resource.table.overload")
                 .unwrap(),
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Lambda {
-                    parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::from([ty(), ty()]),
                     ),
                     result_type: ty(),
                 },
             ])),
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([ty(), ty()])),
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([ty(), ty()])),
         );
         heap += table.function_id.as_str().len()
             + table.overload.as_str().len()
@@ -537,12 +537,12 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
     // These maps are actually fresh insertion-only sources. The sole locked
     // BTree bound funds their backing, not a private retained-capacity guess.
     let source = size_of::<Fragment>()
-        + novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+        + novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
             BTreeMap<PhysicalCallSite, PhysicalCallRequest>,
         >())
         .unwrap()
         .size()
-        + novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+        + novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
             BTreeMap<PhysicalCallSite, FrozenPhysicalCall>,
         >())
         .unwrap()
@@ -889,7 +889,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
         ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
     };
-    use novarocks_type_contract::owned_resources::layout::{arc_layout, bytes_shared_upper};
+    use novarocks_scalar_types::owned_resources::layout::{arc_layout, bytes_shared_upper};
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
     let instance = ConnectorInstanceId::parse("resource-fixture").unwrap();
     let binding = ConnectorReadBinding::new(
@@ -971,7 +971,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
             null_ordering: NullOrdering::Last,
         },
         inclusive: false,
-        comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+        comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
     };
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();

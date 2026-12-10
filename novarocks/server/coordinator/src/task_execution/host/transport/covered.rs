@@ -50,6 +50,7 @@ use novarocks_attempt::{
     failure::HostFailureRef,
     input::{AttemptInput, ExecutorFact},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket, StandingInputId},
     causal_input::CausalInputObligation,
@@ -62,9 +63,9 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{ParticipationRef, WorkerProcessDescriptor};
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{ParticipationRef, WorkerProcessDescriptor};
 use novarocks_query::execution_error::ExecutionFailureInput;
-use novarocks_types::{QueryExecutionId, WorkerProcessId};
 use novarocks_workload_control::{WorkOwner, WorkScope};
 use std::{
     any::Any,

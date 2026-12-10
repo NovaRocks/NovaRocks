@@ -19,7 +19,7 @@ use super::*;
 use crate::{ConstantPolicy, ConstantPool, SelectedValues, Selection};
 use arrow_array::{ArrayRef, Float64Array};
 use arrow_schema::Field;
-use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -1082,7 +1082,7 @@ fn exact_largeint_identity_preserves_nominal_domain_and_refuses_narrowing_or_ret
                 assert_eq!(
                     field
                         .metadata()
-                        .get(novarocks_type_contract::NR_LOGICAL_TYPE_KEY)
+                        .get(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
                         .map(String::as_str),
                     Some("largeint")
                 );

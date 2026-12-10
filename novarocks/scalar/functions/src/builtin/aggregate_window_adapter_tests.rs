@@ -28,7 +28,7 @@ use arrow_array::{
     Float64Array, Int32Array, Int64Array, StringArray,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
     SemanticParameters, ValueLogicalType, WindowBound, WindowFrame, WindowFrameUnits,
 };
@@ -90,9 +90,9 @@ fn causes() -> [KernelFailure; 7] {
     ]
 }
 
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     )
 }
 
@@ -747,7 +747,7 @@ fn unsupported_aggregate_over_shapes_are_refused_by_name() {
         units: WindowFrameUnits::Rows,
         start: WindowBound::UnboundedPreceding,
         end: WindowBound::CurrentRow,
-        exclusion: novarocks_type_contract::WindowFrameExclusion::Ties,
+        exclusion: novarocks_scalar_types::WindowFrameExclusion::Ties,
     };
     assert_eq!(
         refusal(min.try_window(Some(ties), false, false, &control)),
@@ -800,7 +800,7 @@ fn every_preparation_callback_keeps_the_original_compile_cause() {
                 CompileControlError::Cancelled,
                 CompileControlError::DeadlineExceeded,
                 CompileControlError::ResourceExhausted,
-                CompileControlError::from_domain(novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel),
+                CompileControlError::from_domain(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel),
             ] {
                 let control = CompileControl {
                     trace: Mutex::default(),
@@ -1116,11 +1116,11 @@ fn tracked_window_with_first_argument(
         order.len()
     ];
     let state_interpretation = selected.aggregate.as_ref().map(|_| {
-        Arc::new(novarocks_type_contract::AggregateStateInterpretation {
+        Arc::new(novarocks_scalar_types::AggregateStateInterpretation {
             distinct,
-            order_keys: novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(
+            order_keys: novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(
                 keys.iter()
-                    .map(|key| novarocks_type_contract::AggregateStateOrderKey {
+                    .map(|key| novarocks_scalar_types::AggregateStateOrderKey {
                         ascending: key.ascending,
                         nulls_first: key.nulls_first,
                     })

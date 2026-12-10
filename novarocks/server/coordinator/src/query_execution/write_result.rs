@@ -192,7 +192,7 @@ pub(crate) struct DecodedPreparedWriteSet {
     local_decode: bool,
     pub(super) retention: Option<InternalResultRetention>,
     pub(super) production_execution: Option<(
-        novarocks_types::QueryExecutionId,
+        novarocks_execution_types::QueryExecutionId,
         novarocks_query::api::PlanSeal,
     )>,
 }
@@ -418,7 +418,7 @@ pub(crate) struct RootWriteResultDecoder {
     #[cfg(test)]
     local_assembly: bool,
     production_execution: Option<(
-        novarocks_types::QueryExecutionId,
+        novarocks_execution_types::QueryExecutionId,
         novarocks_query::api::PlanSeal,
     )>,
 }
@@ -490,7 +490,7 @@ impl RootWriteResultDecoder {
     /// Original attempt identity only; it grants no capacity or completeness.
     pub(crate) fn bind_production_execution(
         &mut self,
-        execution: novarocks_types::QueryExecutionId,
+        execution: novarocks_execution_types::QueryExecutionId,
         plan: novarocks_query::api::PlanSeal,
     ) {
         self.production_execution = Some((execution, plan));
@@ -713,7 +713,7 @@ impl RootWriteResultDecoder {
     pub(super) fn relay_production_execution(
         &self,
     ) -> Option<(
-        novarocks_types::QueryExecutionId,
+        novarocks_execution_types::QueryExecutionId,
         novarocks_query::api::PlanSeal,
     )> {
         self.production_execution
@@ -944,7 +944,7 @@ impl RootWriteResultDecoder {
                     .retention
                     .as_ref()
                     .map(|retention| {
-                        use novarocks_type_contract::owned_resources::hashmap::fresh_table_layout;
+                        use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
                         let fields =
                             fresh_table_layout::<i32, ()>(field_values.len()).map_err(|_| {
                                 RootWriteDecodeFailure::source(write_artifact_size_overflow())
@@ -1054,7 +1054,7 @@ impl RootWriteResultDecoder {
                             None
                         } else {
                             let bytes =
-                                novarocks_type_contract::owned_resources::btree::node_layout::<
+                                novarocks_scalar_types::owned_resources::btree::node_layout::<
                                     String,
                                     String,
                                 >()

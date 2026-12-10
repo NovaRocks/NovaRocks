@@ -51,20 +51,20 @@ use crate::query_execution::lifecycle_plan::{QueryCatalogPin, QueryInitOptions};
 use crate::query_execution::preparation::runtime_filter_view::RuntimeFilterDeploymentFactsView;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::query_execution::static_fragment::FragmentAttachment;
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 #[cfg(test)]
 use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+#[cfg(test)]
+use novarocks_execution_types::QueryId;
+#[cfg(test)]
+use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
 use novarocks_proto_codec::catalog::CatalogSet;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
 #[cfg(test)]
 use novarocks_query::api::{QueryResult, ResultField as QueryResultColumn};
-#[cfg(test)]
-use novarocks_types::QueryId;
-#[cfg(test)]
-use novarocks_types::SlotId;
-use novarocks_types::{UniqueId, WorkerProcessId};
 
 pub type FragmentId = u32;
 
@@ -1082,7 +1082,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
     pub fn prepare_task_execution(
         self,
         options: QueryInitOptions,
-        catalog_management_mode: Option<novarocks_execution_contract::CatalogManagementMode>,
+        catalog_management_mode: Option<novarocks_execution_types::CatalogManagementMode>,
     ) -> Result<TaskExecutionPreparedQuery, DistributedQueryError> {
         if options.execution_id().query_id() != self.schedule.execution_id.query_id()
             || options.execution_id().attempt_id().get()
@@ -1093,7 +1093,7 @@ impl RuntimeFilterDeploymentReadyDistributedQuery {
             ));
         }
         let (options, catalog_pin) = if catalog_management_mode
-            == Some(novarocks_execution_contract::CatalogManagementMode::Static)
+            == Some(novarocks_execution_types::CatalogManagementMode::Static)
         {
             // Static work carries only handles. The original attempt
             // access retained below still owns the FE planning pins.
@@ -1652,7 +1652,7 @@ fn build_expected_output_schema(
                     )),
                     output.ty.typed_binding().clone(),
                     None,
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 )
                 .map_err(|source| contract_error(source.to_string()))
             })
@@ -1660,7 +1660,7 @@ fn build_expected_output_schema(
         Arc::new(
             ChunkSchema::try_new_typed(
                 slots,
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
             .map_err(|source| contract_error(source.to_string()))?,
         )
@@ -1679,6 +1679,7 @@ mod tests {
         payload: &[u8],
         schema: &novarocks_execution::exec::chunk::ChunkSchemaRef,
     ) -> Result<novarocks_execution::exec::chunk::Chunk, String> {
+        use novarocks_cluster_types::{UniqueId, WorkerProcessId};
         use novarocks_execution::runtime::exchange::{
             ExchangeColumnBinding, ExchangeKey, ExchangePopResult, ExecutionExchangeRegistry,
         };
@@ -1686,10 +1687,10 @@ mod tests {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeUnitReceiverFrame,
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
         };
-        use novarocks_types::{StageId, TaskId, UniqueId, WorkerProcessId};
+        use novarocks_execution_types::{StageId, TaskId};
         let registry = ExecutionExchangeRegistry::default();
         let key = ExchangeKey {
             task_key_hi: 47,
@@ -1739,7 +1740,7 @@ mod tests {
                 key,
                 vec![stream],
                 control,
-                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                     as u64,
                 None,
             )
@@ -1941,7 +1942,7 @@ mod tests {
         schema: &novarocks_execution::exec::chunk::ChunkSchemaRef,
     ) -> novarocks_arrow_batch_codec::BatchRecipe {
         use novarocks_arrow_batch_codec::{BatchRecipe, RecipeField, RepresentationPolicy};
-        use novarocks_type_contract::{CarrierNullabilityPolicy, FunctionValueType};
+        use novarocks_scalar_types::{CarrierNullabilityPolicy, FunctionValueType};
         let declarations = schema
             .slots()
             .iter()
@@ -1998,9 +1999,9 @@ mod tests {
         merge_catalog_properties, validate_bound_attempt_identity,
         validate_prepared_template_affinity, validate_request_match,
     };
+    use novarocks_execution_types::QueryId;
     use novarocks_proto_codec::catalog::CatalogSet;
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
-    use novarocks_types::QueryId;
 
     fn catalog_properties(name: &str, version: u8, warehouse: &str) -> CatalogProperties {
         CatalogProperties::new(
@@ -2209,17 +2210,17 @@ mod tests {
 
     fn typed_result_chunk(
         array: arrow::array::ArrayRef,
-        ty: &novarocks_type_contract::FunctionValueType,
+        ty: &novarocks_scalar_types::FunctionValueType,
     ) -> novarocks_execution::exec::chunk::Chunk {
         use arrow::datatypes::{Field, Schema};
         use arrow::record_batch::RecordBatch;
         use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
-        use novarocks_type_contract::ValueTypeStorageLifetime as S;
+        use novarocks_scalar_types::ValueTypeStorageLifetime as S;
         let field = Arc::new(Field::new("wire", array.data_type().clone(), ty.nullable()));
         let batch =
             RecordBatch::try_new(Arc::new(Schema::new(vec![field.clone()])), vec![array]).unwrap();
         let slot = ChunkSlotSchema::try_new_typed(
-            novarocks_types::SlotId::new(73),
+            novarocks_local_program::SlotId::new(73),
             field,
             ty.typed_binding().clone(),
             None,
@@ -2402,7 +2403,7 @@ mod tests {
         };
         use arrow::buffer::{OffsetBuffer, ScalarBuffer};
         use arrow::datatypes::{DataType, Field};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L,
             ValueTypeRef, ValueTypeStorageLifetime as S,
         };

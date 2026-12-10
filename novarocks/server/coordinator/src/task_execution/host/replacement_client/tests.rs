@@ -28,6 +28,7 @@ use crate::{
     task_execution::{clock::ProcessMonotonicClock, host::transport::GovernedQueuedInputFixture},
 };
 use novarocks_attempt::input::SendGeneration;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     completion::ReportSlot, exit_custody::ExitCustody, exit_work::GatedNotStarted,
     reported_work::ReportedWork, transaction::ScopeHandle,
@@ -38,16 +39,14 @@ use novarocks_control_runtime_core::{
     identity::ConsumerId,
 };
 use novarocks_coordination_types::{AttemptActionId, MonotonicClock};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionEpochCapability, AdmissionTicketId, LeaseValidFor, ParticipationRef, TaskOperationId,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
 };
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
 use std::{
     future::Future,
     num::{NonZeroU64, NonZeroUsize},
@@ -231,7 +230,7 @@ impl WorkerProcessObservationPort for Membership {
     fn observe_process_at_endpoint(
         &self,
         _: WorkerProcessId,
-        _: &novarocks_execution_contract::RuntimeEndpoint,
+        _: &novarocks_execution_types::RuntimeEndpoint,
     ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
         Ok(WorkerProcessObservation::Current)
     }

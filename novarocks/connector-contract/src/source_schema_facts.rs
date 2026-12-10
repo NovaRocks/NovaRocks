@@ -24,7 +24,7 @@
 use crate::{ConnectorError, ConnectorErrorKind};
 
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, MAX_VALUE_TYPE_DEPTH, ValueTypeStorageLifetime, ValueTypeVisit,
     validate_arrow_layout_structure_observed,
 };
@@ -44,7 +44,7 @@ fn extent() -> ConnectorError {
     )
 }
 fn arc_layout<T>() -> Result<Layout, ConnectorError> {
-    novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+    novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
         .map_err(|_| extent())
 }
 
@@ -88,7 +88,7 @@ impl ConnectorSourceSchemaShape {
 }
 impl PartialEq for ConnectorSourceSchemaShape {
     fn eq(&self, other: &Self) -> bool {
-        novarocks_type_contract::arrow_schemas_exact(&self.schema, &other.schema)
+        novarocks_scalar_types::arrow_schemas_exact(&self.schema, &other.schema)
     }
 }
 impl Eq for ConnectorSourceSchemaShape {}
@@ -197,7 +197,11 @@ impl ConnectorSourceFieldFacts {
             )));
         }
         let attribute_lookup_work_upper_bound = if let Some(source) = source_retained_bytes {
-            let lookup = novarocks_type_contract::owned_resources::hashmap::source_iterator_work_upper_bound(source, attributes.len())
+            let lookup =
+                novarocks_scalar_types::owned_resources::hashmap::source_iterator_work_upper_bound(
+                    source,
+                    attributes.len(),
+                )
                 .map_err(|_| E::from(extent()))?;
             work(
                 lookup
@@ -359,7 +363,7 @@ impl ConnectorSourceSchemaFacts {
     ) -> Result<Self, E> {
         let attribute_iteration_work_upper_bound = source_retained_bytes
             .map(|source| {
-                novarocks_type_contract::owned_resources::hashmap::source_iterator_work_upper_bound(
+                novarocks_scalar_types::owned_resources::hashmap::source_iterator_work_upper_bound(
                     source,
                     schema_attributes.len(),
                 )
@@ -522,7 +526,7 @@ impl ConnectorReadExecutionSchema {
         }
         let payload =
             Layout::array::<FunctionValueType>(bindings.len()).map_err(|_| E::from(extent()))?;
-        let layout = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+        let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
             .map_err(|_| E::from(extent()))?;
         request(layout)?;
         work(
@@ -553,7 +557,7 @@ impl ConnectorReadExecutionSchema {
 impl PartialEq for ConnectorReadExecutionSchema {
     fn eq(&self, other: &Self) -> bool {
         self.bindings == other.bindings
-            && novarocks_type_contract::arrow_schemas_exact(&self.schema, &other.schema)
+            && novarocks_scalar_types::arrow_schemas_exact(&self.schema, &other.schema)
     }
 }
 impl Eq for ConnectorReadExecutionSchema {}
@@ -597,8 +601,8 @@ enum ProjectionFailure<E> {
     Caller(E),
     Source,
 }
-impl<E> From<novarocks_type_contract::ExecutionValueTypeError> for ProjectionFailure<E> {
-    fn from(_: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ExecutionValueTypeError> for ProjectionFailure<E> {
+    fn from(_: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Source
     }
 }
@@ -606,10 +610,10 @@ enum ShapeFailure<E> {
     Caller(E),
     Source(ConnectorError),
 }
-impl<E> From<novarocks_type_contract::ValueTypeError> for ShapeFailure<E> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for ShapeFailure<E> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         let kind = match error {
-            novarocks_type_contract::ValueTypeError::TooManyNodes => {
+            novarocks_scalar_types::ValueTypeError::TooManyNodes => {
                 ConnectorErrorKind::ResourceExhausted
             }
             _ => ConnectorErrorKind::InvalidRequest,

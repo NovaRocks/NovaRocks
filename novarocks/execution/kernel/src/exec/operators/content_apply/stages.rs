@@ -25,11 +25,11 @@ use output::{ProbeCursor, drive_probe, drive_tail};
 use std::{num::NonZeroU32, sync::OnceLock};
 
 use arrow::array::ArrayRef;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LocalProgram, ProgramContentApply, ProgramNodeId, ProgramNodeKind, StaticLayout,
 };
-use novarocks_type_contract::ValueTypeStorageLifetime;
-use novarocks_types::SlotId;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::reachability::SelectionSet;
 
 use super::*;

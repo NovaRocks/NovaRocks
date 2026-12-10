@@ -73,7 +73,7 @@ impl<'a> FrameInput<'a> {
     ) -> Result<Option<CapturedInputSource>, novarocks_functions::KernelFailure> {
         use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
         use novarocks_functions::{EvaluationCheckpoints, SourceBackingOwner};
-        use novarocks_type_contract::ValueTypeStorageLifetime;
+        use novarocks_scalar_types::ValueTypeStorageLifetime;
         let Some(source) = self.input.source_storage() else {
             return Ok(None);
         };
@@ -423,7 +423,7 @@ impl ArrayContinuation {
 
 // Drop the actual finite responsibility before its new metadata stock.
 struct FiniteSourceStorage {
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     _stock: Option<novarocks_functions::opaque_memory::OpaqueRetainedCharge>,
 }
 

@@ -21,7 +21,7 @@ use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
     collect_non_agg_column_refs, dedup_group_by_exprs, expr_column_id, prepare_repeat_input,
@@ -380,7 +380,7 @@ pub(super) fn plan_select_scoped_with_source(
 /// Carry its analyzed facts to the replacement symbol before duplicate output
 /// IDs are separated. Repeated symbols must agree even when one fact is None.
 fn transfer_projection_provenance(
-    analyzed_facts: &[(ColumnId, novarocks_type_contract::FunctionValueType)],
+    analyzed_facts: &[(ColumnId, novarocks_scalar_types::FunctionValueType)],
     rewritten: &mut [ProjectItem],
     factory: &mut ColumnRefFactory,
 ) -> Result<(), String> {

@@ -18,7 +18,7 @@
 //! This receipt freezes completed guarantees from the same expression owner.
 //! It does not derive kernel types or NULL policy from presentation metadata.
 use novarocks_physical_plan::{PlanVersionId, ResultField, ResultPort};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueTypeError,
 };
 
@@ -243,7 +243,7 @@ mod tests {
     use super::*;
     use arrow::datatypes::DataType;
     use novarocks_physical_plan::{FragmentId, NodeId, OutputPort, ResultValueDomain, ValueId};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     struct Control;
     impl PureCompileControl for Control {

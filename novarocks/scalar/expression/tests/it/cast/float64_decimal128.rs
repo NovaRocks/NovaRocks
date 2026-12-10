@@ -26,7 +26,7 @@ use novarocks_expression::testkit::{
 };
 use novarocks_failure_types::kernel_reason::{INVALID_CAST_ARGUMENT, NUMERIC_OUT_OF_RANGE};
 use novarocks_functions::{DataFailureReason, ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 fn values(array: &ArrayRef) -> Vec<Option<i128>> {
     let array = array.as_any().downcast_ref::<Decimal128Array>().unwrap();

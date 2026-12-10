@@ -24,17 +24,17 @@
 
 use std::collections::HashSet;
 
-use arrow::datatypes::DataType;
-use novarocks_functions::{
-    AggregateMaintenanceContract, ConstantValue, PersistentAggregateContract,
-};
-use novarocks_type_contract::{CanonicalFactWriter, FunctionValueType, PartitionHashAlgorithm};
-use novarocks_types::mv_aggregate_layout::{
+use crate::mv_aggregate_layout::{
     MvAggregateRuntimeKind, MvAggregateRuntimeLayout, MvAggregateStateColumn, MvAggregateStateRole,
     MvAggregateVisibleColumn,
 };
-use novarocks_types::naming::normalize_identifier;
-use novarocks_types::schema::SqlType;
+use arrow::datatypes::DataType;
+use novarocks_catalog_types::naming::normalize_identifier;
+use novarocks_catalog_types::schema::SqlType;
+use novarocks_functions::{
+    AggregateMaintenanceContract, ConstantValue, PersistentAggregateContract,
+};
+use novarocks_scalar_types::{CanonicalFactWriter, FunctionValueType, PartitionHashAlgorithm};
 
 use crate::mv_refresh::AggregateFunctionKind;
 use crate::planning::mv::SqlMvAggregateLayoutFacts;
@@ -373,8 +373,8 @@ pub fn build_sql_mv_aggregate_physical_layout(
 /// The runtime layout retains the original full value type independently of
 /// this SQL DDL declaration.
 pub fn mv_value_type_to_sql_type(value_type: &FunctionValueType) -> Result<SqlType, String> {
-    novarocks_types::sql_type_from_value_type(value_type).map_err(|error| match error {
-        novarocks_types::ColumnValueTypeError::UnrepresentableCarrier(carrier) => {
+    crate::column_value_type::sql_type_from_value_type(value_type).map_err(|error| match error {
+        crate::column_value_type::ColumnValueTypeError::UnrepresentableCarrier(carrier) => {
             format!("unsupported MV output type: {carrier}")
         }
         other => other.to_string(),
@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn mv_ddl_uses_authored_domains_instead_of_carrier_guesses() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         let cases = [
             (DataType::LargeBinary, ValueLogicalType::Json, SqlType::Json),
             (
@@ -580,7 +580,7 @@ mod tests {
             (DataType::Int32, SqlType::Int),
             (DataType::Int64, SqlType::BigInt),
             (
-                DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
+                DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
                 SqlType::Binary,
             ),
             (

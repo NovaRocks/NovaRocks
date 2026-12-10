@@ -42,7 +42,7 @@ use novarocks_execution::{
     },
     runtime::{observable::Observable, runtime_state::RuntimeState, task::ExecutionResult},
 };
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {

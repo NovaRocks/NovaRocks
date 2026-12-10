@@ -236,7 +236,7 @@ pub(in crate::commit) fn rewrite_file_backing(
     use std::alloc::Layout;
 
     use crate::iceberg::spec::{Datum, Literal, PrimitiveType};
-    use novarocks_type_contract::owned_resources::hashmap::fresh_table_layout;
+    use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
 
     fn add(total: &mut usize, extra: usize) -> Result<(), ConnectorError> {
         *total = total.checked_add(extra).ok_or_else(|| {

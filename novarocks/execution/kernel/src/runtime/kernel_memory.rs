@@ -97,7 +97,7 @@ pub struct ReadyKernelMemory {
 /// exits. Refund is settled outside the allocator hook.
 pub(crate) struct KernelBackingSettlement(FundingDomain);
 
-impl novarocks_type_contract::ValueTypeStorageHold for KernelBackingSettlement {}
+impl novarocks_scalar_types::ValueTypeStorageHold for KernelBackingSettlement {}
 
 impl Drop for KernelBackingSettlement {
     fn drop(&mut self) {
@@ -130,8 +130,8 @@ impl ReadyKernelMemory {
         KernelBackingSettlement(self.domain.clone())
     }
 
-    pub(crate) fn backing_storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
-        novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
+    pub(crate) fn backing_storage(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
+        novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
     }
 
     /// The existing LaneHandle policy is preserved: a failed observation entry

@@ -18,7 +18,7 @@
 //! Exact existing LARGEINT_SIGNED + numeric calendar composition.
 use super::super::*;
 use arrow_schema::TimeUnit;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ValueConstructionFailure, ValueTypeStorageHold,
     ValueTypeStorageLifetime,
 };
@@ -65,7 +65,7 @@ fn largeint_datetime_intermediate_is_only_exact_nullable_i64_and_existing_frozen
             crate::CastOperation::Carrier,
             &intermediate,
             &target,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             true,
             None,
             crate::binding_test_control(),
@@ -203,7 +203,7 @@ fn physical_fixed16_calendar_cast_keeps_numeric_grammar_and_nominal_rejections()
         crate::CastOperation::Carrier,
         &bytes,
         &timestamp,
-        novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         true,
         None,
         crate::binding_test_control(),
@@ -249,7 +249,7 @@ fn physical_fixed16_calendar_cast_keeps_numeric_grammar_and_nominal_rejections()
                 crate::CastOperation::Carrier,
                 &nominal,
                 &timestamp,
-                novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
                 true,
                 None,
                 crate::binding_test_control(),

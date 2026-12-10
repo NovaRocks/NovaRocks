@@ -18,7 +18,7 @@
 use super::*;
 use crate::{CallRequestError, PhysicalCallRequest, PhysicalCallSite};
 use novarocks_function_types::FunctionArgument;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 
 const PHASE: CompilePhase = CompilePhase::Validate;
@@ -68,7 +68,7 @@ fn mixed_request() -> PhysicalCallRequest {
             }),
         },
         FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 integer(),
                 integer(),
             ])),
@@ -101,7 +101,7 @@ fn source(
     )
 }
 fn checked_empty_requests(count: usize) -> crate::Fragment {
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     let mut builder = crate::FragmentBuilder::new(crate::FragmentId::new(9));
     let input = crate::NodeId::new(99);
     builder
@@ -312,7 +312,7 @@ fn request_resource_success_preserves_control_prefix_and_type_author_refuses_inv
         ValueType::try_with_logical_type(
             DataType::FixedSizeBinary(-1),
             true,
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         )
         .is_err()
     );

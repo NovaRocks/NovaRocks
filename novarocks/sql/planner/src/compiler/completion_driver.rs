@@ -22,6 +22,7 @@
 //! need batch. The optimizer is run only after the corresponding immutable
 //! catalog, MV and statistics facts have been installed.
 
+use crate::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -872,7 +873,9 @@ fn same_statistics_table(left: &TableDef, right: &TableDef) -> bool {
         && left.columns == right.columns
 }
 
-fn statistics_metrics(columns: &[novarocks_types::schema::ColumnDef]) -> Box<[StatisticsMetric]> {
+fn statistics_metrics(
+    columns: &[novarocks_catalog_types::schema::ColumnDef],
+) -> Box<[StatisticsMetric]> {
     let mut metrics = Vec::with_capacity(1 + columns.len().saturating_mul(5));
     metrics.push(StatisticsMetric::RowCount);
     for column in columns {
@@ -909,7 +912,7 @@ fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
             | DataType::UInt64
             | DataType::Float32
             | DataType::Float64
-    ) || novarocks_type_contract::is_largeint_data_type(data_type)
+    ) || novarocks_scalar_types::is_largeint_data_type(data_type)
 }
 
 fn optimize_and_prepare_provider(
@@ -1243,7 +1246,7 @@ fn collect_provider_needs_with_next(
         needs: &mut Vec<ProviderReadNeed>,
         row_mutation_match: Option<crate::binding::SqlTableBindingId>,
         predicate_effects: Option<&crate::analysis::scalar_effects::ScalarEffectQuery<'_>>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<PhysicalPlanNode, SqlCompileError> {
         work.step()?;
         let PhysicalPlanNode {
@@ -1279,7 +1282,7 @@ fn collect_provider_needs_with_next(
                 let occurrence = occurrence_allocator.mint()?;
                 let relation = provider_relation_need_from_sql_scan(
                     id,
-                    novarocks_types::naming::TableIdentity::new(
+                    novarocks_catalog_types::naming::TableIdentity::new(
                         &source.table.catalog,
                         &source.table.namespace,
                         &source.table.table,
@@ -1330,9 +1333,9 @@ fn collect_provider_needs_with_next(
         })
     }
 
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         effects.control,
-        novarocks_type_contract::CompilePhase::ProviderValidation,
+        novarocks_scalar_types::CompilePhase::ProviderValidation,
     )?;
     let mut needs = Vec::new();
     let mut occurrence_allocator = ProviderReadOccurrenceAllocator::default();
@@ -1350,16 +1353,16 @@ fn collect_provider_needs_with_next(
 }
 
 enum ProviderColumnProjectionError {
-    Source(novarocks_types::ColumnValueTypeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Source(crate::column_value_type::ColumnValueTypeError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<novarocks_types::ColumnValueTypeError> for ProviderColumnProjectionError {
-    fn from(error: novarocks_types::ColumnValueTypeError) -> Self {
+impl From<crate::column_value_type::ColumnValueTypeError> for ProviderColumnProjectionError {
+    fn from(error: crate::column_value_type::ColumnValueTypeError) -> Self {
         Self::Source(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for ProviderColumnProjectionError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ProviderColumnProjectionError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(error.into())
     }
 }
@@ -1378,8 +1381,8 @@ pub(super) type ProviderColumnProjection = (
 );
 
 fn preflight_provider_value_type(
-    value_type: &novarocks_type_contract::FunctionValueType,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    value_type: &novarocks_scalar_types::FunctionValueType,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), SqlCompileError> {
     use novarocks_functions::KernelFailure;
     novarocks_functions::validate_function_value_type_observed(value_type, work).map_err(|error| {
@@ -1395,7 +1398,7 @@ fn preflight_provider_value_type(
 pub(super) fn provider_columns(
     output_columns: &[crate::analysis::OutputColumn],
     scan: &crate::planner::payload::PlanScanNode,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<ProviderColumnProjection, SqlCompileError> {
     let ScanSource::Sql(source) = &scan.table.source;
     let table_changes = matches!(
@@ -1601,7 +1604,7 @@ mod tests {
         next_need_ordinal: u32,
         offer_predicates: bool,
         row_mutation_match: Option<crate::binding::SqlTableBindingId>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>), SqlCompileError> {
         collect_provider_needs(
             plan,
@@ -1747,7 +1750,7 @@ mod tests {
                 columns: columns
                     .iter()
                     .map(|column| {
-                        novarocks_types::schema::ColumnDef::from_value_type(
+                        novarocks_catalog_types::schema::ColumnDef::from_value_type(
                             column.name.clone(),
                             column.value_type.clone(),
                             None,
@@ -1794,7 +1797,7 @@ mod tests {
 
     #[test]
     fn provider_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         for logical in [ValueLogicalType::Uuid, ValueLogicalType::Physical] {
             let value_type =
                 ValueType::try_with_logical_type(DataType::FixedSizeBinary(16), true, logical)
@@ -1811,7 +1814,7 @@ mod tests {
             assert_eq!(needs[0].columns()[0].engine_type(), &value_type);
             let mut forged = plan;
             forged.output_columns[0].value_type =
-                novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                     forged.output_columns[0].value_type.data_type().clone(),
                     forged.output_columns[0].value_type.nullable(),
                     if logical == ValueLogicalType::Uuid {
@@ -1836,7 +1839,7 @@ mod tests {
 
     #[test]
     fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Owner {
             observations: std::sync::Mutex<Vec<u32>>,
             failure: Option<CompileControlError>,
@@ -1895,7 +1898,7 @@ mod tests {
 
     #[test]
     fn provider_completion_controls_interior_of_one_nested_column_comparison() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Owner {
             failure: CompileControlError,
             fail_at: usize,
@@ -1940,7 +1943,7 @@ mod tests {
         scan.table.columns[0].logical_type = None;
         let mut source_work = 0;
         let source_value_type = scan.table.columns[0]
-            .declared_value_type_observed::<novarocks_types::ColumnValueTypeError>(|| {
+            .declared_value_type_observed::<crate::column_value_type::ColumnValueTypeError>(|| {
                 source_work += 1;
                 Ok(())
             })
@@ -1950,7 +1953,7 @@ mod tests {
             fail_at: usize::MAX,
             observations: Default::default(),
         };
-        let mut preflight_work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut preflight_work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &counter,
             CompilePhase::ProviderValidation,
         )
@@ -2105,7 +2108,7 @@ mod tests {
             &relation.namespace,
             TableDef {
                 name: relation.table.clone(),
-                columns: vec![novarocks_types::schema::ColumnDef {
+                columns: vec![novarocks_catalog_types::schema::ColumnDef {
                     name: "order_key".to_string(),
                     data_type: DataType::Int64,
                     nullable: false,
@@ -2423,7 +2426,7 @@ mod tests {
                             .map(|need| {
                                 let mut resolved = resolved_table(need);
                                 let metadata = ["_row_id", "_last_updated_sequence_number"]
-                                    .map(|name| novarocks_types::schema::ColumnDef {
+                                    .map(|name| novarocks_catalog_types::schema::ColumnDef {
                                         name: name.into(),
                                         data_type: DataType::Int64,
                                         nullable: false,
@@ -2624,7 +2627,7 @@ mod tests {
     #[test]
     fn completed_casts_and_standard_arithmetic_do_not_consume_legacy_root_modes() {
         use novarocks_expression_types::ExprKind;
-        use novarocks_type_contract::{OperatorFunction, TrinoCastMode};
+        use novarocks_scalar_types::{OperatorFunction, TrinoCastMode};
 
         let ordinary =
             "SELECT order_key + 1 AS a, CAST(order_key AS DECIMAL(18,6)) AS d FROM orders";
@@ -2677,7 +2680,7 @@ mod tests {
     #[test]
     fn completed_derived_cast_keeps_its_mode_without_a_legacy_parameter() {
         use novarocks_expression_types::ExprKind;
-        use novarocks_type_contract::{OperatorFunction, TrinoCastMode};
+        use novarocks_scalar_types::{OperatorFunction, TrinoCastMode};
 
         let completed = complete_root_intrinsic_fixture(
             "SELECT x + 1 AS a FROM (SELECT CAST(order_key AS DECIMAL(18,6)) AS x FROM orders) s",
@@ -2982,7 +2985,7 @@ mod tests {
         };
         let discovery_calls = AtomicUsize::new(0);
         discovery_calls.fetch_add(1, Ordering::AcqRel);
-        let table = novarocks_types::naming::TableIdentity {
+        let table = novarocks_catalog_types::naming::TableIdentity {
             catalog: "iceberg".to_string(),
             namespace: "db".to_string(),
             table: "orders".to_string(),
@@ -2998,7 +3001,7 @@ mod tests {
             SqlMvDefinitionResolutionContext::try_new("iceberg".to_string(), "db".to_string())
                 .unwrap(),
             "iceberg".to_string(),
-            Some(novarocks_types::naming::TableIdentity {
+            Some(novarocks_catalog_types::naming::TableIdentity {
                 table: "missing_mv_target".to_string(),
                 ..table.clone()
             }),
@@ -3240,7 +3243,7 @@ mod tests {
         DmlStatisticsEvidence::Available {
             binding: SqlTableBindingId::new_for_test(41),
             label: "iceberg.db.orders".to_string(),
-            columns: vec![novarocks_types::schema::ColumnDef {
+            columns: vec![novarocks_catalog_types::schema::ColumnDef {
                 name: "order_key".to_string(),
                 data_type: DataType::Int64,
                 nullable: false,
@@ -3368,14 +3371,14 @@ mod tests {
         sql: &str,
     ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
         let columns = vec![
-            novarocks_types::schema::ColumnDef {
+            novarocks_catalog_types::schema::ColumnDef {
                 name: "c1".into(),
                 data_type: DataType::Int8,
                 nullable: true,
                 write_default: None,
                 logical_type: None,
             },
-            novarocks_types::schema::ColumnDef {
+            novarocks_catalog_types::schema::ColumnDef {
                 name: "c2".into(),
                 data_type: DataType::Int16,
                 nullable: true,
@@ -3482,14 +3485,14 @@ mod tests {
         additional_metrics: &[(&str, u64, f64, f64)],
     ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
         use arrow::datatypes::TimeUnit;
-        use novarocks_types::schema::{ColumnDef, SqlType};
+        use novarocks_catalog_types::schema::{ColumnDef, SqlType};
 
         let declarations = [
             DataType::Int8,
             DataType::Int16,
             DataType::Int32,
             DataType::Int64,
-            DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH),
+            DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
             DataType::Date32,
             DataType::Timestamp(TimeUnit::Microsecond, None),
             DataType::Utf8,
@@ -3837,7 +3840,7 @@ mod tests {
         use novarocks_physical_plan::{
             AggregateGrouping, AggregatePhase, PhysicalCallSite, TopNReduction,
         };
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
         let control = SqlCompileControl::unbounded();
         let mut work =
             CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization).unwrap();

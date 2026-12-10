@@ -29,10 +29,10 @@ use novarocks_spi::connector::{
 };
 use novarocks_sql::{compiler::*, planning::dml::*};
 use std::collections::BTreeMap;
-fn columns() -> Vec<novarocks_types::schema::ColumnDef> {
+fn columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
     ["table_name", "table_type"]
         .into_iter()
-        .map(|name| novarocks_types::schema::ColumnDef {
+        .map(|name| novarocks_catalog_types::schema::ColumnDef {
             name: name.into(),
             data_type: arrow::datatypes::DataType::Utf8,
             nullable: false,
@@ -100,7 +100,7 @@ fn target() -> (ConnectorEncodedPayload, ConnectorWriteRecipeDraft) {
                             column.data_type.clone(),
                             column.nullable,
                         ),
-                        novarocks_type_contract::FunctionValueType::new(
+                        novarocks_scalar_types::FunctionValueType::new(
                             column.data_type.clone(),
                             column.nullable,
                         ),

@@ -29,7 +29,7 @@ use crate::runtime::task::io::{
 };
 use crate::runtime::task::io::{ResultAbort, ResultWriteSpec, TaskResultSession, TaskResultWriter};
 #[cfg(test)]
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum ResourceKind {
@@ -190,7 +190,7 @@ pub(crate) struct ExchangeRegistration {
         ExchangeReceiverKey,
         crate::runtime::exchange::ExchangeReceiverCloseObserver,
     )>,
-    _close_observer_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _close_observer_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     active: bool,
     cleanup_should_fail: bool,
     construction_stop: Option<ReceiverInputConstructionStopOwner>,
@@ -224,7 +224,7 @@ impl ExchangeRegistration {
         )>(registrations.len())
         .map_err(|_| {
             registration_error(crate::exec::pipeline::operator::ConstructionFailure::from(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             ))
         })?;
         storage.request(layout).map_err(registration_error)?;
@@ -349,9 +349,9 @@ impl ExchangeReceiverRetirement {
     pub fn stream_close_facts(
         &self,
         key: ExchangeReceiverKey,
-        expected: &[novarocks_execution_contract::ExchangeStreamIdentity],
+        expected: &[novarocks_execution_types::ExchangeStreamIdentity],
     ) -> Result<
-        Vec<novarocks_execution_contract::ExchangeStreamClose>,
+        Vec<novarocks_execution_types::ExchangeStreamClose>,
         crate::runtime::exchange::ExchangeFailure,
     > {
         let observer = self
@@ -474,7 +474,7 @@ impl LocalTaskResources {
         &mut self,
         sink: Option<&novarocks_local_program::StaticSinkProgram>,
         session: Option<Arc<dyn crate::runtime::task::io::RootResultSession>>,
-        identity: Option<novarocks_execution_contract::TaskIdentity>,
+        identity: Option<novarocks_execution_types::TaskIdentity>,
     ) -> Result<(), LocalTaskLaunchError> {
         let Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) = sink else {
             if let Some(session) = session {
@@ -923,7 +923,7 @@ mod receiver_construction_tests {
         LocalTaskTerminalFact, TaskCancelDetail,
     };
     use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
-    use novarocks_types::QueryId;
+    use novarocks_execution_types::QueryId;
 
     fn typed_schema(factory: &dyn InputConstructionFactory) -> ChunkSchemaRef {
         let declaration =
@@ -1341,7 +1341,7 @@ mod cleanup_notification_tests {
     use crate::runtime::task_control::{
         TaskExecutionControl, TaskExecutionPort, test_support::Owner,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
         TaskIdentity,
     };
@@ -1419,7 +1419,7 @@ mod cleanup_notification_tests {
     fn failed_cleanup_notification_does_not_retain_exited_resource_or_task_authority() {
         let owner = Owner::new();
         owner.submit(TaskConclusionProposal::Aborted(
-            novarocks_execution_contract::AbortCause::PeerTaskFailed,
+            novarocks_execution_types::AbortCause::PeerTaskFailed,
         ));
         let accepted = owner.accepted().unwrap();
         let payload_drops = Arc::new(AtomicUsize::new(0));

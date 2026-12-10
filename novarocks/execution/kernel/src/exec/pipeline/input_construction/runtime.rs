@@ -50,7 +50,7 @@ impl TrackedInputConstructionHost {
         }
         let bytes = i64::try_from(bytes).map_err(|_| {
             ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?;
         if let Err(error) = tracker.consume_and_check_limit_typed(bytes) {
@@ -238,12 +238,10 @@ impl Drop for TrackedArcCharge {
     }
 }
 fn metadata_request<T>(tracker: &Arc<MemTracker>) -> Result<TrackedArcCharge, ConstructionFailure> {
-    let layout = novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+    let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
         .map_err(ConstructionFailure::from)?;
     let bytes = i64::try_from(layout.size()).map_err(|_| {
-        ConstructionFailure::Control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
-        )
+        ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
     })?;
     if let Err(error) = tracker.consume_and_check_limit_typed(bytes) {
         tracker.release(bytes);
@@ -335,7 +333,7 @@ impl<S: ConstructionErrorSignal> DecodedInputSourceCustody for TrackedDecodedSou
     fn retain(
         &self,
         array: arrow::array::ArrayRef,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         scope: &dyn InputConstructionOwner,
     ) -> Result<arrow::array::ArrayRef, ConstructionFailure> {
         use novarocks_functions::{
@@ -517,7 +515,7 @@ impl<S: ConstructionErrorSignal> InputConstructionWorkControl
 mod tests {
     use super::*;
     use crate::exec::chunk::{Chunk, ChunkSchema};
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
 
     #[test]
     fn governed_construction_accepts_repeated_requests_but_keeps_structure_and_control() {
@@ -542,7 +540,7 @@ mod tests {
         assert_eq!(
             scope.observe_opaque_upper_bound(1).unwrap_err(),
             ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted
+                novarocks_scalar_types::CompileControlError::ResourceExhausted
             )
         );
         let stopped = crate::runtime::task::ExecutionFailure::from(

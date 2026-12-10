@@ -134,7 +134,7 @@ mod tests {
     use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
     use arrow::array::{Int64Array, RecordBatch};
     use novarocks_functions::FunctionValueType;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 

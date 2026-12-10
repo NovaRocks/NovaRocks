@@ -27,7 +27,7 @@ use novarocks_expression_types::{
     BoundExprSet, UnitConstructionFailure, UnitConstructionRequest, UnitConstructionStorage,
     UnitLimits, UnitParts,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, ValueSchemaCreation, ValueSchemaCreationFactory, ValueSchemaCreationScope,
     ValueSchemaScopeBeginFailure, ValueTypeStorageLifetime,
 };

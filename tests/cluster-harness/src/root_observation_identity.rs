@@ -17,7 +17,7 @@
 
 //! Original FE stdout observation only; no minted identity or Unix Snapshot fallback.
 use anyhow::{Result, bail, ensure};
-use novarocks_types::CoordinatorProcessId;
+use novarocks_cluster_types::CoordinatorProcessId;
 use std::io::Read;
 use std::time::Instant;
 

@@ -27,7 +27,7 @@ use crate::{
     },
 };
 use novarocks_coordination_types::{AttemptFailureClass, ExecutionFailureSite};
-use novarocks_types::AttemptId;
+use novarocks_execution_types::AttemptId;
 
 impl LogicalExecutionCore {
     pub(super) fn accept_attempt_failure(

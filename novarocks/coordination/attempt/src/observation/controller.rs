@@ -37,7 +37,7 @@ use crate::{
     },
 };
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -782,7 +782,7 @@ mod tests {
         let mut received = frame(
             &controller,
             6100,
-            ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+            ObservationFact::Status(novarocks_execution_types::TaskStatus::created(
                 crate::test_support::remote(1).identity(),
             )),
         );
@@ -811,7 +811,7 @@ mod tests {
         let ordinary = frame(
             &controller,
             4000,
-            ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+            ObservationFact::Status(novarocks_execution_types::TaskStatus::created(
                 crate::test_support::remote(1).identity(),
             )),
         );
@@ -874,7 +874,7 @@ mod tests {
         let mut closed = frame(
             &controller,
             6500,
-            ObservationFact::Status(novarocks_execution_contract::TaskStatus::created(
+            ObservationFact::Status(novarocks_execution_types::TaskStatus::created(
                 crate::test_support::remote(1).identity(),
             )),
         );
@@ -1036,7 +1036,7 @@ mod owner_cut_tests {
     use super::*;
     use crate::root_control::RootControl;
     use novarocks_coordination_types::AttemptActivationIdentity;
-    use novarocks_execution_contract::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
+    use novarocks_execution_types::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
     use std::time::Duration;
     fn at(ms: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_millis(ms))
@@ -1117,8 +1117,8 @@ mod owner_cut_tests {
     }
     #[test]
     fn legal_finished_fixes_the_original_seal_before_next_accepted_task_failure() {
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason};
+        use novarocks_execution_types::{
             SafeDetail, TaskFailure, TaskFailurePhase, TerminationDetail,
         };
         use std::num::NonZeroU16;

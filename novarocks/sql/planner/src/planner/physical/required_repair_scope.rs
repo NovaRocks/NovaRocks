@@ -25,11 +25,11 @@ use crate::{
     compiler::{SqlCompileError, SqlMvRelationOccurrenceId},
     planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableVersionSelector},
 };
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_physical_plan::{HashJoinCondition, ProviderReadOccurrenceId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, JoinKeyMatch, PartitionHashAlgorithm, PureCompileControl,
 };
-use novarocks_types::naming::TableIdentity;
 
 use super::node::{
     PhysicalHashJoinBuildSide, PhysicalHashJoinNode, PhysicalPlanKind, PhysicalPlanNode,

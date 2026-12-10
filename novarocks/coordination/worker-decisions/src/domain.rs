@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure domain facts. Confidential content remains in driver custody.
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainConflict, DomainProgression,
     DomainVersion, EdgeOpenVersion, EdgeSendPermission, ExchangeEdgeId, ParticipationDomainReceipt,
     PlanNodeId, PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark, TaskDomainReceipt,

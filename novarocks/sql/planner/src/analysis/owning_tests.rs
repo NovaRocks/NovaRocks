@@ -17,7 +17,7 @@
 
 //! Owning-carrier tests only. Structural bindings do not claim execution support.
 use super::*;
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 use std::fmt::{self, Write};
 
 const DEPTH: usize = 20_000;

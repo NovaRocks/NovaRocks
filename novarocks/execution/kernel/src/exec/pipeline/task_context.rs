@@ -37,7 +37,7 @@ use crate::runtime::endpoint::RuntimeEndpoint;
 use crate::runtime::profile::Profiler;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::{NoopTaskEventSink, TaskEventSink};
-use novarocks_types::QueryId;
+use novarocks_execution_types::QueryId;
 
 /// Fragment-scoped runtime context shared across drivers and operator instances.
 #[allow(

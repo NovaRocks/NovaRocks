@@ -28,7 +28,7 @@ use novarocks_expression::{EvaluationInput, ExprEvaluationFailure, StaticExprKin
 use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::OperatorFunction;
+use novarocks_scalar_types::OperatorFunction;
 use std::sync::Arc;
 
 mod float_required;

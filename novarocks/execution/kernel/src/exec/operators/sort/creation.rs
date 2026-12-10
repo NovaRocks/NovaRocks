@@ -24,10 +24,10 @@ use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 
 enum ComparisonFailure {
     Creator(ConstructionFailure),
-    Value(novarocks_type_contract::ValueTypeError),
+    Value(novarocks_scalar_types::ValueTypeError),
 }
-impl From<novarocks_type_contract::ValueTypeError> for ComparisonFailure {
-    fn from(value: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ComparisonFailure {
+    fn from(value: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Value(value)
     }
 }
@@ -42,14 +42,14 @@ impl ComparisonFailure {
 
 pub(crate) struct CreatedSortColumns {
     columns: Vec<arrow::array::ArrayRef>,
-    type_storage: novarocks_type_contract::ValueTypeStorageLifetime,
-    _array_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
+    _array_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedSortColumns {
     pub(crate) fn new(
         columns: Vec<arrow::array::ArrayRef>,
-        type_storage: novarocks_type_contract::ValueTypeStorageLifetime,
-        array_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
+        array_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Self {
         Self {
             columns,
@@ -57,12 +57,12 @@ impl CreatedSortColumns {
             _array_storage: array_storage,
         }
     }
-    pub(crate) fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub(crate) fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.type_storage.clone()
     }
     pub(crate) fn array_storage_lifetime(
         &self,
-    ) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    ) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self._array_storage.clone()
     }
     pub(crate) fn columns(&self) -> &[arrow::array::ArrayRef] {
@@ -78,12 +78,12 @@ impl std::ops::Deref for CreatedSortColumns {
 
 pub(crate) struct CreatedSortArray {
     array: arrow::array::ArrayRef,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedSortArray {
     pub(crate) fn new(
         array: arrow::array::ArrayRef,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Self {
         Self {
             array,
@@ -100,13 +100,13 @@ impl CreatedSortArray {
 /// Data drops before its responsibility; input arrays and factory are absent.
 pub(crate) struct CreatedSortConverter {
     converter: arrow::row::RowConverter,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedSortConverter {
     pub(crate) fn converter(&self) -> &arrow::row::RowConverter {
         &self.converter
     }
-    pub(crate) fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub(crate) fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self._storage.clone()
     }
 }
@@ -126,10 +126,10 @@ impl std::ops::DerefMut for CreatedSortConverter {
 /// Row bytes and offsets retain their caller's original payload policy.
 pub(crate) struct CreatedSortRows {
     rows: arrow::row::Rows,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedSortRows {
-    pub(crate) fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub(crate) fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage.clone()
     }
 }
@@ -162,7 +162,7 @@ impl<'a> SortCreation<'a> {
         &self,
         converter: &mut Option<CreatedSortConverter>,
         keys: &[arrow::array::ArrayRef],
-        type_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         map_error: impl FnOnce(arrow::error::ArrowError) -> crate::runtime::task::ExecutionFailure,
     ) -> ExecutionResult<CreatedSortRows> {
         if converter.is_none() {
@@ -190,7 +190,7 @@ impl<'a> SortCreation<'a> {
     pub(crate) fn row_converter<I>(
         &self,
         key_columns: &[arrow::array::ArrayRef],
-        type_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         options: I,
     ) -> ExecutionResult<CreatedSortConverter>
     where
@@ -208,12 +208,12 @@ impl<'a> SortCreation<'a> {
         let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
         let mut retained_request = |layout| retained.request(layout);
         let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             temporary.storage_lifetime(),
             &mut temporary_request,
             &mut temporary_opaque,
         );
-        let mut retained_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             retained.storage_lifetime(),
             &mut retained_request,
             &mut retained_opaque,
@@ -293,11 +293,11 @@ impl<'a> SortCreation<'a> {
                     )
                     .into());
                 }
-                let actual = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                     actual.typed_binding().clone(),
                 )
                 .map_err(crate::runtime::task::ExecutionFailure::from_domain)?;
-                let expected = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                let expected = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                     expected.typed_binding().clone(),
                 )
                 .map_err(crate::runtime::task::ExecutionFailure::from_domain)?;
@@ -341,7 +341,7 @@ impl<'a> SortCreation<'a> {
     ) -> ExecutionResult<Vec<T>> {
         owner.request(std::alloc::Layout::array::<T>(count).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?)?;
         Ok(Vec::with_capacity(count))
@@ -353,7 +353,7 @@ impl<'a> SortCreation<'a> {
     ) -> Result<(), ConstructionFailure> {
         let mut request = |layout| owner.request(layout);
         let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-        let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
             owner.storage_lifetime(),
             &mut request,
             &mut opaque,
@@ -382,12 +382,12 @@ impl<'a> SortCreation<'a> {
         let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
         let mut retained_request = |layout| retained.request(layout);
         let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             temporary.storage_lifetime(),
             &mut temporary_request,
             &mut temporary_opaque,
         );
-        let mut retained_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             retained.storage_lifetime(),
             &mut retained_request,
             &mut retained_opaque,
@@ -417,11 +417,11 @@ impl<'a> SortCreation<'a> {
             columns,
             rows,
             &mut |event| match event {
-                super::StableIndexConstruction::ArrayHeader => owner.request(
-                    novarocks_type_contract::owned_resources::layout::arc_layout(
+                super::StableIndexConstruction::ArrayHeader => {
+                    owner.request(novarocks_scalar_types::owned_resources::layout::arc_layout(
                         std::alloc::Layout::new::<arrow::array::UInt64Array>(),
-                    )?,
-                ),
+                    )?)
+                }
                 super::StableIndexConstruction::ColumnGrowth(layout) => owner.request(layout),
                 super::StableIndexConstruction::BufferAdoption => self.buffer_adoption(owner),
             },
@@ -453,7 +453,7 @@ impl<'a> SortCreation<'a> {
         let temporary = self.begin(source)?;
         let count = batch.num_columns().checked_add(keys.len()).ok_or_else(|| {
             ConstructionFailure::from(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?;
         let mut combined = self.vector(count, temporary.as_ref())?;
@@ -558,19 +558,19 @@ impl<'a> SortCreation<'a> {
             .into());
         };
         let temporary = self.begin(source)?;
-        retained.request(std::alloc::Layout::array::<arrow::array::ArrayRef>(batch.num_columns()).map_err(|_| ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+        retained.request(std::alloc::Layout::array::<arrow::array::ArrayRef>(batch.num_columns()).map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         let mut columns = Vec::with_capacity(batch.num_columns());
         for column in batch.columns() {
             let mut temporary_request = |layout| temporary.request(layout);
             let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
             let mut retained_request = |layout| retained.request(layout);
             let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-            let mut temporary_creation = novarocks_type_contract::ValueSchemaCreation::new(
+            let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
                 temporary.storage_lifetime(),
                 &mut temporary_request,
                 &mut temporary_opaque,
             );
-            let mut retained_creation = novarocks_type_contract::ValueSchemaCreation::new(
+            let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
                 retained.storage_lifetime(),
                 &mut retained_request,
                 &mut retained_opaque,
@@ -596,7 +596,7 @@ impl<'a> SortCreation<'a> {
     pub(crate) fn normalize_key(
         &self,
         values: &arrow::array::ArrayRef,
-        declared: &novarocks_type_contract::ValueTypeRef,
+        declared: &novarocks_scalar_types::ValueTypeRef,
         nan_first: Option<bool>,
         owner: &dyn InputConstructionOwner,
         types: &dyn InputConstructionOwner,
@@ -607,7 +607,7 @@ impl<'a> SortCreation<'a> {
             Int8Array, LargeListArray, ListArray, MapArray, StructArray,
         };
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+        use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
         let result = super::normalize_sort_key_array_observed::<ConstructionFailure>(
             values,
             Some(declared),
@@ -640,7 +640,7 @@ impl<'a> SortCreation<'a> {
                 )?),
                 SortKeyConstruction::BufferAdoption => self.buffer_adoption(owner),
                 SortKeyConstruction::ValueBuffer(bytes) => owner.request(std::alloc::Layout::array::<u8>(bytes).map_err(|_| {
-                    novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
                 })?),
                 SortKeyConstruction::Work(units) => self.factory.observe_input_work(units),
                 SortKeyConstruction::ArrayHeader(ty) => {
@@ -685,12 +685,12 @@ impl<'a> SortCreation<'a> {
         let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
         let mut retained_request = |layout| retained.request(layout);
         let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             temporary.storage_lifetime(),
             &mut temporary_request,
             &mut temporary_opaque,
         );
-        let mut retained_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             retained.storage_lifetime(),
             &mut retained_request,
             &mut retained_opaque,
@@ -741,12 +741,12 @@ impl<'a> SortCreation<'a> {
         let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
         let mut retained_request = |layout| retained.request(layout);
         let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             temporary.storage_lifetime(),
             &mut temporary_request,
             &mut temporary_opaque,
         );
-        let mut retained_creation = novarocks_type_contract::ValueSchemaCreation::new(
+        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
             retained.storage_lifetime(),
             &mut retained_request,
             &mut retained_opaque,
@@ -849,25 +849,25 @@ impl<'a> SortCreation<'a> {
         // The original concat_batches container and kernel construction author.
         if !schema.fields().is_empty() {
             temporary.request(std::alloc::Layout::array::<&RecordBatch>(batch_count)
-                .map_err(|_| ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+                .map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
             retained.request(std::alloc::Layout::array::<arrow::array::ArrayRef>(schema.fields().len())
-                .map_err(|_| ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+                .map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         }
         for column in 0..schema.fields().len() {
             temporary.request(std::alloc::Layout::array::<&dyn arrow::array::Array>(batch_count)
-                .map_err(|_| ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+                .map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
             let mut sources = self.vector::<&arrow::array::ArrayRef>(batch_count, temporary)?;
             sources.extend(batches.clone().map(|batch| batch.column(column)));
             let mut temporary_request = |layout| temporary.request(layout);
             let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
             let mut result_request = |layout| retained.request(layout);
             let mut result_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-            let mut temporary_creation = novarocks_type_contract::ValueSchemaCreation::new(
+            let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
                 temporary.storage_lifetime(),
                 &mut temporary_request,
                 &mut temporary_opaque,
             );
-            let mut result_creation = novarocks_type_contract::ValueSchemaCreation::new(
+            let mut result_creation = novarocks_scalar_types::ValueSchemaCreation::new(
                 retained.storage_lifetime(),
                 &mut result_request,
                 &mut result_opaque,
@@ -891,12 +891,12 @@ impl<'a> SortCreation<'a> {
     ) -> ExecutionResult<bool> {
         let mut matches = batch.num_columns() == schema.fields().len();
         for (field, actual) in schema.fields().iter().zip(batch.columns()) {
-            matches &= novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
+            matches &= novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<
                 ComparisonFailure,
             >(
                 field.data_type(),
                 actual.data_type(),
-                novarocks_type_contract::ArrowTypeProfile::Value,
+                novarocks_scalar_types::ArrowTypeProfile::Value,
                 || {
                     self.factory
                         .observe_input_work(1)
@@ -927,12 +927,12 @@ impl<'a> SortCreation<'a> {
                 .zip(chunk.record_batch().columns())
             {
                 unchanged &=
-                    novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
+                    novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<
                         ComparisonFailure,
                     >(
                         declared.data_type(),
                         actual.data_type(),
-                        novarocks_type_contract::ArrowTypeProfile::Value,
+                        novarocks_scalar_types::ArrowTypeProfile::Value,
                         || {
                             self.factory
                                 .observe_input_work(1)
@@ -992,7 +992,7 @@ impl<'a> SortCreation<'a> {
         &self,
         source: &Chunk,
         types: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<novarocks_type_contract::ValueTypeStorageLifetime> {
+    ) -> ExecutionResult<novarocks_scalar_types::ValueTypeStorageLifetime> {
         let mut storage = types.storage_lifetime();
         for slot in source.chunk_schema().slots() {
             self.factory.observe_input_work(1)?;
@@ -1033,7 +1033,7 @@ impl<'a> SortCreation<'a> {
         &self,
         batch: RecordBatch,
         source: &Chunk,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Chunk> {
         use crate::exec::operators::project_processor::{

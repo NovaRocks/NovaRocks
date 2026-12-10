@@ -26,7 +26,7 @@ mod decimal;
 mod float;
 mod largeint;
 pub(crate) mod trino_decimal;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, CompileCheckpoints, CompileControlError, CompilePhase,
     DecimalOverflowPolicy, ExpressionEffectContext, ExpressionEffects, FunctionValueType,
     PureCompileControl, ValueLogicalType, arithmetic_result_value_shape_with_op,
@@ -53,7 +53,7 @@ pub enum ArithmeticTypeCreationFailure<H> {
 pub enum ArithmeticCreationFailure<H> {
     Prepare(ArithmeticPrepareError),
     Construction(
-        novarocks_type_contract::ValueConstructionFailure<ArithmeticTypeCreationFailure<H>>,
+        novarocks_scalar_types::ValueConstructionFailure<ArithmeticTypeCreationFailure<H>>,
     ),
 }
 impl<H> From<ArithmeticPrepareError> for ArithmeticCreationFailure<H> {
@@ -68,7 +68,7 @@ impl<H> From<CompileControlError> for ArithmeticCreationFailure<H> {
 }
 impl<H> ArithmeticCreationFailure<H> {
     fn is_primary(&self) -> bool {
-        use novarocks_type_contract::ValueConstructionFailure as Failure;
+        use novarocks_scalar_types::ValueConstructionFailure as Failure;
         match self {
             Self::Prepare(error) => error.control_error().is_some(),
             Self::Construction(
@@ -85,7 +85,7 @@ impl<H> ArithmeticCreationFailure<H> {
 fn pure_arithmetic_creation_failure(
     error: ArithmeticCreationFailure<std::convert::Infallible>,
 ) -> ArithmeticPrepareError {
-    use novarocks_type_contract::ValueConstructionFailure as Failure;
+    use novarocks_scalar_types::ValueConstructionFailure as Failure;
     match error {
         ArithmeticCreationFailure::Prepare(error) => error,
         ArithmeticCreationFailure::Construction(Failure::Observer(
@@ -318,7 +318,7 @@ impl PreparedArithmeticRecipe {
     /// The actual factory opens only the Float target's independent lifetime,
     /// after the original supported-input profile selected that construction.
     /// Other families create no unused target or scope.
-    pub fn try_new_with_creator_in<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+    pub fn try_new_with_creator_in<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         operator: ArithmeticOperator,
         left: &FunctionValueType,
         right: &FunctionValueType,

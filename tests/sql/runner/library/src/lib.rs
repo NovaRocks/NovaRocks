@@ -67,7 +67,7 @@ pub use types::QueryMeta;
 
 pub use session::split_trino_sql_statements;
 
-#[path = "../../../../../novarocks/types/src/engine_error_codes.rs"]
+#[path = "../../../../../novarocks/query/statements/src/engine_error_codes.rs"]
 mod engine_error_codes;
 
 use crate::cluster::{ClusterMode, TestClusterOwner, launch_server, validate_cluster_args};

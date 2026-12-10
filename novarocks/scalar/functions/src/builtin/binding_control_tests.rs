@@ -21,7 +21,7 @@ use crate::{
     FunctionResolutionError, FunctionResultType, FunctionValueType,
 };
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, NR_LOGICAL_TYPE_KEY, PureCompileControl, ValueLogicalType,
 };
 use std::sync::{Arc, Mutex};
@@ -337,7 +337,7 @@ fn scalar_request_value_lambda_gate_preserves_original_refusal_and_control_prefi
     for ordinal in [0, 160, 319] {
         let mut args = wide_values();
         args[ordinal] = FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 Box::new([]),
             ),
             result_type: FunctionValueType::new(DataType::Int64, false),
@@ -376,7 +376,7 @@ fn real_unknown_binding_and_resolver_errors_precede_armed_completion_control() {
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
         CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ),
     ] {
         let control = Control::new(Some(2), source.clone());

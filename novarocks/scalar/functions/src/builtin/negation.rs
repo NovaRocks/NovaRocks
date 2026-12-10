@@ -24,7 +24,7 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{LARGEINT_BYTE_WIDTH, ValueLogicalType};
+use novarocks_scalar_types::{LARGEINT_BYTE_WIDTH, ValueLogicalType};
 
 use crate::evaluation::NegationOverflow;
 use crate::kernel_control::{internal, invalid};

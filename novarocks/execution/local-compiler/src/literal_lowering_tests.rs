@@ -19,7 +19,7 @@ use super::*;
 use arrow_schema::TimeUnit;
 use novarocks_expression::StaticExprKind;
 use novarocks_functions::ConstantValue;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 fn literal_package(value: ConstantValue) -> Arc<FragmentPackage> {
     use novarocks_physical_plan::{ConstantPoolId, ConstantPools, ConstantReference};
@@ -64,7 +64,7 @@ fn literal_package(value: ConstantValue) -> Arc<FragmentPackage> {
             Box::from([value]),
         )
         .unwrap();
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &FixtureControl,
         CompilePhase::Validate,
     )

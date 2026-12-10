@@ -23,7 +23,7 @@ use arrow_array::{
     ArrayRef, LargeListArray, ListArray, StructArray, UInt64Array, new_empty_array, new_null_array,
 };
 use arrow_buffer::i256;
-use novarocks_type_contract::ValueTypeRef;
+use novarocks_scalar_types::ValueTypeRef;
 use std::{alloc::Layout, cell::RefCell, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -409,7 +409,7 @@ pub(super) fn evaluate<'a>(
                 "selected CAST constant differs from its frozen declaration",
             ));
         }
-        if !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        if !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             argument.array().data_type(),
             recipe.source.data_type(),
             || work.borrow_mut().step(),
@@ -667,7 +667,7 @@ pub(super) fn evaluate<'a>(
                                 .is_some_and(|v| !v.value(0).is_finite()),
                             _ => false,
                         };
-                        let checked = novarocks_type_contract::is_checked_decimal_numeric_cast(
+                        let checked = novarocks_scalar_types::is_checked_decimal_numeric_cast(
                             recipe.source.data_type(),
                             recipe.result.data_type(),
                         );

@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::TaskExecutionCounters;
+use novarocks_execution_types::TaskExecutionCounters;
 
 #[test]
 fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_erasing_writer_facts()
 {
-    use novarocks_execution_contract::{TaskResourceFacts, TaskWriterFacts};
+    use novarocks_execution_types::{TaskResourceFacts, TaskWriterFacts};
     let mut core = core(2);
     let mut port = Port::default();
     activate(&mut core, &mut port);
@@ -85,7 +85,7 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
 
 #[test]
 fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
-    use novarocks_execution_contract::{OperatorStatistics, SafeDetail, TaskConvergenceVersion};
+    use novarocks_execution_types::{OperatorStatistics, SafeDetail, TaskConvergenceVersion};
     use novarocks_worker_decisions::participation::{PreparationExitOwner, TerminalStatistics};
     let (mut core, mut port) = completion_fixture();
     completion_step(

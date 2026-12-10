@@ -22,7 +22,7 @@ use novarocks_expression::testkit::{PassThroughCallHost, numeric_fixtures::compi
 use novarocks_expression::{EvaluationInput, ExprEvaluationFailure};
 use novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT;
 use novarocks_functions::{DataFailureReason, ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 const TIME: DataType = DataType::Time64(TimeUnit::Microsecond);
 

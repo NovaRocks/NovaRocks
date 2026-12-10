@@ -22,11 +22,11 @@ use novarocks_functions::{
     ConstantValidation, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
     FunctionResultType, HigherOrderBindingCandidate, ResolvedFunctionBinding,
 };
-use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionId, FunctionOverloadId,
     FunctionValueType, OperatorFunction, PureCompileControl,
 };
+use novarocks_sql_parser::{Span, ast};
 
 use super::resolve_expr::{BoundScalarCall, signed_int_literal_value};
 use super::{AnalyzerContext, BindingFinalizer};
@@ -792,8 +792,8 @@ fn scalar_selection_error(
                 FunctionBindingError::UnavailableImplementation(_)
                     | FunctionBindingError::InvalidArguments(_)
                     | FunctionBindingError::ValueType(
-                        novarocks_type_contract::ValueTypeError::InvalidCharacterWidth { .. }
-                            | novarocks_type_contract::ValueTypeError::TooDeep
+                        novarocks_scalar_types::ValueTypeError::InvalidCharacterWidth { .. }
+                            | novarocks_scalar_types::ValueTypeError::TooDeep
                     )
                     | FunctionBindingError::OperatorNotFound
                     | FunctionBindingError::HiddenFunction
@@ -864,7 +864,7 @@ pub(super) fn analyze_typing_error(error: TypingError, span: Span) -> AnalyzeErr
             span,
         ),
         TypingError::Unsupported(message) => AnalyzeError::unsupported_expression(message, span),
-        TypingError::ValueType(novarocks_type_contract::ValueTypeError::TooDeep) => {
+        TypingError::ValueType(novarocks_scalar_types::ValueTypeError::TooDeep) => {
             AnalyzeError::unsupported_type_depth().at_type_mismatch(span)
         }
         TypingError::Control(error) => AnalyzeError::control(error),

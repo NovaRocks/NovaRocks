@@ -21,11 +21,11 @@ use arrow_schema::DataType;
 use arrow_schema::TimeUnit;
 use novarocks_functions::*;
 use novarocks_functions::{ConstantPolicy, ConstantPool, ConstantValue, SelectedValues, Selection};
-use novarocks_type_contract::CompileControlError;
-use novarocks_type_contract::CompilePhase;
-use novarocks_type_contract::FunctionValueType;
-use novarocks_type_contract::PureCompileControl;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::CompileControlError;
+use novarocks_scalar_types::CompilePhase;
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::PureCompileControl;
+use novarocks_scalar_types::ValueLogicalType;
 use std::cmp::Ordering;
 use std::error::Error;
 use std::{
@@ -1405,7 +1405,7 @@ mod control_observation {
     use arrow_array::{ArrayRef, Int64Array};
     use arrow_schema::DataType;
     use novarocks_functions::{EvaluatedArgument, KernelEvaluationControl, KernelFailure};
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::{
         sync::{Arc, Mutex},
         time::Duration,
@@ -1496,7 +1496,7 @@ mod control_observation {
 }
 
 fn composite_recipe(
-    relation: novarocks_type_contract::KeyRelation,
+    relation: novarocks_scalar_types::KeyRelation,
     left: &ArrayRef,
     right: &ArrayRef,
 ) -> PreparedCompositeComparisonRecipe {
@@ -1531,7 +1531,7 @@ fn composite_pair(
 
 #[test]
 fn composite_array_comparison_distinguishes_ieee_equality_identity_and_member_null() {
-    use novarocks_type_contract::KeyRelation::{Equal, Identical};
+    use novarocks_scalar_types::KeyRelation::{Equal, Identical};
 
     let list = |items| -> ArrayRef {
         Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([Some(
@@ -1620,7 +1620,7 @@ impl AggregateStateAllocator for ComparisonTestHost {
 #[test]
 fn composite_map_comparison_separates_row_error_from_null_and_retires_scratch() {
     use novarocks_failure_types::kernel_reason::MAP_KEY_INDETERMINATE;
-    use novarocks_type_contract::KeyRelation::{Equal, Identical};
+    use novarocks_scalar_types::KeyRelation::{Equal, Identical};
     use std::sync::atomic::Ordering::Relaxed;
 
     let left = composite_map([[None], [Some(1)]], [10, 11]);

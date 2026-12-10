@@ -22,7 +22,7 @@ use super::super::expression_occurrences::author_physical_occurrences_observed;
 use super::*;
 use crate::compiler::SqlAuthoredPhysicalPlan;
 
-use novarocks_type_contract::FunctionInstanceState;
+use novarocks_scalar_types::FunctionInstanceState;
 use std::sync::Mutex;
 
 #[derive(Default)]

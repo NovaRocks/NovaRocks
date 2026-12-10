@@ -34,8 +34,8 @@ pub(crate) fn materialized_view_states_registration()
 -> novarocks_query::system_tables::SystemTableRegistration {
     use arrow::datatypes::{DataType, Field, TimeUnit};
     use novarocks_query::system_tables::{SystemTableRegistration, SystemTableScope};
+    use novarocks_scalar_types::FunctionValueType;
     use novarocks_sql::system_table::SystemTableColumn;
-    use novarocks_type_contract::FunctionValueType;
     let text_list = DataType::List(Arc::new(Field::new("item", DataType::Utf8View, false)));
     let columns = [
         ("catalog_name", DataType::Utf8View, false),

@@ -65,11 +65,11 @@ impl ConnectorRowMutationIntent {
 }
 
 enum MutationFieldValidationFailure {
-    Value(novarocks_type_contract::ValueTypeError),
+    Value(novarocks_scalar_types::ValueTypeError),
     Caller(ConnectorError),
 }
-impl From<novarocks_type_contract::ValueTypeError> for MutationFieldValidationFailure {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for MutationFieldValidationFailure {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Value(error)
     }
 }
@@ -82,7 +82,7 @@ fn mutation_field_error(error: MutationFieldValidationFailure) -> ConnectorError
 
 fn validate_mutation_execution_field(
     field: &Field,
-    execution_type: &novarocks_type_contract::FunctionValueType,
+    execution_type: &novarocks_scalar_types::FunctionValueType,
     mut observe: impl FnMut(usize) -> Result<(), ConnectorError>,
 ) -> Result<(), ConnectorError> {
     let matches = novarocks_connector_contract::write_field_matches_execution_type_observed::<
@@ -105,7 +105,7 @@ pub struct ConnectorMutationSourceField {
     token: ConnectorWriteFieldToken,
     field: Field,
     source_ordinal: u32,
-    execution_type: Option<novarocks_type_contract::FunctionValueType>,
+    execution_type: Option<novarocks_scalar_types::FunctionValueType>,
 }
 
 impl ConnectorMutationSourceField {
@@ -115,7 +115,7 @@ impl ConnectorMutationSourceField {
         token: ConnectorWriteFieldToken,
         field: Field,
         source_ordinal: u32,
-        execution_type: novarocks_type_contract::FunctionValueType,
+        execution_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         Self::try_new_typed_observed(token, field, source_ordinal, execution_type, |_| Ok(()))
     }
@@ -123,7 +123,7 @@ impl ConnectorMutationSourceField {
         token: ConnectorWriteFieldToken,
         field: Field,
         source_ordinal: u32,
-        execution_type: novarocks_type_contract::FunctionValueType,
+        execution_type: novarocks_scalar_types::FunctionValueType,
         observe: impl FnMut(usize) -> Result<(), ConnectorError>,
     ) -> Result<Self, ConnectorError> {
         validate_mutation_execution_field(&field, &execution_type, observe)?;
@@ -134,7 +134,7 @@ impl ConnectorMutationSourceField {
             execution_type: Some(execution_type),
         })
     }
-    pub fn execution_type(&self) -> Option<&novarocks_type_contract::FunctionValueType> {
+    pub fn execution_type(&self) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.execution_type.as_ref()
     }
     pub const fn token(&self) -> ConnectorWriteFieldToken {
@@ -153,8 +153,8 @@ pub struct ConnectorMutationTargetField {
     token: ConnectorWriteFieldToken,
     field: Field,
     target_ordinal: u32,
-    storage_type: Option<novarocks_type_contract::FunctionValueType>,
-    execution_type: Option<novarocks_type_contract::FunctionValueType>,
+    storage_type: Option<novarocks_scalar_types::FunctionValueType>,
+    execution_type: Option<novarocks_scalar_types::FunctionValueType>,
     temporal_match_source: Option<[u8; 32]>,
 }
 
@@ -165,7 +165,7 @@ impl ConnectorMutationTargetField {
         token: ConnectorWriteFieldToken,
         field: Field,
         target_ordinal: u32,
-        execution_type: novarocks_type_contract::FunctionValueType,
+        execution_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         Self::try_new_typed_observed(token, field, target_ordinal, execution_type, |_| Ok(()))
     }
@@ -173,7 +173,7 @@ impl ConnectorMutationTargetField {
         token: ConnectorWriteFieldToken,
         field: Field,
         target_ordinal: u32,
-        execution_type: novarocks_type_contract::FunctionValueType,
+        execution_type: novarocks_scalar_types::FunctionValueType,
         observe: impl FnMut(usize) -> Result<(), ConnectorError>,
     ) -> Result<Self, ConnectorError> {
         validate_mutation_execution_field(&field, &execution_type, observe)?;
@@ -192,7 +192,7 @@ impl ConnectorMutationTargetField {
     pub fn with_temporal_match_source(
         mut self,
         source: &Field,
-        declaration: novarocks_type_contract::TemporalType,
+        declaration: novarocks_scalar_types::TemporalType,
     ) -> Result<Self, ConnectorError> {
         let temporal = self
             .execution_type()
@@ -218,7 +218,7 @@ impl ConnectorMutationTargetField {
 
     pub fn with_storage_type(
         mut self,
-        storage: novarocks_type_contract::FunctionValueType,
+        storage: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         if self.temporal_match_source.is_some() {
             return Err(ConnectorError::new(
@@ -240,10 +240,10 @@ impl ConnectorMutationTargetField {
         self.storage_type = Some(storage);
         Ok(self)
     }
-    pub fn storage_type(&self) -> Option<&novarocks_type_contract::FunctionValueType> {
+    pub fn storage_type(&self) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.storage_type.as_ref()
     }
-    pub fn execution_type(&self) -> Option<&novarocks_type_contract::FunctionValueType> {
+    pub fn execution_type(&self) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.execution_type.as_ref()
     }
     pub const fn token(&self) -> ConnectorWriteFieldToken {
@@ -474,7 +474,7 @@ fn projected_before_storage<'a>(
     before: &ConnectorMutationTargetField,
     after: &'a ConnectorMutationTargetField,
     mut check_active: impl FnMut() -> Result<(), ConnectorError>,
-) -> Result<Option<&'a novarocks_type_contract::FunctionValueType>, ConnectorError> {
+) -> Result<Option<&'a novarocks_scalar_types::FunctionValueType>, ConnectorError> {
     let Some(storage) = after.storage_type() else {
         return Ok(None);
     };
@@ -691,7 +691,7 @@ impl ConnectorRowMutationPreparation {
                     // field uses the same checked byte projection as the
                     // canonical input, the after field supplies the original
                     // storage proof for both roles.
-                    novarocks_type_contract::value_layout_matches_carrier_observed::<
+                    novarocks_scalar_types::value_layout_matches_carrier_observed::<
                         MutationFieldValidationFailure,
                     >(
                         storage.typed_binding().layout(),
@@ -920,10 +920,9 @@ impl<F: FnMut() -> Result<(), ConnectorError>> CanonicalSchemaHash<'_, F> {
     }
 
     fn root_field(&mut self, field: &Field) -> Result<(), ConnectorError> {
-        novarocks_type_contract::validate_arrow_layout_structure_observed(
-            field.data_type(),
-            |_| (self.check_active)().map_err(MutationFieldValidationFailure::Caller),
-        )
+        novarocks_scalar_types::validate_arrow_layout_structure_observed(field.data_type(), |_| {
+            (self.check_active)().map_err(MutationFieldValidationFailure::Caller)
+        })
         .map_err(mutation_field_error)?;
         self.field(field)
     }
@@ -1207,7 +1206,7 @@ mod tests {
                     Field::new("id", DataType::Int64, false),
                     0,
                     super::typed_execution_fields_tests::value(
-                        novarocks_type_contract::ValueKind::Scalar(DataType::Int64),
+                        novarocks_scalar_types::ValueKind::Scalar(DataType::Int64),
                         DataType::Int64,
                         false,
                     ),
@@ -1244,7 +1243,7 @@ mod tests {
 
     #[test]
     fn match_source_keeps_read_storage_for_canonical_after_input() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let prepare = |source: Field, input: DataType, storage: DataType| {
             let seed = preparation_with_base_version_ordinal(None);
             let schema = Arc::new(Schema::new(vec![
@@ -1315,8 +1314,8 @@ mod tests {
             &DataType::Binary
         );
         for domain in [
-            novarocks_type_contract::ValueLogicalType::Physical,
-            novarocks_type_contract::ValueLogicalType::Hll,
+            novarocks_scalar_types::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Hll,
         ] {
             let before = ConnectorMutationTargetField::try_new_typed(
                 ConnectorWriteFieldToken::from_bytes([3; 32]),
@@ -1333,7 +1332,7 @@ mod tests {
                 )
                 .unwrap()
                 .is_some(),
-                domain == novarocks_type_contract::ValueLogicalType::Physical,
+                domain == novarocks_scalar_types::ValueLogicalType::Physical,
             );
         }
         for wrong_source in [
@@ -1400,7 +1399,7 @@ mod tests {
 
     #[test]
     fn canonical_schema_keeps_logical_depth_and_normalizes_dictionary_keys() {
-        let depth = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+        let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         let schema = |ty| Schema::new(vec![Field::new("value", ty, true)]);
         let chain =
             |wrap: fn(DataType) -> DataType| (1..depth).fold(DataType::Int64, |ty, _| wrap(ty));
@@ -1526,7 +1525,7 @@ mod tests {
 #[cfg(test)]
 mod typed_execution_fields_tests {
     use super::*;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType,
         ValueTypeRef, ValueTypeStorageLifetime,
     };
@@ -1670,7 +1669,7 @@ mod typed_execution_fields_tests {
 mod typed_match_contract_tests {
     use super::typed_execution_fields_tests::value;
     use super::*;
-    use novarocks_type_contract::{FunctionValueType, ValueKind, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueKind, ValueLogicalType};
     use std::sync::Arc;
 
     fn contract(

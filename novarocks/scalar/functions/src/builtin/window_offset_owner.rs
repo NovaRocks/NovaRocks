@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, AssignmentCommonTypeError, CallEffects, CallProofScope, CompileCheckpoints,
     CompilePhase, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
     FunctionValueType, ObservableEffects, PureCompileControl, ValueLogicalType,
@@ -440,7 +440,7 @@ fn canonical_call(
         })?;
     work.step().map_err(compile_failure)?;
     if !exact
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             source.data_type(),
             result.data_type(),
             || work.step().map_err(compile_failure),
@@ -451,7 +451,7 @@ fn canonical_call(
         ));
     }
     let supported = options.frame().is_none_or(|frame| {
-        frame.exclusion == novarocks_type_contract::WindowFrameExclusion::NoOthers
+        frame.exclusion == novarocks_scalar_types::WindowFrameExclusion::NoOthers
     });
     work.step().map_err(compile_failure)?;
     if !supported {
@@ -468,7 +468,7 @@ fn canonical_call(
         ));
     };
     let canonical = *value_type.data_type() == arrow_schema::DataType::Int64
-        && value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Physical;
+        && value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical;
     work.step().map_err(compile_failure)?;
     if !canonical {
         return Err(invalid(

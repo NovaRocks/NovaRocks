@@ -28,13 +28,13 @@ use novarocks_physical_plan::{
     PhysicalCallSite,
 };
 use novarocks_proto::{physical_control_v2 as control_wire, physical_semantics_v2 as wire};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, DecimalOverflowPolicy,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionFailureBehavior,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
     MAX_CONTROL_USE_REFERENCES, MAX_SEMANTIC_PARAMETERS, ObservableEffects, PureCompileControl,
 };
-use novarocks_type_contract::{CompileControlError, ControlOwnedResourceFacts};
+use novarocks_scalar_types::{CompileControlError, ControlOwnedResourceFacts};
 
 type E = SemanticsCodecError;
 
@@ -143,10 +143,10 @@ fn encode_argument_control(value: ArgumentControl) -> wire::ArgumentControl {
         ArgumentControl::Window => Kind::Simple(W::Window as i32),
         ArgumentControl::Table => Kind::Simple(W::Table as i32),
         ArgumentControl::TemporalSource(kind) => Kind::TemporalSource(match kind {
-            novarocks_type_contract::TemporalSourceKind::TimeToSec => {
+            novarocks_scalar_types::TemporalSourceKind::TimeToSec => {
                 wire::TemporalSourceKind::TimeToSec
             }
-            novarocks_type_contract::TemporalSourceKind::TimeFormat => {
+            novarocks_scalar_types::TemporalSourceKind::TimeFormat => {
                 wire::TemporalSourceKind::TimeFormat
             }
         } as i32),
@@ -165,10 +165,10 @@ fn decode_argument_control(input: &wire::ArgumentControl) -> Result<ArgumentCont
             Kind::TemporalSource(value) => {
                 ArgumentControl::TemporalSource(match wire::TemporalSourceKind::try_from(*value) {
                     Ok(wire::TemporalSourceKind::TimeToSec) => {
-                        novarocks_type_contract::TemporalSourceKind::TimeToSec
+                        novarocks_scalar_types::TemporalSourceKind::TimeToSec
                     }
                     Ok(wire::TemporalSourceKind::TimeFormat) => {
-                        novarocks_type_contract::TemporalSourceKind::TimeFormat
+                        novarocks_scalar_types::TemporalSourceKind::TimeFormat
                     }
                     _ => {
                         return Err(E::InvalidShape(
@@ -345,7 +345,7 @@ impl CallProjection for Projection<'_> {
     }
 }
 struct CreatedCallProjection<'a, 'c, H> {
-    creation: Option<&'a mut novarocks_type_contract::ValueSchemaCreation<'c, H>>,
+    creation: Option<&'a mut novarocks_scalar_types::ValueSchemaCreation<'c, H>>,
 }
 impl<H> CallProjection for CreatedCallProjection<'_, '_, H> {
     type Error = crate::host_projection_v2::ProjectionFailure<E, H>;
@@ -522,14 +522,14 @@ fn count_dynamic_items(items: usize, additional: usize) -> Result<usize, E> {
     Ok(count)
 }
 
-fn encode_relation_id(id: novarocks_type_contract::RelationEffectId) -> wire::RelationEffectId {
+fn encode_relation_id(id: novarocks_scalar_types::RelationEffectId) -> wire::RelationEffectId {
     wire::RelationEffectId {
         call_id: Some(id.call.get()),
         role: match id.role {
-            novarocks_type_contract::RelationEffectRole::Call => {
+            novarocks_scalar_types::RelationEffectRole::Call => {
                 wire::RelationEffectRole::Call as i32
             }
-            novarocks_type_contract::RelationEffectRole::MaterializedInput => {
+            novarocks_scalar_types::RelationEffectRole::MaterializedInput => {
                 wire::RelationEffectRole::MaterializedInput as i32
             }
         },
@@ -537,23 +537,23 @@ fn encode_relation_id(id: novarocks_type_contract::RelationEffectId) -> wire::Re
 }
 fn decode_relation_id(
     id: &wire::RelationEffectId,
-) -> Result<novarocks_type_contract::RelationEffectId, E> {
-    Ok(novarocks_type_contract::RelationEffectId {
-        call: novarocks_type_contract::RelationCallId::new(required_id(
+) -> Result<novarocks_scalar_types::RelationEffectId, E> {
+    Ok(novarocks_scalar_types::RelationEffectId {
+        call: novarocks_scalar_types::RelationCallId::new(required_id(
             id.call_id,
             "missing relation call ID",
         )?),
         role: match wire::RelationEffectRole::try_from(id.role) {
-            Ok(wire::RelationEffectRole::Call) => novarocks_type_contract::RelationEffectRole::Call,
+            Ok(wire::RelationEffectRole::Call) => novarocks_scalar_types::RelationEffectRole::Call,
             Ok(wire::RelationEffectRole::MaterializedInput) => {
-                novarocks_type_contract::RelationEffectRole::MaterializedInput
+                novarocks_scalar_types::RelationEffectRole::MaterializedInput
             }
             _ => return Err(E::InvalidShape("unknown or missing relation effect role")),
         },
     })
 }
 fn encode_relation_context(
-    context: &novarocks_type_contract::RelationEffectContext,
+    context: &novarocks_scalar_types::RelationEffectContext,
 ) -> wire::RelationEffectContext {
     wire::RelationEffectContext {
         identity: Some(encode_relation_id(context.identity)),
@@ -562,8 +562,8 @@ fn encode_relation_context(
 }
 fn decode_relation_context(
     context: &wire::RelationEffectContext,
-) -> Result<novarocks_type_contract::RelationEffectContext, E> {
-    Ok(novarocks_type_contract::RelationEffectContext {
+) -> Result<novarocks_scalar_types::RelationEffectContext, E> {
+    Ok(novarocks_scalar_types::RelationEffectContext {
         identity: decode_relation_id(
             context
                 .identity
@@ -705,7 +705,7 @@ fn encode_calls_core(
         resources.buffers::<u32>(strict, 1)?;
         resources.items(call.effects.environment.len())?;
         resources.buffers::<wire::SemanticParameterRef>(call.effects.environment.len(), 1)?;
-        resources.known::<novarocks_type_contract::SemanticParameterRef>(
+        resources.known::<novarocks_scalar_types::SemanticParameterRef>(
             call.effects.environment.len(),
         )?;
         resources.gate()?;
@@ -777,7 +777,7 @@ fn prepare_decode_calls_prefix(
         resources.buffers::<u32>(strict, 2)?;
         resources.known::<u32>(effects.strict_argument_ordinals.capacity())?;
         resources.items(effects.environment.len())?;
-        resources.buffers::<novarocks_type_contract::SemanticParameterRef>(
+        resources.buffers::<novarocks_scalar_types::SemanticParameterRef>(
             effects.environment.len(),
             2,
         )?;
@@ -868,7 +868,7 @@ pub(crate) fn decode_frozen_call_entries_observed(
 /// ProgramControlFlow/RootAttachment before installing any invocation.
 pub struct CreatedFrozenCallParts {
     calls: Vec<FrozenPhysicalCall>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedFrozenCallParts {
     pub fn calls(&self) -> &[FrozenPhysicalCall] {
@@ -878,7 +878,7 @@ impl CreatedFrozenCallParts {
         self,
     ) -> (
         Vec<FrozenPhysicalCall>,
-        novarocks_type_contract::ValueTypeStorageLifetime,
+        novarocks_scalar_types::ValueTypeStorageLifetime,
     ) {
         (self.calls, self.storage)
     }
@@ -889,7 +889,7 @@ impl CreatedFrozenCallParts {
 pub fn decode_frozen_call_parts_input_derived_with_creator_in<H>(
     input: &wire::FrozenCalls,
     source_retained_bytes: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     (CreatedFrozenCallParts, NodeProjectionFacts),
@@ -901,7 +901,7 @@ pub fn decode_frozen_call_parts_input_derived_with_creator_in<H>(
 fn decode_frozen_call_parts_core<H>(
     input: &wire::FrozenCalls,
     numerical: &mut Projection<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     (CreatedFrozenCallParts, NodeProjectionFacts),
@@ -934,7 +934,7 @@ pub fn encode_frozen_calls_pure_in(
 /// backing. The caller moves this guard with the prepared-call source.
 pub struct CreatedFrozenWriterCall {
     call: FrozenPhysicalCall,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedFrozenWriterCall {
     pub fn call(&self) -> &FrozenPhysicalCall {
@@ -945,7 +945,7 @@ impl CreatedFrozenWriterCall {
 /// None is the explicit FE pure path, without a memory grant.
 pub fn encode_frozen_writer_call_with_creator_in<H>(
     call: &FrozenPhysicalCall,
-    creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+    creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::FrozenCall, crate::host_projection_v2::ProjectionFailure<E, H>> {
     work.flush().map_err(E::from)?;
@@ -958,7 +958,7 @@ pub fn encode_frozen_writer_call_with_creator_in<H>(
 pub fn decode_frozen_writer_call_with_creator_in<H>(
     raw: &wire::FrozenCall,
     actual_site: PhysicalCallSite,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<CreatedFrozenWriterCall, crate::host_projection_v2::ProjectionFailure<E, H>> {
     work.flush().map_err(E::from)?;
@@ -1053,10 +1053,10 @@ pub(crate) fn encode_expression_claims_in(
             resources.items(source.sources.len() + source.facts.cast_chain().len())?;
             resources.buffers::<wire::TemporalSourceOccurrence>(source.sources.len(), 1)?;
             resources.buffers::<i32>(source.facts.cast_chain().len(), 1)?;
-            resources.known::<novarocks_type_contract::TemporalSourceOccurrence<
+            resources.known::<novarocks_scalar_types::TemporalSourceOccurrence<
                 novarocks_physical_plan::ExprId,
             >>(source.sources.len())?;
-            resources.known::<novarocks_type_contract::TemporalCastKind>(
+            resources.known::<novarocks_scalar_types::TemporalCastKind>(
                 source.facts.cast_chain().len(),
             )?;
         }
@@ -1097,11 +1097,11 @@ fn prepare_expression_claims_decode(
             validate_wire_source_extent(source)?;
             count = count_references(count, source.cast_chain.len() + source.sources.len())?;
             resources.items(source.sources.len() + source.cast_chain.len())?;
-            resources.buffers::<novarocks_type_contract::TemporalSourceOccurrence<
+            resources.buffers::<novarocks_scalar_types::TemporalSourceOccurrence<
                 novarocks_physical_plan::ExprId,
             >>(source.sources.len(), 2)?;
             resources
-                .buffers::<novarocks_type_contract::TemporalCastKind>(source.cast_chain.len(), 2)?;
+                .buffers::<novarocks_scalar_types::TemporalCastKind>(source.cast_chain.len(), 2)?;
             resources.known::<wire::TemporalSourceOccurrence>(source.sources.capacity())?;
             resources.known::<i32>(source.cast_chain.capacity())?;
         }
@@ -1112,14 +1112,14 @@ fn prepare_expression_claims_decode(
         resources.buffers::<u32>(strict, 2)?;
         resources.known::<u32>(effects.strict_argument_ordinals.capacity())?;
         resources.items(effects.environment.len())?;
-        resources.buffers::<novarocks_type_contract::SemanticParameterRef>(
+        resources.buffers::<novarocks_scalar_types::SemanticParameterRef>(
             effects.environment.len(),
             2,
         )?;
         resources.gate()?;
         work.step()?;
     }
-    let mut tree = novarocks_type_contract::ControlResourceCounter::default();
+    let mut tree = novarocks_scalar_types::ControlResourceCounter::default();
     tree.tree::<ExpressionUseId, novarocks_expression_types::ExpressionCallClaim>(
         input.entries.len(),
     )
@@ -1128,10 +1128,10 @@ fn prepare_expression_claims_decode(
     resources.gate()?;
     Ok(())
 }
-fn claim_resource_error(error: novarocks_type_contract::ControlResourceError) -> E {
+fn claim_resource_error(error: novarocks_scalar_types::ControlResourceError) -> E {
     match error {
-        novarocks_type_contract::ControlResourceError::Control(cause) => E::Control(cause),
-        novarocks_type_contract::ControlResourceError::SourceModel(message) => {
+        novarocks_scalar_types::ControlResourceError::Control(cause) => E::Control(cause),
+        novarocks_scalar_types::ControlResourceError::SourceModel(message) => {
             E::SourceModel(message)
         }
     }
@@ -1141,7 +1141,7 @@ pub(crate) fn decode_expression_claims_in<H>(
     source: usize,
     limits: impl Into<Option<NodeProjectionLimits>>,
     admit: &mut impl FnMut(&NodeProjectionFacts) -> Result<(), CompileControlError>,
-    creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+    creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     (
@@ -1157,7 +1157,7 @@ pub(crate) fn decode_expression_claims_in<H>(
     prepare_expression_claims_decode(input, &mut resources, work)?;
     let facts = resources.facts()?;
     let mut projection = CreatedCallProjection { creation };
-    let mut tree = novarocks_type_contract::ControlResourceCounter::default();
+    let mut tree = novarocks_scalar_types::ControlResourceCounter::default();
     tree.tree::<ExpressionUseId, novarocks_expression_types::ExpressionCallClaim>(
         input.entries.len(),
     )
@@ -1187,7 +1187,7 @@ mod tests;
 
 fn validate_wire_source_extent(source: &wire::TemporalSourcePlan) -> Result<(), E> {
     if source.sources.len() > 3
-        || source.cast_chain.len() > novarocks_type_contract::MAX_CONTROL_DEPTH
+        || source.cast_chain.len() > novarocks_scalar_types::MAX_CONTROL_DEPTH
     {
         return Err(E::InvalidShape(
             "temporal source component exceeds exact bounds",
@@ -1196,11 +1196,11 @@ fn validate_wire_source_extent(source: &wire::TemporalSourcePlan) -> Result<(), 
     Ok(())
 }
 fn encode_temporal_source<P: CallProjection>(
-    source: &novarocks_type_contract::TemporalSourcePlan<novarocks_physical_plan::ExprId>,
+    source: &novarocks_scalar_types::TemporalSourcePlan<novarocks_physical_plan::ExprId>,
     resources: &mut P,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::TemporalSourcePlan, P::Error> {
-    use novarocks_type_contract::{TemporalCastKind as C, TemporalSourceRole as R};
+    use novarocks_scalar_types::{TemporalCastKind as C, TemporalSourceRole as R};
     source
         .validate_structure()
         .map_err(|_| E::InvalidShape("invalid temporal source structure"))?;
@@ -1240,9 +1240,8 @@ fn decode_temporal_source<P: CallProjection>(
     source: &wire::TemporalSourcePlan,
     resources: &mut P,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<novarocks_type_contract::TemporalSourcePlan<novarocks_physical_plan::ExprId>, P::Error>
-{
-    use novarocks_type_contract::{
+) -> Result<novarocks_scalar_types::TemporalSourcePlan<novarocks_physical_plan::ExprId>, P::Error> {
+    use novarocks_scalar_types::{
         TemporalCastKind as C, TemporalSourceFacts as F, TemporalSourceRole as R,
         TemporalSourceShape as S,
     };
@@ -1299,7 +1298,7 @@ fn decode_temporal_source<P: CallProjection>(
                 )));
             }
         };
-        sources.push(novarocks_type_contract::TemporalSourceOccurrence {
+        sources.push(novarocks_scalar_types::TemporalSourceOccurrence {
             role,
             use_id: ExpressionUseId::new(required_id(
                 channel.use_id,
@@ -1314,7 +1313,7 @@ fn decode_temporal_source<P: CallProjection>(
     work.flush().map_err(E::from)?;
     let sources = resources.boxed(sources, work)?;
     work.flush().map_err(E::from)?;
-    let plan = novarocks_type_contract::TemporalSourcePlan { facts, sources };
+    let plan = novarocks_scalar_types::TemporalSourcePlan { facts, sources };
     plan.validate_structure()
         .map_err(|_| E::InvalidShape("invalid temporal source structure"))?;
     Ok(plan)

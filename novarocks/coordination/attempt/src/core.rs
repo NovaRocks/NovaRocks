@@ -63,7 +63,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptRequestToken, AttemptRootFailure,
     AttemptRootProjection, LogicalToAttempt, LogicalToAttemptBody, MonotonicInstant,
 };
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -333,7 +333,7 @@ impl Core {
         if self.acknowledgements.selected_source() == Some(source)
             && let ExecutorFact::Operation(observation) = fact
             && observation.reply.kind()
-                == novarocks_execution_contract::OperationKind::AcquireParticipationAdmissionTicket
+                == novarocks_execution_types::OperationKind::AcquireParticipationAdmissionTicket
         {
             self.authorizations.note_admission_physical_result(
                 observation.reply.operation_id(),
@@ -343,7 +343,7 @@ impl Core {
         let participation = match fact {
             ExecutorFact::Operation(observation)
                 if observation.reply.kind()
-                    == novarocks_execution_contract::OperationKind::UpdateParticipation =>
+                    == novarocks_execution_types::OperationKind::UpdateParticipation =>
             {
                 self.execution
                     .dispatched_participation(observation.reply.operation_id())
@@ -354,7 +354,7 @@ impl Core {
         let split_reply = match fact {
             ExecutorFact::Operation(observation)
                 if observation.reply.kind()
-                    == novarocks_execution_contract::OperationKind::UpdateTask
+                    == novarocks_execution_types::OperationKind::UpdateTask
                     && self.execution.dispatched_reply_needs_observer(observation) =>
             {
                 Some(&observation.reply)
@@ -441,7 +441,7 @@ impl Core {
         let mut first_error = None;
         for member in members.iter().copied() {
             if member.shape
-                == novarocks_execution_contract::OperationShape::AcquireParticipationAdmissionTicket
+                == novarocks_execution_types::OperationShape::AcquireParticipationAdmissionTicket
             {
                 self.authorizations
                     .note_admission_physical_result(member.operation, member.generation);
@@ -613,7 +613,7 @@ impl Core {
                 &mut self,
                 _: crate::config::DispatchLane,
                 _: bool,
-                _: novarocks_types::WorkerProcessId,
+                _: novarocks_cluster_types::WorkerProcessId,
                 _: usize,
                 _: usize,
             ) -> crate::capacity::QueueStage {
@@ -1042,15 +1042,15 @@ mod tests {
         root_control::RootSealRefusal,
         start::{FrozenEstablish, PayloadRef},
     };
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_coordination_types::{
         AttemptActivation, AttemptAuthorizationLimits, AttemptCompletionPolicy,
         AttemptLifecyclePolicy,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, AdmissionEpochCapability, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
         TaskStatusVersion, TerminationDetail,
     };
-    use novarocks_types::WorkerProcessId;
     use std::{
         num::{NonZeroU64, NonZeroUsize},
         time::Duration,
@@ -1157,7 +1157,7 @@ mod tests {
             AttemptStopReason, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
             PreReadyProcessReplacementWitness, QueryFailureReason, SelectedTaskTermination,
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             OperationKind, SafeDetail, TaskFailure,
             failure::{FailureClass, FailureFact, FailureProjection},
         };
@@ -1506,7 +1506,7 @@ mod tests {
             input::{AttemptInput, AttemptInputClaim},
         };
         use novarocks_coordination_types::SelectedTaskTermination;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             SafeDetail, TaskFailure,
             failure::{FailureClass, FailureFact, FailureReason},
         };
@@ -1810,7 +1810,7 @@ mod tests {
         use novarocks_coordination_types::{
             AttemptAuthorizationDecision, AttemptAuthorizationFailure, AttemptAuthorizationRef,
         };
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
         let start = start();
         let backend_source = start.sources.backend_source;
         let now = start.initial_now;
@@ -1971,7 +1971,7 @@ mod tests {
             input::{QueuedInputGrantRef, SendGeneration, WithdrawalOutcome},
         };
         use novarocks_coordination_types::{AttemptAuthorizationDecision, AttemptAuthorizationRef};
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
         let start = start();
         let backend_source = start.sources.backend_source;
         let now = start.initial_now;
@@ -2302,7 +2302,7 @@ mod tests {
         use novarocks_coordination_types::{
             AttemptAuthorizationDecision, AttemptAuthorizationFailure, AttemptAuthorizationRef,
         };
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
 
         let start = start();
         let backend_source = start.sources.backend_source;
@@ -2883,7 +2883,7 @@ mod tests {
             effect::Publication,
             input::{AttemptInput, AttemptInputClaim},
         };
-        use novarocks_execution_contract::ExchangeDeliveryRequirement;
+        use novarocks_execution_types::ExchangeDeliveryRequirement;
         use std::cell::Cell;
 
         let mut start = start();
@@ -3117,7 +3117,7 @@ mod tests {
             publication::{DiagnosticClosure, DiagnosticMissing, DiagnosticTaskObservation},
         };
         use novarocks_coordination_types::{AttemptComputationCut, AttemptConvergenceMode};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
             root_result::RootResultEnd,
         };
@@ -3386,7 +3386,7 @@ mod tests {
     fn dynamic_feedback_waits_for_protocol_publication_and_does_not_park_the_round() {
         use super::round_tail::RoundTailStep;
         use crate::{effect::PumpKind, input::PublicationApplied};
-        use novarocks_execution_contract::{DomainVersion, DynamicFilterAdvertisement};
+        use novarocks_execution_types::{DomainVersion, DynamicFilterAdvertisement};
 
         let mut core = round();
         let now = core.execution.monotonic_now();
@@ -3619,7 +3619,7 @@ mod tests {
             execution::ack_phase::emit_quiesce,
             input::{AttemptInput, AttemptInputClaim},
         };
-        use novarocks_execution_contract::{ParticipationState, QuiesceParticipationReceipt};
+        use novarocks_execution_types::{ParticipationState, QuiesceParticipationReceipt};
         use std::sync::Arc;
 
         let start = start();
@@ -3732,7 +3732,7 @@ mod tests {
     #[test]
     fn applied_bookmark_holds_later_observations_until_quiesce_membership_finishes() {
         use crate::execution::ack_phase::emit_quiesce;
-        use novarocks_execution_contract::{ParticipationState, QuiesceParticipationReceipt};
+        use novarocks_execution_types::{ParticipationState, QuiesceParticipationReceipt};
         use std::sync::Arc;
 
         let mut core = round();
@@ -4071,7 +4071,7 @@ mod tests {
             input::{AttemptInput, AttemptInputClaim, WithdrawalOutcome},
         };
         use novarocks_coordination_types::AttemptStopReason;
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
 
         let start = start();
         let sources = start.sources;
@@ -4257,7 +4257,7 @@ mod tests {
             input::{AttemptInput, AttemptInputClaim, MembershipObservation, PublicationApplied},
         };
         use novarocks_coordination_types::AttemptConvergenceMode;
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
 
         let mut start = start();
         start.observe_lifecycle_diagnostics = true;
@@ -4469,7 +4469,7 @@ mod tests {
             AttemptAuthorizationDecision, AttemptAuthorizationFailure, AttemptAuthorizationRef,
             AttemptIssueSettlement,
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AdmissionTicketId, OperationKind, OperationOutcome,
             ParticipationAdmissionTicketReceipt, operation::OperationResult,
         };
@@ -5158,7 +5158,7 @@ mod tests {
                 QueuedInputGrantRef,
             },
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, AbortParticipation, OperationKind, OperationOutcome,
             operation::OperationResult,
         };
@@ -5384,7 +5384,7 @@ mod tests {
             AttemptAuthorizationDecision, AttemptAuthorizationRef, AttemptIssueSettlement,
             AttemptStopReason,
         };
-        use novarocks_execution_contract::OperationOutcome;
+        use novarocks_execution_types::OperationOutcome;
 
         let start = start();
         let sources = start.sources;

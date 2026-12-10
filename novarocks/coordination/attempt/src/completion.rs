@@ -25,7 +25,7 @@
 use novarocks_result_types::{PerKind, SummaryKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_execution_contract::{TaskIdentity, TaskState, TaskStatus};
+use novarocks_execution_types::{TaskIdentity, TaskState, TaskStatus};
 
 use super::error::TaskExecutionError;
 
@@ -259,13 +259,12 @@ impl WriteCompletionTracker {
 mod tests {
     use super::{PerKind, SummaryKind, WriteCompletionTracker, WriteVerdict};
     use crate::error::TaskExecutionError;
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{
         AbortCause, CancelReason, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
         TaskStatusVersion, TaskWriterFacts, TerminationDetail,
     };
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::collections::BTreeSet;
 
     fn summaries(

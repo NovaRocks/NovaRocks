@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Task-hosted account capability transport; this module performs no grant.
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_memory::{Account, CapacityError, MemoryAuthority};
-use novarocks_types::identity::QueryExecutionId;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -946,7 +946,7 @@ mod tests {
                     },
                     expression: TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -967,7 +967,7 @@ mod tests {
                 },
                 expression: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),

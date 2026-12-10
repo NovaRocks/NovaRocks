@@ -25,7 +25,7 @@ use novarocks_physical_plan::{
     NodeKind, PhysicalCallBinding, PhysicalCallSite, PhysicalNode, WriterAggregateCall,
     visit_relational_calls_observed,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     MAX_CONTROL_USE_REFERENCES, PureCompileControl, SemanticParameterRef, SemanticParameters,
 };

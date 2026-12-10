@@ -48,7 +48,7 @@ use novarocks_plan_codec::resource_preflight_v2::{
     DecodeProjectionLimits, FragmentDecodeResourceModel, ResourceModelError,
 };
 use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
-use novarocks_type_contract::{CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 use prost::Message;
 
 use crate::query_execution::package_reads::author_frozen_reads;
@@ -297,7 +297,7 @@ pub(crate) fn encode_checked_package_with_creator(
     package: &FragmentPackage,
     carrier: &CompiledPackageCarrier,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, CompileControlError>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>,
 ) -> Result<Vec<u8>, PackageFreezeError> {
     use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
     let wire =
@@ -320,12 +320,12 @@ pub(crate) fn encode_checked_package_with_creator(
 /// Encodes either freeze layer into a buffer whose entire capacity was reserved.
 pub(crate) fn encode_freeze_buffer(
     message: &impl Message,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, CompileControlError>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>,
 ) -> Result<Vec<u8>, PackageFreezeError> {
     let len = message.encoded_len();
     let layout = std::alloc::Layout::array::<u8>(len).map_err(|_| {
         PackageFreezeError::Control(CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ))
     })?;
     creation

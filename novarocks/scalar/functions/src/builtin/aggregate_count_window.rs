@@ -27,7 +27,7 @@ use crate::{
     PreparedWindowKernel, SelectedValues, Selection, WindowCallContract, WindowKernelPartition,
     WindowPartitionInput,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, WindowFrameExclusion,
 };
 use std::{alloc::Layout, sync::Arc};

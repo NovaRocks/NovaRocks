@@ -45,7 +45,7 @@ pub(crate) struct WriteComputationDecode {
 pub(crate) struct SessionDecodedWriteSegment {
     origin: Arc<()>,
     production_execution: Option<(
-        novarocks_types::QueryExecutionId,
+        novarocks_execution_types::QueryExecutionId,
         novarocks_query::api::PlanSeal,
     )>,
     query: Option<ConnectorWriteQueryIdentity>,
@@ -162,7 +162,7 @@ impl WriteComputationDecode {
     fn query_for_arrival(
         &mut self,
         production: Option<(
-            novarocks_types::QueryExecutionId,
+            novarocks_execution_types::QueryExecutionId,
             novarocks_query::api::PlanSeal,
         )>,
     ) -> Result<ConnectorWriteQueryIdentity, RootWriteDecodeFailure> {

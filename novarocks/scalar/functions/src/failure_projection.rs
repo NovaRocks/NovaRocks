@@ -213,7 +213,7 @@ mod kernel_source_tests {
     use std::error::Error;
     #[test]
     fn outer_source_keeps_original_type_fact_and_identity_without_entering_row_data() {
-        let original = novarocks_type_contract::ValueTypeError::TooDeep;
+        let original = novarocks_scalar_types::ValueTypeError::TooDeep;
         let expected = original.failure_fact();
         let failure = KernelFailure::from(original);
         assert_eq!(failure.failure_fact(), expected);
@@ -224,20 +224,17 @@ mod kernel_source_tests {
             .unwrap()
             .source()
             .unwrap()
-            .downcast_ref::<novarocks_type_contract::ValueTypeError>()
+            .downcast_ref::<novarocks_scalar_types::ValueTypeError>()
             .unwrap();
         let b = copy
             .source()
             .unwrap()
             .source()
             .unwrap()
-            .downcast_ref::<novarocks_type_contract::ValueTypeError>()
+            .downcast_ref::<novarocks_scalar_types::ValueTypeError>()
             .unwrap();
         assert!(std::ptr::eq(a, b));
-        assert!(matches!(
-            a,
-            novarocks_type_contract::ValueTypeError::TooDeep
-        ));
+        assert!(matches!(a, novarocks_scalar_types::ValueTypeError::TooDeep));
         assert_eq!(failure, copy);
     }
 }
@@ -264,7 +261,7 @@ mod source_lifecycle_tests {
     }
     #[test]
     fn typed_resource_refusal_survives_a_later_lifecycle_invariant() {
-        let failure = KernelFailure::from(novarocks_type_contract::ValueTypeError::TooDeep);
+        let failure = KernelFailure::from(novarocks_scalar_types::ValueTypeError::TooDeep);
         let result = crate::evaluation_failure::finish_evaluation_lifecycle::<()>(
             Err(failure.clone().into()),
             || panic!("no optional validation after the original resource refusal"),
@@ -382,9 +379,9 @@ mod specialization_failure_tests {
         );
         assert_eq!(ordinary.failure_fact().class(), FailureClass::Data);
         for control in [
-            novarocks_type_contract::CompileControlError::Cancelled,
-            novarocks_type_contract::CompileControlError::DeadlineExceeded,
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::DeadlineExceeded,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ] {
             let wrapped = crate::FunctionSpecializationFailure::from(
                 crate::FunctionBindingError::Control(control.clone()),
@@ -397,9 +394,9 @@ mod specialization_failure_tests {
     #[test]
     fn specialization_retains_value_type_refusal_after_binding_conversion() {
         for original in [
-            novarocks_type_contract::ValueTypeError::TooDeep,
-            novarocks_type_contract::ValueTypeError::TooManyNodes,
-            novarocks_type_contract::ValueTypeError::UnknownLogicalMetadata,
+            novarocks_scalar_types::ValueTypeError::TooDeep,
+            novarocks_scalar_types::ValueTypeError::TooManyNodes,
+            novarocks_scalar_types::ValueTypeError::UnknownLogicalMetadata,
         ] {
             let error = crate::FunctionSpecializationFailure::from(
                 crate::FunctionBindingError::from(original),
@@ -411,7 +408,7 @@ mod specialization_failure_tests {
                     .unwrap()
                     .source()
                     .unwrap()
-                    .downcast_ref::<novarocks_type_contract::ValueTypeError>(),
+                    .downcast_ref::<novarocks_scalar_types::ValueTypeError>(),
                 Some(&original)
             );
         }
@@ -423,10 +420,10 @@ mod specialization_failure_tests {
                 crate::FunctionBindingError::NoMatchingOverload,
             ),
             crate::FunctionSpecializationFailure::Control(
-                novarocks_type_contract::CompileControlError::DeadlineExceeded,
+                novarocks_scalar_types::CompileControlError::DeadlineExceeded,
             ),
             crate::FunctionSpecializationFailure::Effects(
-                novarocks_type_contract::EffectContractError::ProofScopeMismatch,
+                novarocks_scalar_types::EffectContractError::ProofScopeMismatch,
             ),
         ];
         for error in sources {
@@ -489,7 +486,7 @@ mod comparison_failure_tests {
     use super::*;
     use crate::{ComparisonPrepareError, PreparedComparisonRecipe};
     use arrow_schema::{DataType, Field};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ComparisonOperator, CompileControlError, CompilePhase, FunctionValueType,
         PureCompileControl,
     };
@@ -556,7 +553,7 @@ mod comparison_failure_tests {
 
     #[test]
     fn comparison_control_and_kernel_keep_their_original_authors() {
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         let int32 = value(DataType::Int32);
         let source =
             novarocks_failure_types::SharedFailureCause::new(LayoutResourceError::SourceModel);
@@ -619,8 +616,8 @@ mod primitive_failure_tests {
 
     #[test]
     fn primitive_wrappers_delegate_full_kernel_and_caller_control_facts() {
-        let control = novarocks_type_contract::CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+        let control = novarocks_scalar_types::CompileControlError::from_domain(
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
         );
         for error in [
             KernelFailure::Capacity(crate::KernelCapacityRefusal::new(
@@ -629,7 +626,7 @@ mod primitive_failure_tests {
                 8,
                 16,
             )),
-            KernelFailure::from(novarocks_type_contract::ValueTypeError::TooDeep),
+            KernelFailure::from(novarocks_scalar_types::ValueTypeError::TooDeep),
             KernelFailure::CompileControl(control.clone()),
             KernelFailure::Cancelled,
             KernelFailure::ResourceExhausted,

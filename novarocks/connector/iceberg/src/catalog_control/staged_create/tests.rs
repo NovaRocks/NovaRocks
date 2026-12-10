@@ -388,8 +388,8 @@ fn document_managed_target_cannot_publish_without_application_documents() {
 #[test]
 fn stateless_mv_output_declaration_preserves_nested_required_fields() {
     use arrow::datatypes::{DataType, Field};
+    use novarocks_scalar_types::FunctionValueType;
     use novarocks_spi::connector::{ConnectorDataType, ConnectorStructField};
-    use novarocks_type_contract::FunctionValueType;
 
     use crate::catalog_control::type_mapping::{
         schema_fields, schema_fields_with_output_declarations,
@@ -484,8 +484,8 @@ fn stateless_mv_output_declaration_preserves_nested_required_fields() {
 fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
     use crate::iceberg::spec::{PrimitiveType, Type};
     use arrow::datatypes::{DataType, Field};
+    use novarocks_scalar_types::FunctionValueType;
     use novarocks_spi::connector::ConnectorDataType;
-    use novarocks_type_contract::FunctionValueType;
 
     let columns = [
         ConnectorColumnDefinition {

@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompileControlError,
     DecimalOverflowPolicy, ExpressionUseId, FunctionEffectDeclaration, FunctionFailureBehavior,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
@@ -51,7 +51,7 @@ struct CompileControl {
 impl PureCompileControl for CompileControl {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert_eq!(phase, CompilePhase::FunctionSpecialization);
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         self.work.lock().unwrap().push(units);
         if (!self.positive_only || units > 0)
             && let Some(failure) = self.failure.clone()
@@ -159,7 +159,7 @@ impl Fixture {
                     "fixture/window-contract/exact-logical-signature",
                 )
                 .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -168,7 +168,7 @@ impl Fixture {
                 result_type: FunctionResultType::Scalar(i64_type(false)),
                 aggregate: (kind == FunctionKind::Aggregate).then(|| AggregateBindingSelection {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: i64_type(false),
                     state_format: AggregateStateFormatIdentity::try_new(
                         "fixture/window-contract/state-v1",
@@ -204,8 +204,8 @@ impl Fixture {
     }
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
-            context: (novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(0),
+            context: (novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(0),
             ))
             .into(),
             argument_uses: crate::CallArgumentUses::SelectedChannels(&self.argument_uses),
@@ -305,7 +305,7 @@ impl FunctionBindingResolver for Fixture {
     fn resolve(
         &self,
         _: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         panic!("must not reselect")
     }
@@ -313,7 +313,7 @@ impl FunctionBindingResolver for Fixture {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if !std::ptr::eq(selected, self.selected.as_ref())
             || !crate::binding::arguments_equal_for_test(
@@ -1292,7 +1292,7 @@ fn wrong_kind_frozen_scope_and_returned_contract_reject_at_correct_preparation_b
         Err(FunctionSpecializationFailure::InvalidInput(_))
     ));
     let mut context = input.context.relation().unwrap();
-    context.identity.call = novarocks_type_contract::RelationCallId::new(99);
+    context.identity.call = novarocks_scalar_types::RelationCallId::new(99);
     assert!(matches!(
         specialize_window(
             &owner,

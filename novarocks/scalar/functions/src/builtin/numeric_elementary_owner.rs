@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -378,7 +378,7 @@ impl NumericElementaryOwner {
             || input.kind != FunctionKind::Scalar
             || contract.function_id() != input.function_id
             || !std::ptr::eq(contract.selected(), input.selected)
-            || novarocks_type_contract::CallEffectContext::from(contract.context()) != input.context
+            || novarocks_scalar_types::CallEffectContext::from(contract.context()) != input.context
             || contract.decimal_overflow_policy() != input.decimal_overflow_policy
             || contract.effects() != &self.call_effects(input.proof_scope)
             || !input.environment.is_empty()
@@ -414,7 +414,7 @@ mod tests {
         FunctionValueType, ScopedExpressionEffects, specialize_frozen_scalar, specialize_scalar,
     };
     use arrow_schema::DataType;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameterId, SemanticParameterKey,
         SemanticParameterRef, SemanticParameters, ValueLogicalType,
@@ -686,11 +686,11 @@ mod tests {
             );
             stale = (*selected).clone();
             stale.argument_types = if arguments.is_empty() {
-                novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::new([
+                novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::new([
                     FunctionArgumentType::Value(FunctionValueType::new(DataType::Int8, false)),
                 ]))
             } else {
-                novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::new([]))
+                novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::new([]))
             };
             assert!(
                 owner
@@ -782,7 +782,7 @@ mod tests {
         .unwrap();
         let canonical = fresh.prepared().contract().clone();
         foreign = input;
-        foreign.context = novarocks_type_contract::ExpressionEffectContext {
+        foreign.context = novarocks_scalar_types::ExpressionEffectContext {
             use_id: ExpressionUseId::new(100),
             ..foreign.context.expression().unwrap()
         }

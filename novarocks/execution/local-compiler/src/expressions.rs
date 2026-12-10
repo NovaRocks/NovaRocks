@@ -28,7 +28,7 @@ use novarocks_functions::{
 };
 use novarocks_local_program::{ProgramCallSite, ProgramRootRef, ProgramUnitId, StaticLayout};
 use novarocks_physical_plan::{ConstantReferenceError, FragmentPackage, NodeId, PhysicalCallSite};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, EffectContractError, FunctionKind, PureCompileControl,
     ValueTypeError,
 };
@@ -40,7 +40,7 @@ use novarocks_expression::{
 use novarocks_expression_types::{ExprNode, RootOrdinal, ValueId};
 #[derive(Debug)]
 pub(crate) enum ExpressionLoweringError {
-    BTree(novarocks_type_contract::owned_resources::btree::BTreeResourceError),
+    BTree(novarocks_scalar_types::owned_resources::btree::BTreeResourceError),
     Control(CompileControlError),
     Constant(ConstantError),
     Reference(ConstantReferenceError),
@@ -121,10 +121,10 @@ impl Error for ExpressionLoweringError {
         }
     }
 }
-impl From<novarocks_type_contract::owned_resources::btree::BTreeResourceError>
+impl From<novarocks_scalar_types::owned_resources::btree::BTreeResourceError>
     for ExpressionLoweringError
 {
-    fn from(source: novarocks_type_contract::owned_resources::btree::BTreeResourceError) -> Self {
+    fn from(source: novarocks_scalar_types::owned_resources::btree::BTreeResourceError) -> Self {
         Self::BTree(source)
     }
 }
@@ -228,7 +228,7 @@ impl From<FunctionSpecializationFailure> for ExpressionLoweringError {
 pub(crate) enum ExpressionCreationFailure<H> {
     Control(CompileControlError),
     Creator(H),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     Owner(ExpressionLoweringError),
 }
 impl<H> From<CompileControlError> for ExpressionCreationFailure<H> {
@@ -254,10 +254,10 @@ macro_rules! expression_creation_cause {
     };
 }
 expression_creation_cause!(ValueTypeError);
-expression_creation_cause!(novarocks_type_contract::owned_resources::btree::BTreeResourceError);
+expression_creation_cause!(novarocks_scalar_types::owned_resources::btree::BTreeResourceError);
 expression_creation_cause!(ConstantError);
 expression_creation_cause!(ConstantReferenceError);
-expression_creation_cause!(novarocks_constant_contract::ConstantTableError);
+expression_creation_cause!(novarocks_constant_types::ConstantTableError);
 expression_creation_cause!(ExprCompileError);
 expression_creation_cause!(novarocks_functions::ArithmeticPrepareError);
 expression_creation_cause!(novarocks_functions::CastPrepareError);
@@ -284,7 +284,7 @@ impl<H> From<novarocks_functions::FunctionBindingCreationFailure<H>>
         use novarocks_functions::{
             FunctionBindingConstructionResource as R, FunctionBindingCreationFailure as F,
         };
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             ControlResourceError,
             owned_resources::{hashmap::HashMapResourceError, layout::LayoutResourceError as L},
         };
@@ -323,10 +323,7 @@ impl<H> From<novarocks_functions::CheckedCallPreparationFailure<H>>
 }
 
 pub(crate) type CallCreation<'a, F> = Option<(&'a F, &'a ConstantValidation)>;
-pub(crate) fn validate_call_created<
-    H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
->(
+pub(crate) fn validate_call_created<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     catalog: &novarocks_functions::EngineFunctionCatalog,
     function: &novarocks_functions::FunctionId,
     kind: FunctionKind,
@@ -346,11 +343,11 @@ pub(crate) fn validate_call_created<
             .map_err(Into::into),
     }
 }
-pub(crate) fn prepare_call_created<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn prepare_call_created<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     catalog: &PureEngineFunctionCatalog,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
-    frozen: &novarocks_type_contract::CallEffects,
+    frozen: &novarocks_scalar_types::CallEffects,
     options: PureCallPreparation,
     control: &dyn PureCompileControl,
     creation: CallCreation<'_, F>,
@@ -375,8 +372,8 @@ pub(crate) fn prepare_call_created<H, F: novarocks_type_contract::ValueSchemaCre
     }
 }
 
-impl From<novarocks_constant_contract::ConstantTableError> for ExpressionLoweringError {
-    fn from(error: novarocks_constant_contract::ConstantTableError) -> Self {
+impl From<novarocks_constant_types::ConstantTableError> for ExpressionLoweringError {
+    fn from(error: novarocks_constant_types::ConstantTableError) -> Self {
         Self::from(ConstantReferenceError::from(error))
     }
 }
@@ -396,7 +393,7 @@ pub(crate) struct LoweredExpressions {
 impl LoweredExpressions {
     pub fn new<H>(
         package: &FragmentPackage,
-        mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, crate::FragmentCreationError<H>> {
         let mut result = Self {
@@ -478,7 +475,7 @@ impl LoweredExpressions {
     }
     pub fn finish<H>(
         self,
-        temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Vec<Arc<CompiledExprSet>>, crate::FragmentCreationError<H>> {
         let mut units = Vec::new();
@@ -529,9 +526,9 @@ impl<H> From<ExprCompileFailure<H>> for ExpressionCreationFailure<H> {
 pub(crate) fn scope_layout<H>(
     values: &[ValueId],
     layout: &StaticLayout,
-    declarations: &[(ValueId, novarocks_type_contract::FunctionValueType)],
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    declarations: &[(ValueId, novarocks_scalar_types::FunctionValueType)],
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ScopeLayout, crate::FragmentCreationError<H>> {
     if values.len() != layout.schema().fields().len() {
@@ -551,7 +548,7 @@ pub(crate) fn scope_layout<H>(
                     "expression runtime input lacks its complete value binding",
                 ))?;
         ordinal_types.push(
-            novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 binding.clone_observed(|| work.step())?,
             )?,
         );
@@ -593,10 +590,25 @@ pub(crate) fn scope_layout<H>(
         });
     }
     work.flush()?;
-    creation.request_layout(novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::array::<ScopeColumn>(columns.len()).map_err(|_|novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)?)?).map_err(crate::FragmentCreationError::Creator)?;
+    creation
+        .request_layout(novarocks_scalar_types::owned_resources::layout::arc_layout(
+            std::alloc::Layout::array::<ScopeColumn>(columns.len()).map_err(|_| {
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
+            })?,
+        )?)
+        .map_err(crate::FragmentCreationError::Creator)?;
     let columns = Arc::from(columns);
     work.flush()?;
-    creation.request_layout(novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::array::<novarocks_type_contract::FunctionValueType>(ordinal_types.len()).map_err(|_|novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)?)?).map_err(crate::FragmentCreationError::Creator)?;
+    creation
+        .request_layout(novarocks_scalar_types::owned_resources::layout::arc_layout(
+            std::alloc::Layout::array::<novarocks_scalar_types::FunctionValueType>(
+                ordinal_types.len(),
+            )
+            .map_err(|_| {
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
+            })?,
+        )?)
+        .map_err(crate::FragmentCreationError::Creator)?;
     let ordinal_types = Arc::from(ordinal_types);
     let scope = match temporary.as_mut() {
         Some(temporary) => ScopeLayout::try_new_with_creator_in(
@@ -620,7 +632,7 @@ pub(crate) fn scope_layout<H>(
     Ok(scope)
 }
 
-pub(crate) fn compile_unit<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn compile_unit<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     unit: &novarocks_expression_types::BoundExprSet,
     package: &FragmentPackage,
     scopes: &[ScopeLayout],
@@ -629,7 +641,7 @@ pub(crate) fn compile_unit<H, F: novarocks_type_contract::ValueSchemaCreationFac
     policy: ConstantValidation,
     factory: Option<&F>,
     path_allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Arc<CompiledExprSet>, crate::FragmentCreationError<H>> {
     let environment = EvaluationEnvironment {
@@ -678,7 +690,7 @@ pub(crate) fn compile_unit<H, F: novarocks_type_contract::ValueSchemaCreationFac
 
 pub(crate) fn prepare_calls_with_aggregates<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &FragmentPackage,
     lowered: &LoweredExpressions,
@@ -686,7 +698,7 @@ pub(crate) fn prepare_calls_with_aggregates<
     nodes: &BTreeMap<NodeId, novarocks_local_program::ProgramNodeId>,
     work: &mut CompileCheckpoints<'_>,
     creation: CallCreation<'_, F>,
-    temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<Vec<(ProgramCallSite, PureCallSpecialization)>, crate::FragmentCreationError<H>> {
     let mut tokens = BTreeMap::new();
     crate::aggregate::prepare_aggregate_calls(
@@ -737,7 +749,7 @@ pub(crate) fn prepare_calls_with_aggregates<
     clippy::too_many_arguments,
     reason = "Actual node scopes, source environment and original construction ports remain separate owners"
 )]
-pub(crate) fn compile_node_unit<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+pub(crate) fn compile_node_unit<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     node: &novarocks_physical_plan::PhysicalNode,
     layouts: &[&StaticLayout],
@@ -745,8 +757,8 @@ pub(crate) fn compile_node_unit<H, F: novarocks_type_contract::ValueSchemaCreati
     expressions: &mut LoweredExpressions,
     functions: &PureEngineFunctionCatalog,
     policy: ConstantValidation,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentCreationError<H>> {
@@ -853,7 +865,7 @@ pub(crate) fn compile_node_unit<H, F: novarocks_type_contract::ValueSchemaCreati
 impl LoweredExpressions {
     pub fn completed_units<H>(
         &self,
-        temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Vec<Arc<CompiledExprSet>>, crate::FragmentCreationError<H>> {
         let mut units = Vec::new();

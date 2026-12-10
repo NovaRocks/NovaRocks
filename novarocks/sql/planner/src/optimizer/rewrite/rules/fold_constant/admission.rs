@@ -31,7 +31,7 @@ use novarocks_functions::{
     ConstantValue, KernelDiagnostic, KernelFailure, PreparedNullIfEquality, PreparedPureKernel,
     validate_function_value_type_observed,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, FunctionInstanceState, FunctionValueType,
     PureCompileControl, ValueKind, ValueLogicalType, ValueTypeRef, ValueTypeStorageHold,
     ValueTypeStorageLifetime, arrow_data_types_exact_observed, owned_resources::layout::arc_layout,

@@ -17,7 +17,7 @@
 
 use std::fmt::Write;
 
-use novarocks_type_contract::{TemporalMicros, TemporalValue};
+use novarocks_scalar_types::{TemporalMicros, TemporalValue};
 
 use super::date_field::iso_week_year;
 use crate::{

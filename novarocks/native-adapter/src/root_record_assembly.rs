@@ -97,9 +97,9 @@ impl std::error::Error for RootRecordFramingError {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for RootRecordFramingError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RootRecordFramingError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         match self {
             Self::Write(e) => e.failure_fact(),
             Self::Statistics(e) => e.failure_fact(),

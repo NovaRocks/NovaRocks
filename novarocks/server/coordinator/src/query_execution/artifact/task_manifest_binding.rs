@@ -24,16 +24,17 @@ use std::sync::Arc;
 
 use super::FragmentId;
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
+use novarocks_cluster_types::UniqueId;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::AdmissionEpochCapability;
-use novarocks_execution_contract::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_query::api::{BackendScanWork, PlanScanIdentity};
 use novarocks_query::coordination::{
     AttemptSchedule, ScheduledFrozenUnits, ScheduledScanAssignment,
 };
 use novarocks_spi::connector::CatalogHandle;
-use novarocks_types::UniqueId;
-use novarocks_types::identity::{QueryExecutionId, StageId, WorkerProcessId};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
@@ -255,7 +256,7 @@ pub(crate) struct BoundManifestEdge {
     target_fragment_id: FragmentId,
     target_exchange_node_id: i32,
     partition_kind: BoundManifestPartitionKind,
-    delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     producers: Box<[BoundManifestProducer]>,
     destinations: Box<[TaskIdentity]>,
     sender_count: NonZeroU32,
@@ -282,9 +283,7 @@ impl BoundManifestEdge {
         self.partition_kind
     }
 
-    pub(crate) const fn delivery(
-        &self,
-    ) -> novarocks_execution_contract::ExchangeDeliveryRequirement {
+    pub(crate) const fn delivery(&self) -> novarocks_execution_types::ExchangeDeliveryRequirement {
         self.delivery
     }
 
@@ -398,7 +397,7 @@ impl FrozenAttemptTopology {
 pub(crate) struct TaskManifestBinding {
     execution: QueryExecutionId,
     topology_revision: u64,
-    catalog_management_mode: Option<novarocks_execution_contract::CatalogManagementMode>,
+    catalog_management_mode: Option<novarocks_execution_types::CatalogManagementMode>,
     eligible_backends: Box<[WorkerProcessId]>,
     compiled_template: RequestBoundTemplate,
     tasks: Box<[BoundManifestTask]>,
@@ -509,7 +508,7 @@ impl TaskManifestBinding {
     #[cfg(test)]
     pub(crate) fn protocol_fixture_for_test(
         execution: QueryExecutionId,
-        coordinator: novarocks_types::CoordinatorProcessId,
+        coordinator: novarocks_cluster_types::CoordinatorProcessId,
         schedule: &crate::query_execution::schedule::SchedulingPlan,
         edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
@@ -535,7 +534,7 @@ impl TaskManifestBinding {
     #[cfg(test)]
     pub(crate) fn protocol_fixture_with_topology_for_test(
         execution: QueryExecutionId,
-        coordinator: novarocks_types::CoordinatorProcessId,
+        coordinator: novarocks_cluster_types::CoordinatorProcessId,
         schedule: &crate::query_execution::schedule::SchedulingPlan,
         edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
@@ -543,7 +542,7 @@ impl TaskManifestBinding {
             FragmentId,
             std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
         >,
-        descriptors: &BTreeMap<usize, novarocks_execution_contract::WorkerProcessDescriptor>,
+        descriptors: &BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>,
     ) -> Result<Self, DistributedQueryError> {
         let (template, scheduled, topology) = protocol_fixture_inputs(
             execution,
@@ -571,7 +570,7 @@ impl TaskManifestBinding {
             FragmentId,
             std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
         >,
-        descriptors: &BTreeMap<usize, novarocks_execution_contract::WorkerProcessDescriptor>,
+        descriptors: &BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>,
     ) -> Result<Self, DistributedQueryError> {
         let (template, topology) = protocol_fixture_material(
             actual.execution(),
@@ -591,7 +590,7 @@ impl TaskManifestBinding {
     #[cfg(test)]
     pub(crate) fn protocol_missing_backend_for_test(
         execution: QueryExecutionId,
-        coordinator: novarocks_types::CoordinatorProcessId,
+        coordinator: novarocks_cluster_types::CoordinatorProcessId,
         schedule: &crate::query_execution::schedule::SchedulingPlan,
         edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
         processes: &BTreeMap<usize, WorkerProcessId>,
@@ -932,7 +931,7 @@ impl TaskManifestBinding {
 
     pub(crate) const fn catalog_management_mode(
         &self,
-    ) -> Option<novarocks_execution_contract::CatalogManagementMode> {
+    ) -> Option<novarocks_execution_types::CatalogManagementMode> {
         self.catalog_management_mode
     }
 
@@ -1226,7 +1225,7 @@ enum PreparedScanSource {
 #[derive(Clone, Copy, Debug)]
 struct PreparedEdgeFacts {
     partition_kind: BoundManifestPartitionKind,
-    delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 }
 
 #[derive(Debug)]
@@ -1773,7 +1772,7 @@ fn validate_schedule_execution(
 #[cfg(test)]
 fn protocol_fixture_inputs(
     execution: QueryExecutionId,
-    coordinator: novarocks_types::CoordinatorProcessId,
+    coordinator: novarocks_cluster_types::CoordinatorProcessId,
     schedule: &crate::query_execution::schedule::SchedulingPlan,
     edges: &[crate::query_execution::attempt_plan_facts::AttemptEdgeFacts],
     processes: &BTreeMap<usize, WorkerProcessId>,
@@ -1781,7 +1780,7 @@ fn protocol_fixture_inputs(
         FragmentId,
         std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
     >,
-    descriptors: Option<&BTreeMap<usize, novarocks_execution_contract::WorkerProcessDescriptor>>,
+    descriptors: Option<&BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>>,
 ) -> Result<(RequestBoundTemplate, AttemptSchedule, FrozenAttemptTopology), DistributedQueryError> {
     let seal = novarocks_query::api::PlanSeal::Version(
         novarocks_physical_plan::PlanVersionId::try_new([9; 16])
@@ -1841,7 +1840,7 @@ fn protocol_fixture_material(
         FragmentId,
         std::sync::Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
     >,
-    descriptors: Option<&BTreeMap<usize, novarocks_execution_contract::WorkerProcessDescriptor>>,
+    descriptors: Option<&BTreeMap<usize, novarocks_execution_types::WorkerProcessDescriptor>>,
 ) -> Result<(RequestBoundTemplate, FrozenAttemptTopology), DistributedQueryError> {
     use super::submission::{SubmissionFragmentFacts, SubmissionFragmentRole, SubmissionPlanFacts};
     use crate::query_execution::fragment_scheduling::{
@@ -1966,26 +1965,23 @@ fn protocol_fixture_material(
                 });
                 let control_endpoint = RuntimeEndpoint::new("127.0.0.1", 11000 + index as i32)
                     .expect("declared protocol control endpoint");
-                let descriptor = novarocks_execution_contract::WorkerProcessDescriptor::try_new(
+                let descriptor = novarocks_execution_types::WorkerProcessDescriptor::try_new(
                     process,
                     endpoint,
                     control_endpoint.clone(),
                     "test-deployment",
                     "test-build",
-                    novarocks_execution_contract::membership::NodeVersion::try_new(
-                        "novarocks-test",
-                    )
-                    .unwrap(),
+                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
                     4096,
                     Some(
-                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                             .unwrap(),
                     ),
                 )
                 .map_err(|error| contract_error(error.to_string()))?;
                 descriptor
                     .with_bounded_root_support(
-                        novarocks_execution_contract::result_support::BoundedRootSupport::new(
+                        novarocks_execution_types::result_support::BoundedRootSupport::new(
                             control_endpoint,
                             novarocks_result_types::RootProfileId::V1,
                         ),
@@ -2013,15 +2009,13 @@ mod tests {
     use crate::query_execution::completion_facts::test_support::FinalPlanCompletionDriverTestExt;
     use std::num::{NonZeroU32, NonZeroUsize};
 
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution::task_execution::AdmissionEpochCapability;
-    use novarocks_execution_contract::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
-    use novarocks_execution_contract::{RuntimeEndpoint, WorkerProcessDescriptor};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_query::api::{PlanScanIdentity, PlanSeal};
-    use novarocks_types::UniqueId;
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
 
     use super::{
         BoundManifestFrozenUnits, BoundManifestPartitionKind, FrozenAttemptTopology,
@@ -2136,10 +2130,9 @@ mod tests {
                 .expect("valid control endpoint"),
             "test-deployment",
             "test-build",
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             4096,
-            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("valid descriptor");
         LiveWorkerTarget::new(
@@ -2319,7 +2312,7 @@ mod tests {
 
     fn full_bind_supported(target: LiveWorkerTarget) -> LiveWorkerTarget {
         let descriptor = target.descriptor().clone();
-        let support = novarocks_execution_contract::result_support::BoundedRootSupport::new(
+        let support = novarocks_execution_types::result_support::BoundedRootSupport::new(
             descriptor.control_endpoint().clone(),
             novarocks_result_types::RootProfileId::V1,
         );
@@ -2678,7 +2671,7 @@ mod tests {
         let legacy = live_target(0, WorkerProcessId::new_v7(), 19010);
         let supported = live_target(1, WorkerProcessId::new_v7(), 19011);
         let descriptor = supported.descriptor().clone();
-        let support = novarocks_execution_contract::result_support::BoundedRootSupport::new(
+        let support = novarocks_execution_types::result_support::BoundedRootSupport::new(
             descriptor.control_endpoint().clone(),
             novarocks_result_types::RootProfileId::V1,
         );
@@ -2955,8 +2948,7 @@ mod tests {
                 (source, target, exchange),
                 super::PreparedEdgeFacts {
                     partition_kind: BoundManifestPartitionKind::Hash,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 },
             )]
             .into_iter()
@@ -3038,7 +3030,7 @@ mod tests {
                     super::PreparedEdgeFacts {
                         partition_kind: BoundManifestPartitionKind::Hash,
                         delivery:
-                            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     },
                 ),
                 (
@@ -3046,7 +3038,7 @@ mod tests {
                     super::PreparedEdgeFacts {
                         partition_kind: BoundManifestPartitionKind::Hash,
                         delivery:
-                            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     },
                 ),
             ]
@@ -3135,7 +3127,7 @@ mod tests {
             let root = TaskIdentity::new(
                 execution,
                 StageId::new(77).unwrap(),
-                novarocks_types::TaskId::new(91).unwrap(),
+                novarocks_execution_types::TaskId::new(91).unwrap(),
                 root_backend,
             );
             let edges = writers
@@ -3147,8 +3139,7 @@ mod tests {
                     target_fragment_id: 77,
                     target_exchange_node_id: 0,
                     partition_kind: BoundManifestPartitionKind::Unpartitioned,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     producers: vec![super::BoundManifestProducer {
                         task: writer.task(),
                         sender_ordinal: 0,
@@ -3341,10 +3332,9 @@ mod tests {
             RuntimeEndpoint::new("CONTROL.EXAMPLE", 443).unwrap(),
             "test-deployment",
             "test-build",
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             4096,
-            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
         let selected = full_bind_supported(LiveWorkerTarget::new(

@@ -22,7 +22,7 @@ use std::{fmt, sync::Arc};
 
 #[cfg(test)]
 use arrow_array::new_empty_array;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, ExpressionEffectContext, FunctionIntrinsicRowError, PureCompileControl,
 };
 
@@ -240,7 +240,7 @@ fn specialize_once_core<
 ) -> Result<HigherOrderSpecialization, E> {
     control
         .checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )
         .map_err(FunctionSpecializationFailure::Control)?;
@@ -284,7 +284,7 @@ fn specialize_once_core<
     }
     control
         .checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )
         .map_err(FunctionSpecializationFailure::Control)?;
@@ -639,7 +639,7 @@ fn validate_output(
     if !values
         .selection()
         .same_rows_observed(selection, || work.step())?
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             values.values().data_type(),
             contract.result_type().data_type(),
             || work.step(),

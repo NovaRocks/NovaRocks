@@ -46,7 +46,7 @@ impl Rule for PushTopNThroughJoin {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -99,7 +99,7 @@ impl Rule for PushTopNThroughJoin {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -333,7 +333,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         }
@@ -396,24 +396,24 @@ mod tests {
     fn eq_condition(memo: &mut Memo, left: u32, right: u32) -> crate::optimizer::scalar::ScalarId {
         let left = memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId(left)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let right = memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId(right)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         memo.scalars.test_intern_operator(
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
     fn sort_key(memo: &mut Memo, id: u32) -> ScalarSortKey {
         let expr = memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         ScalarSortKey {
             expr,
@@ -426,17 +426,17 @@ mod tests {
     fn binary_sort_key(memo: &mut Memo, left: u32, right: u32) -> ScalarSortKey {
         let left = memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId(left)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let right = memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId(right)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let expr = memo.scalars.test_intern_operator(
             BinOp::Add,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         ScalarSortKey {
             expr,
@@ -456,7 +456,7 @@ mod tests {
             .map(|(input_id, output_id, name)| {
                 let expr = memo.scalars.intern(
                     ScalarNode::ColumnRef(ColumnId(*input_id)),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
                 );
                 ScalarProjectItem {
                     expr,
@@ -1073,35 +1073,35 @@ mod tests {
 
     fn checked_decimal_join_condition(
         memo: &mut Memo,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> crate::optimizer::scalar::ScalarId {
         let equality = eq_condition(memo, 1, 2);
         let source = memo.scalars.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let cast = memo.scalars.intern(
             ScalarNode::Cast {
                 cast_mode: Some(match policy {
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull => {
-                        novarocks_type_contract::TrinoCastMode::Try
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull => {
+                        novarocks_scalar_types::TrinoCastMode::Try
                     }
-                    novarocks_type_contract::DecimalOverflowPolicy::ReportError => {
-                        novarocks_type_contract::TrinoCastMode::Explicit
+                    novarocks_scalar_types::DecimalOverflowPolicy::ReportError => {
+                        novarocks_scalar_types::TrinoCastMode::Explicit
                     }
                 }),
                 child: source,
                 target: DataType::Decimal128(2, 0),
                 decimal_overflow_policy: policy,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(2, 0), true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(2, 0), true),
         );
         let checked = memo.scalars.intern(
             ScalarNode::IsNull {
                 child: cast,
                 negated: true,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
         memo.scalars.intern(
             ScalarNode::BooleanConnective {
@@ -1109,13 +1109,13 @@ mod tests {
                 op: crate::common::BooleanOp::And,
                 right: checked,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         )
     }
 
     #[test]
     fn throwing_outer_join_condition_prevents_topn_input_reduction() {
-        use novarocks_type_contract::DecimalOverflowPolicy as Policy;
+        use novarocks_scalar_types::DecimalOverflowPolicy as Policy;
         for policy in [Policy::OutputNull, Policy::ReportError] {
             let mut memo = Memo::new();
             let left = values_group(&mut memo, &[1]);
@@ -1162,7 +1162,7 @@ mod tests {
 
     #[test]
     fn bound_outer_join_rule_preserves_throwing_condition_domain() {
-        use novarocks_type_contract::DecimalOverflowPolicy as Policy;
+        use novarocks_scalar_types::DecimalOverflowPolicy as Policy;
         for policy in [Policy::OutputNull, Policy::ReportError] {
             let mut memo = Memo::new();
             let left = values_group(&mut memo, &[1]);

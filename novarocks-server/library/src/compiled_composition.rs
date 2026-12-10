@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn collection_lambda_overloads_are_installed_in_the_production_seal() {
         use novarocks_functions::{FunctionIntrinsicRowError, PureKernelAbi};
-        use novarocks_type_contract::{ArgumentControl, EvaluationDemand, FunctionNullBehavior};
+        use novarocks_scalar_types::{ArgumentControl, EvaluationDemand, FunctionNullBehavior};
 
         let function_set = compose_process_function_set().unwrap();
         let seal = seal_pure_catalog(function_set.catalog()).unwrap();

@@ -901,7 +901,7 @@ mod tests {
         assert!(error.message.contains("projection unavailable"));
     }
     struct CompileFailureSession {
-        control: novarocks_type_contract::CompileControlError,
+        control: novarocks_scalar_types::CompileControlError,
         execution_failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,
         abort_fails: bool,
         calls: Arc<Mutex<Vec<&'static str>>>,
@@ -955,7 +955,7 @@ mod tests {
 
     #[tokio::test]
     async fn cohort_compilation_failure_aborts_once_and_retains_cause_and_disposition() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         for control in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -990,7 +990,7 @@ mod tests {
     #[tokio::test]
     async fn cohort_selected_failure_survives_abort_without_changing_publication_state_or_tail() {
         let input = novarocks_query::session_error::QueryServiceError::from_compile_control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         )
         .execution_failure()
         .unwrap()
@@ -998,7 +998,7 @@ mod tests {
         for abort_fails in [false, true] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let session = CompileFailureSession {
-                control: novarocks_type_contract::CompileControlError::ResourceExhausted,
+                control: novarocks_scalar_types::CompileControlError::ResourceExhausted,
                 execution_failure: Some(input.clone()),
                 abort_fails,
                 calls: calls.clone(),

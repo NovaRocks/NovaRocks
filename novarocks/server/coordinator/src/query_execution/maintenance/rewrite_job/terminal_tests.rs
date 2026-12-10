@@ -17,7 +17,7 @@
 
 use super::*;
 use novarocks_coordination_types::ExecutionEffect;
-use novarocks_execution_contract::failure::FailureProjection;
+use novarocks_execution_types::failure::FailureProjection;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_table_maintenance::{
     activity::MaintenanceActivityFamily,
@@ -77,7 +77,7 @@ impl DistributedRewriteSession for ProviderSession {
                 return Err(TerminalError::failed("original logical stop observation")
                     .with_execution_failure(Some(ExecutionFailureInput::new(
                         QueryFailureReason::LogicalOwnerStopped.failure_fact(),
-                        novarocks_execution_contract::SafeDetail::truncating(
+                        novarocks_execution_types::SafeDetail::truncating(
                             "original logical stop observation",
                         ),
                         ExecutionFailureSite::Coordinator,
@@ -298,7 +298,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
         assert_eq!(error.state, MaintenanceJobState::CommitUnknown);
         assert_eq!(
             error.execution_failure.as_ref().unwrap().fact().evidence(),
-            novarocks_execution_contract::failure::FailureEvidence::StopObservation
+            novarocks_execution_types::failure::FailureEvidence::StopObservation
         );
     }
     let terminal = select_product_terminal(result, &mut selected, &mut stopped, Some(effect));
@@ -370,14 +370,14 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
 #[tokio::test]
 async fn originating_mutation_failure_keeps_one_cause_through_product_and_statement() {
     use novarocks_failure_types::SharedFailureCause;
+    use novarocks_scalar_types::{
+        CompileControlError, owned_resources::layout::LayoutResourceError,
+    };
     use novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion;
     use novarocks_spi::connector::{
         ConnectorError, ConnectorMutationFailure, ConnectorWriteAbortOutcome,
         ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
         LakePublicationFamily, LakePublicationId, LakePublicationTarget,
-    };
-    use novarocks_type_contract::{
-        CompileControlError, owned_resources::layout::LayoutResourceError,
     };
     let control =
         CompileControlError::Source(SharedFailureCause::new(LayoutResourceError::Arithmetic));

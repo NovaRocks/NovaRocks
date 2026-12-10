@@ -22,8 +22,8 @@
 use super::predicate::{decode_domain, encode_domain};
 use crate::{FieldPath, FieldPathSegment, ProtocolError, ProtocolErrorKind};
 use novarocks_proto::connector_read as dto;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use novarocks_spi::connector::read_stack::{ConnectorValue, Domain, Range};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, fmt};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -177,7 +177,7 @@ fn decode_scalar(raw: &dto::Value, f: &mut DomainResourceFacts) -> Result<bool, 
     };
     f.scalar(bytes)?;
     if arc {
-        use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+        use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
         let layout = arc_layout(layout::<u8>(bytes)?).map_err(|e| match e {
             LayoutResourceError::SourceModel => {
                 DomainCodecError::SourceModel("Domain Arc source profile is unsupported")
@@ -255,7 +255,7 @@ fn decode_facts_core(
     admit: &mut impl FnMut(&DomainResourceFacts) -> Result<(), CompileControlError>,
     observe: &mut impl FnMut() -> Result<(), CompileControlError>,
 ) -> Result<DomainResourceFacts, DomainCodecError> {
-    if !novarocks_type_contract::owned_resources::profile::LOCKED_TOOLCHAIN {
+    if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
         return Err(DomainCodecError::SourceModel(
             "Domain sort source profile is unsupported",
         ));
@@ -343,9 +343,9 @@ pub fn decode_domain_observed(
 #[cfg(test)]
 mod tests;
 
-impl novarocks_execution_contract::failure::FailureProjection for DomainCodecError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for DomainCodecError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Protocol(source) => source.failure_fact(),

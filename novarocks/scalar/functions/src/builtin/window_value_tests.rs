@@ -23,7 +23,7 @@ use arrow_array::{
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     ExpressionUseId, FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior,
     PureCompileControl, SemanticParameters, WindowBound, WindowFrame, WindowFrameExclusion,
@@ -90,9 +90,9 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     )
 }
 struct Fixture {
@@ -504,7 +504,7 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
         ));
         assert_eq!(*frozen.contract().options(), options);
         assert!(frozen.contract().result_type().nullable());
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             frozen.contract().result_type().data_type(),
             values.data_type()
         ));
@@ -527,7 +527,7 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
             actual.nulls().unwrap().iter().collect::<Vec<_>>(),
             [true, false, true]
         );
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             actual.data_type(),
             values.data_type()
         ));

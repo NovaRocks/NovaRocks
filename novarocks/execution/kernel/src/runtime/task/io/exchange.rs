@@ -1,8 +1,8 @@
 //! Host-owned asynchronous transport boundary for exact Exchange units.
 
 use crate::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution_contract::ExchangeStreamIdentity;
-use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts;
+use novarocks_execution_types::ExchangeStreamIdentity;
+use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts;
 
 /// A read-only copy of receiver close facts accepted by the original sender's
 /// complete merge. This grants no delivery, capacity, custody or exit authority.
@@ -111,9 +111,9 @@ pub(crate) mod test_support {
     use crate::runtime::task::io::{
         ExchangeReceiverKey, ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
     };
-    use novarocks_execution_contract::{ExchangeSource, FragmentNodeId, TaskIdentity};
-    use novarocks_types::UniqueId;
-    use novarocks_types::identity::{StageId, TaskId};
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
+    use novarocks_execution_types::{StageId, TaskId};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -133,7 +133,7 @@ pub(crate) mod test_support {
                 Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime.clone()));
             let transport = UnitLoopback::new(port.clone());
             let base = crate::runtime::task_control::test_support::Owner::new()
-                .view(novarocks_execution_contract::TaskFailurePhase::Execution)
+                .view(novarocks_execution_types::TaskFailurePhase::Execution)
                 .identity();
             Arc::new(Self {
                 runtime,
@@ -156,7 +156,7 @@ pub(crate) mod test_support {
             );
             let owner = crate::runtime::task_control::test_support::owner_for(identity);
             let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
-                owner.view(novarocks_execution_contract::TaskFailurePhase::Execution),
+                owner.view(novarocks_execution_types::TaskFailurePhase::Execution),
             )));
             let tracker =
                 crate::runtime::mem_tracker::MemTracker::new_root("compiled Unit fixture Task");
@@ -220,7 +220,7 @@ pub(crate) mod test_support {
                     key,
                     streams,
                     self.state(key.task_key).error_state().clone(),
-                    novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+                    novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                         as u64,
                     None,
                 )
@@ -526,7 +526,7 @@ mod tests {
     use super::test_support::Fixture;
     use crate::runtime::task::io::exchange_unit::ExchangeDemandEntry;
     use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
-    use novarocks_types::UniqueId;
+    use novarocks_cluster_types::UniqueId;
 
     #[test]
     fn eos_uses_exact_source_identity_when_legacy_sender_fields_collide() {

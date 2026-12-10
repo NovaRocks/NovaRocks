@@ -27,7 +27,7 @@ use arrow_array::{
     types::{Decimal128Type, validate_decimal_precision_and_scale},
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 use crate::{
     EvaluatedArgument, FunctionArgumentType, FunctionValueType, KernelEvaluationControl,

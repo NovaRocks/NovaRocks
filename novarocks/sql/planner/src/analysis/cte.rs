@@ -22,8 +22,8 @@
 
 use super::{AnalyzedOutputField as OutputColumn, ResolvedQuery};
 use crate::analyze_error::AnalyzeError;
+use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::Span;
-use novarocks_type_contract::CompileControlError;
 use std::sync::Arc;
 
 /// Unique identifier for a CTE within a query.

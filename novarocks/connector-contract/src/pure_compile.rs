@@ -18,7 +18,7 @@
 //! Typed private-provider failures at the pure compilation boundary. Control
 //! failures must not be erased into provider diagnostics or row-data errors.
 
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::{error::Error, fmt};
 
 #[derive(Debug)]

@@ -350,7 +350,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _binding: &novarocks_functions::ResolvedFunctionBinding,
         _lifecycle: novarocks_functions::PureCallLifecycle,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         Ok(())
     }
@@ -362,7 +362,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         binding: &novarocks_functions::ResolvedFunctionBinding,
         _arguments: &[novarocks_functions::FunctionArgument],
         lifecycle: novarocks_functions::PureCallLifecycle,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         self.admit_bound_lifecycle_observed(binding, lifecycle, control)
     }
@@ -372,7 +372,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn scalar_time_dependencies(
         &self,
         _binding: &novarocks_functions::ResolvedFunctionBinding,
-    ) -> &[novarocks_type_contract::SemanticParameterKey] {
+    ) -> &[novarocks_scalar_types::SemanticParameterKey] {
         &[]
     }
 
@@ -381,9 +381,9 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn admit_bound_environment_observed(
         &self,
         _binding: &novarocks_functions::ResolvedFunctionBinding,
-        _environment: &[novarocks_type_contract::SemanticParameterRef],
-        _parameters: &novarocks_type_contract::SemanticParameters,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _environment: &[novarocks_scalar_types::SemanticParameterRef],
+        _parameters: &novarocks_scalar_types::SemanticParameters,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         Ok(())
     }
@@ -393,7 +393,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn admit_authored_environment_observed(
         &self,
         _binding: &crate::binding::SqlFunctionBinding,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         Ok(())
     }
@@ -423,7 +423,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     #[doc(hidden)]
     fn snapshot_for_description(
         &self,
-        parameters: Arc<[novarocks_constant_contract::ConstantBackingIdentity]>,
+        parameters: Arc<[novarocks_constant_types::ConstantBackingIdentity]>,
     ) -> Arc<dyn SqlFunctionCatalog> {
         scalar_presence_catalog::scope_description(self.snapshot(), parameters)
     }
@@ -436,14 +436,14 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _kind: novarocks_functions::FunctionKind,
         _overload: &novarocks_functions::FunctionOverloadId,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         Arc<novarocks_functions::FunctionBindingSelection>,
         novarocks_functions::FunctionBindingError,
     > {
-        let work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         )?;
         work.finish()?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -458,14 +458,14 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _function_id: &novarocks_functions::FunctionId,
         _kind: novarocks_functions::FunctionKind,
         _overload: &novarocks_functions::FunctionOverloadId,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureOverloadDeclaration<'a>,
         novarocks_functions::FunctionSpecializationFailure,
     > {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(novarocks_functions::FunctionSpecializationFailure::Control)?;
@@ -484,14 +484,14 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _input: novarocks_functions::CallEffectInput<'_>,
         _selected: Arc<novarocks_functions::FunctionBindingSelection>,
         _options: novarocks_functions::PureCallPreparation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::PureCallSpecialization,
         novarocks_functions::FunctionSpecializationFailure,
     > {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(novarocks_functions::FunctionSpecializationFailure::Control)?;
@@ -506,7 +506,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionSignature,
         novarocks_functions::FunctionResolutionError,
@@ -518,7 +518,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<bool, novarocks_functions::FunctionResolutionError> {
         use novarocks_functions::FunctionResolutionError;
         match self.resolve_scalar_signature(name, arg_types, control) {
@@ -532,13 +532,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -552,13 +552,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _ordinary: &novarocks_functions::FunctionArgument,
         _lambda_ordinal: usize,
         _lambda_arity: usize,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::HigherOrderBindingCandidate,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -569,13 +569,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _candidate: &novarocks_functions::HigherOrderBindingCandidate,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -584,15 +584,15 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     /// The grammar has already identified this closed built-in operator.
     fn resolve_scalar_operator_binding(
         &self,
-        _operator: novarocks_type_contract::OperatorFunction,
+        _operator: novarocks_scalar_types::OperatorFunction,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -603,13 +603,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _function: &novarocks_functions::FunctionId,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -621,13 +621,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _function: &novarocks_functions::FunctionId,
         _overload: &novarocks_functions::FunctionOverloadId,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -639,13 +639,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
         _expected: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -655,13 +655,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _argument: &novarocks_functions::FunctionArgument,
         _target: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -671,13 +671,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _argument: &novarocks_functions::FunctionArgument,
         _target: &novarocks_functions::FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -687,13 +687,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn resolve_json_canonical_key_binding(
         &self,
         _argument: &novarocks_functions::FunctionArgument,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -703,13 +703,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn resolve_json_canonical_key_view_binding(
         &self,
         _argument: &novarocks_functions::FunctionArgument,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -719,13 +719,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -736,7 +736,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         original: &novarocks_functions::ResolvedFunctionBinding,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -768,13 +768,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _name: &str,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -791,13 +791,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         _aggregate: novarocks_functions::aggregate_types::DistinctAggregate,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -808,13 +808,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         _name: &str,
         _logical_argument_count: usize,
         _arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         Err(novarocks_functions::FunctionBindingError::MissingBindingDeclaration)
@@ -825,7 +825,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         name: &str,
         logical_argument_count: usize,
         arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedFunctionBinding,
         novarocks_functions::FunctionBindingError,
@@ -837,7 +837,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -851,13 +851,13 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         name: &str,
         logical_arg_types: &[arrow::datatypes::DataType],
         update_arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
     > {
         control.checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )?;
         if logical_arg_types != update_arg_types {
@@ -872,7 +872,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         &self,
         name: &str,
         arg_types: &[arrow::datatypes::DataType],
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
@@ -895,7 +895,7 @@ pub(crate) mod selected_scalar_call;
 /// Kernel strings are not interpreted to infer a control category.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SqlConstantEvaluationError {
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
     Constant(novarocks_functions::ConstantError),
     Source(novarocks_failure_types::SharedFailureCause),
     /// An outer evaluator failure is fatal even when its producer fact is Data.
@@ -918,8 +918,8 @@ impl SqlConstantEvaluationError {
     }
 }
 
-impl From<novarocks_type_contract::CompileControlError> for SqlConstantEvaluationError {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for SqlConstantEvaluationError {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Control(error)
     }
 }
@@ -933,8 +933,8 @@ impl From<novarocks_functions::ConstantError> for SqlConstantEvaluationError {
     }
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for SqlConstantEvaluationError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for SqlConstantEvaluationError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::from_domain(error)
     }
 }
@@ -1078,7 +1078,7 @@ impl SqlStatementInput {
     pub fn query_with_expression_constants(
         query: Box<novarocks_sql_parser::ast::Query>,
         constants: SqlExpressionConstants,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, SqlCompileError> {
         let source = materialized_values::MaterializedValues::try_new_expressions(
             &query, constants, control,
@@ -1161,10 +1161,10 @@ pub type SqlFinalPlanObserver = dyn Fn(SqlFinalPlanEvent) + Send + Sync;
 
 /// Creates an optional path fold's opaque allocation host from original statement custody.
 pub type SqlJsonPathFoldAllocator = dyn Fn(
-        &dyn novarocks_type_contract::PureCompileControl,
+        &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         Arc<dyn novarocks_functions::AggregateStateAllocator>,
-        novarocks_type_contract::CompileControlError,
+        novarocks_scalar_types::CompileControlError,
     > + Send
     + Sync;
 
@@ -1250,9 +1250,9 @@ impl SqlCompileControl {
         self.fold_dependency_observer.as_ref()
     }
     pub(crate) fn check(&self) -> Result<(), SqlCompileError> {
-        novarocks_type_contract::PureCompileControl::checkpoint(
+        novarocks_scalar_types::PureCompileControl::checkpoint(
             self,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             0,
         )
         .map_err(Self::compile_error)
@@ -1262,29 +1262,29 @@ impl SqlCompileControl {
         self.deadline
     }
 
-    fn compile_error(error: novarocks_type_contract::CompileControlError) -> SqlCompileError {
+    fn compile_error(error: novarocks_scalar_types::CompileControlError) -> SqlCompileError {
         match error {
-            novarocks_type_contract::CompileControlError::Source(source) => {
+            novarocks_scalar_types::CompileControlError::Source(source) => {
                 SqlCompileError::CompilationSource(source)
             }
-            novarocks_type_contract::CompileControlError::Cancelled => SqlCompileError::Cancelled,
-            novarocks_type_contract::CompileControlError::DeadlineExceeded => {
+            novarocks_scalar_types::CompileControlError::Cancelled => SqlCompileError::Cancelled,
+            novarocks_scalar_types::CompileControlError::DeadlineExceeded => {
                 SqlCompileError::DeadlineExceeded
             }
-            novarocks_type_contract::CompileControlError::ResourceExhausted => {
+            novarocks_scalar_types::CompileControlError::ResourceExhausted => {
                 SqlCompileError::ResourceExhausted
             }
         }
     }
 }
 
-impl novarocks_type_contract::PureCompileControl for SqlCompileControl {
+impl novarocks_scalar_types::PureCompileControl for SqlCompileControl {
     fn checkpoint(
         &self,
-        _phase: novarocks_type_contract::CompilePhase,
+        _phase: novarocks_scalar_types::CompilePhase,
         _work_units: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
-        use novarocks_type_contract::CompileControlError;
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+        use novarocks_scalar_types::CompileControlError;
         // Request control observes the existing cancellation/deadline source.
         // Structural/work admission remains with the operation's policy; no
         // independent optimizer or constant-factory wallet is created here.
@@ -1472,7 +1472,7 @@ pub struct SqlAnalyzedQuery {
     semantic_settings: crate::sql_mode::SqlSemanticSettings,
     /// Policy of the admitted root scope for calls synthesized after analysis.
     /// Existing calls retain their own scope policy in `SqlFunctionBinding`.
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     change_stream: crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor,
     mv_rewrite: mv_rewrite::SqlMvRewriteAnalysis,
     function_catalog: Arc<dyn SqlFunctionCatalog>,
@@ -1722,7 +1722,7 @@ impl SqlAnalyzedQuery {
     pub(crate) fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
         self.constant_policy
     }
-    pub(crate) fn decimal_overflow_policy(&self) -> novarocks_type_contract::DecimalOverflowPolicy {
+    pub(crate) fn decimal_overflow_policy(&self) -> novarocks_scalar_types::DecimalOverflowPolicy {
         self.decimal_overflow_policy
     }
 }
@@ -1777,7 +1777,7 @@ impl<'a> SqlOptimizeRequest<'a> {
         self.analyzed.constant_policy
     }
 
-    pub fn decimal_overflow_policy(&self) -> novarocks_type_contract::DecimalOverflowPolicy {
+    pub fn decimal_overflow_policy(&self) -> novarocks_scalar_types::DecimalOverflowPolicy {
         self.analyzed.decimal_overflow_policy()
     }
 
@@ -2054,11 +2054,11 @@ impl SqlCompileOutput {
         self,
         level: ExplainLevel,
         logical: bool,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<String>, SqlCompileError> {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::LowerProgram,
+            novarocks_scalar_types::CompilePhase::LowerProgram,
         )?;
         let result = match self.kind {
             SqlCompileOutputKind::Logical(output) if logical => {
@@ -2165,8 +2165,8 @@ impl From<novarocks_functions::ConstantError> for SqlCompileError {
     }
 }
 
-impl From<novarocks_type_contract::CompileControlError> for SqlCompileError {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for SqlCompileError {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         SqlCompileControl::compile_error(error)
     }
 }
@@ -2864,7 +2864,7 @@ mod tests {
         assert_eq!(source.failure_fact().reason().code(), 10);
         assert_eq!(
             super::SqlCompileError::from(novarocks_functions::FunctionBindingError::Control(
-                novarocks_type_contract::CompileControlError::Cancelled
+                novarocks_scalar_types::CompileControlError::Cancelled
             )),
             super::SqlCompileError::Cancelled
         );
@@ -2903,7 +2903,7 @@ mod tests {
             &self,
             _name: &str,
             _arg_types: &[arrow::datatypes::DataType],
-            _control: &dyn novarocks_type_contract::PureCompileControl,
+            _control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<crate::functions::ResolvedScalarFunction, crate::functions::ResolveError>
         {
             Err(crate::functions::ResolveError::UnknownFunction)
@@ -2917,7 +2917,7 @@ mod tests {
             &self,
             _name: &str,
             _arg_types: &[arrow::datatypes::DataType],
-            _control: &dyn novarocks_type_contract::PureCompileControl,
+            _control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<novarocks_functions::ResolvedAggregateSignature, crate::functions::ResolveError>
         {
             Err(crate::functions::ResolveError::UnknownFunction)
@@ -2927,7 +2927,7 @@ mod tests {
             &self,
             _name: &str,
             _arg_types: &[arrow::datatypes::DataType],
-            _control: &dyn novarocks_type_contract::PureCompileControl,
+            _control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<novarocks_functions::ResolvedAggregateSignature, crate::functions::ResolveError>
         {
             Err(crate::functions::ResolveError::UnknownFunction)
@@ -2975,7 +2975,7 @@ mod tests {
                 database,
                 crate::planner::table::TableDef {
                     name: table.to_string(),
-                    columns: vec![novarocks_types::schema::ColumnDef {
+                    columns: vec![novarocks_catalog_types::schema::ColumnDef {
                         name: "order_id".to_string(),
                         data_type: arrow::datatypes::DataType::Int64,
                         nullable: false,
@@ -3021,7 +3021,7 @@ mod tests {
 
     #[test]
     fn sql_request_control_is_the_pure_control_observation() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         let cancellation = Arc::new(Cancellation::default());
         let request_control = control(None, &cancellation);
         for units in [0, 256] {
@@ -3047,7 +3047,7 @@ mod tests {
     #[test]
     fn compiler_and_analyzer_control_keep_the_same_original_source() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let raw = LayoutResourceError::SourceModel;
@@ -3068,7 +3068,7 @@ mod tests {
 
     #[test]
     fn analyzer_control_keeps_all_outer_categories_and_semantic_errors() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         for (cause, expected) in [
             (CompileControlError::Cancelled, SqlCompileError::Cancelled),
             (
@@ -3427,7 +3427,7 @@ mod tests {
             SqlCompileOutput,
             ExplainLevel,
             bool,
-            &dyn novarocks_type_contract::PureCompileControl,
+            &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<Vec<String>, SqlCompileError>;
         let _: ExplainLinesFn = SqlCompileOutput::into_explain_lines;
     }
@@ -3563,7 +3563,7 @@ mod tests {
                 "db",
                 crate::planner::table::TableDef {
                     name: "orders".to_string(),
-                    columns: vec![novarocks_types::schema::ColumnDef {
+                    columns: vec![novarocks_catalog_types::schema::ColumnDef {
                         name: "order_id".to_string(),
                         data_type: arrow::datatypes::DataType::Int64,
                         nullable: false,
@@ -3695,11 +3695,11 @@ mod tests {
             assert!(string_item.metadata().as_arc().is_none());
             assert_eq!(
                 result.fields[0].ty.child_at(0).unwrap().logical_type(),
-                novarocks_type_contract::ValueLogicalType::Json
+                novarocks_scalar_types::ValueLogicalType::Json
             );
             assert_eq!(
                 result.fields[1].ty.child_at(0).unwrap().logical_type(),
-                novarocks_type_contract::ValueLogicalType::Physical
+                novarocks_scalar_types::ValueLogicalType::Physical
             );
             // JSON objects cast to VARCHAR are admitted with the complete
             // target schema; actual object values must fail with Data9 at runtime.
@@ -3723,7 +3723,7 @@ mod tests {
                         let source_leaf =
                             source.ty.child_at(0).unwrap_or_else(|| source.ty.clone());
                         if source_leaf.logical_type()
-                            != novarocks_type_contract::ValueLogicalType::Json
+                            != novarocks_scalar_types::ValueLogicalType::Json
                             || expression.ty == source.ty
                         {
                             continue;
@@ -3733,11 +3733,11 @@ mod tests {
                             .child_at(0)
                             .unwrap_or_else(|| expression.ty.clone());
                         json_text_cast_count += 1;
-                        assert_eq!(*mode, novarocks_type_contract::TrinoCastMode::Explicit);
+                        assert_eq!(*mode, novarocks_scalar_types::TrinoCastMode::Explicit);
                         assert_eq!(target, expression.ty.data_type());
                         assert_eq!(
                             result_leaf.logical_type(),
-                            novarocks_type_contract::ValueLogicalType::Physical
+                            novarocks_scalar_types::ValueLogicalType::Physical
                         );
                         assert_eq!(result_leaf.data_type(), &DataType::Utf8View);
                     }
@@ -3859,8 +3859,8 @@ mod tests {
         let output = authored.plan().result_port().unwrap();
         assert_eq!(output.fields.len(), 2);
         for (field, domain) in output.fields.iter().zip([
-            novarocks_type_contract::ValueLogicalType::Json,
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Physical,
         ]) {
             let arrow::datatypes::DataType::List(item) = field.ty.data_type() else {
                 panic!("the original aggregate output must remain a List");
@@ -4156,7 +4156,7 @@ mod tests {
 
     #[test]
     fn analyzed_root_policy_keeps_admitted_override_across_optimize_handoff() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         for (session, sql, expected) in [
             ("32", "SELECT 1", OutputNull),
             (
@@ -4193,10 +4193,10 @@ mod tests {
     fn derived_query_inherits_the_admitted_decimal_policy() {
         use crate::analysis::ExprKind;
         use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
-        use novarocks_type_contract::DecimalOverflowPolicy::OutputNull;
+        use novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
         fn cast_policies(
             node: &LogicalPlanNode,
-            out: &mut Vec<novarocks_type_contract::DecimalOverflowPolicy>,
+            out: &mut Vec<novarocks_scalar_types::DecimalOverflowPolicy>,
         ) {
             if let LogicalPlanKind::Project(project) = &node.kind {
                 for item in &project.items {
@@ -4345,7 +4345,7 @@ mod binding_value_type_source_properties {
         for original in [
             novarocks_functions::ConstantError::Limit("actual owner policy"),
             novarocks_functions::ConstantError::Type(
-                novarocks_type_contract::ValueTypeError::TooDeep,
+                novarocks_scalar_types::ValueTypeError::TooDeep,
             ),
             novarocks_functions::ConstantError::Invalid("memory exhausted"),
         ] {
@@ -4373,8 +4373,8 @@ mod binding_value_type_source_properties {
     #[test]
     fn sql_compilation_keeps_binding_type_source_and_neutral_fact() {
         for original in [
-            novarocks_type_contract::ValueTypeError::TooDeep,
-            novarocks_type_contract::ValueTypeError::UnknownLogicalMetadata,
+            novarocks_scalar_types::ValueTypeError::TooDeep,
+            novarocks_scalar_types::ValueTypeError::UnknownLogicalMetadata,
         ] {
             let error =
                 SqlCompileError::from(novarocks_functions::FunctionBindingError::from(original));
@@ -4385,7 +4385,7 @@ mod binding_value_type_source_properties {
             let mut source: &(dyn Error + 'static) = &error;
             loop {
                 if let Some(actual) =
-                    source.downcast_ref::<novarocks_type_contract::ValueTypeError>()
+                    source.downcast_ref::<novarocks_scalar_types::ValueTypeError>()
                 {
                     assert_eq!(actual, &original);
                     break;

@@ -26,7 +26,7 @@ use crate::{
     PureImplementationId, PureKernelAbi,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CompileCheckpoints, FunctionArgumentType, FunctionArgumentTypes,
     FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,

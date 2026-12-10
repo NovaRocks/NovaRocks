@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -295,7 +295,7 @@ fn canonical_call(
         })?;
     work.step().map_err(compile_failure)?;
     if !exact
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             source.data_type(),
             result.data_type(),
             || work.step().map_err(compile_failure),
@@ -306,7 +306,7 @@ fn canonical_call(
         ));
     }
     let supported = options.frame().is_none_or(|frame| {
-        frame.exclusion == novarocks_type_contract::WindowFrameExclusion::NoOthers
+        frame.exclusion == novarocks_scalar_types::WindowFrameExclusion::NoOthers
     });
     work.step().map_err(compile_failure)?;
     if !supported {

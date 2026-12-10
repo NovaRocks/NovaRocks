@@ -141,7 +141,8 @@ fn foreign_root_wrong_backend_missing_or_extra_projection_field_refuse() {
     assert!(roots_match(&rows, 1, true, true).is_err());
 }
 fn root() -> TaskIdentity {
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(-7, 23), AttemptId::new(2).unwrap()).unwrap(),
         StageId::new(9).unwrap(),

@@ -11,6 +11,8 @@ workspace = true
 [features]
 
 [dependencies]
+novarocks-cluster-types.workspace = true
+novarocks-sql.workspace = true
 novarocks-http-access.workspace = true
 novarocks-control-runtime.workspace = true
 novarocks-value-arrays.workspace = true
@@ -19,10 +21,10 @@ novarocks-resource-contract.workspace = true
 novarocks-transport-io.workspace = true
 novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-rpc-trust.workspace = true
 novarocks-execution.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
 novarocks-physical-plan.workspace = true
@@ -38,7 +40,6 @@ novarocks-proto.workspace = true
 novarocks-spi.workspace = true
 novarocks-secret = { workspace = true }
 novarocks-task-codec.workspace = true
-novarocks-types.workspace = true
 novarocks-worker.workspace = true
 arrow.workspace = true
 arrow-buffer.workspace = true

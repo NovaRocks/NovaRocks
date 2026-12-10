@@ -28,7 +28,7 @@ use novarocks_connector_contract::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
 };
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 
 const PRIOR: usize = 64 * 1024;
@@ -370,23 +370,23 @@ fn value_namespace_exact_type_and_source_binding_refuse_foreign_or_missing_facts
         ValueLogicalType::Json,
     )
     .unwrap();
-    let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
-    let json_child = novarocks_type_contract::ValueTypeRef::try_new(
-        novarocks_type_contract::ValueKind::Nominal(ValueLogicalType::Json),
+    let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
+    let json_child = novarocks_scalar_types::ValueTypeRef::try_new(
+        novarocks_scalar_types::ValueKind::Nominal(ValueLogicalType::Json),
         false,
         storage.clone(),
     )
     .unwrap();
     let nested_json = FunctionValueType::try_from_value(
-        novarocks_type_contract::ValueTypeRef::try_new(
-            novarocks_type_contract::ValueKind::Struct(Box::from([
-                novarocks_type_contract::ValueField::new("child", json_child, storage.clone()),
+        novarocks_scalar_types::ValueTypeRef::try_new(
+            novarocks_scalar_types::ValueKind::Struct(Box::from([
+                novarocks_scalar_types::ValueField::new("child", json_child, storage.clone()),
             ])),
             true,
             storage.clone(),
         )
         .unwrap(),
-        novarocks_type_contract::ValueLayout::try_new(base.data_type(), storage).unwrap(),
+        novarocks_scalar_types::ValueLayout::try_new(base.data_type(), storage).unwrap(),
     )
     .unwrap();
     let roots = [

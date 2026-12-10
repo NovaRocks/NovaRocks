@@ -23,10 +23,10 @@
 use std::collections::BTreeMap;
 
 use crate::query_execution::artifact::FragmentId;
+use novarocks_cluster_types::UniqueId;
 #[cfg(test)]
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
-use novarocks_types::UniqueId;
 
 /// Placement information for one fragment instance.
 #[derive(Clone, Debug)]

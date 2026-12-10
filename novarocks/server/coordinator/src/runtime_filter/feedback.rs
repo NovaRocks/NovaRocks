@@ -3,15 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::QueryId;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
 use novarocks_spi::connector::read_stack::{
     Bound, ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot, ConnectorValue, Domain,
     Range, TupleDomain, ValueSet,
 };
-use novarocks_types::{QueryId, UniqueId, WorkerProcessId};
 
 use crate::query_execution::attempt_initialization::DeferredScopeBinding;
 use crate::query_execution::split_assignment::ScanNodeKey;
@@ -833,9 +834,10 @@ fn connector_values(
 mod tests {
     mod original_feedback;
     use arrow::datatypes::DataType;
+    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
     use novarocks_execution::runtime_filter::contribution::ValueDomainDelta;
+    use novarocks_execution_types::QueryId;
     use novarocks_proto_codec::lifecycle::AttemptId;
-    use novarocks_types::{QueryId, UniqueId, WorkerProcessId};
 
     use super::super::install_encoder::{
         CoordinatorRuntimeFilterFeedbackChannel, CoordinatorRuntimeFilterFeedbackPublisherOwner,
@@ -879,7 +881,7 @@ mod tests {
 
     #[test]
     fn required_scope_accepts_only_the_frozen_producer_and_never_changes_outcome() {
-        use novarocks_types::{StageId, TaskId};
+        use novarocks_execution_types::{StageId, TaskId};
 
         let execution = execution_id();
         let process = WorkerProcessId::new_v7();

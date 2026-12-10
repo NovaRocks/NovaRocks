@@ -21,8 +21,8 @@ use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::refresh::target::IcebergMvTarget;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use crate::mv::domain::storage_observation::{MvRefreshBaseObservation, MvSourceSchemaObservation};
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_spi::connector::*;
-use novarocks_types::naming::TableIdentity;
 
 /// Pure/domain failures keep their original category. Provider and repository
 /// failures retain the actual typed cause through the same preparation result.

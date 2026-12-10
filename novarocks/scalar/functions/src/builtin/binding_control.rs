@@ -20,7 +20,7 @@ use crate::{
     FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionBindingRequest,
     FunctionBindingSelection, FunctionResultType, FunctionValueType, KernelFailure,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
@@ -225,15 +225,15 @@ pub(super) fn scalar_types<'a>(
 pub(super) fn argument_types(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<novarocks_type_contract::FunctionArgumentTypes, FunctionBindingError> {
+) -> Result<novarocks_scalar_types::FunctionArgumentTypes, FunctionBindingError> {
     argument_types_with_creation::<std::convert::Infallible>(request, work, None)
         .map_err(crate::FunctionBindingCreationFailure::into_pure)
 }
 pub(super) fn argument_types_with_creation<H>(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
-) -> Result<novarocks_type_contract::FunctionArgumentTypes, crate::FunctionBindingCreationFailure<H>>
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+) -> Result<novarocks_scalar_types::FunctionArgumentTypes, crate::FunctionBindingCreationFailure<H>>
 {
     super::scalar_construction::with_binding_creation(
         super::scalar_construction::borrow_creator(&mut creation),

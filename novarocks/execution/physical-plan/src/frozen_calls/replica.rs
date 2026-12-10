@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{BoundExprSet, Distribution, RootOrdinal};
-use novarocks_type_contract::{ExpressionUseId, FunctionInstanceState, FunctionVolatility};
+use novarocks_scalar_types::{ExpressionUseId, FunctionInstanceState, FunctionVolatility};
 
 // One criterion for both claimed-broadcast validation and the private
 // occurrence property proof. Relational lifecycle state is not scalar state;

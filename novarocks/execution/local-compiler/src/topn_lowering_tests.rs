@@ -25,7 +25,7 @@ use novarocks_physical_plan::NodeKind;
 use novarocks_physical_plan::{
     NullOrdering, SortDirection, SortExpr, SortMode, TopNPhase, TopNSequenceId,
 };
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 fn compile(
     package: Arc<FragmentPackage>,
@@ -800,7 +800,7 @@ fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
         *reduction = novarocks_physical_plan::TopNReduction::GroupedStates {
             group_by: Box::default(),
             calls: Box::default(),
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+            comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         };
         assert!(matches!(
             lower_topn(&node, ProgramNodeId::new(0), layout, &ids, &Control::good()),
@@ -829,7 +829,7 @@ mod scan_split {
         KernelAbiVersion, LocalProgram, LocalSortMode, ProgramNodeKind, StaticSinkProgram,
     };
     use novarocks_physical_plan::*;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
     };
     use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
@@ -1341,7 +1341,7 @@ fn grouped_topn_refuses_invalid_phase_offset_and_empty_keys_before_construction(
                 Box::from([(expr, value)])
             },
             calls: Box::default(),
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+            comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         };
         assert!(matches!(
             crate::topn::admit_grouped_topn_shape(&node),
@@ -1355,8 +1355,8 @@ fn grouped_topn_refuses_invalid_phase_offset_and_empty_keys_before_construction(
         let mut opaque = |_| -> Result<(), std::convert::Infallible> {
             panic!("reject the invalid contract before constructing values")
         };
-        let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -1412,9 +1412,9 @@ fn grouped_topn_rejects_a_key_outside_the_partition_domain() {
     let Some(value) = definition.kind.input_value() else {
         unreachable!()
     };
-    let comparator = novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1;
+    let comparator = novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1;
     assert!(
-        !novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1
+        !novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1
             .supports_partition_value_type(&definition.ty)
     );
     assert!(!novarocks_physical_plan::grouped_state_topn_key_supported(
@@ -1433,8 +1433,8 @@ fn grouped_topn_rejects_a_key_outside_the_partition_domain() {
         |_| -> Result<(), std::convert::Infallible> { panic!("reject before value construction") };
     let mut opaque =
         |_| -> Result<(), std::convert::Infallible> { panic!("reject before value construction") };
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut opaque,
     );
@@ -1443,7 +1443,7 @@ fn grouped_topn_rejects_a_key_outside_the_partition_domain() {
         &node,
         ProgramNodeId::new(0),
         &BTreeMap::new(),
-        &[novarocks_types::SlotId(0)],
+        &[novarocks_local_program::SlotId(0)],
         &Control::good(),
         &mut creation,
     )

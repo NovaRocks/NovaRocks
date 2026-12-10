@@ -73,13 +73,13 @@ fn finish_unpivot(shape: UnpivotShape) -> Result<(Fragment, ConstantPools), Vali
     let value_field_root_0 = builder.root_definition(
         source,
         number_expr,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     let value_field_root_1 = builder.root_definition(
         source,
         text_expr,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -119,7 +119,7 @@ fn finish_unpivot(shape: UnpivotShape) -> Result<(Fragment, ConstantPools), Vali
     let constant = builder.root_definition(
         unpivot,
         constant,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let value_output = builder

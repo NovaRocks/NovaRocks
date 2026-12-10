@@ -36,8 +36,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::WorkerProcessId;
 
 /// Refusal to install one attempt's process transport readiness registration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,9 +45,9 @@ pub(crate) enum RpcTransportRegistrationError {
     IdentityExhausted,
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for RpcTransportRegistrationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for RpcTransportRegistrationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         FailureFact::new(
@@ -58,8 +58,8 @@ impl novarocks_execution_contract::failure::FailureProjection for RpcTransportRe
 }
 
 impl RpcTransportRegistrationError {
-    pub(crate) fn safe_detail(&self) -> novarocks_execution_contract::SafeDetail {
-        novarocks_execution_contract::SafeDetail::truncating(
+    pub(crate) fn safe_detail(&self) -> novarocks_execution_types::SafeDetail {
+        novarocks_execution_types::SafeDetail::truncating(
             "task transport waiter identity space is exhausted",
         )
     }
@@ -1147,7 +1147,7 @@ mod tests {
             .register_waiter(Arc::new(CountingWake::default()))
             .unwrap_err();
         assert_eq!(error, RpcTransportRegistrationError::IdentityExhausted);
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
         assert_eq!(error.failure_fact().class(), FailureClass::Resource);

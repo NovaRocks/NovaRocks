@@ -30,7 +30,7 @@ use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
 use arrow_data::ArrayData;
 use arrow_schema::DataType;
 #[cfg(test)]
-use novarocks_type_contract::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use std::{alloc::Layout, marker::PhantomData};
 use std::{any::Any, panic::RefUnwindSafe, sync::Arc};
 
@@ -96,7 +96,7 @@ pub(crate) fn original_buffer_header_upper_bound() -> Result<usize, KernelFailur
 /// The caller moves the original Vec only after this succeeds, and retains this
 /// finite construction lifetime alongside the resulting Buffer aliases.
 pub fn preflight_buffer_adoption_structure<H>(
-    retained: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    retained: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut impl FnMut(bool) -> Result<(), H>,
 ) -> Result<(), crate::selected_copy::CopyConstructionError<H>> {
     use crate::selected_copy::{CopyConstructionError, CopyError};
@@ -1330,7 +1330,7 @@ pub fn retain_source_backing<C: Send + Sync + 'static>(
 mod buffer_adoption_structure_tests {
     use super::*;
     use crate::selected_copy::CopyConstructionError;
-    use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
     use std::alloc::Layout;
 
     #[test]

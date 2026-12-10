@@ -44,9 +44,9 @@ fn funded_backing_uses_one_real_origin_and_returns_at_last_alias_exit() {
         kernel_memory::{self, KernelMemoryAdmission, KernelMemoryJournal},
         query_memory::QueryMemoryBinding,
     };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_memory::{ExternalRef, OWNER_METADATA_BYTES};
-    use novarocks_type_contract::ValueTypeStorageLifetime;
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use std::{num::NonZeroU64, rc::Rc, sync::Arc};
 
     struct Body<'a> {
@@ -108,8 +108,8 @@ fn legacy_kernel_admission_uses_a_bounded_page_then_reuses_the_work_sample() {
         kernel_memory::{self, KernelMemoryAdmission},
         query_memory::QueryMemoryBinding,
     };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_memory::ExternalRef;
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
     use std::{num::NonZeroU64, sync::Arc};
 
     let authority = Arc::new(authority(65_536));

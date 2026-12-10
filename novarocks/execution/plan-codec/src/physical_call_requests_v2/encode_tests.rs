@@ -24,11 +24,11 @@ use novarocks_expression_types::{
     RootScope, UnitLimits, UnitParts,
 };
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, ControlShape, EvaluationDemand, FunctionInstanceState,
     FunctionNullBehavior, ObservableEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior, FunctionId,
     FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionVolatility,
 };
@@ -132,7 +132,7 @@ fn binding(args: Vec<FunctionArgumentType>) -> novarocks_expression_types::Bound
         function_id: FunctionId::try_new("test/codec-original-request").unwrap(),
         overload: FunctionOverloadId::try_new("test/codec-original-request/v1").unwrap(),
         kind: FunctionKind::Scalar,
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             args.into_boxed_slice(),
         ),
         result_type: int(),
@@ -290,7 +290,7 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
                     FunctionArgumentType::Value(int()),
                     FunctionArgumentType::Lambda {
                         parameter_types:
-                            novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                            novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                                 parameters.clone().into_boxed_slice(),
                             ),
                         result_type: int(),
@@ -328,7 +328,7 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
                     },
                     Argument::Lambda {
                         parameter_types:
-                            novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                            novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                                 parameters.into_boxed_slice(),
                             ),
                         result_type: int(),
@@ -353,7 +353,7 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
                 id,
                 ExpressionCallClaim {
                     context: i.context,
-                    effects: novarocks_type_contract::CallEffects {
+                    effects: novarocks_scalar_types::CallEffects {
                         value_stability: FunctionVolatility::Immutable,
                         own_row_error: FunctionIntrinsicRowError::NoRowError,
                         failure_behavior: FunctionFailureBehavior::Propagate,
@@ -368,7 +368,7 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
                         proof_scope: CallProofScope::Region(i.context.region),
                     },
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     temporal_source: None,
                 },
             )
@@ -476,15 +476,15 @@ fn relation_fixture_with_result_constraint(
             &control,
         )
         .unwrap();
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(0),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(0),
     );
     fragment
         .with_calls_observed(
             vec![p::FrozenPhysicalCall {
                 site,
                 context,
-                effects: novarocks_type_contract::CallEffects {
+                effects: novarocks_scalar_types::CallEffects {
                     value_stability: FunctionVolatility::Immutable,
                     own_row_error: FunctionIntrinsicRowError::NotRowEvaluated,
                     failure_behavior: FunctionFailureBehavior::Propagate,
@@ -495,7 +495,7 @@ fn relation_fixture_with_result_constraint(
                     environment: Box::default(),
                     proof_scope: CallProofScope::Relation(context.identity),
                 },
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 materialized_writer_input: None,
             }],
             &control,
@@ -666,7 +666,7 @@ fn wrong_complete_type_missing_pool_and_selected_ordinal_fail_before_emission() 
         .insert(p::ConstantPoolId::new(u32::MAX), pool)
         .unwrap();
     assert!(matches!(run(&foreign, &c, limits(), SOURCE, false),
-        Err(Error::Constant(p::ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(reference))))
+        Err(Error::Constant(p::ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference))))
             if reference.pool == p::ConstantPoolId::new(u32::MAX) && reference.ordinal == 1));
 
     assert!(matches!(

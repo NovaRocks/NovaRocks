@@ -207,10 +207,10 @@ impl CompiledJoinFrame {
                 NullPolicy::Unmatchable
             };
             match key.match_relation {
-                novarocks_type_contract::JoinKeyMatch::IeeeFloat => KeyEquality::IeeeFloat,
-                novarocks_type_contract::JoinKeyMatch::Grouping => KeyEquality::SqlGrouping(nulls),
-                novarocks_type_contract::JoinKeyMatch::VariantV1 => KeyEquality::Variant(nulls),
-                novarocks_type_contract::JoinKeyMatch::JsonCanonical => {
+                novarocks_scalar_types::JoinKeyMatch::IeeeFloat => KeyEquality::IeeeFloat,
+                novarocks_scalar_types::JoinKeyMatch::Grouping => KeyEquality::SqlGrouping(nulls),
+                novarocks_scalar_types::JoinKeyMatch::VariantV1 => KeyEquality::Variant(nulls),
+                novarocks_scalar_types::JoinKeyMatch::JsonCanonical => {
                     KeyEquality::SqlGrouping(NullPolicy::Unmatchable)
                 }
             }

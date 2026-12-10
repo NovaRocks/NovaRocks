@@ -24,7 +24,7 @@ use novarocks_result_types::{
     ClientRenderSchema, NamedRenderField, OpaqueRenderType as O, RenderColumn, RenderField,
     RenderPresentation as R, RenderTimeUnit as U, RenderType as N, RootProfileV1 as P,
 };
-use novarocks_type_contract::{ValueKind, ValueLogicalType as V, ValueTypeRef};
+use novarocks_scalar_types::{ValueKind, ValueLogicalType as V, ValueTypeRef};
 use std::mem::size_of;
 
 /// Frozen presentation input authored by the original client session.
@@ -426,13 +426,13 @@ fn validate_trino_type(
 }
 /// Project one complete declaration for a caller that has its own result budget.
 pub fn render_field_for_declaration(
-    declaration: &novarocks_type_contract::FunctionValueType,
+    declaration: &novarocks_scalar_types::FunctionValueType,
 ) -> Result<RenderField, String> {
     let value = declaration.value_type();
     let layout = declaration.data_type();
     render_field_backing_for_declaration(declaration)?;
     let render = build(value, layout)?;
-    if !novarocks_type_contract::result_render_type::render_field_matches_declaration(
+    if !novarocks_scalar_types::result_render_type::render_field_matches_declaration(
         &render,
         declaration,
     ) {
@@ -442,7 +442,7 @@ pub fn render_field_for_declaration(
 }
 
 pub fn render_field_backing_for_declaration(
-    declaration: &novarocks_type_contract::FunctionValueType,
+    declaration: &novarocks_scalar_types::FunctionValueType,
 ) -> Result<usize, String> {
     let mut bounds = Bounds {
         backing: 0,
@@ -512,7 +512,7 @@ fn build(value: &ValueTypeRef, layout: &D) -> Result<RenderField, String> {
 mod tests {
     use super::*;
     use novarocks_physical_plan::{ValueId, ValueType};
-    use novarocks_type_contract::{ValueField, ValueLayout, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueField, ValueLayout, ValueTypeStorageLifetime};
     use std::sync::Arc;
     fn schema(fields: &[ResultField]) -> Result<ClientRenderSchema, ClientRenderSchemaError> {
         let facts = novarocks_result_types::TrinoJsonFacts {
@@ -748,7 +748,7 @@ mod tests {
                 String,
                 String,
             >::from([(
-                novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+                novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
                 "unknown-source-attribute".into(),
             )]));
         let actual = schema(&[output("source", D::List(Arc::new(marked)), Domain::Plain)]).unwrap();

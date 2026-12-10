@@ -20,7 +20,7 @@
 use std::sync::{Arc, Mutex};
 
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     SafeDetail, TaskIdentity, failure::FailureProjection, root_result::RootResultEnd,
 };
 use novarocks_query::{

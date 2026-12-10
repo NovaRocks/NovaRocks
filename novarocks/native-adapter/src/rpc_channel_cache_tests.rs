@@ -20,8 +20,8 @@
 //! outside this fixture.
 
 use super::*;
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_proto_codec::rpc::RpcMethod;
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Weak;

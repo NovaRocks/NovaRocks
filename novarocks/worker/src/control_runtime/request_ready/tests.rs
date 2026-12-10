@@ -24,6 +24,7 @@ use crate::{
     control_admission::AdmissionStorage,
     control_runtime::actors::{ParticipationActor, tests::initial_establishment},
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{ActorRegistration, ActorTurnError},
@@ -35,10 +36,8 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, ScopedWorkRef},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_worker_decisions::{
     lease::LeaseBounds,
     participation::{ParticipationConfig, ParticipationCore},

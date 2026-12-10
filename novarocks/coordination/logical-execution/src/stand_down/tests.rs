@@ -18,10 +18,9 @@
 //! Deterministic ledger sequences protect protocol decisions. The host owns
 //! rich receipt retention, actual transport exit and physical request aliases.
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::IdSeed;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::time::Duration;
 
 struct Budget(usize);

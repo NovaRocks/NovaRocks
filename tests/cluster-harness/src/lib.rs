@@ -48,6 +48,7 @@ pub mod s3_write_fault;
 pub mod vended_rest_catalog;
 
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_types::RpcEndpoint;
 use novarocks_failpoint::{
     QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
     mv_known_committed_before_projector_cas_marker_path,
@@ -63,7 +64,6 @@ use novarocks_secret::SecretValue;
 use novarocks_test_support::ManagedCommand;
 pub use novarocks_test_support::ManagedProcessLogSource;
 use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
-use novarocks_types::RpcEndpoint;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
     PKCS_ED25519,
@@ -132,8 +132,8 @@ struct StatementRootStatusWire {
 /// RPC access, cancellation, admission or result ownership.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InstalledStatementRoot {
-    pub root: novarocks_execution_contract::TaskIdentity,
-    pub status_version: novarocks_execution_contract::TaskStatusVersion,
+    pub root: novarocks_execution_types::TaskIdentity,
+    pub status_version: novarocks_execution_types::TaskStatusVersion,
 }
 
 fn decode_installed_statement_root(
@@ -159,28 +159,28 @@ fn decode_installed_statement_root(
     let sequence = wire
         .query_local_sequence
         .context("root status omitted its query sequence")?;
-    let query = novarocks_types::QueryId::new(
+    let query = novarocks_execution_types::QueryId::new(
         i64::from_ne_bytes(namespace.to_ne_bytes()),
         i64::try_from(sequence)?,
     );
-    let attempt = novarocks_types::AttemptId::new(
+    let attempt = novarocks_execution_types::AttemptId::new(
         wire.attempt_id.context("root status omitted its attempt")?,
     )?;
-    let execution = novarocks_types::QueryExecutionId::new(query, attempt)?;
+    let execution = novarocks_execution_types::QueryExecutionId::new(query, attempt)?;
     let backend = root
         .worker_process_id
-        .parse::<novarocks_types::WorkerProcessId>()?;
+        .parse::<novarocks_cluster_types::WorkerProcessId>()?;
     ensure!(
         backend.to_string() == root.worker_process_id,
         "root status backend identity is not canonical"
     );
-    let identity = novarocks_execution_contract::TaskIdentity::new(
+    let identity = novarocks_execution_types::TaskIdentity::new(
         execution,
-        novarocks_types::StageId::new(root.stage_id)?,
-        novarocks_types::TaskId::new(root.task_id)?,
+        novarocks_execution_types::StageId::new(root.stage_id)?,
+        novarocks_execution_types::TaskId::new(root.task_id)?,
         backend,
     );
-    let status_version = novarocks_execution_contract::TaskStatusVersion::new(root.status_version)?;
+    let status_version = novarocks_execution_types::TaskStatusVersion::new(root.status_version)?;
     Ok(root.installed.then_some(InstalledStatementRoot {
         root: identity,
         status_version,
@@ -731,7 +731,7 @@ impl RpcTrustFixture {
 }
 
 fn fixture_environment() -> String {
-    let id = novarocks_types::WorkerProcessId::new_v7()
+    let id = novarocks_cluster_types::WorkerProcessId::new_v7()
         .to_string()
         .replace('-', "");
     format!("novarocks_system_{id}")
@@ -748,8 +748,8 @@ struct RpcTrustPemPaths {
 struct PreparedRpcTrustFixture {
     fixture: RpcTrustFixture,
     shared_secret: String,
-    probe_coordinator: novarocks_types::CoordinatorProcessId,
-    probe_backend: novarocks_types::WorkerProcessId,
+    probe_coordinator: novarocks_cluster_types::CoordinatorProcessId,
+    probe_backend: novarocks_cluster_types::WorkerProcessId,
     pem_paths: RpcTrustPemPaths,
 }
 
@@ -769,8 +769,8 @@ impl PreparedRpcTrustFixture {
         Ok(Self {
             fixture,
             shared_secret,
-            probe_coordinator: novarocks_types::CoordinatorProcessId::new_v7(),
-            probe_backend: novarocks_types::WorkerProcessId::new_v7(),
+            probe_coordinator: novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            probe_backend: novarocks_cluster_types::WorkerProcessId::new_v7(),
             pem_paths,
         })
     }
@@ -1281,7 +1281,7 @@ pub struct QueryLifecycleStructuredSnapshot {
     pub local_sequence: u64,
     pub attempt_id: u64,
     /// The original physical attempt's typed terminal; no logical acceptance authority.
-    pub failure_fact: Option<novarocks_execution_contract::failure::FailureFact>,
+    pub failure_fact: Option<novarocks_execution_types::failure::FailureFact>,
     pub failure_detail: Option<String>,
     pub failure_site: Option<QueryLifecycleFailureSite>,
     pub worker_participations_converged: bool,
@@ -1296,28 +1296,28 @@ pub struct QueryLifecycleStructuredSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueryLifecycleFailureSite {
     Task {
-        identity: novarocks_execution_contract::TaskIdentity,
-        phase: novarocks_execution_contract::TaskFailurePhase,
+        identity: novarocks_execution_types::TaskIdentity,
+        phase: novarocks_execution_types::TaskFailurePhase,
     },
     TaskControl {
-        identity: novarocks_execution_contract::TaskIdentity,
+        identity: novarocks_execution_types::TaskIdentity,
     },
     Operation {
-        participation: novarocks_execution_contract::ParticipationRef,
-        operation_id: novarocks_execution_contract::TaskOperationId,
+        participation: novarocks_execution_types::ParticipationRef,
+        operation_id: novarocks_execution_types::TaskOperationId,
         kind: String,
     },
     RootRead {
-        root: novarocks_execution_contract::TaskIdentity,
+        root: novarocks_execution_types::TaskIdentity,
     },
     Backend {
-        process: novarocks_types::WorkerProcessId,
+        process: novarocks_cluster_types::WorkerProcessId,
     },
     Coordinator,
 }
 fn decode_observed_failure_fact(
     bytes: Option<&[u8]>,
-) -> Result<Option<novarocks_execution_contract::failure::FailureFact>> {
+) -> Result<Option<novarocks_execution_types::failure::FailureFact>> {
     use prost::Message;
     bytes
         .map(|bytes| {
@@ -1335,7 +1335,7 @@ fn decode_observed_failure_fact(
         .transpose()
 }
 fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecycleFailureSite> {
-    use novarocks_execution_contract::TaskFailurePhase;
+    use novarocks_execution_types::TaskFailurePhase;
     use novarocks_proto::novarocks as pb;
     use novarocks_proto_codec::FieldPath;
     use novarocks_task_codec::identity::{decode_participation_ref, decode_task_identity};
@@ -1354,7 +1354,7 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
         );
         Ok(b)
     };
-    let task = |field: &str| -> Result<novarocks_execution_contract::TaskIdentity> {
+    let task = |field: &str| -> Result<novarocks_execution_types::TaskIdentity> {
         Ok(decode_task_identity(
             &pb::TaskIdentity::decode(bytes(field)?.as_slice())?,
             path.clone(),
@@ -1382,7 +1382,7 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                     &pb::ParticipationRef::decode(bytes("participation")?.as_slice())?,
                     path,
                 )?;
-                let operation_id = novarocks_execution_contract::TaskOperationId::try_from_bytes(
+                let operation_id = novarocks_execution_types::TaskOperationId::try_from_bytes(
                     bytes("operation_id")?
                         .try_into()
                         .map_err(|_| anyhow::anyhow!("observed operation id must be 16 bytes"))?,
@@ -1391,7 +1391,7 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                     .get("operation_kind")
                     .and_then(serde_json::Value::as_str)
                     .context("missing observed operation kind")?;
-                use novarocks_execution_contract::operation::OperationKind as K;
+                use novarocks_execution_types::operation::OperationKind as K;
                 ensure!(
                     [
                         K::AcquireParticipationAdmissionTicket,
@@ -2043,12 +2043,12 @@ impl WorkerTopologyRow {
                 .is_some_and(|value| !value.is_empty())
     }
 
-    pub fn verified_process_id(&self) -> Result<novarocks_types::WorkerProcessId> {
+    pub fn verified_process_id(&self) -> Result<novarocks_cluster_types::WorkerProcessId> {
         let raw = self
             .process_id
             .as_deref()
             .context("backend registration has no verified process")?;
-        let process = raw.parse::<novarocks_types::WorkerProcessId>()?;
+        let process = raw.parse::<novarocks_cluster_types::WorkerProcessId>()?;
         ensure!(
             process.to_string() == raw,
             "noncanonical backend process id in management response"
@@ -3103,7 +3103,7 @@ pub trait TestClusterOwner: Send {
     ) -> Result<()> {
         bail!("an after-exit restart hook requires the original cross-process owner")
     }
-    fn worker_process_id(&self, index: usize) -> Result<novarocks_types::WorkerProcessId> {
+    fn worker_process_id(&self, index: usize) -> Result<novarocks_cluster_types::WorkerProcessId> {
         bail!("backend process identity is unsupported by this server mode (index={index})")
     }
     fn fe_log_count(&self, needle: &str) -> Result<usize> {
@@ -4982,7 +4982,7 @@ impl CrossProcessCluster {
     pub fn coordinator_identity(
         &self,
         timeout: Duration,
-    ) -> Result<(String, novarocks_types::CoordinatorProcessId)> {
+    ) -> Result<(String, novarocks_cluster_types::CoordinatorProcessId)> {
         let response = self.coordinator_management_get("/novarocks/v1/cluster", timeout)?;
         ensure!(
             response.status == 200,
@@ -5001,7 +5001,7 @@ impl CrossProcessCluster {
         let process_id = body["coordinator"]["process_id"]
             .as_str()
             .context("cluster response omitted the coordinator process ID")?
-            .parse::<novarocks_types::CoordinatorProcessId>()?;
+            .parse::<novarocks_cluster_types::CoordinatorProcessId>()?;
         Ok((node_id.to_owned(), process_id))
     }
 
@@ -5074,7 +5074,7 @@ impl CrossProcessCluster {
     pub fn original_root_observation_coordinator_identity(
         &self,
         deadline: Instant,
-    ) -> Result<novarocks_types::CoordinatorProcessId> {
+    ) -> Result<novarocks_cluster_types::CoordinatorProcessId> {
         self.with_original_coordinator_log_snapshot(deadline, |reader, length| {
             root_observation_identity::scan(reader, length, deadline)
         })
@@ -5911,7 +5911,7 @@ impl TestClusterOwner for CrossProcessCluster {
             .with_context(|| format!("release BE kill lifecycle phase barrier {}", phase.as_str()))
     }
 
-    fn worker_process_id(&self, index: usize) -> Result<novarocks_types::WorkerProcessId> {
+    fn worker_process_id(&self, index: usize) -> Result<novarocks_cluster_types::WorkerProcessId> {
         self.ensure_be_index(index)?;
         let grpc_port = self.be_grpc_ports[index];
         let rows = query_coordinator_worker_topology(
@@ -6718,14 +6718,14 @@ fn parse_ready_fields(
     let process_id = required("process_id")?;
     let (local_sql_port, native_data_port, native_control_port, control_endpoint) =
         if public_role == "coordinator" {
-            let identity: novarocks_types::CoordinatorProcessId = process_id.parse()?;
+            let identity: novarocks_cluster_types::CoordinatorProcessId = process_id.parse()?;
             ensure!(
                 identity.to_string() == process_id,
                 "READY process_id is not canonical"
             );
             (Some(port("trino_port")?), None, None, None)
         } else {
-            let identity: novarocks_types::WorkerProcessId = process_id.parse()?;
+            let identity: novarocks_cluster_types::WorkerProcessId = process_id.parse()?;
             ensure!(
                 identity.to_string() == process_id,
                 "READY process_id is not canonical"
@@ -7600,7 +7600,7 @@ mod tests {
 
     #[test]
     fn statement_terminal_observation_preserves_complete_fact_and_refuses_partial_inputs() {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts, domain,
         };
         use prost::Message;
@@ -7680,7 +7680,7 @@ mod tests {
         value["snapshot"] = serde_json::Value::Null;
         value["root_status"] = serde_json::json!({
             "execution_id":"11:12:13", "stage_id":2, "task_id":3,
-            "worker_process_id":novarocks_types::WorkerProcessId::new_v7().to_string(),
+            "worker_process_id":novarocks_cluster_types::WorkerProcessId::new_v7().to_string(),
             "installed":installed, "status_version":7,
         });
         value

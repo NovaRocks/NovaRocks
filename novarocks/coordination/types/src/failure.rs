@@ -17,12 +17,12 @@
 //! Passive execution failures shared by the logical execution and attempt owners.
 
 use crate::AttemptFailureClass;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{
     ParticipationRef, SafeDetail, TaskFailurePhase, TaskIdentity, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     operation::OperationKind,
 };
-use novarocks_types::WorkerProcessId;
 use std::{error::Error, fmt, num::NonZeroU16, sync::Arc};
 
 /// Shared identity-refusal reason authored by the FE Task protocol projector.
@@ -69,7 +69,7 @@ impl ExecutionFailureInput {
         Self { fact, detail, site }
     }
     pub fn from_selected_task(selected: &crate::SelectedTaskTermination) -> Option<Self> {
-        use novarocks_execution_contract::{AbortCause, TerminationDetail};
+        use novarocks_execution_types::{AbortCause, TerminationDetail};
         let identity = selected.identity();
         let (fact, detail, site) = match selected.detail() {
             TerminationDetail::Failed(failure) => (
@@ -117,30 +117,27 @@ impl ExecutionFailureInput {
     pub fn attempt_class(&self) -> AttemptFailureClass {
         if self.fact.class() == FailureClass::Dependency
             && self.fact.evidence()
-                == novarocks_execution_contract::failure::FailureEvidence::Originating
+                == novarocks_execution_types::failure::FailureEvidence::Originating
             && self.fact.reason() == QueryFailureReason::BackendLost.failure_fact().reason()
             && matches!(self.site, ExecutionFailureSite::Backend { .. })
         {
             return AttemptFailureClass::RecoverableInfrastructure;
         }
-        if self.fact.evidence()
-            == novarocks_execution_contract::failure::FailureEvidence::Originating
+        if self.fact.evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site, ExecutionFailureSite::Coordinator)
             && self.fact.class() == QueryFailureReason::Cancelled.failure_fact().class()
             && self.fact.reason() == QueryFailureReason::Cancelled.failure_fact().reason()
         {
             return AttemptFailureClass::Cancelled;
         }
-        if self.fact.evidence()
-            == novarocks_execution_contract::failure::FailureEvidence::Originating
+        if self.fact.evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site, ExecutionFailureSite::Coordinator)
             && self.fact.class() == QueryFailureReason::DeadlineExceeded.failure_fact().class()
             && self.fact.reason() == QueryFailureReason::DeadlineExceeded.failure_fact().reason()
         {
             return AttemptFailureClass::DeadlineExceeded;
         }
-        if self.fact.evidence()
-            == novarocks_execution_contract::failure::FailureEvidence::Originating
+        if self.fact.evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site, ExecutionFailureSite::Coordinator)
             && self.fact.class() == QueryFailureReason::CommitUnknown.failure_fact().class()
             && self.fact.reason() == QueryFailureReason::CommitUnknown.failure_fact().reason()
@@ -318,17 +315,17 @@ pub struct PreReadyProcessReplacementWitness {
 
 #[derive(Debug, Eq, PartialEq)]
 struct PreReadyProcessReplacementFacts {
-    participation: novarocks_execution_contract::ParticipationRef,
-    operation_id: novarocks_execution_contract::TaskOperationId,
-    kind: novarocks_execution_contract::OperationKind,
+    participation: novarocks_execution_types::ParticipationRef,
+    operation_id: novarocks_execution_types::TaskOperationId,
+    kind: novarocks_execution_types::OperationKind,
     replacement: WorkerProcessId,
-    refusal_fact: novarocks_execution_contract::failure::FailureFact,
+    refusal_fact: novarocks_execution_types::failure::FailureFact,
 }
 impl PreReadyProcessReplacementWitness {
     pub fn try_new(
         input: &crate::failure::ExecutionFailureInput,
-        participation: novarocks_execution_contract::ParticipationRef,
-        operation_id: novarocks_execution_contract::TaskOperationId,
+        participation: novarocks_execution_types::ParticipationRef,
+        operation_id: novarocks_execution_types::TaskOperationId,
         replacement: WorkerProcessId,
     ) -> Result<Self, &'static str> {
         let Some((original_participation, original_operation, kind)) =
@@ -356,12 +353,12 @@ impl PreReadyProcessReplacementWitness {
         input: &crate::failure::ExecutionFailureInput,
     ) -> Option<(
         ParticipationRef,
-        novarocks_execution_contract::TaskOperationId,
-        novarocks_execution_contract::OperationKind,
+        novarocks_execution_types::TaskOperationId,
+        novarocks_execution_types::OperationKind,
     )> {
         use crate::failure::{ExecutionFailureSite, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON};
-        use novarocks_execution_contract::OperationKind;
-        use novarocks_execution_contract::failure::{FailureClass, FailureEvidence};
+        use novarocks_execution_types::OperationKind;
+        use novarocks_execution_types::failure::{FailureClass, FailureEvidence};
         if input.fact().class() != FailureClass::Invariant
             || input.fact().evidence() != FailureEvidence::Originating
             || input.fact().reason() != TASK_PROTOCOL_IDENTITY_MISMATCH_REASON
@@ -377,10 +374,10 @@ impl PreReadyProcessReplacementWitness {
             _ => None,
         }
     }
-    pub fn participation(&self) -> novarocks_execution_contract::ParticipationRef {
+    pub fn participation(&self) -> novarocks_execution_types::ParticipationRef {
         self.facts.participation
     }
-    pub fn operation_id(&self) -> novarocks_execution_contract::TaskOperationId {
+    pub fn operation_id(&self) -> novarocks_execution_types::TaskOperationId {
         self.facts.operation_id
     }
     pub fn replacement_process(&self) -> WorkerProcessId {

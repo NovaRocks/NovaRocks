@@ -29,17 +29,17 @@ use crate::exec::chunk::type_compatibility::check_exact;
 use arrow::array::ArrayRef;
 use arrow::datatypes::{DataType, Field, FieldRef, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
-use novarocks_type_contract::owned_resources::metadata_materialization::{
+use novarocks_local_program::SlotId;
+use novarocks_local_program::arrow_metadata_owner::{
+    ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedSchema, MetadataOwnerLimits,
+};
+use novarocks_scalar_types::owned_resources::metadata_materialization::{
     MaterializedMetadataMap, MetadataFieldLoan, OriginalFieldMaterialization,
     OriginalMetadataClone, OriginalSharedField, SchemaMetadataMaterializations,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     TypedValueBinding, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
     ValueTypeStorageLifetime, ValueUnionField,
-};
-use novarocks_types::SlotId;
-use novarocks_types::arrow_metadata_owner::{
-    ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedSchema, MetadataOwnerLimits,
 };
 
 /// A borrowed view of the unique immutable semantic type authority.
@@ -115,7 +115,7 @@ impl ChunkFieldSchema {
     #[cfg(test)]
     pub(crate) fn original_clone_request_observed<
         E: From<
-            novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError,
+            novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError,
         >,
     >(
         &self,
@@ -128,13 +128,13 @@ impl ChunkFieldSchema {
     #[cfg(test)]
     pub(crate) fn original_clone_allocation_requests_observed<
         E: From<
-            novarocks_type_contract::owned_resources::metadata_materialization::MetadataMaterializationError,
+            novarocks_scalar_types::owned_resources::metadata_materialization::MetadataMaterializationError,
         >,
     >(
         &self,
         observe: &mut impl FnMut() -> Result<(), E>,
         _allocations: &mut Option<
-            novarocks_type_contract::owned_resources::metadata_materialization::MetadataAllocationLoan<'_, E>,
+            novarocks_scalar_types::owned_resources::metadata_materialization::MetadataAllocationLoan<'_, E>,
         >,
     ) -> Result<ChunkFieldSchemaCloneRequest, E>{
         self.original_clone_request_observed(observe)
@@ -665,7 +665,7 @@ pub struct ChunkSchema {
 
 pub type ChunkSchemaRef = Arc<ChunkSchema>;
 
-impl novarocks_type_contract::ClientInputTypeBindings for ChunkSchema {
+impl novarocks_scalar_types::ClientInputTypeBindings for ChunkSchema {
     fn binding_at(&self, ordinal: usize) -> Option<&TypedValueBinding> {
         self.slots
             .get(ordinal)
@@ -701,7 +701,7 @@ pub(super) fn request_arc_payload<E: From<ChunkConstructionFailure>>(
     request: &mut impl FnMut(std::alloc::Layout) -> Result<(), E>,
 ) -> Result<(), E> {
     request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+        novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
             .map_err(|error| E::from(ChunkConstructionFailure::from(error)))?,
     )
 }
@@ -715,13 +715,13 @@ pub(super) fn retain_storage_observed<E: From<ChunkConstructionFailure>>(
 ) -> Result<ValueTypeStorageLifetime, E> {
     enum RetentionError<E> {
         Request(E),
-        Model(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+        Model(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     }
-    impl<E> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+    impl<E> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
         for RetentionError<E>
     {
         fn from(
-            error: novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+            error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
         ) -> Self {
             Self::Model(error)
         }
@@ -945,17 +945,17 @@ pub(crate) fn execution_carrier_matches_layout_observed<E: From<ChunkConstructio
 ) -> Result<bool, E> {
     enum MatchError<E> {
         Caller(E),
-        Source(novarocks_type_contract::ValueTypeError),
+        Source(novarocks_scalar_types::ValueTypeError),
     }
-    impl<E> From<novarocks_type_contract::ValueTypeError> for MatchError<E> {
-        fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+    impl<E> From<novarocks_scalar_types::ValueTypeError> for MatchError<E> {
+        fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
             Self::Source(error)
         }
     }
-    novarocks_type_contract::value_layout_matches_carrier_with_nullability_observed(
+    novarocks_scalar_types::value_layout_matches_carrier_with_nullability_observed(
         expected,
         actual,
-        novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+        novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
         |units| work(units).map_err(MatchError::Caller),
     )
     .map_err(|error| match error {
@@ -1002,7 +1002,7 @@ fn reconcile_chunk_field_to_data_type(
 }
 
 fn rebuild_chunk_field(expected: &Field, data_type: DataType, nullable: bool) -> Field {
-    novarocks_type_contract::owned_resources::metadata_materialization::rebuild_original_field(
+    novarocks_scalar_types::owned_resources::metadata_materialization::rebuild_original_field(
         expected, data_type, nullable,
     )
 }
@@ -1140,7 +1140,7 @@ fn reconcile_owned_field(
     actual: &DataType,
     actual_nullable: bool,
     origins: &FieldMetadataOrigins,
-    derived: &mut Vec<novarocks_types::arrow_metadata_owner::MetadataOwnedField>,
+    derived: &mut Vec<novarocks_local_program::arrow_metadata_owner::MetadataOwnedField>,
 ) -> Result<FieldRef, ChunkConstructionFailure> {
     let data_type = reconcile_owned_type(expected.data_type(), actual, origins, derived)?;
     let nullable = expected.is_nullable() || actual_nullable;
@@ -1166,7 +1166,7 @@ fn reconcile_owned_field(
     };
     if derived.len() >= 65536 {
         return Err(ChunkConstructionFailure::from(
-            novarocks_types::arrow_metadata_owner::MetadataOwnerError::CapacityExceeded,
+            novarocks_local_program::arrow_metadata_owner::MetadataOwnerError::CapacityExceeded,
         ));
     }
     let field = Arc::clone(owner.field());
@@ -1178,7 +1178,7 @@ fn reconcile_owned_type(
     expected: &DataType,
     actual: &DataType,
     origins: &FieldMetadataOrigins,
-    derived: &mut Vec<novarocks_types::arrow_metadata_owner::MetadataOwnedField>,
+    derived: &mut Vec<novarocks_local_program::arrow_metadata_owner::MetadataOwnedField>,
 ) -> Result<DataType, ChunkConstructionFailure> {
     // Validate the complete expected tree once per subtree before copying any
     // metadata. The index walk is bounded and does not inspect unknown tables.
@@ -1220,7 +1220,7 @@ fn is_dictionary_string_carrier(expected: &DataType, actual: &DataType) -> bool 
         actual,
         DataType::Dictionary(key, value)
             if key.as_ref() == &DataType::Int32
-                && novarocks_type_contract::dictionary_value_layout(expected).as_ref()
+                && novarocks_scalar_types::dictionary_value_layout(expected).as_ref()
                     == Some(value.as_ref())
     )
 }
@@ -1313,7 +1313,7 @@ impl ChunkSchema {
             }
         }
         let count = slots.len();
-        let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+        let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
             SlotId,
             usize,
         >(count)
@@ -2176,7 +2176,7 @@ impl ChunkSchema {
         let count = parts.iter().try_fold(0usize, |count, part| {
             count
                 .checked_add(part.slots().len())
-                .ok_or_else(|| ChunkConstructionFailure::from(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))
+                .ok_or_else(|| ChunkConstructionFailure::from(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))
         })?;
         let mut slots = Vec::with_capacity(count);
         for part in parts {
@@ -2353,7 +2353,7 @@ pub(super) fn align_chunk_schema_to_columns(
 
 #[cfg(test)]
 mod tests {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -2367,11 +2367,13 @@ mod tests {
 
     use super::{ChunkSchema, ChunkSlotSchema};
     use crate::exec::chunk::Chunk;
-    use novarocks_types::SlotId;
-    use novarocks_types::logical::{LogicalType, field_with_logical_type, logical_type_of_field};
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::arrow_logical_type::{
+        LogicalType, field_with_logical_type, logical_type_of_field,
+    };
 
     fn owned_slot(id: u32) -> ChunkSlotSchema {
-        use novarocks_types::arrow_metadata_owner::{
+        use novarocks_local_program::arrow_metadata_owner::{
             ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
         };
         let owner = ArrowMetadataOwner::try_new(
@@ -2433,7 +2435,7 @@ mod tests {
 
     #[test]
     fn nested_carrier_alignment_derives_every_changed_source_field_owner() {
-        use novarocks_types::arrow_metadata_owner::{
+        use novarocks_local_program::arrow_metadata_owner::{
             ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
         };
         let limits = MetadataOwnerLimits {
@@ -2530,7 +2532,7 @@ mod tests {
 
     #[test]
     fn retagged_actual_nested_array_shares_only_the_exact_known_target_field() {
-        use novarocks_types::arrow_metadata_owner::{
+        use novarocks_local_program::arrow_metadata_owner::{
             ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
         };
         let limits = MetadataOwnerLimits {
@@ -2587,8 +2589,8 @@ mod tests {
 
     #[test]
     fn static_and_compiled_layouts_keep_complete_raw_domains_and_legacy_projection() {
-        use novarocks_type_contract::FunctionValueType;
-        use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+        use novarocks_scalar_types::FunctionValueType;
+        use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
         for (logical, carrier) in [
             (ValueLogicalType::Physical, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
@@ -2640,7 +2642,7 @@ mod tests {
                 let legacy = declaration.try_to_legacy_field_projection("value").unwrap();
                 assert_eq!(&legacy, &field);
                 assert_eq!(
-                    novarocks_type_contract::field_logical_type(&legacy).unwrap(),
+                    novarocks_scalar_types::field_logical_type(&legacy).unwrap(),
                     logical
                 );
             }
@@ -2653,8 +2655,8 @@ mod tests {
             ConstructionFailure, try_runtime_input_construction_factory,
         };
         use novarocks_local_program::{LayoutCreationFailure, StaticLayout};
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::{
             CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
             TypedValueBinding,
         };
@@ -2847,7 +2849,7 @@ mod tests {
                     original_source.slots()[3].field_ref().clone(),
                 ]
                 .into(),
-                novarocks_types::arrow_metadata_owner::MetadataOwnerLimits {
+                novarocks_local_program::arrow_metadata_owner::MetadataOwnerLimits {
                     entries: 0,
                     construction_bytes: 0,
                 },
@@ -2887,7 +2889,7 @@ mod tests {
     #[test]
     fn typed_layout_import_keeps_explicit_nested_domain_and_real_creation_hold() {
         use novarocks_local_program::StaticLayout;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, CompilePhase, PureCompileControl, TypedValueBinding, ValueField,
             ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageHold,
             ValueTypeStorageLifetime,

@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_type_contract::SemanticParameters;
+use novarocks_scalar_types::SemanticParameters;
 
 use novarocks_connector_contract::{
     ConnectorEncodedPayload, ConnectorMutationContributionGroupId, ConnectorRowMutationEffect,
@@ -173,13 +173,13 @@ pub struct ResultPort {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HashDefinition {
-    pub algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+    pub algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
 }
 
 impl HashDefinition {
     pub const fn exchange() -> Self {
         Self {
-            algorithm: novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1,
+            algorithm: novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1,
         }
     }
 }
@@ -191,14 +191,14 @@ impl HashDefinition {
 /// domain; the final plan carries no topology-derived count or route.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HashPartitionScheme {
-    pub space: novarocks_type_contract::PartitionSpaceId,
+    pub space: novarocks_scalar_types::PartitionSpaceId,
     pub count: PartitionCountParameter,
     pub definition: HashDefinition,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PartitionCountParameter {
-    pub id: novarocks_type_contract::PartitionCountParameterId,
+    pub id: novarocks_scalar_types::PartitionCountParameterId,
     pub admissible: PartitionCountDomain,
 }
 
@@ -233,10 +233,10 @@ pub struct BucketOrdinalDomainProof {
 /// Complete identity and definition of one bucket partition space.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BucketPartitionScheme {
-    pub space: novarocks_type_contract::PartitionSpaceId,
+    pub space: novarocks_scalar_types::PartitionSpaceId,
     pub bucket_count: u32,
-    pub hash: novarocks_type_contract::PartitionHashAlgorithm,
-    pub layout: novarocks_type_contract::BucketLayoutAlgorithm,
+    pub hash: novarocks_scalar_types::PartitionHashAlgorithm,
+    pub layout: novarocks_scalar_types::BucketLayoutAlgorithm,
     pub ordinal_domain: BucketOrdinalDomainProof,
 }
 
@@ -718,7 +718,7 @@ pub struct JoinKey {
     pub left: RootOrdinal,
     pub right: RootOrdinal,
     pub null_safe: bool,
-    pub match_relation: novarocks_type_contract::JoinKeyMatch,
+    pub match_relation: novarocks_scalar_types::JoinKeyMatch,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -816,7 +816,7 @@ pub enum TopNReduction {
     GroupedStates {
         group_by: Box<[(RootOrdinal, ValueId)]>,
         calls: Box<[AggregateCall]>,
-        comparator: novarocks_type_contract::OrderedComparisonAlgorithm,
+        comparator: novarocks_scalar_types::OrderedComparisonAlgorithm,
     },
 }
 
@@ -862,7 +862,7 @@ pub struct GroupingOutput {
 pub struct ChangeAssignment {
     pub output: ValueId,
     pub expression: Option<RootOrdinal>,
-    pub write_input: Option<novarocks_type_contract::WriteInputDeclaration>,
+    pub write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
 }
 
 impl ChangeAssignment {
@@ -1100,7 +1100,7 @@ pub enum NodeKind {
     PersistentGroupingHash {
         key_inputs: Box<[ValueId]>,
         output_key: ValueId,
-        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+        algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
     },
     ExchangeSource {
         edge: EdgeId,
@@ -1457,8 +1457,8 @@ pub struct CteRootOccurrences {
 impl CteRootOccurrences {
     pub fn build_observed(
         root_values: &[ValueId],
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-    ) -> Result<Self, novarocks_type_contract::CompileControlError> {
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    ) -> Result<Self, novarocks_scalar_types::CompileControlError> {
         let mut positions = BTreeMap::<ValueId, Vec<usize>>::new();
         for (ordinal, &value) in root_values.iter().enumerate() {
             work.step()?;
@@ -1490,8 +1490,8 @@ impl CteRootOccurrences {
         &self,
         projection: &[ValueId],
         partitioning: &EdgePartitioning,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-    ) -> Result<Option<BTreeSet<usize>>, novarocks_type_contract::CompileControlError> {
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    ) -> Result<Option<BTreeSet<usize>>, novarocks_scalar_types::CompileControlError> {
         let mut dependencies = BTreeSet::new();
         let mut used = BTreeMap::<ValueId, usize>::new();
         for &value in projection {
@@ -1569,7 +1569,7 @@ pub struct EdgePartitioning {
 impl EdgePartitioning {
     /// The frozen, routable subset admitted for a demand-driven CTE edge.
     pub fn supports_cte_multicast(&self) -> bool {
-        use novarocks_type_contract::PartitionHashAlgorithm as Hash;
+        use novarocks_scalar_types::PartitionHashAlgorithm as Hash;
         self.source_multiplicity == RowMultiplicity::SingleCopy
             && self.routing_only.is_empty()
             && (matches!(
@@ -1748,7 +1748,7 @@ pub enum RuntimeFilterDomain {
     Ordered {
         key: RuntimeFilterOrderKey,
         inclusive: bool,
-        comparator: novarocks_type_contract::OrderedComparisonAlgorithm,
+        comparator: novarocks_scalar_types::OrderedComparisonAlgorithm,
     },
 }
 
@@ -2223,9 +2223,9 @@ mod conditional_partition_contract_tests {
             applies: ValueId::new(1),
             keys: Box::new([ValueId::new(2)]),
             scheme: HashPartitionScheme {
-                space: novarocks_type_contract::PartitionSpaceId::try_new([1; 32]).unwrap(),
+                space: novarocks_scalar_types::PartitionSpaceId::try_new([1; 32]).unwrap(),
                 count: PartitionCountParameter {
-                    id: novarocks_type_contract::PartitionCountParameterId::try_new([2; 32])
+                    id: novarocks_scalar_types::PartitionCountParameterId::try_new([2; 32])
                         .unwrap(),
                     admissible: PartitionCountDomain {
                         min: 1,
@@ -2234,7 +2234,7 @@ mod conditional_partition_contract_tests {
                     },
                 },
                 definition: HashDefinition {
-                    algorithm: novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1,
+                    algorithm: novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1,
                 },
             },
         }

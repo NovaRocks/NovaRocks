@@ -76,8 +76,8 @@ struct DiagnosticFacts {
     // Only Message/User need a base after their first effect attachment.
     // Execution reconstructs from its original typed descriptor and terminal.
     external_effect_message_base: Option<String>,
-    compile_control: Option<novarocks_type_contract::CompileControlError>,
-    compile_provenance: Option<novarocks_type_contract::CompileControlProvenance>,
+    compile_control: Option<novarocks_scalar_types::CompileControlError>,
+    compile_provenance: Option<novarocks_scalar_types::CompileControlProvenance>,
     trino_statement_source: Option<TrinoStatementSource>,
 }
 
@@ -185,7 +185,7 @@ impl QueryServiceError {
         use novarocks_failure_types::FailureProjection;
         let mut failure = Self::from_execution_failure(ExecutionFailureInput::new(
             cause.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating(cause.detail()),
+            novarocks_execution_types::SafeDetail::truncating(cause.detail()),
             ExecutionFailureSite::Coordinator,
         ));
         failure.failure_cause = Some(cause);
@@ -400,7 +400,7 @@ impl QueryServiceError {
 
     pub fn with_compile_control(
         mut self,
-        cause: Option<novarocks_type_contract::CompileControlError>,
+        cause: Option<novarocks_scalar_types::CompileControlError>,
     ) -> Self {
         if cause.is_none()
             && self.diagnostics.as_deref().is_none_or(|facts| {
@@ -415,10 +415,10 @@ impl QueryServiceError {
         self.remove_empty_diagnostics();
         self
     }
-    pub fn from_compile_control(error: novarocks_type_contract::CompileControlError) -> Self {
+    pub fn from_compile_control(error: novarocks_scalar_types::CompileControlError) -> Self {
         use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
+        use novarocks_scalar_types::CompileControlError;
 
         // A pure compile stop observes its caller, not accepted Query cancellation.
         // Source diagnostics remain in the rich sidecar; only owner-authored safe
@@ -440,7 +440,7 @@ impl QueryServiceError {
     /// the original Provider tree alive or manufacturing a rich Source error.
     pub fn with_compile_control_provenance(
         mut self,
-        provenance: Option<novarocks_type_contract::CompileControlProvenance>,
+        provenance: Option<novarocks_scalar_types::CompileControlProvenance>,
     ) -> Self {
         if self.compile_control_provenance() == provenance {
             return self;
@@ -451,12 +451,12 @@ impl QueryServiceError {
     }
     pub fn compile_control_provenance(
         &self,
-    ) -> Option<novarocks_type_contract::CompileControlProvenance> {
+    ) -> Option<novarocks_scalar_types::CompileControlProvenance> {
         self.diagnostics
             .as_deref()
             .and_then(|facts| facts.compile_provenance)
     }
-    pub fn compile_control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn compile_control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         self.diagnostics
             .as_deref()
             .and_then(|facts| facts.compile_control.clone())
@@ -640,8 +640,8 @@ mod tests {
 
     #[test]
     fn compile_control_resource_and_source_keep_their_author_facts_and_rich_sidecars() {
-        use novarocks_execution_contract::failure::FailureProjection;
-        use novarocks_type_contract::{
+        use novarocks_execution_types::failure::FailureProjection;
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         for cause in [
@@ -667,8 +667,8 @@ mod tests {
 
     #[test]
     fn pure_compile_stop_observations_do_not_claim_accepted_query_cancellation() {
-        use novarocks_execution_contract::failure::{FailureEvidence, FailureProjection};
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
+        use novarocks_scalar_types::CompileControlError;
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -729,7 +729,7 @@ mod tests {
 #[cfg(test)]
 mod compile_control_tests {
     use super::*;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
 
     #[test]
     fn service_terminal_preserves_control_without_inventing_query_cancellation() {
@@ -748,7 +748,7 @@ mod compile_control_tests {
             ),
         ] {
             let error = QueryServiceError::from_compile_control(control.clone());
-            use novarocks_execution_contract::failure::FailureProjection;
+            use novarocks_execution_types::failure::FailureProjection;
             assert_eq!(error.kind(), kind);
             let input = error.execution_failure().unwrap();
             assert_eq!(input.fact(), control.failure_fact());
@@ -777,7 +777,7 @@ mod publication_message_tests {
         api::{QueryExecutionError, QueryExecutionErrorKind},
         execution_error::{ExecutionFailureInput, ExecutionFailureSite},
     };
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_spi::connector::{
         ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId,
         LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationStatementTag,
@@ -867,7 +867,7 @@ mod publication_message_tests {
     #[test]
     fn diagnostic_updates_preserve_cloned_facts_and_clear_only_requested_fields() {
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_type_contract::{CompileControlError, CompileControlProvenance};
+        use novarocks_scalar_types::{CompileControlError, CompileControlProvenance};
 
         let source = SharedFailureCause::from_static_detail(
             ConnectorError::new(
@@ -1278,7 +1278,7 @@ mod publication_message_tests {
 
     #[test]
     fn local_stop_requires_actual_root_cancellation_and_preserves_original_source() {
-        use novarocks_execution_contract::failure::FailureEvidence;
+        use novarocks_execution_types::failure::FailureEvidence;
         use novarocks_workload_control::{CancellationReason, WorkError};
         let (_control, root, cancellation) = original_stop_root();
         let source = original_stop_cause();
@@ -1321,7 +1321,7 @@ mod publication_message_tests {
 
     #[test]
     fn typed_compiler_stop_requires_the_same_roots_actual_cancellation() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         use novarocks_workload_control::CancellationReason;
         for control in [
             CompileControlError::Cancelled,
@@ -1369,7 +1369,7 @@ mod publication_message_tests {
 
     #[test]
     fn compiler_stop_keeps_typed_sources_and_rejects_provenance_or_conflicting_causes() {
-        use novarocks_type_contract::{CompileControlError, CompileControlProvenance};
+        use novarocks_scalar_types::{CompileControlError, CompileControlProvenance};
         use novarocks_workload_control::{CancellationReason, WorkError};
         let (_control, root, cancellation) = original_stop_root();
         root.owner.cancel(CancellationReason::DeadlineExceeded);
@@ -1396,7 +1396,7 @@ mod publication_message_tests {
             original.execution_failure().unwrap().fact(),
             SafeDetail::truncating("a backend stop observation"),
             ExecutionFailureSite::Backend {
-                process: novarocks_types::WorkerProcessId::new_v7(),
+                process: novarocks_cluster_types::WorkerProcessId::new_v7(),
             },
         ))
         .with_compile_control(original.compile_control_error());
@@ -1440,9 +1440,7 @@ mod publication_message_tests {
         let source = original_stop_cause();
         let terminal = publication(LakePublicationDisposition::KnownUncommitted);
         let original = QueryServiceError::from_failure_cause(source.clone())
-            .with_compile_control(Some(
-                novarocks_type_contract::CompileControlError::Cancelled,
-            ))
+            .with_compile_control(Some(novarocks_scalar_types::CompileControlError::Cancelled))
             .attach_external_effect_disposition(StatementExternalEffectDisposition::KnownCommitted)
             .attach_publication_terminal(terminal.clone());
         let control = original.compile_control_error();
@@ -1476,7 +1474,7 @@ mod publication_message_tests {
             source.failure_fact(),
             SafeDetail::truncating(source.detail()),
             ExecutionFailureSite::Backend {
-                process: novarocks_types::WorkerProcessId::new_v7(),
+                process: novarocks_cluster_types::WorkerProcessId::new_v7(),
             },
         ));
         foreign.failure_cause = Some(source.clone());
@@ -1514,7 +1512,7 @@ mod external_effect_companion_tests {
     #[test]
     fn external_effect_neither_reauthors_cause_nor_invents_publication_identity() {
         let original = QueryServiceError::from_compile_control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         );
         let input = original.execution_failure().unwrap().clone();
         for disposition in [

@@ -22,7 +22,7 @@ mod selected_action;
 mod target_occurrence;
 
 use arrow::datatypes::DataType;
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 fn test_query(source: &str) -> ast::Query {
     novarocks_sql_parser::parser::parse_query(source).unwrap()
@@ -168,7 +168,7 @@ fn mor_source_names_retain_cross_catalog_identity() {
         ("ice", "db2", vec!["db2", "s"]),
         ("other", "db1", vec!["other", "db1", "s"]),
     ] {
-        let source = novarocks_types::naming::TableIdentity::new(catalog, namespace, "s");
+        let source = novarocks_catalog_types::naming::TableIdentity::new(catalog, namespace, "s");
         let name = mutation_source_table_name(&source, &target).unwrap();
         assert_eq!(
             name.parts
@@ -362,7 +362,7 @@ fn analyze_mutation_query(
             let control = SqlCompileControl::unbounded();
             let site = novarocks_sql::compiler::SqlWriteAssignmentSite::try_new(
                 ordinal,
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
                 None,
                 &control,
             )?

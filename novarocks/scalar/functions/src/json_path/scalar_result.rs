@@ -22,7 +22,7 @@ use crate::json_value::{self, JsonWork, Kind, Scalar};
 use crate::kernel_control::internal;
 use crate::{EvaluationCheckpoints, KernelEvaluationControl, KernelFailure};
 use arrow_schema::DataType;
-use novarocks_type_contract::{CharacterKind, FunctionValueType, TemporalValue, ValueKind};
+use novarocks_scalar_types::{CharacterKind, FunctionValueType, TemporalValue, ValueKind};
 
 pub enum PathScalarResult<R> {
     Null,

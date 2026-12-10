@@ -650,7 +650,7 @@ impl WithdrawalInbox {
         &self,
         work: &novarocks_control_runtime::obligation::WorkObligation,
         key: crate::task_execution::host::transport::SendKey,
-        kind: novarocks_execution_contract::OperationKind,
+        kind: novarocks_execution_types::OperationKind,
     ) -> crate::task_execution::host::transport::BackendReceiptInput {
         crate::task_execution::host::transport::BackendReceiptInput::new(
             key,
@@ -758,10 +758,11 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
         effect::{AttemptEffect, EffectBody, EffectClass, OperationIntent, QueuedInputPayload},
         input::SendGeneration,
     };
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::exit_work::{GatedNotStarted, GatedOutcome, GatedWork};
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_contract::{CancelReason, CancelTask, TaskIdentity, TaskOperationId};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{CancelReason, CancelTask, TaskIdentity, TaskOperationId};
     use std::num::NonZeroU64;
 
     let fixture = Fixture::new();
@@ -1217,16 +1218,14 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
         effect::{AttemptEffect, EffectBody, EffectClass},
         input::ReceptionCoverage,
     };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::actor_turn::ProcessClock;
     use novarocks_control_runtime_core::owned_storage::OwnedSlotKind;
     use novarocks_coordination_types::{
         AttemptActivationIdentity, AttemptRequestToken, MonotonicInstant,
     };
-    use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{ParticipationRef, TaskIdentity};
     use std::{num::NonZeroU64, time::Duration};
 
     let fixture = Fixture::new();
@@ -1454,20 +1453,19 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     use novarocks_attempt::port_output::{
         AttemptAuthorization, AttemptTerminal, AttemptToLogical, AttemptToLogicalBody,
     };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::actor_turn::{Clock, ProcessClock};
     use novarocks_coordination_types::{
         AttemptActionId, AttemptAuthorizationDecision, AttemptAuthorizationRef,
         AttemptConvergenceClosure, AttemptIssueSettlement, AttemptParticipationConvergence,
         AttemptRequestToken, LogicalToAttemptBody, MonotonicInstant,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
         LeaseSequence, LeaseValidFor, OperationEnvelope, OperationKind, OperationOutcome,
         ParticipationAdmissionTicketReceipt, ParticipationRef, RuntimeEndpoint, TaskOperationId,
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use std::{num::NonZeroU64, time::Duration};
 
     use novarocks_query::api::{
@@ -2003,7 +2001,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         novarocks_attempt::error::TaskExecutionError::PreReadyEstablishRejected {
             participation,
             operation_id,
-            rejection: novarocks_execution_contract::operation::OperationResult::Verdict {
+            rejection: novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome: OperationOutcome::IdentityMismatch,
                 detail: None,
                 acknowledgement: None,
@@ -2740,7 +2738,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         start::PayloadRef,
     };
     use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-    use novarocks_execution_contract::{OperationEnvelope, OperationKind, TaskOperationId};
+    use novarocks_execution_types::{OperationEnvelope, OperationKind, TaskOperationId};
     use std::{num::NonZeroU64, time::Duration};
 
     let fixture = Fixture::new();

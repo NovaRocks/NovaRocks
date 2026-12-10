@@ -22,8 +22,8 @@ use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::query_options::QueryOptions;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_types::QueryId;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryId;
 
 pub(crate) struct RuntimeStateInputs {
     pub(crate) query_options: Option<QueryOptions>,
@@ -34,7 +34,7 @@ pub(crate) struct RuntimeStateInputs {
     pub(crate) runtime_filter_session: Option<RuntimeFilterSessionRef>,
     pub(crate) execution_runtime: Option<Arc<ExecutionRuntime>>,
     pub(crate) query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
-    pub(crate) task_identity: Option<novarocks_execution_contract::TaskIdentity>,
+    pub(crate) task_identity: Option<novarocks_execution_types::TaskIdentity>,
     pub(crate) task_control: Option<Arc<crate::runtime::task_control::TaskExecutionControl>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) exchange_test_observer: Option<Arc<dyn crate::runtime::exchange::TestEventObserver>>,

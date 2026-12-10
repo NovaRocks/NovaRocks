@@ -28,7 +28,7 @@ use crate::{
     kernel_control::invalid,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, TemporalType, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, TemporalType, ValueKind, ValueLogicalType};
 
 pub(crate) fn signed_extremum_integral_input(value: &FunctionValueType) -> bool {
     value.logical_type() == ValueLogicalType::Physical

@@ -40,7 +40,7 @@ use novarocks_control_runtime::{
     obligation::WorkRetirementObserver,
 };
 use novarocks_control_runtime_core::identity::{ActorId, ScopedWorkRef};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskIdentity, TaskOperationId, TaskStatusVersion,
     root_result::{RootResultRead, RootResultReply},
 };
@@ -67,15 +67,15 @@ pub(crate) enum RootReadError {
     Channel(RootChannelError),
     Closed { accepted_consumed: u64 },
     UnknownTask,
-    Capacity(novarocks_execution_contract::failure::ResourceFacts),
+    Capacity(novarocks_execution_types::failure::ResourceFacts),
     WrongOwner,
 }
 fn root_position_capacity(
     limit: usize,
     committed: usize,
-    scope: novarocks_execution_contract::failure::ResourceScope,
+    scope: novarocks_execution_types::failure::ResourceScope,
 ) -> RootReadError {
-    use novarocks_execution_contract::failure::{ResourceDimension, ResourceFacts, ResourceScope};
+    use novarocks_execution_types::failure::{ResourceDimension, ResourceFacts, ResourceScope};
     RootReadError::Capacity(ResourceFacts {
         request_scope: Some(ResourceScope::Request),
         constraint_scope: Some(scope),
@@ -139,7 +139,7 @@ impl RootReadState {
             return Err(root_position_capacity(
                 self.per_root,
                 row.readers.len(),
-                novarocks_execution_contract::failure::ResourceScope::Task,
+                novarocks_execution_types::failure::ResourceScope::Task,
             ));
         }
         assert!(row.readers.insert(work));
@@ -259,7 +259,7 @@ impl RootReadState {
     /// snapshot/result cache. No raw Arc getter is exposed to readers.
     pub(crate) fn adopt_installed_root(
         &mut self,
-        participation: novarocks_execution_contract::ParticipationRef,
+        participation: novarocks_execution_types::ParticipationRef,
         scope: &novarocks_control_runtime::transaction::ScopeHandle,
         root: crate::control_runtime::task::RootParticipationRetention,
     ) -> Result<
@@ -357,7 +357,7 @@ impl RootReadState {
     pub(super) fn prepare_retained_seal(
         &self,
         after: Option<TaskIdentity>,
-        reason: novarocks_execution_contract::root_lifetime::RootRetentionClose,
+        reason: novarocks_execution_types::root_lifetime::RootRetentionClose,
     ) -> Result<
         Option<(
             TaskIdentity,
@@ -601,7 +601,7 @@ fn drain_outcome(body: &ParticipationReplyBody) -> TaskRootDrainOutcome {
                 .unwrap_or_else(|_| root_owner_failed())
         }
         ParticipationReplyBody::Verdict(RequestResult::Outcome(
-            novarocks_execution_contract::OperationOutcome::OwnerFailed,
+            novarocks_execution_types::OperationOutcome::OwnerFailed,
         )) => root_owner_failed(),
         ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome)) => {
             TaskRootDrainOutcome::Refused(*outcome)
@@ -611,8 +611,8 @@ fn drain_outcome(body: &ParticipationReplyBody) -> TaskRootDrainOutcome {
 }
 fn root_owner_failed() -> TaskRootDrainOutcome {
     TaskRootDrainOutcome::OwnerFailed {
-        fact: novarocks_execution_contract::failure::FailureFact::new(
-            novarocks_execution_contract::failure::FailureClass::Invariant,
+        fact: novarocks_execution_types::failure::FailureFact::new(
+            novarocks_execution_types::failure::FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::ProtocolOwnerFailed.reason(),
         ),
     }

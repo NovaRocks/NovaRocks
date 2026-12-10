@@ -60,7 +60,7 @@ use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -1836,7 +1836,7 @@ impl DistributedWriterWideFragment {
         context: &mut ScenarioContext,
         sql: &mut SqlSession,
         sender: usize,
-    ) -> Result<(novarocks_types::WorkerProcessId, u64)> {
+    ) -> Result<(novarocks_cluster_types::WorkerProcessId, u64)> {
         // The native scheduler rotates singleton stages by the original
         // query sequence over the sorted eligible worker process IDs. The
         // fixture has no other SQL actor, and both statements can use all BEs.
@@ -4629,12 +4629,12 @@ fn assert_sealed_root_read_failure(
         "Root read failure lost its exact public error/KnownUncommitted publication: {error:?}"
     );
     let snapshot = snapshot.context("Root read action has no original convergence snapshot")?;
-    let execution = novarocks_types::QueryExecutionId::new(
-        novarocks_types::QueryId::new(
+    let execution = novarocks_execution_types::QueryExecutionId::new(
+        novarocks_execution_types::QueryId::new(
             i64::from_ne_bytes(snapshot.process_namespace.to_ne_bytes()),
             i64::from_ne_bytes(snapshot.local_sequence.to_ne_bytes()),
         ),
-        novarocks_types::AttemptId::new(snapshot.attempt_id)
+        novarocks_execution_types::AttemptId::new(snapshot.attempt_id)
             .map_err(|_| anyhow!("original statement has an invalid attempt identity"))?,
     )
     .map_err(|_| anyhow!("original statement has an invalid execution identity"))?;

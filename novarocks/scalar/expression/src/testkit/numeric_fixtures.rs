@@ -24,14 +24,14 @@ use crate::{
     StaticExprKind, compile_expr_set_pure,
 };
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef, i256};
-use novarocks_constant_contract::{ConstantPools, ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSet, BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope,
     UnitLimits, ValueId,
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::{CastOperation, FunctionArgument, PureEngineFunctionCatalog};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy,
     EvaluationDemand, FunctionValueType, OperatorFunction, PureCompileControl, SemanticParameterId,
     SemanticParameterKey, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
@@ -45,8 +45,8 @@ fn catalogue() -> PureEngineFunctionCatalog {
         .clone()
 }
 pub fn fixture_constant_policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 16,
             max_array_nodes: 128,
             max_logical_elements: 1024,
@@ -171,7 +171,7 @@ impl SinglePortFixture {
         let parameters = SemanticParameters::try_new([(
             allow_ref().id,
             SemanticParameterValue::StatementStartUtc(
-                novarocks_type_contract::StatementStartUtc::try_new(i64::from(u8::from(allow)), 0)
+                novarocks_scalar_types::StatementStartUtc::try_new(i64::from(u8::from(allow)), 0)
                     .unwrap(),
             ),
         )])
@@ -372,7 +372,7 @@ fn result_literal(
             None,
             result.clone(),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                 expr: value,
                 target: result.data_type().clone(),
             },
@@ -393,7 +393,7 @@ pub fn cast_fixture(
         result_type,
         source,
         wrap,
-        novarocks_type_contract::TrinoCastMode::Explicit,
+        novarocks_scalar_types::TrinoCastMode::Explicit,
         allow,
     )
 }
@@ -403,7 +403,7 @@ pub fn cast_fixture_in_mode(
     result_type: FunctionValueType,
     source: Source,
     wrap: Wrap,
-    cast_mode: novarocks_type_contract::TrinoCastMode,
+    cast_mode: novarocks_scalar_types::TrinoCastMode,
     allow: bool,
 ) -> Result<PreparedFixture, crate::CallAuthorError> {
     let mut source_pools = ConstantPools::empty();
@@ -438,7 +438,7 @@ pub fn cast_fixture_in_mode(
                     None,
                     ty.clone(),
                     ExprKind::Cast {
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                         expr: exact,
                         target: DataType::Float32,
                     },
@@ -468,7 +468,7 @@ pub fn cast_fixture_in_mode(
                     DataType::Date32 => checked_constants::date32(ty, 0, fixture_constant_policy()),
                     DataType::FixedSizeBinary(16)
                         if ty.logical_type()
-                            == novarocks_type_contract::ValueLogicalType::LargeInt =>
+                            == novarocks_scalar_types::ValueLogicalType::LargeInt =>
                     {
                         checked_constants::largeint(ty, 0, fixture_constant_policy())
                     }
@@ -517,7 +517,7 @@ pub fn cast_fixture_in_mode(
                     None,
                     source_type.clone(),
                     ExprKind::Cast {
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                         expr: exact,
                         target: DataType::Float32,
                     },
@@ -546,7 +546,7 @@ pub fn cast_fixture_in_mode(
                 }
                 DataType::FixedSizeBinary(16)
                     if source_type.logical_type()
-                        == novarocks_type_contract::ValueLogicalType::LargeInt =>
+                        == novarocks_scalar_types::ValueLogicalType::LargeInt =>
                 {
                     checked_constants::largeint(&source_type, i128::MIN, fixture_constant_policy())
                 }
@@ -759,7 +759,7 @@ pub fn compiled(
         result,
         mode,
         wrap,
-        novarocks_type_contract::TrinoCastMode::Explicit,
+        novarocks_scalar_types::TrinoCastMode::Explicit,
         allow,
     )
 }
@@ -769,7 +769,7 @@ pub fn compiled_cast(
     result: FunctionValueType,
     mode: Source,
     wrap: Wrap,
-    cast_mode: novarocks_type_contract::TrinoCastMode,
+    cast_mode: novarocks_scalar_types::TrinoCastMode,
     allow: bool,
 ) -> CompiledFixture {
     let fixture =
@@ -1213,7 +1213,7 @@ pub fn inherited_round_fixture_with_target(allow: bool, target: DataType) -> Com
             None,
             result_type.clone(),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                 expr: child,
                 target,
             },
@@ -1344,7 +1344,7 @@ pub fn nullsafe_program(ty: FunctionValueType, right_kind: NullSafeRight) -> Com
 
 use super::callback_causes;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::{sync::Mutex, time::Duration};
 
 pub struct Control;
@@ -1411,7 +1411,7 @@ use arrow::array::{
     Int64Array,
 };
 use arrow::record_batch::RecordBatch;
-use novarocks_type_contract::ExpressionUseId;
+use novarocks_scalar_types::ExpressionUseId;
 
 pub fn instance(program: &CompiledFixture) -> CompiledExpressionInstance {
     CompiledExpressionInstance::try_new(program.unit.clone(), program.root, &Control).unwrap()

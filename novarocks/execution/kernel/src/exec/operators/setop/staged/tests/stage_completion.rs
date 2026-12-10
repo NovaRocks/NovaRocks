@@ -22,7 +22,7 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_local_program::SetOpKind;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
 #[test]

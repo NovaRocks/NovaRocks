@@ -20,6 +20,7 @@
 use super::*;
 use crate::established_query_options::query_options_fingerprint;
 use crate::worker_task_execution::node_test_support::{factory_from_host, inspect_install};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::{
     mem_tracker::MemTracker,
     query_context::QueryContext,
@@ -27,13 +28,13 @@ use novarocks_execution::runtime::{
     query_options::QueryOptions,
     task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
 };
-use novarocks_execution_contract::{ExchangeTopology, FrozenBytes, ParticipationDomainUpdate};
+use novarocks_execution_types::{ExchangeTopology, FrozenBytes, ParticipationDomainUpdate};
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_memory::WorkPublicationError;
 use novarocks_proto::novarocks as proto;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ResolvedVendedS3Access, StorageAccessRequest,
 };
-use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
 use novarocks_worker::{
     ParticipationHost, ReleasedParticipationEvidence, SharedFactsRequest,
     WorkerResultRetainedLimits,

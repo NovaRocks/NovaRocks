@@ -119,7 +119,7 @@ fn finish_join_with_key_type(
                     join,
                     target.clone(),
                     ExprKind::Cast {
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                         expr,
                         target: target.data_type().clone(),
                     },
@@ -133,13 +133,13 @@ fn finish_join_with_key_type(
     let left_key = builder.root_definition(
         join,
         left_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let right_key = builder.root_definition(
         join,
         right_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(1),
     );
     builder
@@ -161,7 +161,7 @@ fn finish_join_with_key_type(
                         left: left_key,
                         right: right_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }]),
                     residual: None,
                 },
@@ -422,7 +422,7 @@ fn partitioned_join_requires_one_shared_symbolic_partition_space() {
 
 #[test]
 fn partitioned_join_preserves_the_original_varchar_key_through_bound_removal() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };

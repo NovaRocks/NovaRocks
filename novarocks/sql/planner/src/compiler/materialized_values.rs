@@ -16,8 +16,8 @@
 //! Explicit source ownership for one already-materialized VALUES relation.
 //! No parser token, literal content, alias or provider attribute is an identity.
 use super::SqlCompileError;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use novarocks_sql_parser::ast;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 fn invalid(detail: &'static str) -> SqlCompileError {
     SqlCompileError::InvalidRequest(detail.to_owned())
@@ -516,7 +516,7 @@ impl MaterializedValues {
         let mut expressions = std::collections::BTreeMap::new();
         for constant in constants.iter() {
             let expr = constant.resolve(query, &mut work)?;
-            novarocks_type_contract::visit_value_type_observed(
+            novarocks_scalar_types::visit_value_type_observed(
                 constant.value().value_type().value_type(),
                 |_| work.step().map_err(SqlCompileError::from),
             )?;

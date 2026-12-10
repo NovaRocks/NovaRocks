@@ -19,7 +19,7 @@ use std::sync::Mutex;
 
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::AggregateStateArgumentContract;
+use novarocks_scalar_types::AggregateStateArgumentContract;
 
 use super::*;
 use crate::{AggregateOverloadIdentity, AggregateSignatureResolver, ResolvedAggregateSignature};
@@ -239,7 +239,7 @@ fn every_prefix<T>(call: impl Fn(&Trace) -> Result<T, FunctionBindingError>) {
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
         CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ),
     ] {
         for at in 1..=trace.len() {
@@ -456,7 +456,7 @@ fn parametric_exact_validation_rejects_full_selected_contract_drift() {
     *ty = ty
         .with_nullable(false)
         .expect("valid function nullability declaration");
-    changed.argument_types = novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+    changed.argument_types = novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
         arguments.into_boxed_slice(),
     );
     variants.push(changed);

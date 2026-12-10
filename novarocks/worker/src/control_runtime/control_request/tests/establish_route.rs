@@ -34,7 +34,7 @@ use crate::{
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
 };
 use novarocks_control_runtime::{actor_turn::InputPhase, publication::PublishedSnapshot};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation, ParticipationState,
 };
@@ -170,10 +170,10 @@ impl crate::TaskProtocolObserver for ConflictObservation {
     }
 }
 impl crate::TaskResultLifecycle for ConflictObservation {
-    fn discard_task(&self, _: novarocks_execution_contract::TaskIdentity) {
+    fn discard_task(&self, _: novarocks_execution_types::TaskIdentity) {
         panic!("this Participation-only replay admitted no Task result");
     }
-    fn retire_task_result(&self, _: novarocks_execution_contract::TaskIdentity) {
+    fn retire_task_result(&self, _: novarocks_execution_types::TaskIdentity) {
         panic!("this Participation-only replay admitted no Task result");
     }
 }

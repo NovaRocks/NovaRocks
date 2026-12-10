@@ -22,7 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::{ConstantPools, ConstantValidation, ConstantValue};
+use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
     ExprEvaluationFailure, ScopeLayouts,
@@ -40,7 +40,7 @@ use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection, testkit::installed_builtin_owner_catalogue,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, OperatorFunction,
     SemanticParameters,
 };
@@ -50,8 +50,8 @@ use std::{
     time::Duration,
 };
 
-const SQL_LITERAL_FIXTURE: novarocks_constant_contract::ConstantPolicy =
-    novarocks_constant_contract::ConstantPolicy {
+const SQL_LITERAL_FIXTURE: novarocks_constant_types::ConstantPolicy =
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 64,
         max_array_nodes: 1024,
         max_logical_elements: 4096,
@@ -65,8 +65,8 @@ const SQL_LITERAL_FIXTURE: novarocks_constant_contract::ConstantPolicy =
     };
 const SQL_LITERAL_POLICY: ConstantValidation = ConstantValidation::bounded(SQL_LITERAL_FIXTURE);
 
-const VALUES_POLICY: ConstantValidation = novarocks_constant_contract::ConstantValidation::bounded(
-    novarocks_constant_contract::ConstantPolicy {
+const VALUES_POLICY: ConstantValidation = novarocks_constant_types::ConstantValidation::bounded(
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 16,
         max_array_nodes: 128,
         max_logical_elements: 1024,
@@ -181,7 +181,7 @@ fn signed_in_callback_root() -> (Arc<CompiledExprSet>, RootOrdinal) {
                     None,
                     widen_to.clone(),
                     ExprKind::Cast {
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                         expr: literal,
                         target: DataType::Int64,
                     },
@@ -561,7 +561,7 @@ fn dynamic_scalar_booleans_keep_ordered_errors_and_try_scope() {
         TextColumn, TextContext, type_expression_text,
     };
     use novarocks_functions::DataFailureReason;
-    use novarocks_type_contract::DecimalOverflowPolicy;
+    use novarocks_scalar_types::DecimalOverflowPolicy;
 
     let columns = [
         TextColumn {
@@ -667,7 +667,7 @@ fn try_any_match_keeps_actual_body_resource_refusal_and_skips_undemanded_tail() 
         CountingAllocator,
         expression_text::{TextColumn, TextContext, type_expression_text},
     };
-    use novarocks_type_contract::DecimalOverflowPolicy;
+    use novarocks_scalar_types::DecimalOverflowPolicy;
 
     let items: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>([Some([
         Some(0),
@@ -869,7 +869,7 @@ fn explicit_guard_cast(
             None,
             target.clone(),
             ExprKind::Cast {
-                cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                 expr: source,
                 target: target.data_type().clone(),
             },

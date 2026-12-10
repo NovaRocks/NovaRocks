@@ -51,7 +51,7 @@ impl IcebergRefCommandExecutor {
         context: &novarocks_query::admitted_query_context::RequestContext,
         connector: &novarocks_spi::connector::ConnectorRequestContext,
         constants: &mut dyn novarocks_query::sql::property_evaluation::DdlPropertyConstantPort,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         crate::mv::domain::ref_flow::PreparedRefMutation,
         novarocks_query::session_error::QueryServiceError,
@@ -66,7 +66,7 @@ impl IcebergRefCommandExecutor {
         };
         let project = crate::query::product_command_service_error;
         validate_trino_create_branch(source, node)?;
-        let target = novarocks_types::naming::resolve_catalog_table_name(
+        let target = novarocks_catalog_types::naming::resolve_catalog_table_name(
             &lower_object_name(&node.table_name).parts,
             context.session().current_catalog(),
             context.session().current_database(),

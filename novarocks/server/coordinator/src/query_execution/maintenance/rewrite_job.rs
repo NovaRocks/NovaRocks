@@ -139,7 +139,7 @@ fn select_product_terminal(
     stop_reason: &mut Option<TerminalError>,
     effect: Option<novarocks_coordination_types::ExecutionEffect>,
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
-    use novarocks_execution_contract::failure::FailureEvidence;
+    use novarocks_execution_types::failure::FailureEvidence;
     use novarocks_table_maintenance::runtime::MaintenanceJobState;
 
     let Err(mut product) = result else {
@@ -853,7 +853,7 @@ async fn begin_original(
     let mut tails = Vec::new();
     tails.try_reserve_exact(count).map_err(|_| {
         TerminalError::from_compile_control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         )
     })?;
     tails.resize_with(count, || None);
@@ -1356,7 +1356,7 @@ async fn product_session_finalize_committed(
     if let Err(error) = seal.as_ref().unwrap().take_receipt_in(receipt) {
         let terminal = crate::table_maintenance::worker::rewrite_compile_terminal(error);
         let cause = terminal.compile_control.map(|control| match control {
-            novarocks_type_contract::CompileControlError::Source(cause) => cause,
+            novarocks_scalar_types::CompileControlError::Source(cause) => cause,
             control => novarocks_failure_types::SharedFailureCause::new(control),
         });
         if let Some(cause) = cause {

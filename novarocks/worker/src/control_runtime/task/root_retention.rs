@@ -21,7 +21,7 @@ use super::TaskRootReadError;
 use crate::control_runtime::participation_host::task_io::TaskRootWake;
 use crate::root_result_channel::{RootChannelError, RootChannelRead, RootResultChannel};
 use novarocks_control_runtime::transaction::ScopeHandle;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationRef, TaskIdentity, root_lifetime::RootRetentionClose, root_result::RootResultRead,
 };
 use std::{

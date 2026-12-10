@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::{IdentityMismatch, TaskIdentity, TaskStatus};
+use novarocks_execution_types::{IdentityMismatch, TaskIdentity, TaskStatus};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatusObservation {
@@ -75,7 +75,7 @@ pub fn classify_observation(
     if let Some(existing) = current.termination()
         && observed.termination() != Some(existing)
     {
-        use novarocks_execution_contract::{ConclusionDecision, TaskConclusion, decide_conclusion};
+        use novarocks_execution_types::{ConclusionDecision, TaskConclusion, decide_conclusion};
         let current = TaskConclusion::Terminated(existing.clone());
         let proposed = observed
             .termination()
@@ -101,10 +101,10 @@ pub enum ObservedTaskTransition {
 }
 
 pub fn classify_observed_task_transition(
-    from: novarocks_execution_contract::TaskState,
-    to: novarocks_execution_contract::TaskState,
+    from: novarocks_execution_types::TaskState,
+    to: novarocks_execution_types::TaskState,
 ) -> ObservedTaskTransition {
-    use novarocks_execution_contract::TaskState;
+    use novarocks_execution_types::TaskState;
 
     if from.is_terminal() {
         return ObservedTaskTransition::TerminalOverwrite;
@@ -146,13 +146,12 @@ pub fn classify_observed_task_transition(
 #[cfg(test)]
 mod accepted_cause_observation_tests {
     use super::*;
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{
         AbortCause, CancelReason, SafeDetail, TaskFailure, TaskIdentity, TaskOutputFacts,
         TaskState, TaskStatusVersion, TerminationDetail,
     };
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     fn identity() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(3903, 1), AttemptId::new(1).unwrap()).unwrap(),
@@ -188,9 +187,9 @@ mod accepted_cause_observation_tests {
     }
     fn failure(detail: &str) -> TerminationDetail {
         TerminationDetail::Failed(TaskFailure::new(
-            novarocks_execution_contract::failure::FailureFact::new(
-                novarocks_execution_contract::failure::FailureClass::Data,
-                novarocks_execution_contract::failure::FailureReason::new(
+            novarocks_execution_types::failure::FailureFact::new(
+                novarocks_execution_types::failure::FailureClass::Data,
+                novarocks_execution_types::failure::FailureReason::new(
                     std::num::NonZeroU16::new(u16::MAX).unwrap(),
                     std::num::NonZeroU16::new(1).unwrap(),
                 ),
@@ -293,7 +292,7 @@ mod accepted_cause_observation_tests {
 #[cfg(test)]
 mod transition_tests {
     use super::*;
-    use novarocks_execution_contract::TaskState;
+    use novarocks_execution_types::TaskState;
 
     #[test]
     fn observed_transitions_do_not_authorize_worker_mutation() {

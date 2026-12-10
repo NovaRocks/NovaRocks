@@ -22,6 +22,7 @@ use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_fs::{ObjectStoreSecretMaterial, SecretValue};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorVendedS3CredentialLeaseRefresher,
@@ -29,7 +30,6 @@ use novarocks_spi::connector::{
     VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
     VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
 };
-use novarocks_types::naming::normalize_identifier;
 
 const S3_ACCESS_KEY_ID: &str = "s3.access-key-id";
 const S3_SECRET_ACCESS_KEY: &str = "s3.secret-access-key";

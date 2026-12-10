@@ -26,7 +26,7 @@ use novarocks_coordination_types::{
     ExecutionFailure as ProjectedAttemptFailure, ExecutionFailureInput, ExecutionFailureSite,
     PreReadyProcessReplacementWitness, QueryFailureReason,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationKind, OperationOutcome, ParticipationRef, SafeDetail, TaskOperationId,
     failure::{FailureFact, FailureProjection},
     operation::OperationResult,
@@ -309,9 +309,7 @@ pub fn owner_failure() -> ExecutionFailureInput {
 
 pub fn replacement_refusal(refusal: &AttemptFailure) -> Option<ExecutionFailureInput> {
     use crate::error::TaskExecutionError as ProtocolError;
-    use novarocks_execution_contract::{
-        OperationKind, OperationOutcome, operation::OperationResult,
-    };
+    use novarocks_execution_types::{OperationKind, OperationOutcome, operation::OperationResult};
 
     let AttemptFailure::TaskProtocol(original) = refusal else {
         return None;
@@ -408,9 +406,9 @@ impl TaskProtocolFailureReason {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for TaskProtocolFailureReason {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for TaskProtocolFailureReason {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let (class, code) = match self {
@@ -448,7 +446,7 @@ pub fn local_protocol_refusal(
     outcome: OperationOutcome,
 ) -> novarocks_coordination_types::ExecutionFailureInput {
     use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     ExecutionFailureInput::new(
         TaskProtocolFailureReason::terminal_verdict(outcome).failure_fact(),
         SafeDetail::truncating(&format!("{kind} returned {outcome:?}")),
@@ -461,8 +459,8 @@ pub fn local_protocol_refusal(
 pub struct EstablishAuthorizationFacts {
     pub participation: ParticipationRef,
     pub operation_id: TaskOperationId,
-    pub ticket_id: novarocks_execution_contract::AdmissionTicketId,
-    pub semantics: novarocks_execution_contract::EstablishSemanticIdentity,
+    pub ticket_id: novarocks_execution_types::AdmissionTicketId,
+    pub semantics: novarocks_execution_types::EstablishSemanticIdentity,
 }
 /// A projection of one canonical Worker acknowledgement, with its original
 /// physical send generation. This value conveys no transport or issue authority.
@@ -472,7 +470,7 @@ pub struct AbortReceiptFact {
     pub operation_id: TaskOperationId,
     pub kind: OperationKind,
     pub outcome: OperationOutcome,
-    pub receipt: Option<novarocks_execution_contract::ParticipationReceipt>,
+    pub receipt: Option<novarocks_execution_types::ParticipationReceipt>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AbortProjectionError {
@@ -492,7 +490,7 @@ pub enum AbortProjectionError {
 pub fn abort_worker_closure(
     participation: ParticipationRef,
     outcome: OperationOutcome,
-    receipt: &novarocks_execution_contract::ParticipationReceipt,
+    receipt: &novarocks_execution_types::ParticipationReceipt,
 ) -> Result<novarocks_coordination_types::logical_port::AbortWorkerClosure, AbortProjectionError> {
     if !matches!(
         outcome,

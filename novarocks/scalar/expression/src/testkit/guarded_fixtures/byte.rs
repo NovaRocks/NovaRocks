@@ -28,9 +28,9 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{ExprKind, RootScope, ValueId};
-use novarocks_type_contract::{ControlShape, EvaluationDemand, FunctionValueType};
+use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub fn carriers() -> [DataType; 4] {

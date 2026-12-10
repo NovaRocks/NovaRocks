@@ -78,7 +78,7 @@ pub struct PlanTruncateRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TruncateFailureKind {
     AuthoredCommit(SharedFailureCause),
-    Interrupted(novarocks_type_contract::CompileControlError),
+    Interrupted(novarocks_scalar_types::CompileControlError),
     InvalidRequest,
     NotFound,
     AlreadyExists,
@@ -109,7 +109,7 @@ impl TruncateFailure {
 
     pub(crate) fn compile_control_error(
         &self,
-    ) -> Option<novarocks_type_contract::CompileControlError> {
+    ) -> Option<novarocks_scalar_types::CompileControlError> {
         match &self.kind {
             TruncateFailureKind::Interrupted(cause) => Some(cause.clone()),
             _ => None,
@@ -547,7 +547,7 @@ fn project_connector_error(error: ConnectorError) -> TruncateFailure {
     TruncateFailure {
         kind: match error.kind() {
             ConnectorErrorKind::Interrupted => TruncateFailureKind::Interrupted(
-                novarocks_type_contract::CompileControlError::Source(
+                novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(error.clone()),
                 ),
             ),
@@ -583,7 +583,7 @@ fn project_mutation_failure(failure: ConnectorMutationFailure) -> TruncateFailur
     TruncateFailure {
         kind: match failure.kind() {
             ConnectorMutationFailureKind::Interrupted => TruncateFailureKind::Interrupted(
-                novarocks_type_contract::CompileControlError::Source(
+                novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(failure.clone()),
                 ),
             ),

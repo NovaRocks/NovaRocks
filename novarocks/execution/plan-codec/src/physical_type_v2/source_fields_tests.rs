@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::host_projection_v2::ProjectionFailure;
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 use std::alloc::Layout;
 
 struct Control;
@@ -253,7 +253,7 @@ fn package_creator_source_fields_hold_the_real_construction_until_last_loan() {
         atomic::{AtomicUsize, Ordering},
     };
     struct Hold(Arc<AtomicUsize>);
-    impl novarocks_type_contract::ValueTypeStorageHold for Hold {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for Hold {}
     impl Drop for Hold {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::SeqCst);
@@ -332,7 +332,7 @@ fn package_creator_returns_the_first_host_payload_before_graph_work() {
 }
 
 fn associated_value() -> FunctionValueType {
-    use novarocks_type_contract::{ValueField, ValueKind, ValueLayout, ValueTypeRef};
+    use novarocks_scalar_types::{ValueField, ValueKind, ValueLayout, ValueTypeRef};
     let storage = ValueTypeStorageLifetime::pure();
     let child = ValueTypeRef::try_new(
         ValueKind::Nominal(ValueLogicalType::Json),
@@ -891,7 +891,7 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
     assert!(item.is_nullable());
     assert_eq!(item.metadata()["provider.source"], "nested-original");
     assert_eq!(item.data_type(), children[0].data_type());
-    assert!(novarocks_type_contract::arrow_fields_exact(
+    assert!(novarocks_scalar_types::arrow_fields_exact(
         children[0].as_ref(),
         decoded
             .field_observed(9, &mut work)

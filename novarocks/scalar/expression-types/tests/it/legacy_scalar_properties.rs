@@ -19,7 +19,7 @@
 use super::support::*;
 use arrow_schema::{DataType, Field};
 use novarocks_expression_types::*;
-use novarocks_type_contract::{EvaluationDemand, FunctionArgumentType};
+use novarocks_scalar_types::{EvaluationDemand, FunctionArgumentType};
 use std::sync::Arc;
 
 #[test]
@@ -35,9 +35,9 @@ fn physical_nested_decimal_cast_preserves_its_frozen_mode() {
         true,
     )));
     for mode in [
-        novarocks_type_contract::TrinoCastMode::Explicit,
-        novarocks_type_contract::TrinoCastMode::Try,
-        novarocks_type_contract::TrinoCastMode::Implicit,
+        novarocks_scalar_types::TrinoCastMode::Explicit,
+        novarocks_scalar_types::TrinoCastMode::Try,
+        novarocks_scalar_types::TrinoCastMode::Implicit,
     ] {
         let mut builder = BoundExprSetBuilder::new(limits());
         let input_type = ValueType::new(source.clone(), true);
@@ -89,7 +89,7 @@ fn lambda_parameter_type_is_part_of_its_declaration() {
     let function = function(
         "fixture/lambda/type",
         vec![FunctionArgumentType::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::new([
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::new([
                 integer(false),
             ])),
             result_type: utf8.clone(),
@@ -122,20 +122,20 @@ fn wide_connective_is_width_while_below_arity_two_has_no_meaning() {
     for disjunction in [false, true] {
         for count in [0, 1, 512] {
             let mut builder = BoundExprSetBuilder::new(limits());
-            let value = novarocks_constant_contract::ConstantValue::from_boolean(
+            let value = novarocks_constant_types::ConstantValue::from_boolean(
                 Arc::new(Field::new("source", DataType::Boolean, false)),
                 boolean(false),
                 true,
                 policy(),
-                novarocks_type_contract::CompilePhase::Validate,
+                novarocks_scalar_types::CompilePhase::Validate,
                 &Control::good(),
             )
             .unwrap();
-            let reference = novarocks_constant_contract::ConstantReference {
-                pool: novarocks_constant_contract::ConstantPoolId::new(4),
+            let reference = novarocks_constant_types::ConstantReference {
+                pool: novarocks_constant_types::ConstantPoolId::new(4),
                 ordinal: value.ordinal(),
             };
-            let mut pools = novarocks_constant_contract::ConstantPools::empty();
+            let mut pools = novarocks_constant_types::ConstantPools::empty();
             pools.insert(reference.pool, value.pool().clone()).unwrap();
             let args = (0..count)
                 .map(|_| {
@@ -194,7 +194,7 @@ fn original_257_cast_semantic_depth_is_a_resource_refusal_before_control_expansi
                 None,
                 integer(false),
                 ExprKind::Cast {
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                     expr: definition,
                     target: DataType::Int64,
                 },

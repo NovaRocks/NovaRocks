@@ -26,7 +26,7 @@ use crate::{
     ValueId,
 };
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
     ControlResourceError, control_resource_add, control_resource_mul,
     owned_resources::{

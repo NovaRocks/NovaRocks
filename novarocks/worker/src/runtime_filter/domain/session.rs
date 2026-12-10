@@ -33,6 +33,7 @@ use crate::{
     runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile},
 };
 use arrow::datatypes::DataType;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     LiveTerminal, LogicalVersion, PartitionId, ProducerSequence, RuntimeFilterBindOutcome,
     RuntimeFilterBindingId, RuntimeFilterConsumerContract, RuntimeFilterContractViolation,
@@ -43,7 +44,6 @@ use novarocks_execution::runtime_filter::{
     SnapshotAcquireOutcome, UnavailableReason,
     feedback_domain::{RuntimeFilterFeedbackDomain, RuntimeFilterFeedbackDomainError},
 };
-use novarocks_types::UniqueId;
 
 use super::reduction_state::{BoundedMembershipCompletion, BoundedMembershipLimits};
 use super::{

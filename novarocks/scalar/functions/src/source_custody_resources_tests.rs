@@ -644,7 +644,7 @@ fn source_custody_resources_prefix_and_checked_arithmetic_preserve_typed_failure
 #[test]
 fn source_custody_resources_primitive_requests_have_a_source_independent_closed_expectation() {
     use arrow_data::BufferSpec;
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let array: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);

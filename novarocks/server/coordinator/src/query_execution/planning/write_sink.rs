@@ -23,7 +23,8 @@
 //! tokens.
 
 use arrow::datatypes::{Schema, SchemaRef};
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::{
@@ -214,18 +215,18 @@ fn validate_mode(mode: DmlWriteSinkMode, input: &ConnectorWriteInputShape) -> Re
 #[cfg(test)]
 mod tests {
     use arrow::datatypes::{DataType, Field};
+    use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
     use novarocks_spi::connector::{
         ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
     };
-    use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
-    use novarocks_types::schema::{ColumnDef, SqlType};
 
     use super::admitted_write_input_columns;
 
     fn signed(
         ordinal: u8,
         field: Field,
-        value: novarocks_type_contract::FunctionValueType,
+        value: novarocks_scalar_types::FunctionValueType,
     ) -> ConnectorWriteFieldBinding {
         let field_id = (u32::from(ordinal) + 1).to_string();
         let mut metadata = field.metadata().clone();
@@ -257,12 +258,12 @@ mod tests {
                 signed(
                     0,
                     Field::new("id", DataType::Int64, false),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 ),
                 signed(
                     1,
                     annotated("big", DataType::FixedSizeBinary(16), "largeint"),
-                    novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                    novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         DataType::FixedSizeBinary(16),
                         true,
                         ValueLogicalType::LargeInt,
@@ -272,7 +273,7 @@ mod tests {
                 signed(
                     2,
                     annotated("h", DataType::Binary, "hll"),
-                    novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                    novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         DataType::Binary,
                         true,
                         ValueLogicalType::Hll,
@@ -282,7 +283,7 @@ mod tests {
                 signed(
                     3,
                     Field::new("name", DataType::Utf8, true),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
                 ),
             ],
         };
@@ -343,7 +344,7 @@ mod tests {
 
     #[test]
     fn source_attributes_cannot_replace_the_complete_writer_declaration() {
-        let value = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        let value = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
             ValueLogicalType::Json,

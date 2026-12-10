@@ -31,7 +31,7 @@ use novarocks_execution::runtime::scalar_memory::test_support::{
 };
 use novarocks_functions::{ConstantPool, EvaluatedArgument, SelectedValues, Selection};
 use novarocks_memory::lane::global_store;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use shift_helpers::*;

@@ -39,8 +39,8 @@ use novarocks_arrow_batch_codec::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::{
     CarrierNullabilityPolicy, CompileCheckpoints, CompileControlError, FunctionValueType,
     ValueSchemaCreation,
 };
@@ -59,7 +59,7 @@ pub enum SystemRelationError {
     Arrow(arrow::error::ArrowError),
     Geometry(GeometryError),
     Layout(LayoutResourceError),
-    Constant(novarocks_constant_contract::ConstantError),
+    Constant(novarocks_constant_types::ConstantError),
     Kernel(novarocks_functions::KernelFailure),
 }
 impl std::fmt::Display for SystemRelationError {
@@ -105,20 +105,20 @@ impl<H> From<LayoutResourceError> for Failure<H> {
         Self::Codec(SystemRelationError::Layout(e))
     }
 }
-impl<H> From<novarocks_type_contract::CarrierParameterError> for Failure<H> {
-    fn from(_: novarocks_type_contract::CarrierParameterError) -> Self {
+impl<H> From<novarocks_scalar_types::CarrierParameterError> for Failure<H> {
+    fn from(_: novarocks_scalar_types::CarrierParameterError) -> Self {
         invalid("system relation carrier parameters are invalid")
     }
 }
-impl<H> From<novarocks_type_contract::ValueTypeError> for Failure<H> {
-    fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+impl<H> From<novarocks_scalar_types::ValueTypeError> for Failure<H> {
+    fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
         invalid("system relation value type is invalid")
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::hashmap::HashMapResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError>
     for Failure<H>
 {
-    fn from(_: novarocks_type_contract::owned_resources::hashmap::HashMapResourceError) -> Self {
+    fn from(_: novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError) -> Self {
         invalid("system relation dictionary allocation geometry is invalid")
     }
 }
@@ -255,17 +255,17 @@ impl<H> GeometryWork for Observer<'_, '_, '_, '_, H> {
         GeometryWork::step(self)
     }
     fn validate_root(&mut self, field: &Field) -> Result<(), Self::Error> {
-        novarocks_type_contract::validate_arrow_carrier_parameters_observed::<Failure<H>>(
+        novarocks_scalar_types::validate_arrow_carrier_parameters_observed::<Failure<H>>(
             field.data_type(),
             || GeometryWork::step(self),
         )
     }
 }
-struct KernelControl<'a>(&'a dyn novarocks_type_contract::PureCompileControl);
+struct KernelControl<'a>(&'a dyn novarocks_scalar_types::PureCompileControl);
 impl novarocks_functions::KernelEvaluationControl for KernelControl<'_> {
     fn checkpoint(&self, work: u32) -> Result<(), novarocks_functions::KernelFailure> {
         self.0
-            .checkpoint(novarocks_type_contract::CompilePhase::Encode, work)
+            .checkpoint(novarocks_scalar_types::CompilePhase::Encode, work)
             .map_err(novarocks_functions::KernelFailure::CompileControl)
     }
     fn wait(&self, _: std::time::Duration) -> Result<(), novarocks_functions::KernelFailure> {
@@ -361,7 +361,7 @@ impl<H> UnitObserver for Observer<'_, '_, '_, '_, H> {
         if let DecodeKind::Dictionary { id } = kind
             && !dictionaries.contains_key(&id)
         {
-            let n=novarocks_type_contract::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64,ArrayRef,Failure<H>>(dictionaries.len(),dictionaries.capacity(),||self.checkpoint()).map_err(|_|invalid("system relation dictionary allocation geometry is invalid"))?;
+            let n=novarocks_scalar_types::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64,ArrayRef,Failure<H>>(dictionaries.len(),dictionaries.capacity(),||self.checkpoint()).map_err(|_|invalid("system relation dictionary allocation geometry is invalid"))?;
             self.creation
                 .borrow_mut()
                 .observe_opaque_upper_bound(n)
@@ -457,17 +457,17 @@ fn validate_values<H>(
             .map_err(ProjectionFailure::Host)?;
         let data = column.to_data();
         work.flush()?;
-        novarocks_constant_contract::validate_array_values_with_creator(
+        novarocks_constant_types::validate_array_values_with_creator(
             &data,
             field.is_nullable(),
             creator,
             work,
         )
         .map_err(|e| match e {
-            novarocks_constant_contract::ConstantCreationFailure::Creator(e) => {
+            novarocks_constant_types::ConstantCreationFailure::Creator(e) => {
                 ProjectionFailure::Host(e)
             }
-            novarocks_constant_contract::ConstantCreationFailure::Constant(e) => {
+            novarocks_constant_types::ConstantCreationFailure::Constant(e) => {
                 ProjectionFailure::Codec(SystemRelationError::Constant(e))
             }
             _ => invalid("system relation value validation construction failed"),

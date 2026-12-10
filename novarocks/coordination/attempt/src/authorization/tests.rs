@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::input::{AckPayload, LocalDispatchResult, OperationReplyResult};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionEpochCapability, AdmissionTicketId, LeaseValidFor, OperationOutcome,
     ParticipationAdmissionTicketReceipt, operation::OperationResult,
 };

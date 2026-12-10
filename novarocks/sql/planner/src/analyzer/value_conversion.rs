@@ -21,10 +21,10 @@
 //! not infer identity from carriers or install execution implementations.
 
 use arrow::datatypes::DataType;
-use novarocks_sql_parser::Span;
 #[cfg(test)]
-use novarocks_type_contract::PureCompileControl;
-use novarocks_type_contract::{FunctionValueType, preserves_value_domains_observed};
+use novarocks_scalar_types::PureCompileControl;
+use novarocks_scalar_types::{FunctionValueType, preserves_value_domains_observed};
+use novarocks_sql_parser::Span;
 
 use super::BindingFinalizer;
 use crate::analysis::{ExprKind, LiteralValue, TypedExpr, function_argument};
@@ -56,10 +56,10 @@ impl super::AnalyzerContext<'_> {
         &self,
         source: TypedExpr,
         target: FunctionValueType,
-        mode: novarocks_type_contract::TrinoCastMode,
+        mode: novarocks_scalar_types::TrinoCastMode,
         span: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
-        if mode == novarocks_type_contract::TrinoCastMode::Implicit {
+        if mode == novarocks_scalar_types::TrinoCastMode::Implicit {
             self.observe_implicit_type(&source, &target)?;
         }
         cast_with_trino_mode(
@@ -94,7 +94,7 @@ impl super::AnalyzerContext<'_> {
 pub(super) fn cast_with_trino_mode(
     source: TypedExpr,
     target: FunctionValueType,
-    mode: novarocks_type_contract::TrinoCastMode,
+    mode: novarocks_scalar_types::TrinoCastMode,
     span: Span,
     finalizer: &BindingFinalizer<'_>,
     constant_policy: novarocks_functions::ConstantValidation,
@@ -104,8 +104,8 @@ pub(super) fn cast_with_trino_mode(
 
     super::helpers::validate_value_type(&source.value_type, control)?;
     super::helpers::validate_value_type(&target, control)?;
-    if mode == novarocks_type_contract::TrinoCastMode::Implicit
-        && target.logical_type() == novarocks_type_contract::ValueLogicalType::Json
+    if mode == novarocks_scalar_types::TrinoCastMode::Implicit
+        && target.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
         && matches!(&source.kind, ExprKind::Literal(LiteralValue::Null))
     {
         // SQL NULL carries the selected JSON type without creating a JSON item.
@@ -119,7 +119,7 @@ pub(super) fn cast_with_trino_mode(
             constant_policy,
             source,
             target,
-            mode == novarocks_type_contract::TrinoCastMode::Try,
+            mode == novarocks_scalar_types::TrinoCastMode::Try,
             span,
         );
     }
@@ -169,7 +169,7 @@ pub(super) fn cast_to_value_type(
     super::helpers::validate_value_type(&source.value_type, control)?;
     super::helpers::validate_value_type(&target, control)?;
     control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)
+        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
         .map_err(AnalyzeError::control)?;
     if source.value_type == target {
         return Ok(source);
@@ -197,17 +197,17 @@ pub(super) fn cast_to_value_type(
         |units| {
             control
                 .checkpoint(
-                    novarocks_type_contract::CompilePhase::Validate,
+                    novarocks_scalar_types::CompilePhase::Validate,
                     u32::try_from(units).expect("one checked semantic node"),
                 )
                 .map_err(AnalyzeError::control)
         },
     )?;
     control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)
+        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
         .map_err(AnalyzeError::control)?;
     if carrier_cast
-        || novarocks_type_contract::is_null_list_to_json_cast(&source.value_type, &target)
+        || novarocks_scalar_types::is_null_list_to_json_cast(&source.value_type, &target)
     {
         // This exact existing intrinsic consumes the complete target,
         // including JSON children; it is not a same-shape domain bridge.
@@ -222,14 +222,14 @@ pub(super) fn cast_to_value_type(
         });
     }
     control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)
+        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
         .map_err(AnalyzeError::control)?;
     // Resolver internals are a bounded owner operation, not a claim of
     // cooperative traversal or runtime resource authorization.
     let result = convert_value_domain(finalizer, source, target, constant_policy, span)
         .map_err(|error| error.at_type_mismatch(span))?;
     control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)
+        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
         .map_err(AnalyzeError::control)?;
     Ok(result)
 }
@@ -246,13 +246,13 @@ pub(super) fn coerce_array_common_argument(
 ) -> Result<TypedExpr, AnalyzeError> {
     let control = finalizer.control;
     control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)
+        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
         .map_err(AnalyzeError::control)?;
     if source
         .value_type
         .exactly_equals_checked_observed(target, || {
             control
-                .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
                 .map_err(AnalyzeError::control)
         })?
     {
@@ -303,7 +303,7 @@ pub(super) fn convert_value_domain(
 ) -> Result<TypedExpr, AnalyzeError> {
     let control = finalizer.control;
     control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)
+        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
         .map_err(AnalyzeError::control)?;
     if constant_is_null(&source, constant_policy, control)? {
         return typed_null_conversion(source, target, constant_policy, control);
@@ -354,7 +354,7 @@ pub(super) fn convert_value_domain(
         .value_type
         .exactly_equals_checked_observed(&target, || {
             control
-                .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+                .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
                 .map_err(AnalyzeError::control)
         })?
     {
@@ -377,7 +377,7 @@ pub(super) fn convert_value_domain(
 pub(super) fn constant_is_null(
     source: &TypedExpr,
     policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, AnalyzeError> {
     match &source.kind {
         ExprKind::Literal(LiteralValue::Null) => Ok(true),
@@ -385,7 +385,7 @@ pub(super) fn constant_is_null(
             function_argument(source, policy, control).map_err(AnalyzeError::function_binding)?;
             value
                 .is_null_observed(
-                    novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                    novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                     control,
                 )
                 .map_err(novarocks_functions::FunctionBindingError::from)
@@ -398,7 +398,7 @@ fn typed_null_conversion(
     source: TypedExpr,
     mut target: FunctionValueType,
     policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<TypedExpr, AnalyzeError> {
     target = target
         .with_nullable(true)
@@ -414,7 +414,7 @@ fn typed_null_conversion(
                 std::sync::Arc::new(field),
                 target.clone(),
                 policy,
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 control,
             )
             .map_err(novarocks_functions::FunctionBindingError::from)
@@ -439,7 +439,7 @@ pub(super) fn convert_value_domain_with_catalog(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     source: TypedExpr,
     target: FunctionValueType,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<TypedExpr, AnalyzeError> {
@@ -459,7 +459,7 @@ mod checked_constant_tests {
     use arrow::array::{Array, Int64Array};
     use arrow::datatypes::DataType;
     use novarocks_functions::{ConstantPool, ConstantValue};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
     };
     use std::sync::{Arc, Mutex};
@@ -519,7 +519,7 @@ mod checked_constant_tests {
             crate::functions::builtin_sql_function_catalog(),
             source.clone(),
             target.clone(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &control(None),
         )
@@ -546,7 +546,7 @@ mod checked_constant_tests {
             crate::functions::builtin_sql_function_catalog(),
             source.clone(),
             target.clone(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &baseline,
         )
@@ -563,7 +563,7 @@ mod checked_constant_tests {
                     crate::functions::builtin_sql_function_catalog(),
                     source.clone(),
                     target.clone(),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     crate::constant::test_constant_policy(),
                     &original_control,
                 )
@@ -597,7 +597,7 @@ mod checked_constant_tests {
                 value_type: source_type,
             },
             target,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &control(None),
         )

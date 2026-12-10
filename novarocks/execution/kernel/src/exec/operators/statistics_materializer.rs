@@ -33,12 +33,12 @@ use arrow::array::{
 use arrow::buffer::{Buffer, MutableBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
+use novarocks_local_program::SlotId;
 use novarocks_result_types::RootProfileV1;
 use novarocks_spi::connector::{
     MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
-use novarocks_types::SlotId;
 
 use crate::exec::chunk::{
     Chunk, ChunkSchemaRef, RootArrayStorageLimits, borrowed_root_chunk_schema_storage,
@@ -59,7 +59,7 @@ use crate::exec::pipeline::{
 };
 use crate::runtime::task::io::RootInputPermit;
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::ValueKind;
+use novarocks_scalar_types::ValueKind;
 
 const NAME: &str = "BOUNDED_STATISTICS_MATERIALIZER";
 // Finalization validates four offset vectors and fixed canonical carriers.

@@ -19,7 +19,7 @@
 use std::io;
 use std::sync::{Mutex, MutexGuard};
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_proto_codec::rpc::{
     CoordinatorRpcLane, RPC_METHODS, RpcDirection, RpcEndpointDomain, RpcTrafficClass,
 };
@@ -290,7 +290,7 @@ mod tests {
     use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
     use RpcEndpointDomain::{WorkerControl, WorkerData};
     use RpcTrafficClass::{Coordinator, Exchange, Retired, RuntimeFilter};
-    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 
     fn peer(coordinator: bool, suffix: u8) -> RpcProcessIdentity {
         let mut bytes = [0; 16];

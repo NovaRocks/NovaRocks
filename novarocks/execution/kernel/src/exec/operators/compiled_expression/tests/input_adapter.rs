@@ -39,7 +39,7 @@ use novarocks_functions::{
     SelectedValues, Selection,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 use std::{
     convert::Infallible,
     sync::{Arc, Mutex},
@@ -140,7 +140,7 @@ fn checked_slot_pairs_exact_column_and_original_chunk_authority() {
 
 #[test]
 fn projected_input_maps_original_slots_through_actual_sparse_domains() {
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let program = program(RandArgument::Input, false);
     let full = input_chunk(&program, vec![Some(11), Some(42), None, Some(7)]);
     let declared = full.chunk_schema_ref();
@@ -197,8 +197,8 @@ fn projected_input_maps_original_slots_through_actual_sparse_domains() {
 
 #[test]
 fn projected_input_does_not_promote_equal_arrow_fields_to_a_logical_binding() {
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime};
     let schema = Arc::new(arrow::datatypes::Schema::new(vec![
         arrow::datatypes::Field::new("json", DataType::LargeBinary, true),
     ]));
@@ -326,7 +326,7 @@ fn chunk_entry_keeps_original_validation_and_failed_instance_latch() {
     .unwrap();
     let bad_schema = ChunkSchema::try_ref_from_schema_and_slot_ids(
         bad.schema().as_ref(),
-        &[novarocks_types::SlotId(1)],
+        &[novarocks_local_program::SlotId(1)],
     )
     .unwrap();
     let bad = Chunk::try_new_with_chunk_schema(bad, bad_schema).unwrap();
@@ -454,8 +454,8 @@ fn input_source_provider_token_survives_actual_frame_and_last_buffer_alias() {
 
 #[test]
 fn input_source_no_authority_single_creator_lifetime_is_not_a_pure_source() {
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-    use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Creator(Arc<AtomicUsize>);
     impl ValueTypeStorageHold for Creator {}
@@ -563,8 +563,8 @@ fn input_source_genuinely_pure_chunk_and_record_batch_keep_no_host_ability() {
     let program = program(RandArgument::Input, false);
     let chunk = input_chunk(&program, vec![Some(11), None, Some(7)]);
     let mut requests = 0;
-    let storage = chunk.source_storage_lifetime_observed::<novarocks_type_contract::owned_resources::layout::LayoutResourceError>(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(), |_| {requests+=1;Ok(())}
+    let storage = chunk.source_storage_lifetime_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(), |_| {requests+=1;Ok(())}
     ).unwrap();
     assert!(
         storage.is_pure(),
@@ -609,7 +609,7 @@ fn identity_slot_preserves_required_binding_and_null_parent_carrier() {
         ConstantPool, ConstantPoolId, ConstantPools, ConstantReference, FragmentId, NodeId,
         ValueOrigin,
     };
-    use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueTypeStorageLifetime};
 
     let required =
         DataType::Struct(vec![Field::new("f", DataType::FixedSizeBinary(4), false)].into());

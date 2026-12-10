@@ -25,7 +25,7 @@ use arrow_array::{
     ArrayRef, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
     builder::FixedSizeBinaryBuilder,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     arithmetic_result_value_type_with_op,

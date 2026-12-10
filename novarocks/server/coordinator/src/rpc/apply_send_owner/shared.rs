@@ -758,7 +758,7 @@ pub(crate) struct SharedApplyLayouts {
 }
 pub(crate) fn shared_apply_layouts()
 -> Result<SharedApplyLayouts, novarocks_workload_control::WorkError> {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     use novarocks_workload_control::WorkError;
     use std::alloc::Layout;
     Ok(SharedApplyLayouts {

@@ -18,7 +18,7 @@
 use super::*;
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, ControlOwnedResourceFacts, ControlResourceCounter, SemanticParameterError,
 };
 use std::{alloc::Layout, sync::Mutex};
@@ -115,7 +115,7 @@ fn parameter_input(
     input.parameters = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
         ),
     )])
     .unwrap();
@@ -250,7 +250,7 @@ fn borrowed_complete_package_parameters_keep_missing_wrong_key_unused_and_sparse
     wrong.parameters = SemanticParameters::try_new([(
         r.id,
         SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+            novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap(),
         ),
     )])
     .unwrap();
@@ -265,13 +265,13 @@ fn borrowed_complete_package_parameters_keep_missing_wrong_key_unused_and_sparse
         (
             r.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
             ),
         ),
         (
             SemanticParameterId::new(0),
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         ),
     ])
@@ -763,7 +763,7 @@ fn borrowed_package_fragment_type_visit_preserves_pending_control_refusal() {
     let spelling = "q".repeat(255);
     let baseline = BorrowedControl::new(None);
     let mut before = CompileCheckpoints::try_new(&baseline, CompilePhase::Decode).unwrap();
-    novarocks_type_contract::owned_resources::copy::copy_string::<CompileControlError>(
+    novarocks_scalar_types::owned_resources::copy::copy_string::<CompileControlError>(
         &spelling,
         &mut before,
     )
@@ -779,7 +779,7 @@ fn borrowed_package_fragment_type_visit_preserves_pending_control_refusal() {
             .layout(Layout::array::<u8>(spelling.len()).unwrap(), 1)
             .unwrap();
         resources.work(spelling.len()).unwrap();
-        let copied = novarocks_type_contract::owned_resources::copy::copy_string::<
+        let copied = novarocks_scalar_types::owned_resources::copy::copy_string::<
             CompileControlError,
         >(&spelling, &mut work)
         .unwrap();

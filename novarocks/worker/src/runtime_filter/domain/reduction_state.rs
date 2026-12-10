@@ -587,6 +587,7 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::DataType;
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime_filter::{
         LogicalVersion, PartitionId, ProducerSequence, RuntimeFilterBindingId,
         RuntimeFilterChannelId, RuntimeFilterContribution, RuntimeFilterContributionKind,
@@ -598,7 +599,6 @@ mod tests {
             RuntimeTopKSummaryContract, TopKSummary, encode_contribution,
         },
     };
-    use novarocks_types::UniqueId;
 
     use super::*;
     use crate::runtime_filter::domain::{

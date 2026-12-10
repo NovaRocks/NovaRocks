@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{BindingCodecError, BindingProjectionFacts, BindingProjectionLimits};
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::alloc::Layout;
 
 pub(crate) type HostAdmit<'a, H> = dyn FnMut(&BindingProjectionFacts) -> Result<(), crate::host_projection_v2::AdmissionRefusal<H>>

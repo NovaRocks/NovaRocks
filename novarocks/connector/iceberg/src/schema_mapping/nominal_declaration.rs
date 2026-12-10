@@ -19,8 +19,8 @@
 //! This owner never reads Arrow annotations or derives a domain from bytes.
 
 use crate::iceberg::spec::{PrimitiveType, Schema, TableMetadata, Type};
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_type_contract::ValueLogicalType;
 use std::collections::{BTreeMap, HashMap};
 
 pub(crate) const PROPERTY: &str = "novarocks.nominal-types.v1";
@@ -627,10 +627,10 @@ pub(crate) fn append_definition(
     depth: usize,
 ) -> Result<(), ConnectorError> {
     use novarocks_spi::connector::ConnectorDataType as D;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+            novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
         ));
     }
     let domain = match definition {
@@ -711,7 +711,7 @@ fn project_field(
     declarations: &NominalSourceDeclarations,
 ) -> Result<arrow::datatypes::Field, ConnectorError> {
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, field_logical_type};
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, field_logical_type};
     use std::sync::Arc;
     if arrow.name() != &source.name || arrow.is_nullable() == source.required {
         return Err(corrupt("Iceberg nominal source field identity differs"));

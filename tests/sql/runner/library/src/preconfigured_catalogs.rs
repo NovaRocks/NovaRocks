@@ -401,7 +401,7 @@ impl ExternalFixtureProof {
             proof.version == 1,
             "unsupported external fixture launch proof version"
         );
-        let id: novarocks_types::CoordinatorProcessId = proof.process_id.parse()?;
+        let id: novarocks_cluster_types::CoordinatorProcessId = proof.process_id.parse()?;
         ensure!(
             id.to_string() == proof.process_id,
             "external fixture launch proof has a noncanonical READY process ID"

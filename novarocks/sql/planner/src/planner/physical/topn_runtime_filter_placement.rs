@@ -449,6 +449,7 @@ fn node_at_path_mut<'a>(
 
 #[cfg(test)]
 mod tests {
+    use crate::column_value_type::ColumnValueType;
     use arrow::datatypes::{DataType, TimeUnit};
 
     use super::{is_exact_column_ref, place_aggregate_topn_runtime_filters};
@@ -473,7 +474,7 @@ mod tests {
     use crate::planner::physical::{JoinDistribution, JoinExecutionMode};
     use crate::planner::runtime_filter::contract::{NullOrder, SortDirection};
     use crate::planner::table::{SqlScanKind, TableDef};
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     #[test]
     fn candidate_places_direct_partial_utf8_with_complete_key_and_order() {
@@ -574,16 +575,18 @@ mod tests {
             (
                 "full output domain mismatch",
                 Box::new(|p| {
-                    use novarocks_type_contract::{CharacterKind, CharacterType};
+                    use novarocks_scalar_types::{CharacterKind, CharacterType};
                     let key = &mut aggregate_mut(p).output_layout.group_key_columns[0];
                     key.value_type = ColumnDef {
                         name: key.name.clone(),
                         data_type: DataType::Utf8,
                         nullable: true,
                         write_default: None,
-                        logical_type: Some(novarocks_types::schema::SqlType::BoundedCharacter(
-                            CharacterType::new(CharacterKind::Varchar, 10).unwrap(),
-                        )),
+                        logical_type: Some(
+                            novarocks_catalog_types::schema::SqlType::BoundedCharacter(
+                                CharacterType::new(CharacterKind::Varchar, 10).unwrap(),
+                            ),
+                        ),
                     }
                     .declared_value_type()
                     .unwrap();
@@ -643,31 +646,28 @@ mod tests {
         let mut plan = eligible_topn_plan(data_type.clone(), asc, nulls_first);
         topn_mut(&mut plan).is_split = true;
         topn_mut(&mut plan).items[0].expr.value_type =
-            novarocks_type_contract::FunctionValueType::new(data_type.clone(), nullable);
+            novarocks_scalar_types::FunctionValueType::new(data_type.clone(), nullable);
         let aggregate = aggregate_child_mut(&mut plan);
         aggregate.children[0] = leaf(1, "key", data_type.clone(), nullable);
         for column in &mut aggregate.output_columns {
             column.value_type =
-                novarocks_type_contract::FunctionValueType::new(data_type.clone(), nullable);
+                novarocks_scalar_types::FunctionValueType::new(data_type.clone(), nullable);
         }
         let PhysicalPlanKind::HashAggregate(kind) = &mut aggregate.kind else {
             unreachable!()
         };
         kind.mode = AggMode::Local;
         kind.group_by[0].value_type =
-            novarocks_type_contract::FunctionValueType::new(data_type.clone(), nullable);
+            novarocks_scalar_types::FunctionValueType::new(data_type.clone(), nullable);
         kind.output_layout.group_key_columns[0].value_type =
-            novarocks_type_contract::FunctionValueType::new(data_type.clone(), nullable);
+            novarocks_scalar_types::FunctionValueType::new(data_type.clone(), nullable);
         kind.output_columns[0].value_type =
-            novarocks_type_contract::FunctionValueType::new(data_type, nullable);
+            novarocks_scalar_types::FunctionValueType::new(data_type, nullable);
         kind.aggregates
             .push(crate::planner::payload::AggregateCall {
                 name: "count".into(),
                 distinct: false,
-                result_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Int64,
-                    false,
-                ),
+                result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 source: crate::binding::AggregateArgumentSource::uncertified(
                     Vec::new(),
                     Vec::new(),
@@ -970,7 +970,7 @@ mod tests {
                 cast_mode: None,
                 expr: novarocks_sql_parser::ast::AstBox::new(input.clone()),
                 target: input.value_type.data_type().clone(),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
             value_type: input.value_type,
         };
@@ -1036,9 +1036,9 @@ mod tests {
                             )),
                             target: DataType::Int64,
                             decimal_overflow_policy:
-                                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -1073,7 +1073,7 @@ mod tests {
                 "type drift",
                 Box::new(|plan| {
                     aggregate_mut(plan).output_columns[0].value_type =
-                        novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                        novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                             DataType::Int32,
                             aggregate_mut(plan).output_columns[0].value_type.nullable(),
                             aggregate_mut(plan).output_columns[0]
@@ -1295,7 +1295,7 @@ mod tests {
                         left: column(1, "key", DataType::Int64, false),
                         right: column(2, "build_key", DataType::Int64, false),
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],
                     residual: None,
                 },
@@ -1365,7 +1365,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
         }
     }
 
@@ -1373,7 +1373,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
             is_internal: false,
         }
@@ -1441,7 +1441,7 @@ mod tests {
             kind: PhysicalPlanKind::Values(PlanValuesNode {
                 rows: vec![vec![TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -1502,9 +1502,9 @@ mod tests {
                     key.value_type.nullable(),
                 )),
                 target: DataType::Int32,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 key.value_type.nullable(),
             ),
@@ -1558,7 +1558,7 @@ mod tests {
                         left: column(1, "key", DataType::Int64, false),
                         right: column(2, "other", DataType::Int64, false),
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],
                     residual: None,
                 },
@@ -1667,7 +1667,7 @@ mod tests {
 
     fn replace_key_type(plan: &mut PhysicalPlanNode, data_type: DataType) {
         topn_mut(plan).items[0].expr.value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 data_type.clone(),
                 topn_mut(plan).items[0].expr.value_type.nullable(),
                 topn_mut(plan).items[0].expr.value_type.logical_type(),
@@ -1675,21 +1675,21 @@ mod tests {
             .unwrap();
         let aggregate = aggregate_mut(plan);
         aggregate.group_by[0].value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 data_type.clone(),
                 aggregate.group_by[0].value_type.nullable(),
                 aggregate.group_by[0].value_type.logical_type(),
             )
             .unwrap();
         aggregate.output_columns[0].value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 data_type.clone(),
                 aggregate.output_columns[0].value_type.nullable(),
                 aggregate.output_columns[0].value_type.logical_type(),
             )
             .unwrap();
         aggregate.output_layout.group_key_columns[0].value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 data_type.clone(),
                 aggregate.output_layout.group_key_columns[0]
                     .value_type
@@ -1700,7 +1700,7 @@ mod tests {
             )
             .unwrap();
         plan.output_columns[0].value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 data_type,
                 plan.output_columns[0].value_type.nullable(),
                 plan.output_columns[0].value_type.logical_type(),

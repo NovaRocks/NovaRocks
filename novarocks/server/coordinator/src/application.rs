@@ -56,6 +56,8 @@ use novarocks_workload_control::{
 
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
+use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 use novarocks_spi::connector::ConnectorControlRoleBindingFactory;
 use novarocks_state_store::{StateStore, StateStoreProviderId};
@@ -63,7 +65,6 @@ use novarocks_state_store_runtime::{
     PreparedStateStoreHost, StateStoreHost, StateStoreHostInput, StateStoreProviderRegistry,
     StateStoreRunPolicy, validate_persistent_state_families,
 };
-use novarocks_types::{CoordinatorProcessId, QueryProcessNamespace};
 
 use crate::catalog_application::MvCatalogReferenceReader;
 use crate::catalog_prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
@@ -845,7 +846,7 @@ pub struct CoordinatorApplicationHost {
     startup: Option<CoordinatorStartupInput>,
     query_runtime: CoordinatorQueryRuntimeConfig,
     execution_runtime_owner: CoordinatorExecutionRuntimeOwner,
-    execution_role: novarocks_types::ClusterRole,
+    execution_role: novarocks_cluster_types::ClusterRole,
     data_runtime: CoordinatorDataRuntime,
     control_runtime: Option<CoordinatorControlRuntime>,
     control_membership_failure: Option<Arc<MembershipShutdownError>>,
@@ -940,14 +941,14 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
 /// monotonic clock; packages receive only the frozen statement facts.
 #[derive(Clone)]
 pub(crate) struct StatementClock {
-    default_zone: novarocks_type_contract::TimeZoneKey,
+    default_zone: novarocks_scalar_types::TimeZoneKey,
     sample: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>,
 }
 
 impl Default for StatementClock {
     fn default() -> Self {
         Self {
-            default_zone: novarocks_type_contract::TimeZoneKey::UTC,
+            default_zone: novarocks_scalar_types::TimeZoneKey::UTC,
             sample: Arc::new(std::time::SystemTime::now),
         }
     }
@@ -959,7 +960,7 @@ impl StatementClock {
     ) -> Result<
         (
             std::time::SystemTime,
-            novarocks_type_contract::StatementTimeEnvironment,
+            novarocks_scalar_types::StatementTimeEnvironment,
         ),
         &'static str,
     > {
@@ -972,11 +973,11 @@ impl StatementClock {
         let seconds = i64::try_from(nanos.div_euclid(1_000_000_000))
             .map_err(|_| "Statement start exceeds the signed UTC second range")?;
         let nanos = nanos.rem_euclid(1_000_000_000) as u32;
-        let start = novarocks_type_contract::StatementStartUtc::try_new(seconds, nanos)
+        let start = novarocks_scalar_types::StatementStartUtc::try_new(seconds, nanos)
             .ok_or("Statement start is not normalized")?;
         Ok((
             time,
-            novarocks_type_contract::StatementTimeEnvironment {
+            novarocks_scalar_types::StatementTimeEnvironment {
                 start,
                 zone: self.default_zone,
             },
@@ -985,17 +986,17 @@ impl StatementClock {
 }
 
 #[cfg(test)]
-pub(crate) fn test_statement_time() -> novarocks_type_contract::StatementTimeEnvironment {
-    novarocks_type_contract::StatementTimeEnvironment {
-        start: novarocks_type_contract::StatementStartUtc::try_new(1, 234_567_890).unwrap(),
-        zone: novarocks_type_contract::TimeZoneKey::UTC,
+pub(crate) fn test_statement_time() -> novarocks_scalar_types::StatementTimeEnvironment {
+    novarocks_scalar_types::StatementTimeEnvironment {
+        start: novarocks_scalar_types::StatementStartUtc::try_new(1, 234_567_890).unwrap(),
+        zone: novarocks_scalar_types::TimeZoneKey::UTC,
     }
 }
 
 #[cfg(test)]
 mod statement_clock_tests {
     use super::StatementClock;
-    use novarocks_type_contract::TimeZoneKey;
+    use novarocks_scalar_types::TimeZoneKey;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1282,7 +1283,7 @@ impl CoordinatorExecutionConfig {
 
     pub fn with_default_statement_time_zone(
         mut self,
-        zone: novarocks_type_contract::TimeZoneKey,
+        zone: novarocks_scalar_types::TimeZoneKey,
     ) -> Self {
         self.statement_clock.default_zone = zone;
         self
@@ -2067,7 +2068,7 @@ impl CoordinatorApplicationHost {
             .and_then(StateStoreHost::durable)
     }
 
-    pub fn execution_role(&self) -> novarocks_types::ClusterRole {
+    pub fn execution_role(&self) -> novarocks_cluster_types::ClusterRole {
         self.execution_role
     }
 
@@ -2698,7 +2699,7 @@ mod tests {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
@@ -2748,7 +2749,7 @@ mod tests {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
@@ -2809,7 +2810,7 @@ mod tests {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
@@ -2909,9 +2910,8 @@ mod tests {
     async fn blocking_test_host(name: &str) -> CoordinatorApplicationHost {
         let registry = test_state_store_registry();
         let backend = crate::topology::ClusterWorkerOpenConfig::new(
-            novarocks_types::ClusterRole::Coordinator,
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),
             1,
         )
@@ -3019,9 +3019,8 @@ mod tests {
         let state_store = test_state_store_input("role-catalog-host-test");
         let registry = test_state_store_registry();
         let backend = crate::topology::ClusterWorkerOpenConfig::new(
-            novarocks_types::ClusterRole::Coordinator,
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),
             1,
         )

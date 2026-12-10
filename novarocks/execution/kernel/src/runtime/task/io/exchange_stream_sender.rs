@@ -29,17 +29,18 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureProjection};
-use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
+use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeBacklog, ExchangeBatchRange, ExchangeEnd, ExchangeStreamFacts,
     ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
-use novarocks_execution_contract::ordered_retained_stream::{
+use novarocks_execution_types::ordered_retained_stream::{
     PublishedStreamRange, RetainedStreamSnapshot, StreamError,
 };
-use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
+use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_memory::{Account, WorkPublicationError};
-use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::endpoint::RuntimeEndpoint;

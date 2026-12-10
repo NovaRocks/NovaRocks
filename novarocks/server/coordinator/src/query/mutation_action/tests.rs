@@ -107,7 +107,7 @@ fn actual_preparation_refusal_keeps_original_source_through_client_projection() 
         client.message(),
         "[UnsupportedCompiledShape] pure compilation failed in its source domain"
     );
-    let Some(novarocks_type_contract::CompileControlError::Source(projected)) =
+    let Some(novarocks_scalar_types::CompileControlError::Source(projected)) =
         client.compile_control_error()
     else {
         panic!("client diagnostic must retain the same original source");

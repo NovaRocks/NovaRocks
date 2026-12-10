@@ -32,7 +32,7 @@ use novarocks_physical_plan::{
     ValueOrigin, WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
     WindowSpec,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlShape, EvaluationDemand, ExpressionControlFlowError, ExpressionInvocation,
     ExpressionUseId, FunctionArgumentEvaluation, GuardKind, RegionGuard,
 };
@@ -915,7 +915,7 @@ fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publica
     // refusal at most the original checkpoint budget can remain unobserved.
     let observed: u64 = trace.iter().map(|(_, units)| u64::from(*units)).sum();
     let minimum =
-        MAX_CONTROL_USE_REFERENCES - novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK as usize;
+        MAX_CONTROL_USE_REFERENCES - novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize;
     assert!(observed >= u64::try_from(minimum).unwrap());
     assert!(trace.len() > 2);
     // The sole SDK expansion author refuses before producing SealedUnit.

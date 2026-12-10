@@ -632,7 +632,7 @@ mod tests {
             }
         }
         let stopped = ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled,
         );
         let error =
             prepare_full_partitioning_change(&original, &input(&["id"]), &Stopped(stopped.clone()))

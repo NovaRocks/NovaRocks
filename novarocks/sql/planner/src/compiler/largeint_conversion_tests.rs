@@ -33,7 +33,7 @@ fn analyze_largeint_cast(
             "db",
             crate::planner::table::TableDef {
                 name: "t".into(),
-                columns: vec![novarocks_types::schema::ColumnDef {
+                columns: vec![novarocks_catalog_types::schema::ColumnDef {
                     name: "v".into(),
                     data_type: source_type,
                     nullable: true,

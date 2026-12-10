@@ -26,7 +26,7 @@ use crate::{
     FunctionVisibility, FunctionVolatility, PureFunctionMetadataOwner,
     PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileControlError, FunctionEffectDeclaration,
     FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
 };

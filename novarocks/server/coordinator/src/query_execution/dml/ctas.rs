@@ -156,9 +156,9 @@ pub struct CtasFailure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CtasUserError {
     Application(novarocks_query::session_error::QueryServiceError),
-    Compilation(novarocks_execution_contract::failure::SharedFailureCause),
+    Compilation(novarocks_execution_types::failure::SharedFailureCause),
     Analyze(novarocks_sql::analyze_error::AnalyzeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
 
 impl std::fmt::Display for CtasFailure {
@@ -182,7 +182,7 @@ impl CtasFailure {
     /// Compilation diagnostics remain in their original rich source; only a
     /// fixed safe description crosses the SQL boundary.
     pub(crate) fn execution_failure(&self) -> Option<ExecutionFailureInput> {
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         match self.user_error.as_ref()? {
             CtasUserError::Application(error) => error.execution_failure().cloned(),
             CtasUserError::Compilation(source) => Some(ExecutionFailureInput::new(
@@ -208,8 +208,8 @@ impl CtasFailure {
     }
 
     fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
+        use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
-        use novarocks_type_contract::CompileControlError;
         match error {
             SqlCompileError::Cancelled => Self::control(CompileControlError::Cancelled),
             SqlCompileError::DeadlineExceeded => {
@@ -232,7 +232,7 @@ impl CtasFailure {
             }
         }
     }
-    fn control(error: novarocks_type_contract::CompileControlError) -> Self {
+    fn control(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self {
             kind: CtasFailureKind::Internal,
             message: error.to_string(),
@@ -250,13 +250,13 @@ impl CtasFailure {
 
     pub(crate) fn compile_control_error(
         &self,
-    ) -> Option<novarocks_type_contract::CompileControlError> {
+    ) -> Option<novarocks_scalar_types::CompileControlError> {
         match self.user_error.as_ref() {
             Some(CtasUserError::Control(error)) => Some(error.clone()),
             Some(CtasUserError::Application(error)) => error.compile_control_error(),
             Some(CtasUserError::Analyze(error)) => error.control_error(),
             Some(CtasUserError::Compilation(source)) => Some(
-                novarocks_type_contract::CompileControlError::Source(source.clone()),
+                novarocks_scalar_types::CompileControlError::Source(source.clone()),
             ),
             None => None,
         }
@@ -478,7 +478,7 @@ pub(crate) struct CtasSourceExecutionGate {
 /// scan bindings produced by analysis so target preparation cannot trigger a
 /// second SQL compilation or a current-generation metadata lookup.
 pub(crate) struct PlannedCtasSourceQuery {
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     source: novarocks_sql::planning::dml::DmlCtasSourcePlan,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
@@ -1973,7 +1973,7 @@ mod tests {
 
     #[test]
     fn a_runtime_failed_ctas_write_keeps_the_input_and_latches_its_original_target() {
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         let input = ExecutionFailureInput::new(
             novarocks_functions::KernelFailure::ResourceExhausted.failure_fact(),
             SafeDetail::truncating("the original CTAS execution exhausted its resources"),
@@ -2008,9 +2008,7 @@ mod tests {
 #[cfg(test)]
 mod typed_compile_source_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{
-        FailureClass, FailureProjection, SharedFailureCause,
-    };
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_query::api::ExecutionFailurePresentation;
     use std::error::Error;
     #[test]
@@ -2032,7 +2030,7 @@ mod typed_compile_source_tests {
         assert_eq!(expected.class(), FailureClass::Unsupported);
         assert_eq!(
             error.compile_control_error(),
-            Some(novarocks_type_contract::CompileControlError::Source(source))
+            Some(novarocks_scalar_types::CompileControlError::Source(source))
         );
         let failure = internal_failure("unsupported text does not imply capability");
         assert_eq!(
@@ -2043,7 +2041,7 @@ mod typed_compile_source_tests {
 
     #[test]
     fn a_compilation_source_preserves_its_fact_at_the_ctas_statement_boundary() {
-        use novarocks_execution_contract::failure::{FailureProjection, SharedFailureCause};
+        use novarocks_execution_types::failure::{FailureProjection, SharedFailureCause};
         let source = SharedFailureCause::new(novarocks_functions::ConstantError::Limit(
             "finite constant policy",
         ));
@@ -2094,7 +2092,7 @@ mod typed_compile_source_tests {
             .expect("the rich source sidecar must survive");
         assert_eq!(
             control,
-            novarocks_type_contract::CompileControlError::Source(source.clone())
+            novarocks_scalar_types::CompileControlError::Source(source.clone())
         );
         assert_eq!(control.failure_fact(), source.failure_fact());
         let input = failure.execution_failure().unwrap();
@@ -2113,7 +2111,7 @@ mod typed_compile_source_tests {
         );
         assert_eq!(
             service.compile_control_error(),
-            Some(novarocks_type_contract::CompileControlError::Source(source))
+            Some(novarocks_scalar_types::CompileControlError::Source(source))
         );
         assert_ne!(
             service.kind(),
@@ -2128,12 +2126,12 @@ mod typed_compile_source_tests {
 
     #[test]
     fn a_failed_ctas_source_gate_forwards_one_input_and_never_reexecutes() {
-        use novarocks_execution_contract::SafeDetail;
+        use novarocks_execution_types::SafeDetail;
         use novarocks_query::{api::WorkerTopologySnapshot, cancellation::QueryCancellationSource};
         use std::sync::atomic::AtomicUsize;
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
-            novarocks_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::ClusterRole::Coordinator,
             WorkerTopologySnapshot::empty(101),
             None,
             cancellation.view(),

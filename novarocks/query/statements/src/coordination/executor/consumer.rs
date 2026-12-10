@@ -23,7 +23,8 @@ use futures::{FutureExt, future::Shared};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant, QueryFailureReason,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{QueryExecutionId, QueryId};
+use novarocks_execution_types::{
     ResultPacketSequence, SafeDetail, TaskIdentity, failure::FailureProjection,
     root_result::RootResultEnd,
 };
@@ -33,7 +34,6 @@ use novarocks_logical_execution::{
     input::{ConsumerFact, FailureReport, InternalEndReceiptId, InternalRequest},
     start::{LogicalPlanIdentity, RootCarrier},
 };
-use novarocks_types::{QueryExecutionId, QueryId};
 use novarocks_workload_control::WorkCancellationRequester;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1444,7 +1444,7 @@ enum ConsumerExitRegistrationRefusal {
 }
 impl ConsumerExitRegistrationRefusal {
     fn into_error(self) -> QueryExecutionError {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let (code, observed_stop, detail) = match self {

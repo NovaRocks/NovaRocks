@@ -18,8 +18,8 @@
 //! SQL constant presentation and ordered literal runs.
 
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::{ConstantValidation, ConstantValue};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_constant_types::{ConstantValidation, ConstantValue};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 mod literal_run;
 #[cfg(test)]
@@ -38,8 +38,8 @@ pub(crate) fn test_constant_policy() -> ConstantValidation {
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn test_constant_validation(max_rows: u64) -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows,
             ..test_constant_fixture()
         },
@@ -47,8 +47,8 @@ pub(crate) fn test_constant_validation(max_rows: u64) -> ConstantValidation {
 }
 
 #[cfg(any(test, novarocks_dev_controls))]
-pub(crate) fn test_constant_fixture() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+pub(crate) fn test_constant_fixture() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 1 << 20,
         max_array_nodes: 1 << 20,
         max_logical_elements: 1 << 24,
@@ -68,7 +68,7 @@ mod constant_tests;
 
 fn is_physical_binary(value: &ConstantValue) -> bool {
     let ty = value.value_type();
-    ty.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+    ty.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
         && matches!(
             ty.data_type(),
             DataType::Binary | DataType::LargeBinary | DataType::BinaryView
@@ -113,7 +113,7 @@ impl std::fmt::Display for SqlIntervalDisplay {
     }
 }
 fn is_physical_interval(value: &ConstantValue) -> bool {
-    value.value_type().logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+    value.value_type().logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
         && value.value_type().data_type()
             == &DataType::Interval(arrow::datatypes::IntervalUnit::MonthDayNano)
 }
@@ -126,7 +126,7 @@ fn write_interval_display(
     struct Observed<'output, 'work, 'control> {
         output: &'output mut dyn Write,
         work: &'work mut CompileCheckpoints<'control>,
-        primary: Option<novarocks_type_contract::CompileControlError>,
+        primary: Option<novarocks_scalar_types::CompileControlError>,
         refused: bool,
     }
     impl Write for Observed<'_, '_, '_> {
@@ -250,7 +250,7 @@ pub(crate) fn format_constant_observed(
         .format_diagnostic_observed(CompilePhase::LowerProgram, control)
         .map_err(SqlCompileError::from)?;
     let ty = value.value_type();
-    if ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+    if ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         || !matches!(
             ty.data_type(),
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
@@ -316,7 +316,7 @@ pub(crate) fn write_constant_observed(
         return Ok(result);
     }
     let ty = value.value_type();
-    let quoted = ty.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+    let quoted = ty.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
         && matches!(
             ty.data_type(),
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View

@@ -28,8 +28,9 @@ use crate::preparation::{
     ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
     FrozenExecutionDescription, OutputContract,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
-use novarocks_types::{AttemptId, QueryId, WorkerProcessId};
+use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };

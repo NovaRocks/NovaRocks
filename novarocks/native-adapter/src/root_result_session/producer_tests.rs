@@ -33,6 +33,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use arrow_buffer::i256;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime::task::io::{
@@ -41,22 +42,21 @@ use novarocks_execution::runtime::task::io::{
     RootResultWriteSpec, RootWorkExitProgress,
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_execution_contract::root_lifetime::RootRetentionClose;
-use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
+use novarocks_execution_types::root_lifetime::RootRetentionClose;
+use novarocks_execution_types::root_result::{RootReadOutcome, RootResultRead};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_local_program::SlotId;
+use novarocks_local_program::arrow_metadata_owner::{
+    ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedField, MetadataOwnerLimits,
+};
 use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, binding::flush_current};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority};
 use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootProfileId, ScalarField, ScalarRecord, ScalarSchema,
     ScalarValue, ScalarValueType,
-};
-use novarocks_types::arrow_metadata_owner::{
-    ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedField, MetadataOwnerLimits,
-};
-use novarocks_types::{
-    AttemptId, QueryExecutionId, QueryId, SlotId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker::WorkerResultRetainedLimits;
 use novarocks_worker::result_buffer::ResultRetainedBudget;
@@ -260,7 +260,7 @@ async fn await_whole_exit(session: &RpcRootResultSession) {
 
 async fn shutdown_with_issuer_notification_unknown(fixture: &Fixture) {
     use novarocks_execution::runtime::execution_health::ExecutionExitOrigin;
-    use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
     shutdown_result(&fixture.pool)
         .await
         .expect("the actual pool CPU work joins independently of its issuer notification owner");
@@ -278,7 +278,7 @@ async fn shutdown_with_issuer_notification_unknown(fixture: &Fixture) {
         original.origin(),
         ExecutionExitOrigin::Task {
             identity: fixture.channel.spec().task,
-            phase: novarocks_execution_contract::TaskFailurePhase::Execution
+            phase: novarocks_execution_types::TaskFailurePhase::Execution
         }
     );
     assert_eq!(original.fact().class(), FailureClass::Unexpected);
@@ -299,7 +299,7 @@ async fn shutdown_with_issuer_notification_unknown(fixture: &Fixture) {
 
 async fn shutdown_with_channel_metadata_unknown(fixture: &Fixture, metadata_before_fault: usize) {
     use novarocks_execution::runtime::execution_health::ExecutionExitOrigin;
-    use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
     shutdown_result(&fixture.pool)
         .await
         .expect("the actual pool exits after channel-local notification catch");
@@ -317,7 +317,7 @@ async fn shutdown_with_channel_metadata_unknown(fixture: &Fixture, metadata_befo
         original.origin(),
         ExecutionExitOrigin::Task {
             identity: fixture.channel.spec().task,
-            phase: novarocks_execution_contract::TaskFailurePhase::Execution
+            phase: novarocks_execution_types::TaskFailurePhase::Execution
         }
     );
     assert_eq!(original.fact().class(), FailureClass::Unexpected);
@@ -430,13 +430,13 @@ fn owned_nested_chunk(array: ArrayRef, children: Vec<MetadataOwnedField>) -> Chu
         Arc::clone(slot.field_ref()),
         slot.typed_binding().clone(),
         None,
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
     )
     .unwrap();
     let schema = Arc::new(
         ChunkSchema::try_new_typed(
             vec![slot],
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap(),
     );
@@ -676,10 +676,10 @@ async fn one_original_input_position_and_same_task_foreign_issuer_are_distinct()
         error
     };
     assert!(error.to_string().contains("different issuer or generation"));
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     assert_eq!(
         error.failure_fact().reason().domain(),
-        novarocks_execution_contract::failure::domain::RPC.get()
+        novarocks_execution_types::failure::domain::RPC.get()
     );
     assert_eq!(error.failure_fact().reason().code(), 513);
     assert!(foreign.is_available());
@@ -824,7 +824,7 @@ async fn empty_finish_has_end_without_a_prior_input_or_data_item() {
 
 #[tokio::test]
 async fn governed_root_after_the_last_input_completes_or_reports_original_work_refusal() {
-    use novarocks_execution_contract::failure::ResourceScope;
+    use novarocks_execution_types::failure::ResourceScope;
 
     let geometry = ResultSupportGeometry::V1;
     let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
@@ -981,7 +981,7 @@ async fn ordinary_upstream_output_beyond_the_input_allowance_fails_after_pull() 
         &error,
         novarocks_execution::exec::chunk::RootArrayStorageError::CapacityExceeded,
     );
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     assert_eq!(error.failure_fact().class(), FailureClass::Resource);
     // The refused input exits with its position; nothing was published.
     drop(input(&fixture.session).await);
@@ -1105,7 +1105,7 @@ async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_cr
         &error,
         novarocks_execution::exec::chunk::RootArrayStorageError::UnknownMetadataOwner,
     );
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
     assert!(callbacks.load(Ordering::SeqCst) > 0);
     assert!(dropped_before_wake.load(Ordering::SeqCst));
@@ -1544,7 +1544,7 @@ fn decoded_fixture_schema(schema: &Schema, slots: &[u32]) -> Arc<ChunkSchema> {
         decode_execution_type_table_observed,
     };
     use novarocks_plan_codec::host_projection_v2::AdmissionRefusal;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompilePhase, FunctionValueType, ValueTypeStorageLifetime,
     };
     assert_eq!(schema.fields().len(), slots.len());
@@ -2067,11 +2067,11 @@ async fn write_commit_without_summary_fails_instead_of_a_success_end() {
     let RootProducerState::Failed(cause) = fixture.session.producer_state() else {
         panic!("missing ROW_COUNT cannot publish normal End")
     };
-    use novarocks_execution_contract::failure::FailureClass;
+    use novarocks_execution_types::failure::FailureClass;
     assert_eq!(cause.fact().class(), FailureClass::Invariant);
     assert_eq!(
         cause.fact().reason().domain(),
-        novarocks_execution_contract::failure::domain::RPC.get()
+        novarocks_execution_types::failure::domain::RPC.get()
     );
     assert_eq!(cause.fact().reason().code(), 206);
     // Real producer exit proves its handoff, not the asynchronous Task
@@ -2199,18 +2199,18 @@ async fn read_only_delete_verification_delivers_exact_internal_receipt() {
             ChunkSlotSchema::try_new_typed(
                 SlotId::new(ordinal as u32 + 1),
                 Arc::new(Field::new(format!("summary_{ordinal}"), ty.clone(), false)),
-                novarocks_type_contract::FunctionValueType::new(ty, false)
+                novarocks_scalar_types::FunctionValueType::new(ty, false)
                     .typed_binding()
                     .clone(),
                 None,
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
             .unwrap()
         })
         .collect();
     let schema = ChunkSchema::try_new_typed(
         slots,
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
     )
     .unwrap();
     let chunk = Chunk::try_new_with_columns(Arc::new(schema), values).unwrap();
@@ -2559,7 +2559,7 @@ fn assert_original_root_storage_cause(
     error: &novarocks_execution::runtime::task::io::TaskIoError,
     expected: novarocks_execution::exec::chunk::RootArrayStorageError,
 ) {
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     assert_eq!(error.failure_fact(), expected.failure_fact());
     let mut source = std::error::Error::source(error);
     let mut original = None;

@@ -25,8 +25,8 @@ use arrow::array::{
 use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, FieldRef, Fields, TimeUnit};
 use arrow::row::{RowConverter, SortField};
+use novarocks_scalar_types::{TemporalCarrier, TemporalType};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_type_contract::{TemporalCarrier, TemporalType};
 use novarocks_value_arrays::{
     ValueFailure, control::Allocation, decode::PreparedTemporalArray, reachability::SelectionSet,
     visit_reachable_child_rows_observed,
@@ -820,7 +820,7 @@ mod tests {
     use super::*;
     use crate::iceberg::spec::{ListType, MapType, NestedField, PrimitiveType};
     use arrow::{array::Int32Array, buffer::OffsetBuffer, datatypes::Field};
-    use novarocks_type_contract::{TemporalMicros, TemporalValue, TimeZoneKey};
+    use novarocks_scalar_types::{TemporalMicros, TemporalValue, TimeZoneKey};
 
     #[test]
     fn temporal_projection_reads_compact_aliases_and_rejects_unrepresentable_raw_zoned_values() {

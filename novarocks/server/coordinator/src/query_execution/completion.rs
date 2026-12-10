@@ -24,10 +24,10 @@
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, AttemptTerminalCredentialResolver, QueryCredentialLeases,
 };
-use novarocks_spi::connector::{ConnectorRequestContext, ConnectorRequestScope};
-use novarocks_types::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
 #[cfg(test)]
-use novarocks_types::{AttemptId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryId};
+use novarocks_spi::connector::{ConnectorRequestContext, ConnectorRequestScope};
 use std::sync::Arc;
 
 /// FE-local identity for one distributed attempt.

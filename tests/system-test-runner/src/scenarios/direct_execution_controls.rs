@@ -21,9 +21,9 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::{common, novarocks as proto};
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -184,7 +184,7 @@ impl DirectIntentOwner {
                 parameters["coordinator_process_id"] = json!(query.coordinator.to_string());
             }
             let trigger_operation = (action == "participation-owner-panic-on-renew")
-                .then(|| novarocks_execution_contract::TaskOperationId::new_v7().to_bytes());
+                .then(|| novarocks_execution_types::TaskOperationId::new_v7().to_bytes());
             if let Some(operation) = trigger_operation {
                 parameters["trigger_operation"] = json!(operation);
             }

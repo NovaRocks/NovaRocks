@@ -59,7 +59,7 @@ pub struct TerminalError {
     pub effect: Option<novarocks_coordination_types::ExecutionEffect>,
     pub state: MaintenanceJobState,
     pub message: String,
-    pub compile_control: Option<novarocks_type_contract::CompileControlError>,
+    pub compile_control: Option<novarocks_scalar_types::CompileControlError>,
     pub execution_failure: Option<novarocks_query::execution_error::ExecutionFailureInput>,
 }
 
@@ -115,14 +115,14 @@ impl TerminalError {
             ),
         )
     }
-    pub fn from_compile_control(error: novarocks_type_contract::CompileControlError) -> Self {
+    pub fn from_compile_control(error: novarocks_scalar_types::CompileControlError) -> Self {
         let mut failure = Self::pre_dispatch_failed(error.to_string());
         failure.compile_control = Some(error);
         failure
     }
     pub fn with_compile_control(
         mut self,
-        error: Option<novarocks_type_contract::CompileControlError>,
+        error: Option<novarocks_scalar_types::CompileControlError>,
     ) -> Self {
         self.compile_control = error;
         self

@@ -39,8 +39,8 @@ use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
 use novarocks_functions::selected_copy::{self, CopyConstructionError, CopyIndexView};
 use novarocks_functions::{AggregateStateAllocator, KernelDiagnostic, KernelFailure};
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 use roaring::RoaringBitmap;
 
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};

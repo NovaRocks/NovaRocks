@@ -752,7 +752,7 @@ fn borrowed_proof_run(
     complete: bool,
     control: &BorrowedProofControl,
     admit: &mut dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), CompileControlError>,
 ) -> Result<PropertyProofProjectionFacts, FragmentPropertyError> {
     let calls = fixture.fragment.calls();
@@ -785,7 +785,7 @@ fn borrowed_proof_run(
     work.finish()?;
     result
 }
-fn borrowed_facts_axes(f: novarocks_type_contract::ControlOwnedResourceFacts) -> [usize; 3] {
+fn borrowed_facts_axes(f: novarocks_scalar_types::ControlOwnedResourceFacts) -> [usize; 3] {
     [
         f.allocation_requests_upper_bound,
         f.allocation_request_bytes_upper_bound,
@@ -793,7 +793,7 @@ fn borrowed_facts_axes(f: novarocks_type_contract::ControlOwnedResourceFacts) ->
     ]
 }
 fn borrowed_gate(
-    facts: &novarocks_type_contract::ControlOwnedResourceFacts,
+    facts: &novarocks_scalar_types::ControlOwnedResourceFacts,
     maximum: [usize; 3],
 ) -> Result<(), CompileControlError> {
     if borrowed_facts_axes(*facts)
@@ -862,7 +862,7 @@ fn borrowed_source_with_real_relation(
                     function_id: selected.function_id,
                     overload: selected.overload,
                     argument_types: selected.argument_types,
-                    result_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    result_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::from([integer()]),
                     ),
                     legacy_metadata: selected.legacy_metadata,
@@ -885,8 +885,8 @@ fn borrowed_source_with_real_relation(
     let fragment = fragment
         .with_call_requests_observed(vec![(site, zero_argument_request())], &Control::default())
         .unwrap();
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(17),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(17),
     );
     fixture.fragment = fragment
         .with_calls_observed(
@@ -898,7 +898,7 @@ fn borrowed_source_with_real_relation(
                     FunctionKind::Table,
                     CallProofScope::Relation(context.identity),
                 ),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             }],
             &Control::default(),
         )

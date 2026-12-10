@@ -18,7 +18,7 @@
 use super::*;
 use arrow::datatypes::TimeUnit;
 use novarocks_proto::{physical_package_v2 as raw, plan};
-use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
 use std::sync::Mutex;
 use wire::carrier_type_definition::Kind;
 
@@ -623,7 +623,7 @@ fn receiver_numeric_envelopes_and_actual_callback_prefixes_keep_original_three_c
     let p = scalar();
     {
         use crate::host_projection_v2::ProjectionFailure;
-        use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
         let mut opaque_calls = 0;

@@ -21,7 +21,7 @@ use arrow::datatypes::TimeUnit;
 use novarocks_iceberg::typed_read::{
     TableChangesFunctionHandle, TableChangesFunctionHandleParams, TableChangesReadIdentity,
 };
-use novarocks_type_contract::{TemporalPrecision, TemporalType};
+use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
 #[test]
 fn table_changes_describes_wide_ordered_columns_and_reads_a_narrow_projection() {

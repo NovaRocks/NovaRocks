@@ -25,8 +25,8 @@ use crate::{
     physical_type_v2::TypeCodecError,
 };
 use arrow::array::ArrayData;
-use novarocks_constant_contract::ConstantPool;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::CompileCheckpoints;
 
 fn invalid() -> TypeCodecError {
     TypeCodecError::InvalidShape("flat pool body differs from its checked geometry")

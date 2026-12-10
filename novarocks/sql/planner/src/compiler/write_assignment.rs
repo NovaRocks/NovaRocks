@@ -21,7 +21,7 @@
 //! nor establish a non-NULL promise. Actual construction of W belongs to the
 //! selected writer/event assignment boundary.
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CheckedWriteInputProjection, CompilePhase, FunctionValueType, PureCompileControl,
 };
 

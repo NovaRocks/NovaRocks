@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{CompiledExprSet, testkit::checked_constants};
 use arrow::{array::BooleanArray, datatypes::DataType, record_batch::RecordBatch};
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
@@ -30,7 +30,7 @@ use novarocks_functions::{
     InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,
     PureImplementationId, PureKernelAbi,
 };
-use novarocks_type_contract::{ControlShape, EvaluationDemand, FunctionValueType};
+use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn functions() -> PureEngineFunctionCatalog {
@@ -211,7 +211,7 @@ pub fn shared_if_operand_program() -> Fixture {
         },
     ];
     let owner = author(&functions, "if", arguments.to_vec(), ControlShape::If)
-        .with_decimal_policy(novarocks_type_contract::DecimalOverflowPolicy::OutputNull);
+        .with_decimal_policy(novarocks_scalar_types::DecimalOverflowPolicy::OutputNull);
     let mut builder = unit_draft();
     let (port, operands) = source_columns(&mut builder, &mut source_pools);
     let shared = builder

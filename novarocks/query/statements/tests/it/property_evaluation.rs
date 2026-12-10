@@ -25,20 +25,20 @@ use arrow::{
     },
     datatypes::Field,
 };
-use novarocks_constant_contract::{ConstantPool, ConstantValue};
+use novarocks_constant_types::{ConstantPool, ConstantValue};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::{property_admit::DdlPropertyScope, property_evaluation::*},
+};
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
 use novarocks_spi::connector::{
     DdlPropertyDeclaration, DdlPropertyType as Type, DdlPropertyValue as Value,
 };
 use novarocks_sql::compiler::RequiredConstantTarget as Target;
 use novarocks_sql_parser::{SYNTHETIC, Span, ast::Expr, parser::parse_expression};
-use novarocks_type_contract::{
-    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
-};
 use novarocks_user_error::{ErrorPhase, RetryClass};
 use std::{
     collections::{HashMap, VecDeque},
@@ -81,8 +81,8 @@ fn constant(array: ArrayRef, logical: ValueLogicalType) -> ConstantValue {
         metadata.insert("original-provider", "retained");
         field = Arc::new(declared.with_metadata(metadata));
     }
-    let policy = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let policy = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 2,
             max_array_nodes: 32,
             max_logical_elements: 4096,
@@ -1443,6 +1443,7 @@ fn trino_schema_properties_use_the_scope_declaration_and_original_value_slot() {
 
 #[test]
 fn trino_column_and_comment_commands_keep_parser_name_segments() {
+    use novarocks_catalog_types::schema::SqlType;
     use novarocks_query::sql::trino_table_command::*;
     use novarocks_sql::semantic::{
         CatalogSqlCommand,
@@ -1452,7 +1453,6 @@ fn trino_column_and_comment_commands_keep_parser_name_segments() {
         },
     };
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
-    use novarocks_types::schema::SqlType;
 
     let source =
         r#"ALTER TABLE lake.ns.t ADD COLUMN "parent.segment".added bigint DEFAULT 7 AFTER anchor"#;
@@ -1821,7 +1821,7 @@ fn statement_environment_system_property_uses_checked_constants_and_preserves_li
             SessionPropertyScope, SessionPropertyType,
         },
     };
-    use novarocks_type_contract::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
+    use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 
     struct NoCatalog;
     impl SessionCatalogPropertyPort for NoCatalog {

@@ -48,10 +48,10 @@ use arrow::{
     datatypes::{Field, Schema},
 };
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{ProgramNodeId, SetOpKind};
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::ScanOutputPolicy;
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::SlotId;
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},

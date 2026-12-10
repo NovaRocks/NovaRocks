@@ -714,7 +714,7 @@ mod tests {
         OutputColumn {
             column_id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }
@@ -727,7 +727,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
@@ -795,7 +795,7 @@ mod tests {
         let aggregate_calls = vec![AggregateCall {
             name: "max".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
             output_column_id: aggregate_output_id,
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![column_ref(ColumnId::new_for_test(1), "a")],
@@ -934,7 +934,7 @@ mod tests {
         let aggregate_calls = vec![AggregateCall {
             name: "max".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
             output_column_id: aggregate_output_id,
             source: crate::binding::AggregateArgumentSource::uncertified(
                 vec![column_ref(input_id, "a")],

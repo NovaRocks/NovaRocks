@@ -35,7 +35,7 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, ReservationId, Tick},
     scope::WorkKind,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, CancelReason, OperationOutcome, TaskConclusion, TaskConclusionProposal,
     TerminationDetail,
 };
@@ -427,7 +427,7 @@ fn ordinary_request_uses_its_frozen_deadline_and_actual_event_token() {
         .send_input(ParticipationInput::Request(
             ParticipationCommand::GetFinalInfo {
                 task: h.task,
-                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
             },
         ))
         .unwrap();

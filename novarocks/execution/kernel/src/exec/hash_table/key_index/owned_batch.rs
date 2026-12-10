@@ -27,7 +27,7 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
 use std::sync::Arc;
 
@@ -433,7 +433,7 @@ fn compare_bytes(
 pub(super) fn validate_compacted_binding(
     spec: &KeySpec,
     column: usize,
-    binding: &novarocks_type_contract::FunctionValueType,
+    binding: &novarocks_scalar_types::FunctionValueType,
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
     checkpoint()?;

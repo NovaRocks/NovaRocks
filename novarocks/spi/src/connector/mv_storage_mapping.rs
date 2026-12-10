@@ -4,7 +4,7 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use bytes::Bytes;
-use novarocks_type_contract::ValueTypeRef;
+use novarocks_scalar_types::ValueTypeRef;
 
 use super::{ConnectorCommittedVersion, ConnectorTableObjectId, ProviderSourceType};
 

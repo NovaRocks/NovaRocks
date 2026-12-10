@@ -80,7 +80,7 @@ fn scalar_invocation_noarguments_keeps_full_definition_n_but_invokes_no_children
         assert_eq!(actual.source_len(), 4);
         assert_eq!(
             actual.contract().effects().argument_control,
-            novarocks_type_contract::ArgumentControl::NoArguments
+            novarocks_scalar_types::ArgumentControl::NoArguments
         );
         assert_eq!(
             instance.instances.len(),

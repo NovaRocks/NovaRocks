@@ -58,11 +58,12 @@ use std::sync::{
 };
 
 use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_execution_contract::CatalogManagementMode;
-use novarocks_execution_contract::task_execution::domain::ContentFingerprint;
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate;
-use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_execution_types::CatalogManagementMode;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::task_execution::domain::ContentFingerprint;
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::QueryTerminationReason;
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
@@ -70,7 +71,6 @@ use novarocks_spi::connector::{
     CatalogProperties, ConnectorExecutionRoleBinding, ConnectorStorageResolver,
 };
 use novarocks_task_codec::domain::{WireCredential, stored_message};
-use novarocks_types::QueryExecutionId;
 use tracing::error;
 
 use super::catalog_authority::{
@@ -150,14 +150,14 @@ struct InstalledParticipation {
 /// Observe the same release decision as in-flight shared-fact installation.
 /// Only the decode frame borrows this participation; returned type storage does not.
 struct ParticipationTypeConstructionControl<'a>(&'a InstalledParticipation);
-impl novarocks_type_contract::PureCompileControl for ParticipationTypeConstructionControl<'_> {
+impl novarocks_scalar_types::PureCompileControl for ParticipationTypeConstructionControl<'_> {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         if self.0.is_released() {
-            Err(novarocks_type_contract::CompileControlError::Cancelled)
+            Err(novarocks_scalar_types::CompileControlError::Cancelled)
         } else {
             Ok(())
         }
@@ -854,9 +854,9 @@ impl RpcParticipationHost {
             return Ok(None);
         }
         let control = ParticipationTypeConstructionControl(installed);
-        novarocks_type_contract::PureCompileControl::checkpoint(
+        novarocks_scalar_types::PureCompileControl::checkpoint(
             &control,
-            novarocks_type_contract::CompilePhase::LowerProgram,
+            novarocks_scalar_types::CompilePhase::LowerProgram,
             0,
         )
         .map_err(|_| cancelled_establish())?;
@@ -1682,9 +1682,9 @@ impl std::error::Error for RetiredParticipationInstall {
         self.0.as_ref().map(|error| error as _)
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for RetiredParticipationInstall {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RetiredParticipationInstall {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         FailureFact::stop_observation(FailureReason::new(
             domain::RPC,
             std::num::NonZeroU16::new(810).unwrap(),
@@ -1693,7 +1693,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RetiredPartici
 }
 fn retired_install(source: Option<CatalogManagerError>) -> HostRejection {
     let cause = RetiredParticipationInstall(source);
-    let detail = novarocks_execution_contract::SafeDetail::truncating_display(&cause);
+    let detail = novarocks_execution_types::SafeDetail::truncating_display(&cause);
     HostRejection::from_domain_with_detail(TaskFailureCategory::Execution, cause, detail)
 }
 
@@ -1742,9 +1742,9 @@ impl fmt::Display for ParticipationFactsFailure {
     }
 }
 impl std::error::Error for ParticipationFactsFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for ParticipationFactsFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for ParticipationFactsFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::Unavailable(_) => (FailureClass::Dependency, 9001),
             Self::Released => {
@@ -1774,7 +1774,7 @@ impl novarocks_execution_contract::failure::FailureProjection for ParticipationF
     }
 }
 fn participation_facts_rejection(source: ParticipationFactsFailure) -> HostRejection {
-    let detail = novarocks_execution_contract::SafeDetail::truncating_display(&source);
+    let detail = novarocks_execution_types::SafeDetail::truncating_display(&source);
     // The operation refusal verdict is separate from the Task cause's
     // neutral classification. This adapter owns this local policy vocabulary.
     let category = match &source {
@@ -1803,7 +1803,7 @@ fn participation_facts_rejection(source: ParticipationFactsFailure) -> HostRejec
 struct DynamicFilterNotAccepted {
     version: DomainVersion,
     status: i32,
-    detail: novarocks_execution_contract::failure::BoundedDetail,
+    detail: novarocks_execution_types::failure::BoundedDetail,
 }
 impl std::fmt::Display for DynamicFilterNotAccepted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1817,9 +1817,9 @@ impl std::fmt::Display for DynamicFilterNotAccepted {
     }
 }
 impl std::error::Error for DynamicFilterNotAccepted {}
-impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterNotAccepted {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for DynamicFilterNotAccepted {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         // The response says only that delivery was not accepted. It cannot
         // prove Task cancellation, a capacity quantity, or recovery authority.
         FailureFact::new(
@@ -1829,6 +1829,7 @@ impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterN
     }
 }
 
+use novarocks_cluster_types::UniqueId;
 /// The query-scoped facts one task's preparation needs.
 ///
 /// The execution side only ever holds a `&TaskDescriptor`, and a `TaskIdentity`
@@ -1840,9 +1841,8 @@ impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterN
 /// them that a task could legitimately fall back to.
 use novarocks_execution::runtime::task::io::{TaskEvent, TaskEventSink};
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_execution_contract::task_execution::domain::{CodecOwnedContent, DomainVersion};
+use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, DomainVersion};
 use novarocks_proto::filter;
-use novarocks_types::UniqueId;
 
 use crate::worker_task_execution::execution_host::TaskParticipationFacts;
 use novarocks_spi::connector::{
@@ -2117,7 +2117,7 @@ impl TaskParticipationFacts for RpcParticipationHost {
             let source = DynamicFilterNotAccepted {
                 version,
                 status: response.accept_status,
-                detail: novarocks_execution_contract::failure::BoundedDetail::truncating(
+                detail: novarocks_execution_types::failure::BoundedDetail::truncating(
                     &response.rejection_reason,
                 ),
             };
@@ -2222,15 +2222,17 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
 
-    use novarocks_execution_contract::ConfidentialContent;
-    use novarocks_execution_contract::task_execution::domain::{
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::ConfidentialContent;
+    use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, CredentialDomainId, CredentialEpoch, DomainVersion,
     };
-    use novarocks_execution_contract::task_execution::identity::ParticipationRef;
-    use novarocks_execution_contract::task_execution::operation::{
+    use novarocks_execution_types::task_execution::identity::ParticipationRef;
+    use novarocks_execution_types::task_execution::operation::{
         CredentialUpdate, ParticipationDomainUpdate,
     };
-    use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+    use novarocks_execution_types::task_execution::status::TaskFailureCategory;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_proto::{filter, novarocks as proto};
     use novarocks_proto_codec::FieldPath;
     use novarocks_proto_codec::catalog::CatalogSet;
@@ -2246,15 +2248,12 @@ mod tests {
         ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
     };
     use novarocks_task_codec::domain::{WireContent, WireCredential};
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
 
     use super::super::execution_host::TaskParticipationFacts;
     use crate::worker_task_execution::tests::node_fixture::{
         ParticipationContents, RpcNodePreparation,
     };
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
     use novarocks_native_adapter::runtime_filter_install::DecodedRuntimeFilterContribution;
     use novarocks_native_adapter::runtime_filter_participant::{
         RuntimeFilterParticipant, WorkerRuntimeFilterParticipantFactory,
@@ -2755,9 +2754,9 @@ mod tests {
 
     #[test]
     fn participation_refuses_unavailable_static_catalogs_before_provider_setup() {
-        use novarocks_execution_contract::CatalogManagementMode;
-        use novarocks_execution_contract::descriptor::CATALOG_NOT_AVAILABLE_REASON;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureProjection};
+        use novarocks_execution_types::CatalogManagementMode;
+        use novarocks_execution_types::descriptor::CATALOG_NOT_AVAILABLE_REASON;
+        use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
         use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
         use novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
         use novarocks_worker::{StaticCatalogDefinitionError, StaticCatalogDefinitions};
@@ -3157,7 +3156,7 @@ mod tests {
         assert!(matches!(
             creator.request_layout(std::alloc::Layout::new::<u64>()),
             Err(crate::type_construction::TypeConstructionError::Control(
-                novarocks_type_contract::CompileControlError::Cancelled,
+                novarocks_scalar_types::CompileControlError::Cancelled,
             ))
         ));
         assert_eq!(
@@ -3609,7 +3608,7 @@ mod tests {
             .join()
             .expect("the establishing thread must not panic")
             .expect_err("a released participation cannot finish establishing");
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
         assert_eq!(rejection.failure_fact().class(), FailureClass::Control);
@@ -3664,7 +3663,7 @@ mod tests {
             .expect("an establish with no filter participant is legal");
 
         let execution = participation.query_execution_id();
-        let task_key = novarocks_types::UniqueId::new(4, 5);
+        let task_key = novarocks_cluster_types::UniqueId::new(4, 5);
         assert!(
             fixture
                 .host
@@ -3692,7 +3691,7 @@ mod tests {
         use super::super::execution_host::TaskParticipationFacts;
         use std::collections::BTreeSet;
 
-        let task_key = novarocks_types::UniqueId::new(4, 5);
+        let task_key = novarocks_cluster_types::UniqueId::new(4, 5);
         for contribution in [no_contribution(), participant_contribution(1)] {
             let fixture = Fixture::new();
             let participation = participation(1);
@@ -3745,7 +3744,7 @@ mod tests {
         let execution = participation.query_execution_id();
 
         let assert_refusal = |refusal: novarocks_worker::HostRejection| {
-            use novarocks_execution_contract::failure::{
+            use novarocks_execution_types::failure::{
                 FailureClass, FailureFact, FailureProjection, FailureReason, domain,
             };
             let expected = FailureFact::new(
@@ -4357,7 +4356,7 @@ mod tests {
                     assert!(
                         fixture.host.bind_runtime_filter_feedback(
                             execution,
-                            novarocks_types::UniqueId::new(0, 1),
+                            novarocks_cluster_types::UniqueId::new(0, 1),
                             first,
                             original.dynamic_filter_writer()
                         ),
@@ -4368,7 +4367,7 @@ mod tests {
                     assert!(
                         !fixture.host.bind_runtime_filter_feedback(
                             execution,
-                            novarocks_types::UniqueId::new(0, 2),
+                            novarocks_cluster_types::UniqueId::new(0, 2),
                             second,
                             original.dynamic_filter_writer()
                         ),
@@ -4410,7 +4409,7 @@ mod tests {
         assert!(
             !fixture.host.bind_runtime_filter_feedback(
                 execution,
-                novarocks_types::UniqueId::new(0, 1),
+                novarocks_cluster_types::UniqueId::new(0, 1),
                 task,
                 original[0].dynamic_filter_writer()
             ),
@@ -4424,8 +4423,8 @@ mod tests {
     fn task_identity(participation: ParticipationRef, task: u32) -> TaskIdentity {
         TaskIdentity::new(
             participation.query_execution_id(),
-            novarocks_types::identity::StageId::new(1).expect("nonzero stage"),
-            novarocks_types::identity::TaskId::new(task).expect("nonzero task"),
+            novarocks_execution_types::StageId::new(1).expect("nonzero stage"),
+            novarocks_execution_types::TaskId::new(task).expect("nonzero task"),
             participation.worker_process_id(),
         )
     }

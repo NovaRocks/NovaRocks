@@ -230,7 +230,7 @@ pub type QueryExecutionFuture = Pin<
 /// same supervisor that allocated it.
 #[must_use = "a reservation can be consumed by one start or deliberately abandoned"]
 pub struct ReservedExecutionIdentity {
-    execution: novarocks_types::identity::QueryExecutionId,
+    execution: novarocks_execution_types::QueryExecutionId,
     issuer: Arc<()>,
 }
 
@@ -244,12 +244,12 @@ impl fmt::Debug for ReservedExecutionIdentity {
 }
 
 impl ReservedExecutionIdentity {
-    pub const fn execution(&self) -> novarocks_types::identity::QueryExecutionId {
+    pub const fn execution(&self) -> novarocks_execution_types::QueryExecutionId {
         self.execution
     }
 
     pub(crate) fn issued(
-        execution: novarocks_types::identity::QueryExecutionId,
+        execution: novarocks_execution_types::QueryExecutionId,
         issuer: Arc<()>,
     ) -> Self {
         Self { execution, issuer }
@@ -258,7 +258,7 @@ impl ReservedExecutionIdentity {
     pub(crate) fn consume(
         self,
         issuer: &Arc<()>,
-    ) -> Result<novarocks_types::identity::QueryExecutionId, QueryExecutionError> {
+    ) -> Result<novarocks_execution_types::QueryExecutionId, QueryExecutionError> {
         if !Arc::ptr_eq(&self.issuer, issuer) {
             return Err(QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
@@ -346,7 +346,7 @@ pub(crate) trait QueryExecutionDriver: Send + Sync + 'static {
 /// one governed responsibility twice or omit governance accidentally.
 ///
 /// ```compile_fail
-/// use novarocks_query::api::{QueryExecutionClient, QueryExecutionRequest};
+/// use crate::api::{QueryExecutionClient, QueryExecutionRequest};
 /// fn start_without_governance(
 ///     client: &QueryExecutionClient,
 ///     request: QueryExecutionRequest,
@@ -458,11 +458,11 @@ impl ExecutionControl for WorkCancellationRequester {
     fn request_cancel(&self) -> Result<(), QueryExecutionError> {
         self.request(CancellationReason::Requested)
             .map_err(|error| {
-                use novarocks_execution_contract::failure::FailureProjection;
+                use novarocks_execution_types::failure::FailureProjection;
                 QueryExecutionError::from_execution(
                     crate::execution_error::ExecutionFailureInput::new(
                         error.failure_fact(),
-                        novarocks_execution_contract::SafeDetail::truncating(
+                        novarocks_execution_types::SafeDetail::truncating(
                             "query workload control refused the cancellation request",
                         ),
                         crate::execution_error::ExecutionFailureSite::Coordinator,
@@ -486,7 +486,7 @@ impl ExecutionControl for WorkCancellationRequester {
 /// physical exit or resource release.
 ///
 /// ```compile_fail
-/// use novarocks_query::api::ExecutionOutputObligation;
+/// use crate::api::ExecutionOutputObligation;
 /// fn duplicate(obligation: ExecutionOutputObligation) {
 ///     let _copy = obligation.clone();
 /// }
@@ -622,7 +622,7 @@ mod tests {
     #[tokio::test]
     async fn cancellation_refusal_retains_the_actual_released_work_fact() {
         use crate::execution_error::ExecutionFailureSite;
-        use novarocks_execution_contract::failure::{FailureEvidence, FailureProjection};
+        use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
         let control = WorkloadControl::try_new(
             WorkloadConfig::default(),
             ResourceConfig {

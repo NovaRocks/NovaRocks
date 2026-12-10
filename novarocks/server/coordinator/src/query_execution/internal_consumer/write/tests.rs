@@ -29,7 +29,9 @@ use crate::{
     rpc::data_runtime::CoordinatorDataRuntime,
 };
 use bytes::Bytes;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_execution_types::QueryProcessNamespace;
+use novarocks_execution_types::{
     SafeDetail, TaskFailure, TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureReason},
 };
@@ -39,7 +41,6 @@ use novarocks_query::{
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::ExecutionFailureInput,
 };
-use novarocks_types::identity::{CoordinatorProcessId, QueryProcessNamespace};
 use std::{
     future::Future,
     num::{NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize},
@@ -240,7 +241,7 @@ struct ActualWriteRun {
 enum OriginalWriteReceipt {
     Receiving,
     Body,
-    End(novarocks_execution_contract::root_result::RootResultEnd),
+    End(novarocks_execution_types::root_result::RootResultEnd),
     Started(Vec<TaskIdentity>),
     Protocol(Vec<TaskIdentity>),
     PreUnion,
@@ -295,12 +296,12 @@ impl ActualWriteRun {
                                     if matches!(receipt, OriginalWriteReceipt::Started(_)) {
                                         matches!(
                                             status.state(),
-                                            novarocks_execution_contract::TaskState::Running
-                                                | novarocks_execution_contract::TaskState::Finished
+                                            novarocks_execution_types::TaskState::Running
+                                                | novarocks_execution_types::TaskState::Finished
                                         )
                                     } else {
                                         status.state()
-                                            == novarocks_execution_contract::TaskState::Finished
+                                            == novarocks_execution_types::TaskState::Finished
                                     }
                                 })
                             })
@@ -392,7 +393,7 @@ impl ActualWriteRun {
         assert_eq!(graph.edges.len(), 2);
         assert!(
             graph.edges.iter().all(|edge| edge.delivery()
-                == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain),
+                == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain),
             "the SAME write component's required inputs survive early Root completion"
         );
         let task_for = |fragment| {
@@ -531,7 +532,7 @@ impl ActualWriteRun {
                 .collect::<Vec<_>>(),
         );
         assert_eq!(self.capacity.snapshot().held_positions, [0, 0, 1, 0]);
-        let end = novarocks_execution_contract::root_result::RootResultEnd {
+        let end = novarocks_execution_types::root_result::RootResultEnd {
             sequence: NonZeroU64::new(2).unwrap(),
             output_rows: 2,
         };
@@ -623,7 +624,7 @@ impl ActualWriteRun {
                     let original = original_failure();
                     let selected = novarocks_coordination_types::SelectedTaskTermination::new(
                         leaf,
-                        novarocks_execution_contract::TerminationDetail::Failed(original.clone()),
+                        novarocks_execution_types::TerminationDetail::Failed(original.clone()),
                     );
                     expected = Some(ExecutionFailureInput::from_selected_task(&selected).unwrap());
                     self.peer
@@ -1281,7 +1282,8 @@ async fn run_arrival_order_with_summary_source(
     let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = crate::rpc::task_transport::tests::Loopback::start().await;
-    let descriptor = peer.bounded_root_descriptor(novarocks_types::WorkerProcessId::new_v7());
+    let descriptor =
+        peer.bounded_root_descriptor(novarocks_cluster_types::WorkerProcessId::new_v7());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     let mut result_config = novarocks_workload_control::ResultCapacityConfig::V1;
     result_config.positions[2] = 1;
@@ -1370,7 +1372,7 @@ async fn run_arrival_order_with_summary_source(
         .with_three_task_protocol_chain_with_delivery(
             plan,
             [2, 3],
-            novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain,
+            novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
         )
         .with_write_protocol_roles(if independent_summary_source {
             RecipeWriteProtocolRoles::IndependentSummarySource

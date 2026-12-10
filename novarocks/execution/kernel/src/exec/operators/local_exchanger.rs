@@ -41,7 +41,7 @@ use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::ExecutionResult;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use tracing::debug;
 
 static NEXT_EXCHANGE_ID: AtomicUsize = AtomicUsize::new(1);
@@ -81,15 +81,15 @@ struct LocalExchangerState {
 pub(crate) enum LocalExchangePartitionSpec {
     Single,
     InputSlotIds(Vec<SlotId>),
-    CanonicalMapInputSlots(Vec<(SlotId, novarocks_type_contract::FunctionValueType)>),
-    VariantGroupingInputSlots(Vec<(SlotId, novarocks_type_contract::FunctionValueType)>),
-    HierarchicalInputSlotIds(Vec<(SlotId, novarocks_type_contract::FunctionValueType)>),
+    CanonicalMapInputSlots(Vec<(SlotId, novarocks_scalar_types::FunctionValueType)>),
+    VariantGroupingInputSlots(Vec<(SlotId, novarocks_scalar_types::FunctionValueType)>),
+    HierarchicalInputSlotIds(Vec<(SlotId, novarocks_scalar_types::FunctionValueType)>),
     /// Equal typed file occurrences on distinct contribution receivers have
     /// the same ordinal but different fragment-local slot identities.
-    HierarchicalFileInput(novarocks_type_contract::FunctionValueType),
+    HierarchicalFileInput(novarocks_scalar_types::FunctionValueType),
     ConditionalKey {
         applies: SlotId,
-        keys: Vec<(SlotId, novarocks_type_contract::FunctionValueType)>,
+        keys: Vec<(SlotId, novarocks_scalar_types::FunctionValueType)>,
     },
 }
 
@@ -708,7 +708,7 @@ impl LocalExchanger {
     fn partition_typed_keys(
         &self,
         chunk: &Chunk,
-        slots: &[(SlotId, novarocks_type_contract::FunctionValueType)],
+        slots: &[(SlotId, novarocks_scalar_types::FunctionValueType)],
         applies: Option<SlotId>,
         bypass_cursor: &mut usize,
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
@@ -721,13 +721,13 @@ impl LocalExchanger {
         use crate::exec::pipeline::operator::ConstructionFailure;
         use crate::runtime::task::ExecutionFailure;
         use arrow::array::{Array, ArrayRef, BooleanArray};
-        use novarocks_type_contract::{FunctionValueType, PartitionHashDomain};
+        use novarocks_scalar_types::{FunctionValueType, PartitionHashDomain};
         use novarocks_value_arrays::reachability::ReachableRows;
         let original_owner = factory.begin_input_construction(chunk)?;
         let owner = source_key_owner(chunk, original_owner.as_ref())?;
         let request = |layout: Result<std::alloc::Layout, std::alloc::LayoutError>| -> crate::runtime::task::ExecutionResult<()> {
             owner.request(layout.map_err(|_| ConstructionFailure::from(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
             Ok(())
         };
         request(std::alloc::Layout::array::<usize>(chunk.len()))?;
@@ -1243,7 +1243,7 @@ mod hierarchical_tests {
         array::{ArrayRef, Int32Array},
         datatypes::DataType,
     };
-    use novarocks_type_contract::{FunctionValueType, PartitionHashDomain};
+    use novarocks_scalar_types::{FunctionValueType, PartitionHashDomain};
     use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
     use std::collections::{HashMap, HashSet};
 

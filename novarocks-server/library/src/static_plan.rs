@@ -24,7 +24,7 @@
 
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_native_adapter::worker_application::CompiledStaticPlan;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 use crate::compiled_composition::CompiledPackage;
 use crate::provider_manifest::ServerProviderManifest;

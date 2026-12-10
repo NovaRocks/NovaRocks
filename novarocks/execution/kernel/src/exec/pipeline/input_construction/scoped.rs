@@ -20,9 +20,7 @@ use super::{
     InputConstructionOwner,
 };
 use crate::exec::chunk::{ArrayNormalizationStep, ArrayPathStep, ChunkSchema};
-use novarocks_type_contract::{
-    CompileControlError, ValueTypeStorageHold, ValueTypeStorageLifetime,
-};
+use novarocks_scalar_types::{CompileControlError, ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::{
     alloc::Layout,
     sync::{Arc, Mutex},
@@ -120,7 +118,7 @@ fn exhausted() -> ConstructionFailure {
     CompileControlError::ResourceExhausted.into()
 }
 fn arc_layout<T>() -> Result<Layout, ConstructionFailure> {
-    novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<T>())
+    novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
         .map_err(ConstructionFailure::from)
 }
 impl CreatorGuard {
@@ -196,12 +194,12 @@ impl ObservedInputConstructionFactory {
     /// Pure geometry of the SAME actual scope holder allocations. This is
     /// request evidence only; the original host still admits both creations.
     pub fn schema_scope_allocation_layouts()
-    -> Result<[Layout; 2], novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+    -> Result<[Layout; 2], novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     {
         Ok([
-            novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
-                CreatorGuard,
-            >())?,
+            novarocks_scalar_types::owned_resources::layout::arc_layout(
+                Layout::new::<CreatorGuard>(),
+            )?,
             Layout::new::<Scope>(),
         ])
     }
@@ -236,7 +234,7 @@ impl ObservedInputConstructionFactory {
             || profile.max_request_bytes > i64::MAX as usize
             || profile.max_opaque_bytes > i64::MAX as usize
             || profile.max_depth == 0
-            || profile.max_depth > novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH
+            || profile.max_depth > novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH
         {
             return Err(ConstructionFailure::InvalidSource(
                 "input construction profile is invalid".into(),

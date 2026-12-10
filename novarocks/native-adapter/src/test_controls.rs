@@ -17,16 +17,15 @@
 
 //! Finite RPC fault grants owned by one actual role launch.
 
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_failpoint::scope::{ActionClaim, ControlCancellation, GrantHandle, ProcessBinding};
 use novarocks_failpoint::target_binding::{
     RoleProcessReceipt, StatementExecutionBinding, StatementInputNomination, StatementTaskBinding,
     StatementWorkNomination,
 };
 use novarocks_failpoint::{QueryLifecycleFaultKind, QueryLifecycleFaultScope};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -209,7 +208,7 @@ struct HoldGrant {
     execution: QueryExecutionId,
     coordinator: Option<CoordinatorProcessId>,
     task: Option<(u32, u32)>,
-    trigger_operation: Option<novarocks_execution_contract::TaskOperationId>,
+    trigger_operation: Option<novarocks_execution_types::TaskOperationId>,
 }
 #[derive(Debug)]
 pub struct RpcHoldClaim {
@@ -232,7 +231,7 @@ impl RpcHoldClaim {
 pub struct RpcReplayTargetReservation {
     controls: Arc<RpcTestControls>,
     identity: TaskIdentity,
-    operation: novarocks_execution_contract::TaskOperationId,
+    operation: novarocks_execution_types::TaskOperationId,
     cancellation: ControlCancellation,
 }
 impl RpcReplayTargetReservation {
@@ -272,11 +271,11 @@ pub struct RpcTestControls {
     nominations: Mutex<Vec<NominationPin>>,
     claimed: Mutex<HashMap<(QueryLifecycleFaultKind, QueryExecutionId), RpcFaultClaim>>,
     replay_reservations: Mutex<
-        HashMap<QueryExecutionId, (TaskIdentity, novarocks_execution_contract::TaskOperationId)>,
+        HashMap<QueryExecutionId, (TaskIdentity, novarocks_execution_types::TaskOperationId)>,
     >,
     restart: Mutex<
         HashMap<
-            novarocks_execution_contract::task_execution::identity::ParticipationRef,
+            novarocks_execution_types::task_execution::identity::ParticipationRef,
             RpcFaultClaim,
         >,
     >,
@@ -483,7 +482,7 @@ impl RpcTestControls {
                             .ok_or("declared Participation trigger operation has invalid bytes")?;
                     }
                     Some(
-                        novarocks_execution_contract::TaskOperationId::try_from_bytes(bytes)
+                        novarocks_execution_types::TaskOperationId::try_from_bytes(bytes)
                             .map_err(|error| error.to_string())?,
                     )
                 } else {
@@ -1007,7 +1006,7 @@ impl RpcTestControls {
     /// Matches the declared gate without claiming an ACK-drop before acceptance.
     pub fn reserve_task_update_replay_target(
         self: &Arc<Self>,
-        request: &novarocks_execution_contract::UpdateTask,
+        request: &novarocks_execution_types::UpdateTask,
     ) -> Result<Option<RpcReplayTargetReservation>, String> {
         let identity = request.identity();
         let execution = identity.query_execution_id();
@@ -1060,7 +1059,7 @@ impl RpcTestControls {
             // Nonterminal updates cannot own the one terminal replay barrier.
             if !request.domains().iter().any(|domain| {
                 matches!(domain,
-                novarocks_execution_contract::TaskDomainUpdate::SplitAssignment(intent)
+                novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent)
                     if intent.no_more_splits() && intent.offer().range().is_some())
             }) {
                 continue;
@@ -1384,7 +1383,7 @@ impl RpcTestControls {
     pub(crate) fn claim_participation_owner_panic(
         &self,
         participation: ParticipationRef,
-        operation: novarocks_execution_contract::TaskOperationId,
+        operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
             "participation-owner-panic-on-renew",
@@ -1398,7 +1397,7 @@ impl RpcTestControls {
         action: &str,
         participation: ParticipationRef,
         requested_token: Option<&str>,
-        operation: Option<novarocks_execution_contract::TaskOperationId>,
+        operation: Option<novarocks_execution_types::TaskOperationId>,
     ) -> Result<Option<RpcHoldClaim>, String> {
         let mut held_once = self
             .held_once
@@ -1479,7 +1478,7 @@ impl RpcTestControls {
     }
     pub(crate) fn arm_restart(
         &self,
-        participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
+        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
         claim: RpcFaultClaim,
     ) {
         self.restart
@@ -1489,7 +1488,7 @@ impl RpcTestControls {
     }
     pub(crate) fn restart_claim(
         &self,
-        participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
+        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
     ) -> Option<RpcFaultClaim> {
         self.restart
             .lock()
@@ -1500,7 +1499,7 @@ impl RpcTestControls {
     }
     pub(crate) fn disarm_restart(
         &self,
-        participation: novarocks_execution_contract::task_execution::identity::ParticipationRef,
+        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
     ) {
         self.restart
             .lock()
@@ -1804,8 +1803,8 @@ pub(crate) mod tests {
     pub(crate) fn task(fixture: &Controlled, task: u32) -> TaskIdentity {
         TaskIdentity::new(
             fixture.execution,
-            novarocks_types::StageId::new(1).unwrap(),
-            novarocks_types::TaskId::new(task).unwrap(),
+            novarocks_execution_types::StageId::new(1).unwrap(),
+            novarocks_execution_types::TaskId::new(task).unwrap(),
             fixture.process,
         )
     }
@@ -1928,11 +1927,11 @@ pub(crate) mod tests {
                 let execution =
                     QueryExecutionId::new(QueryId::new(123, 456), AttemptId::new(1).unwrap())
                         .unwrap();
-                let stage = novarocks_types::StageId::new(1).unwrap();
+                let stage = novarocks_execution_types::StageId::new(1).unwrap();
                 let task = TaskIdentity::new(
                     execution,
                     stage,
-                    novarocks_types::TaskId::new(2).unwrap(),
+                    novarocks_execution_types::TaskId::new(2).unwrap(),
                     process,
                 );
                 let kind = QueryLifecycleFaultKind::JoinBuildBeforePublishHold;
@@ -1959,7 +1958,7 @@ pub(crate) mod tests {
                 let foreign = TaskIdentity::new(
                     execution,
                     stage,
-                    novarocks_types::TaskId::new(3).unwrap(),
+                    novarocks_execution_types::TaskId::new(3).unwrap(),
                     process,
                 );
                 assert!(controls.claim_task(kind, foreign, true).unwrap().is_none());
@@ -2761,7 +2760,7 @@ pub(crate) mod tests {
             QueryExecutionId::new(fixture.execution.query_id(), AttemptId::new(2).unwrap())
                 .unwrap(),
             selected.stage_id(),
-            novarocks_types::TaskId::new(31).unwrap(),
+            novarocks_execution_types::TaskId::new(31).unwrap(),
             fixture.process,
         );
         assert_eq!(
@@ -2805,7 +2804,7 @@ pub(crate) mod tests {
                 task(&fixture, 3),
                 TaskIdentity::new(
                     fixture.execution,
-                    novarocks_types::StageId::new(2).unwrap(),
+                    novarocks_execution_types::StageId::new(2).unwrap(),
                     selected.task_id(),
                     fixture.process,
                 ),

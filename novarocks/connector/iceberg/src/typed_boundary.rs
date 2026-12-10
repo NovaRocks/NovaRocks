@@ -1130,7 +1130,7 @@ pub fn read_io_geometry()
 
     let io = std::num::NonZeroUsize::new(2).unwrap();
     let delete_filter_header =
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             OriginalDeleteFilter,
         >())
         .map_err(|_| {
@@ -5616,7 +5616,7 @@ mod public_read_schema_tests {
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
@@ -5741,7 +5741,7 @@ mod public_read_schema_tests {
         for (ordinal, (public, sql)) in published.schema().fields().iter().zip(&planned).enumerate()
         {
             let sql_logical =
-                novarocks_type_contract::field_logical_type(sql).expect("SQL logical type");
+                novarocks_scalar_types::field_logical_type(sql).expect("SQL logical type");
             assert_eq!(public.name(), sql.name());
             assert_eq!(
                 (
@@ -7376,7 +7376,7 @@ mod prepared_source_relation_tests {
             let mut work = |_work| Ok(());
             let mut creation =
                 novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                     &mut reserve,
                     &mut work,
                 );
@@ -7630,7 +7630,7 @@ mod prepared_source_relation_tests {
         let mut reserve = |_layout| Ok(());
         let mut work = |_work| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut reserve,
             &mut work,
         );

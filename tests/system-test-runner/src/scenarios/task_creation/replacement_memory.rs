@@ -12,12 +12,12 @@ use novarocks_cluster_harness::{
     preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_execution_contract::TaskFailurePhase;
+use novarocks_execution_types::QueryId;
+use novarocks_execution_types::TaskFailurePhase;
 use novarocks_failpoint::{
     QueryLifecycleFaultKind,
     observation_marker::{QUERY_WORK_RETIREMENT, REPLACEMENT_QUERY_BACKING},
 };
-use novarocks_types::QueryId;
 use serde_json::json;
 use std::path::Path;
 

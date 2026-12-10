@@ -147,7 +147,7 @@ impl ParticipationHostInstance for BoundaryInstance {
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection> {
         panic!("the original M/R boundary has no domain update");
     }
@@ -410,7 +410,7 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
                 operation_number(14),
                 deadline(),
                 ParticipationCommand::Abort {
-                    cause: novarocks_execution_contract::AbortCause::QueryFailed,
+                    cause: novarocks_execution_types::AbortCause::QueryFailed,
                 },
             )
             .unwrap();
@@ -763,7 +763,7 @@ impl ParticipationHostInstance for SenderInstance {
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection> {
         unreachable!("the original sender wake scenario has no domain update")
     }
@@ -869,11 +869,11 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             assert_eq!(delivery.request(), release.request());
             let released = match delivery.body() {
                 ParticipationReplyBody::Release {
-                    release: novarocks_execution_contract::ReleaseOutcome::Released,
+                    release: novarocks_execution_types::ReleaseOutcome::Released,
                     ..
                 } => true,
                 ParticipationReplyBody::Release {
-                    release: novarocks_execution_contract::ReleaseOutcome::NotReady,
+                    release: novarocks_execution_types::ReleaseOutcome::NotReady,
                     ..
                 } => false,
                 other => panic!("unexpected original RF Release result: {other:?}"),

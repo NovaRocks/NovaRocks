@@ -23,15 +23,15 @@ use crate::config::DispatchLane;
 use crate::failure::AttemptFailure;
 use crate::port_output::AttemptToLogical;
 use crate::start::PayloadRef;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionTicketId, CancelTask,
     ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, EdgeOpenVersion,
     ExchangeEdgeId, LeaseSequence, LeaseValidFor, OperationEnvelope, ParticipationRef, PlanNodeId,
     QuiesceParticipation, ReleaseParticipation, RenewParticipationLease, SplitOffer, TaskIdentity,
     TaskOperationId, TaskStatusVersion,
 };
-use novarocks_types::WorkerProcessId;
 use std::num::NonZeroU64;
 
 pub type AttemptEffectId = AttemptActionId;
@@ -242,7 +242,7 @@ pub enum EffectBody {
     CollectDiagnostics {
         request: AttemptRequestToken,
         task: TaskIdentity,
-        stop_version: novarocks_execution_contract::TaskConvergenceVersion,
+        stop_version: novarocks_execution_types::TaskConvergenceVersion,
         deadline: Option<MonotonicInstant>,
     },
     /// Resolve the original late/rejected diagnostic object for credentialed
@@ -297,8 +297,8 @@ pub struct AttemptEffect {
 }
 
 impl TaskDomainIntent {
-    pub const fn kind(&self) -> novarocks_execution_contract::TaskDomainKind {
-        use novarocks_execution_contract::TaskDomainKind as K;
+    pub const fn kind(&self) -> novarocks_execution_types::TaskDomainKind {
+        use novarocks_execution_types::TaskDomainKind as K;
         match self {
             Self::SplitAssignment { .. } => K::SplitAssignment,
             Self::TaskDynamicFilter { .. } => K::TaskDynamicFilter,
@@ -309,8 +309,8 @@ impl TaskDomainIntent {
 }
 
 impl ParticipationDomainIntent {
-    pub const fn kind(&self) -> novarocks_execution_contract::ParticipationDomainKind {
-        use novarocks_execution_contract::ParticipationDomainKind as K;
+    pub const fn kind(&self) -> novarocks_execution_types::ParticipationDomainKind {
+        use novarocks_execution_types::ParticipationDomainKind as K;
         match self {
             Self::CatalogBinding { .. } => K::CatalogBinding,
             Self::SharedDynamicFilter { .. } => K::SharedDynamicFilter,
@@ -339,11 +339,11 @@ impl OperationIntent {
     pub fn operation_id(&self) -> TaskOperationId {
         self.envelope().operation_id()
     }
-    pub fn kind(&self) -> novarocks_execution_contract::OperationKind {
+    pub fn kind(&self) -> novarocks_execution_types::OperationKind {
         self.envelope().kind()
     }
-    pub fn shape(&self) -> novarocks_execution_contract::OperationShape {
-        use novarocks_execution_contract::OperationShape as S;
+    pub fn shape(&self) -> novarocks_execution_types::OperationShape {
+        use novarocks_execution_types::OperationShape as S;
         match self {
             Self::AcquireParticipationAdmissionTicket(_) => S::AcquireParticipationAdmissionTicket,
             Self::EstablishParticipation { .. } => S::EstablishParticipation,

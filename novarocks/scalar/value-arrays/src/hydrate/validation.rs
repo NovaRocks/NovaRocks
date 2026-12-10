@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeDepth, ArrowTypeProfile, BorrowedTypedValueBinding, CarrierNullabilityPolicy,
     TypedValueBinding,
 };
@@ -89,7 +89,7 @@ pub fn required_values_satisfied_observed<E>(
 /// before inspecting a licensed plain Fixed leaf or enforcing W requiredness.
 pub(super) fn validate_assignment<E>(
     source: &ArrayRef,
-    proof: novarocks_type_contract::CheckedWriteInputProjection<'_>,
+    proof: novarocks_scalar_types::CheckedWriteInputProjection<'_>,
     options: HydrateOptions,
     work: &mut Work<'_, E>,
     observe: &mut HydrateObserver<'_, E>,
@@ -156,7 +156,7 @@ pub(super) fn validate_with_options<E>(
 pub fn validate_required_rows_observed<E>(
     source: &ArrayRef,
     binding: &TypedValueBinding,
-    nullability: novarocks_type_contract::CarrierNullabilityPolicy,
+    nullability: novarocks_scalar_types::CarrierNullabilityPolicy,
     rows: impl IntoIterator<Item = usize>,
     work: &mut Work<'_, E>,
     observe: &mut HydrateObserver<'_, E>,
@@ -165,16 +165,16 @@ pub fn validate_required_rows_observed<E>(
         Caller(E),
         Contract,
     }
-    impl<E> From<novarocks_type_contract::ValueTypeError> for MatchError<E> {
-        fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+    impl<E> From<novarocks_scalar_types::ValueTypeError> for MatchError<E> {
+        fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
             Self::Contract
         }
     }
     let matches =
-        novarocks_type_contract::arrow_data_types_exact_with_profile_and_nullability_observed(
+        novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed(
             binding.layout().data_type(),
             source.data_type(),
-            novarocks_type_contract::ArrowTypeProfile::Value,
+            novarocks_scalar_types::ArrowTypeProfile::Value,
             nullability,
             || work(1).map_err(MatchError::Caller),
         )
@@ -228,8 +228,8 @@ fn validate_structure<E>(
         Caller(E),
         Contract,
     }
-    impl<E> From<novarocks_type_contract::ValueTypeError> for MatchError<E> {
-        fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+    impl<E> From<novarocks_scalar_types::ValueTypeError> for MatchError<E> {
+        fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
             Self::Contract
         }
     }
@@ -247,7 +247,7 @@ fn validate_structure<E>(
         } else {
             CarrierNullabilityPolicy::Exact
         };
-        novarocks_type_contract::value_layout_matches_carrier_with_nullability_observed(
+        novarocks_scalar_types::value_layout_matches_carrier_with_nullability_observed(
             binding.layout(),
             source.data_type(),
             nullability,
@@ -492,7 +492,7 @@ fn parameterized_shape<E>(
                 .and_then(|depth| depth.check(ArrowTypeProfile::Value))
                 .map_err(|_| ValueError::Invariant(ValueViolation::Depth))?;
             let dictionary_layout = options.dictionary_value_layout.or_else(|| {
-                novarocks_type_contract::dictionary_value_layout(expected)
+                novarocks_scalar_types::dictionary_value_layout(expected)
                     .as_ref()
                     .and_then(ByteLayout::from_data_type)
             });
@@ -613,12 +613,12 @@ fn parameterized_shape<E>(
                     Caller(E),
                     Contract,
                 }
-                impl<E> From<novarocks_type_contract::ValueTypeError> for ShapeError<E> {
-                    fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+                impl<E> From<novarocks_scalar_types::ValueTypeError> for ShapeError<E> {
+                    fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
                         Self::Contract
                     }
                 }
-                novarocks_type_contract::data_type_layout_matches_carrier_with_profile_observed(
+                novarocks_scalar_types::data_type_layout_matches_carrier_with_profile_observed(
                     expected,
                     actual,
                     ArrowTypeProfile::Value,

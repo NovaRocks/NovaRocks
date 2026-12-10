@@ -28,8 +28,8 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-type-contract.workspace = true
-novarocks-constant-contract.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-constant-types.workspace = true
 novarocks-function-types.workspace = true
 novarocks-failure-types.workspace = true
 arrow-schema.workspace = true

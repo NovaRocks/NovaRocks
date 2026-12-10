@@ -70,7 +70,7 @@ pub struct DeleteSet {
 
 impl DeleteSet {
     pub(crate) fn load_view_backing_bytes(&self, statistics_members: usize) -> Option<usize> {
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         use std::alloc::Layout;
 
         let positions = match &self.position {

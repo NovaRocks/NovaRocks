@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::rpc_query_context::{RpcQueryContextRuntime, RpcTaskAdmissionResources};
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
     };
@@ -10,8 +11,8 @@ mod tests {
     use novarocks_execution::runtime::mem_tracker::{self, MemTracker};
     use novarocks_execution::runtime::query_context::QueryContext;
     use novarocks_execution::runtime::runtime_state::RuntimeState;
+    use novarocks_execution_types::QueryId;
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
-    use novarocks_types::{QueryId, UniqueId};
     use std::sync::Arc;
 
     fn execution(query: QueryId, attempt: u64) -> QueryExecutionId {

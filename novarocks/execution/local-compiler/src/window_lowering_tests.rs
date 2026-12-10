@@ -50,7 +50,7 @@ use novarocks_physical_plan::{
     PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
     SortDirection, SortExpr, SortMode, ValueOrigin, WindowCallSpec, WindowSpec,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionEffects, FunctionValueType, PureCompileControl, RelationCallId,
     RelationEffectContext, SemanticParameters, WindowBound, WindowFrame, WindowFrameExclusion,
@@ -452,7 +452,7 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
             bound.function_id.clone(),
             bound.selected.overload.clone(),
             call.kind,
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 argument_types.into_boxed_slice(),
             ),
             result_type.clone(),
@@ -621,7 +621,7 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
             .collect::<Vec<_>>();
         let selection = Arc::new(novarocks_functions::FunctionBindingSelection {
             overload: function.overload.clone(),
-            argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 function.argument_types[..logical]
                     .to_vec()
                     .into_boxed_slice(),
@@ -777,15 +777,15 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
 }
 
 /// The effects every installed builtin aggregate owner declares and freezes.
-fn declared_aggregate_effects(proof_scope: CallProofScope) -> novarocks_type_contract::CallEffects {
-    novarocks_type_contract::CallEffects {
+fn declared_aggregate_effects(proof_scope: CallProofScope) -> novarocks_scalar_types::CallEffects {
+    novarocks_scalar_types::CallEffects {
         value_stability: novarocks_functions::FunctionVolatility::Immutable,
-        own_row_error: novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+        own_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
         failure_behavior: novarocks_functions::FunctionFailureBehavior::Propagate,
-        null_behavior: novarocks_type_contract::FunctionNullBehavior::CalledOnNull,
-        argument_control: novarocks_type_contract::ArgumentControl::Aggregate,
-        instance_state: novarocks_type_contract::FunctionInstanceState::AggregateInstance,
-        observable_effects: novarocks_type_contract::ObservableEffects::NONE,
+        null_behavior: novarocks_scalar_types::FunctionNullBehavior::CalledOnNull,
+        argument_control: novarocks_scalar_types::ArgumentControl::Aggregate,
+        instance_state: novarocks_scalar_types::FunctionInstanceState::AggregateInstance,
+        observable_effects: novarocks_scalar_types::ObservableEffects::NONE,
         environment: Box::new([]),
         proof_scope,
     }
@@ -1257,7 +1257,7 @@ fn compile_hosted_window_output(
     let catalog = catalog();
     let source = Arc::try_unwrap(package(&mixed(), &catalog)).unwrap();
     let source = Arc::new(source.with_original_metadata_namespace(
-        novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(Arc::from([])),
+        novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(Arc::from([])),
     ));
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();

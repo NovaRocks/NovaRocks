@@ -29,7 +29,7 @@ use novarocks_expression::{
 use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 #[test]
 fn filter_truth_only_nary_preserves_exact_keep_set_without_claiming_null_and_false_are_distinct() {
@@ -119,7 +119,7 @@ fn value_boolean_nodes_preserve_all_nine_three_valued_pairs() {
     use crate::zero_port;
     use arrow::{array::ArrayRef, datatypes::DataType};
     use novarocks_expression_types::ExprKind;
-    use novarocks_type_contract::{FunctionValueType, SemanticParameters};
+    use novarocks_scalar_types::{FunctionValueType, SemanticParameters};
     use std::sync::Arc;
 
     let result = FunctionValueType::new(DataType::Boolean, true);

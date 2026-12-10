@@ -25,9 +25,8 @@
 //! This module adds the execution-local slot binding, fragment batch layout,
 //! and the two narrow codec ports below.
 //!
-//! `novarocks-execution` depends only on `novarocks-types` and `novarocks-spi`,
-//! and its dependency closure is forbidden from ever reaching the generated
-//! wire crates, so this layer structurally cannot encode or decode a commit
+//! The execution dependency closure excludes the generated wire crates,
+//! so this layer cannot encode or decode a commit
 //! fragment. Canonical bytes enter and leave through the ports: execution moves
 //! opaque buffers and counts them, and never interprets one.
 //!
@@ -38,17 +37,17 @@ use std::mem::size_of;
 use arrow::datatypes::Schema;
 use arrow::error::ArrowError;
 use novarocks_functions::selected_copy::null_array_buffer_capacity;
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_spi::connector::ConnectorError;
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 
 use crate::exec::pipeline::operator::ConstructionFailure;
+use novarocks_local_program::SlotId;
 use novarocks_spi::connector::write_stack::{
     ConnectorCommitFragment, ROOT_WRITE_RESULT_COLUMN_COUNT, RootWriteResultSchema,
     WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_INDEX,
     WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_INDEX, WriteTargetOrdinal,
     WriterAuxiliaryChannel, WriterMultiplexSchema, write_relation_column_id,
 };
-use novarocks_types::SlotId;
 
 use crate::exec::chunk::{ChunkSchema, ChunkSchemaRef};
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
@@ -296,11 +295,10 @@ impl WriterMultiplexRelationSchema {
                         "writer auxiliary channel lacks its complete compiled binding",
                     )
                 })?;
-                let value_type =
-                    novarocks_type_contract::FunctionValueType::try_from_typed_binding(
-                        binding.clone(),
-                    )
-                    .map_err(ExecutionFailure::from_domain)?;
+                let value_type = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
+                    binding.clone(),
+                )
+                .map_err(ExecutionFailure::from_domain)?;
                 WriterAuxiliaryChannel::try_new(slot.0, field.name(), value_type)
                     .map_err(relation_connector)
             })
@@ -336,7 +334,7 @@ impl WriterMultiplexRelationSchema {
                 if ordinal < novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT {
                     // This is the fixed protocol purpose; the contract itself is
                     // the sole author of these four plain scalar fields.
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         field.data_type().clone(),
                         field.is_nullable(),
                     )
@@ -409,7 +407,7 @@ impl WriterMultiplexRelationSchema {
             .skip(WRITE_RELATION_COLUMN_COUNT)
             .zip(contract.auxiliary_channels())
         {
-            let actual = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 slot.typed_binding().clone(),
             )
             .map_err(ExecutionFailure::from_domain)?;
@@ -439,9 +437,9 @@ impl WriterMultiplexRelationSchema {
     }
 }
 
-fn plain_relation_value(value: &novarocks_type_contract::ValueTypeRef) -> bool {
-    novarocks_type_contract::visit_value_type_observed(value, |visit| {
-        if let novarocks_type_contract::ValueSemanticVisit::Node(value) = visit
+fn plain_relation_value(value: &novarocks_scalar_types::ValueTypeRef) -> bool {
+    novarocks_scalar_types::visit_value_type_observed(value, |visit| {
+        if let novarocks_scalar_types::ValueSemanticVisit::Node(value) = visit
             && value.domain().is_some()
         {
             return Err(());
@@ -515,8 +513,8 @@ impl WriterMultiplexRelationTemplate {
     {
         use crate::exec::chunk::ArrayNormalizationStep;
         use crate::exec::pipeline::operator::ConstructionFailure;
+        use novarocks_scalar_types::ValueSchemaCreation;
         use novarocks_spi::connector::write_stack::relation::WriterSchemaCreationFailure as Failure;
-        use novarocks_type_contract::ValueSchemaCreation;
         use std::alloc::Layout;
         let owner = factory.begin_compiled_layout_construction(&self.layout)?;
         let schema = ChunkSchema::from_compiled_layout_owned_observed::<ConstructionFailure>(
@@ -534,13 +532,13 @@ impl WriterMultiplexRelationTemplate {
         let count = self.layout.slots().len() - WRITE_RELATION_COLUMN_COUNT;
         owner.request(Layout::array::<WriterAuxiliaryChannel>(count).map_err(|_| {
             ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?)?;
         let mut channels = Vec::new();
         channels.try_reserve_exact(count).map_err(|_| {
             ConstructionFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?;
         let mut request = |layout| owner.request(layout);
@@ -560,14 +558,14 @@ impl WriterMultiplexRelationTemplate {
             Failure::Control(error)=>ConstructionFailure::Control(error),
             Failure::Layout(error)=>ConstructionFailure::Resource(error),
             Failure::HashMap(error)=>ConstructionFailure::Resource(match error {
-                novarocks_type_contract::owned_resources::hashmap::HashMapResourceError::Arithmetic(_)=>novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
-                novarocks_type_contract::owned_resources::hashmap::HashMapResourceError::SourceModel(_)=>novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+                novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError::Arithmetic(_)=>novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError::SourceModel(_)=>novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             }),
             Failure::Contract(error)=>ConstructionFailure::Source(crate::runtime::task::SharedDomainFailure::new(error)),
         }
         };
         for slot in schema.slots().iter().skip(WRITE_RELATION_COLUMN_COUNT) {
-            let value = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let value = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 slot.typed_binding().clone(),
             )
             .map_err(|error| {
@@ -898,7 +896,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use novarocks_local_program::StaticLayout;
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 
         // Independent fixed SPI purposes; a representation Field is not the
         // semantic author. This pure declaration fixture claims no BE grant.
@@ -1027,7 +1025,7 @@ mod tests {
                 novarocks_spi::connector::write_stack::WriterAuxiliaryChannel::try_new(
                     7,
                     "opaque_aux",
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Struct(arrow::datatypes::Fields::from(vec![
                             arrow::datatypes::Field::new(
                                 "v",

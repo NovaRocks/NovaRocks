@@ -931,8 +931,8 @@ mod original_admission_tests {
     }
     fn source_error() -> ConnectorError {
         ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::from_domain(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            novarocks_scalar_types::CompileControlError::from_domain(
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             ),
         )
     }

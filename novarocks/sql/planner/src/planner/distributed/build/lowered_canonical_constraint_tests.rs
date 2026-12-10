@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 const CONVERSION: &str =
     novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID;
@@ -130,7 +130,7 @@ fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
                     } = &expression.kind
                     {
                         cast_count += 1;
-                        assert_eq!(*mode, novarocks_type_contract::TrinoCastMode::Explicit);
+                        assert_eq!(*mode, novarocks_scalar_types::TrinoCastMode::Explicit);
                         assert_eq!(target, expression.ty.data_type());
                         let source = unit.definition(*expr).unwrap();
                         assert_eq!(
@@ -222,7 +222,7 @@ fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
                     let ContractExprKind::Cast {
                         expr,
                         target: DataType::Utf8View,
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                     } = &expression.kind
                     else {
                         continue;
@@ -328,7 +328,7 @@ fn typed_empty_array_retains_independent_unknown_owner_and_outer_json_cast() {
                     continue;
                 }
                 json_casts += 1;
-                assert_eq!(*mode, novarocks_type_contract::TrinoCastMode::Explicit);
+                assert_eq!(*mode, novarocks_scalar_types::TrinoCastMode::Explicit);
                 assert_eq!(target, expression.ty.data_type());
                 let DataType::List(item) = expression.ty.data_type() else {
                     panic!("outer JSON list target");

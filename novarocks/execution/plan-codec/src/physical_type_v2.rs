@@ -23,8 +23,8 @@
 use arrow::datatypes::{DataType, Field};
 use novarocks_proto::physical_type_v2 as wire;
 #[cfg(test)]
-use novarocks_type_contract::ValueLogicalType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::ValueLogicalType;
+use novarocks_scalar_types::{
     CarrierParameterError, CompileCheckpoints, CompileControlError, CompilePhase,
     FunctionValueType, PureCompileControl, ValueTypeError, ValueTypeVisit,
     validate_arrow_carrier_parameters_observed,
@@ -61,7 +61,7 @@ pub enum TypeCodecError {
     Writer(novarocks_connector_contract::ConnectorError),
     ResourceSource(&'static str),
     Logical(crate::value_type_table::LogicalTypeCodecError),
-    ExecutionValue(novarocks_type_contract::ExecutionValueTypeError),
+    ExecutionValue(novarocks_scalar_types::ExecutionValueTypeError),
 }
 impl fmt::Display for TypeCodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -98,8 +98,8 @@ impl From<crate::value_type_table::LogicalTypeCodecError> for TypeCodecError {
         }
     }
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for TypeCodecError {
-    fn from(error: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for TypeCodecError {
+    fn from(error: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::ExecutionValue(error)
     }
 }
@@ -308,12 +308,12 @@ pub(crate) fn decode_package_type_table_with_funding_in<H>(
 
 pub fn decode_package_type_table_with_factory_and_funding_in<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source: usize,
     limits: impl Into<Option<PackageTypeProjectionLimits>>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: &F,
     work: &mut CompileCheckpoints<'_>,
     funding: &mut dyn PackageTypeFundingScope<H>,
@@ -329,7 +329,7 @@ pub fn decode_package_type_table_with_factory_and_funding_in<
 pub fn decode_package_type_table_with_storage_observed(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source_retained_bytes: usize,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     limits: impl Into<Option<PackageTypeProjectionLimits>>,
     admit: &mut impl FnMut(&PackageTypeProjectionFacts) -> Result<(), CompileControlError>,
     work: &mut CompileCheckpoints<'_>,
@@ -351,7 +351,7 @@ pub fn decode_package_type_table_with_creator_in<H>(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     original_source_bytes: usize,
     limits: impl Into<Option<PackageTypeProjectionLimits>>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedTypeTable, crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>> {
     let limits = limits.into();
@@ -362,12 +362,12 @@ pub fn decode_package_type_table_with_creator_in<H>(
 /// The original complete-table numeric model remains the sole cap author.
 pub fn decode_package_type_table_with_factory_in<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     original_source_bytes: usize,
     limits: impl Into<Option<PackageTypeProjectionLimits>>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: &F,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedTypeTable, crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>> {
@@ -411,12 +411,12 @@ impl TypeProjectionLimits {
 pub(super) struct Materialized<T> {
     // Only actual value-layout roots freeze this cache. Source/unused Fields
     // remain physical facts and never manufacture a semantic declaration.
-    pub(super) layout: Option<novarocks_type_contract::ValueLayout>,
+    pub(super) layout: Option<novarocks_scalar_types::ValueLayout>,
     pub(super) value: T,
-    pub(super) storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    pub(super) storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     // DataType Dictionary clones copy Boxes; only their shared descendants
     // borrow original backing. Arc<Field> clones borrow the complete Field.
-    pub(super) clone_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    pub(super) clone_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl<T> std::ops::Deref for Materialized<T> {
     type Target = T;
@@ -429,13 +429,13 @@ pub struct DecodedTypeTable {
     pub(super) source_fields: Option<DecodedSourceFieldTable>,
     pub(super) field_execution_refs: Vec<(u32, bool)>,
     pub(super) creation_requests: Option<usize>,
-    pub(super) metadata_namespace: Option<novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    pub(super) metadata_namespace: Option<novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
     pub(super) carriers: BTreeMap<u32, Materialized<DataType>>,
     pub(super) fields: BTreeMap<u32, Materialized<Arc<Field>>>,
     pub(super) values: BTreeMap<u32, FunctionValueType>,
     pub(super) field_values: BTreeMap<u32, FunctionValueType>,
     // Drop original temporary/container backing before its responsibility.
-    pub(super) storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    pub(super) storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl DecodedTypeTable {
     /// Validate a source-only role against this exact decoded wire graph.
@@ -468,13 +468,13 @@ impl DecodedTypeTable {
     pub fn creation_request_bytes_upper_bound(&self) -> Option<usize> {
         self.creation_requests
     }
-    pub fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage.clone()
     }
-    pub fn metadata_namespace(&self) -> Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
+    pub fn metadata_namespace(&self) -> Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
         self.metadata_namespace.as_ref()
     }
-    pub fn source_metadata_namespace(&self) -> Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
+    pub fn source_metadata_namespace(&self) -> Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
         self.source_fields
             .as_ref()
             .and_then(DecodedSourceFieldTable::metadata_namespace)
@@ -698,7 +698,7 @@ pub fn encode_source_field_table_with_creator<H>(
     fields: &[(u32, &Arc<Field>)],
     original_source_bytes: usize,
     limits: PackageTypeProjectionLimits,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::SourceFieldTable, crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>>
 {
@@ -712,22 +712,22 @@ pub fn encode_source_field_table_with_creator<H>(
 #[derive(Clone, Copy)]
 pub struct SourceFieldBorrow<'a> {
     field: &'a Arc<Field>,
-    storage: &'a novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: &'a novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl<'a> SourceFieldBorrow<'a> {
     pub fn field(&self) -> &'a Arc<Field> {
         self.field
     }
-    pub fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage.clone()
     }
 }
 
 pub struct DecodedSourceFieldTable {
     pub(super) fields: BTreeMap<u32, Materialized<Arc<Field>>>,
-    pub(super) metadata_namespace: Option<novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    pub(super) metadata_namespace: Option<novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
     pub(super) creation_requests: Option<usize>,
-    pub(super) storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    pub(super) storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl DecodedSourceFieldTable {
     pub fn creation_request_bytes_upper_bound(&self) -> Option<usize> {
@@ -758,10 +758,10 @@ impl DecodedSourceFieldTable {
         self.field_borrow_observed(id, work)
             .map(|field| field.map(|field| field.field()))
     }
-    pub fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage.clone()
     }
-    pub fn metadata_namespace(&self) -> Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
+    pub fn metadata_namespace(&self) -> Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
         self.metadata_namespace.as_ref()
     }
 }
@@ -770,7 +770,7 @@ pub fn decode_source_field_table_with_creator<H>(
     table: &wire::SourceFieldTable,
     original_source_bytes: usize,
     limits: PackageTypeProjectionLimits,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedSourceFieldTable, crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>>
 {
@@ -783,7 +783,7 @@ pub fn decode_source_field_table_with_creator<H>(
 pub fn decode_source_field_table_input_derived_with_creator<H>(
     table: &wire::SourceFieldTable,
     original_source_bytes: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedSourceFieldTable, crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>>
 {
@@ -799,11 +799,11 @@ pub fn decode_source_field_table_input_derived_with_creator<H>(
 /// same input-derived receiver model, checkpoints and full namespace grammar.
 pub fn decode_source_field_table_input_derived_with_factory<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     table: &wire::SourceFieldTable,
     original_source_bytes: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: &F,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedSourceFieldTable, crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>>
@@ -1721,19 +1721,15 @@ pub(crate) fn validate_type(
     ty: &DataType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), TypeCodecError> {
-    validate_type_with_profile(
-        ty,
-        novarocks_type_contract::ArrowTypeProfile::Physical,
-        work,
-    )
+    validate_type_with_profile(ty, novarocks_scalar_types::ArrowTypeProfile::Physical, work)
 }
 
 fn validate_type_with_profile(
     ty: &DataType,
-    profile: novarocks_type_contract::ArrowTypeProfile,
+    profile: novarocks_scalar_types::ArrowTypeProfile,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), TypeCodecError> {
-    novarocks_type_contract::validate_arrow_layout_structure_with_profile_observed(
+    novarocks_scalar_types::validate_arrow_layout_structure_with_profile_observed(
         ty,
         profile,
         |visit| validate_type_visit(visit, work),
@@ -1791,11 +1787,11 @@ fn validate_type_with_scratch_host_observed<'source, H>(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>> {
     let layout = std::alloc::Layout::new::<
-        novarocks_type_contract::owned_resources::type_validation::TypeValidationScratch<'_>,
+        novarocks_scalar_types::owned_resources::type_validation::TypeValidationScratch<'_>,
     >();
     admit_scratch(layout)?;
-    let mut scratch = [None; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
-    novarocks_type_contract::validate_arrow_layout_structure_with_scratch_observed(
+    let mut scratch = [None; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
+    novarocks_scalar_types::validate_arrow_layout_structure_with_scratch_observed(
         ty,
         &mut scratch,
         |visit| {

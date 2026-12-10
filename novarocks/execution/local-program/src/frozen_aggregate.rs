@@ -20,7 +20,7 @@
 //! request. Construction checks representation, not catalog admission.
 
 use novarocks_functions::{FunctionBindingSelection, FunctionResultType};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionId, ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };
@@ -74,7 +74,7 @@ impl FrozenAggregateSelection {
     }
     /// Compare the full frozen source against an independently prepared call.
     /// Private storage and creator identity never participate in type identity.
-    pub fn matches_selection_observed<E: From<novarocks_type_contract::ValueTypeError>>(
+    pub fn matches_selection_observed<E: From<novarocks_scalar_types::ValueTypeError>>(
         &self,
         function_id: &FunctionId,
         selected: &FunctionBindingSelection,
@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     use arrow_schema::DataType;
     use novarocks_functions::{AggregateBindingSelection, FunctionArgumentType};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         AggregateStateArgumentContract, AggregateStateFormatId, FunctionArgumentTypes,
         FunctionOverloadId, FunctionValueType, ValueLogicalType, ValueTypeError,
     };
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn complete_selection_holds_the_actual_creator_until_last_arc() {
         struct Hold(Arc<std::sync::atomic::AtomicBool>);
-        impl novarocks_type_contract::ValueTypeStorageHold for Hold {}
+        impl novarocks_scalar_types::ValueTypeStorageHold for Hold {}
         impl Drop for Hold {
             fn drop(&mut self) {
                 self.0.store(true, std::sync::atomic::Ordering::SeqCst);

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, FunctionArgumentType, FunctionArgumentTypes, PureCompileControl,
     ValueSchemaCreation, ValueTypeStorageHold,
 };
@@ -117,7 +117,7 @@ fn materialized_identity_clone_keeps_only_its_original_storage_until_last_refere
 #[test]
 fn argument_collection_private_holder_preserves_original_host_and_independent_lifetime() {
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let control = Control(AtomicUsize::new(0));
     for refuse in [true, false] {
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();

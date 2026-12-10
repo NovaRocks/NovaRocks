@@ -2171,20 +2171,20 @@ mod tests {
                 .map(|_| {
                     // Explicit fixture declaration; source annotations do not
                     // author even this test provider's value identity.
-                    let semantic = novarocks_type_contract::ValueTypeRef::try_new(
-                        novarocks_type_contract::ValueKind::Scalar(
+                    let semantic = novarocks_scalar_types::ValueTypeRef::try_new(
+                        novarocks_scalar_types::ValueKind::Scalar(
                             arrow::datatypes::DataType::Int64,
                         ),
                         true,
                         storage.clone(),
                     )
                     .unwrap();
-                    let layout = novarocks_type_contract::ValueLayout::try_from_normalized_arrow(
+                    let layout = novarocks_scalar_types::ValueLayout::try_from_normalized_arrow(
                         arrow::datatypes::DataType::Int64,
                         storage.clone(),
                     )
                     .unwrap();
-                    novarocks_type_contract::FunctionValueType::try_from_value(semantic, layout)
+                    novarocks_scalar_types::FunctionValueType::try_from_value(semantic, layout)
                         .unwrap()
                 })
                 .collect::<Box<[_]>>();
@@ -2388,7 +2388,7 @@ mod tests {
             ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableMetadata,
             ConnectorTableMetadataHeader, ConnectorTablePlanningFacts,
         };
-        let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+        let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
         let schema = Arc::new(arrow::datatypes::Schema::empty());
         let execution = novarocks_connector_contract::ConnectorReadExecutionSchema::try_new(
             schema.clone(),
@@ -2957,7 +2957,7 @@ mod tests {
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = super::super::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
@@ -2987,7 +2987,7 @@ mod tests {
         );
         assert_eq!(
             schema.logical_types(),
-            [novarocks_type_contract::ValueLogicalType::Physical; 3]
+            [novarocks_scalar_types::ValueLogicalType::Physical; 3]
         );
     }
 
@@ -3026,7 +3026,7 @@ mod tests {
     #[test]
     fn public_read_schema_preserves_original_creation_refusal_before_provider_entry() {
         use novarocks_connector_contract::PureProviderCompileError;
-        use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,

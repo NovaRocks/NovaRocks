@@ -149,13 +149,13 @@ impl Fixture {
         let left_key = builder.root_definition(
             NodeId::new(node),
             key,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let right_key = builder.root_definition(
             NodeId::new(node),
             key,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(1),
         );
         builder
@@ -172,7 +172,7 @@ impl Fixture {
                             left: left_key,
                             right: right_key,
                             null_safe: false,
-                            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         }]),
                         residual: None,
                     },
@@ -436,7 +436,7 @@ fn split_feedback_group_rolls_back_without_changing_a_safe_frozen_activation() {
     let mut graph = fixture.finish(&[filter]);
     let control = TestCompileControl;
     let mut work =
-        CompileCheckpoints::try_new(&control, novarocks_type_contract::CompilePhase::Validate)
+        CompileCheckpoints::try_new(&control, novarocks_scalar_types::CompilePhase::Validate)
             .unwrap();
     assert_eq!(
         graph.active_cycles_observed(&mut work).unwrap(),
@@ -828,10 +828,10 @@ fn graph_resolution_observes_the_original_control_and_latches_its_first_refusal(
         cause: CompileControlError,
         calls: std::sync::atomic::AtomicUsize,
     }
-    impl novarocks_type_contract::PureCompileControl for StopOnWork {
+    impl novarocks_scalar_types::PureCompileControl for StopOnWork {
         fn checkpoint(
             &self,
-            _phase: novarocks_type_contract::CompilePhase,
+            _phase: novarocks_scalar_types::CompilePhase,
             units: u32,
         ) -> Result<(), CompileControlError> {
             self.calls
@@ -859,7 +859,7 @@ fn graph_resolution_observes_the_original_control_and_latches_its_first_refusal(
             calls: std::sync::atomic::AtomicUsize::new(0),
         };
         let mut work =
-            CompileCheckpoints::try_new(&control, novarocks_type_contract::CompilePhase::Validate)
+            CompileCheckpoints::try_new(&control, novarocks_scalar_types::CompilePhase::Validate)
                 .unwrap();
         let result = graph.resolve_observed(&mut work);
         assert_eq!(result, Err(WaitGraphError::Control(cause.clone())));
@@ -891,7 +891,7 @@ fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_i
     let before = graph.dependencies.clone();
     let mut work = CompileCheckpoints::try_new(
         &TestCompileControl,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
     let cycles = graph.active_cycles_observed(&mut work).unwrap();
@@ -973,7 +973,7 @@ fn resolve_retained(
 ) -> CteWaitResolution {
     let mut work = CompileCheckpoints::try_new(
         &TestCompileControl,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
     let resolution = graph
@@ -993,7 +993,7 @@ fn assert_frozen_cte_wait(
     let graph = WaitGraph::build(fragments, edges, &[]).unwrap();
     let mut work = CompileCheckpoints::try_new(
         &TestCompileControl,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
     let before = graph.dependencies.clone();
@@ -1209,7 +1209,7 @@ fn overlapping_waits(unrelated_nodes: u32) -> WaitGraph {
 fn globally_resolve_overlapping_waits(mut graph: WaitGraph) -> BTreeSet<EdgeId> {
     let mut work = CompileCheckpoints::try_new(
         &TestCompileControl,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
     let mut selected = Vec::new();
@@ -1241,10 +1241,10 @@ fn retained_cte_wait_reconsiders_the_initial_component_after_it_splits() {
     use std::sync::atomic::{AtomicU64, Ordering};
     #[derive(Default)]
     struct CountWork(AtomicU64);
-    impl novarocks_type_contract::PureCompileControl for CountWork {
+    impl novarocks_scalar_types::PureCompileControl for CountWork {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             units: u32,
         ) -> Result<(), CompileControlError> {
             self.0.fetch_add(u64::from(units), Ordering::Relaxed);
@@ -1256,7 +1256,7 @@ fn retained_cte_wait_reconsiders_the_initial_component_after_it_splits() {
         let mut graph = original.clone();
         let control = CountWork::default();
         let mut work =
-            CompileCheckpoints::try_new(&control, novarocks_type_contract::CompilePhase::Validate)
+            CompileCheckpoints::try_new(&control, novarocks_scalar_types::CompilePhase::Validate)
                 .unwrap();
         let mut examined = Vec::new();
         let mut samples = Vec::new();

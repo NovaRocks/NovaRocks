@@ -32,7 +32,7 @@ fn group_reduction_uses_ieee_equality_and_preserves_unknowns() {
     use super::MembershipEquality;
     use crate::EvaluatedArgument;
     use arrow_array::Float64Array;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let ty = FunctionValueType::new(DataType::Float64, true);
     let MembershipEquality::Comparison(equality) =
         MembershipEquality::prepare_group(&ty, &ty, crate::binding_test_control()).unwrap()
@@ -81,7 +81,7 @@ fn group_membership_compares_contents_of_ordinary_view_bytes() {
     use super::MembershipEquality;
     use crate::EvaluatedArgument;
     use arrow_array::{BinaryViewArray, StringViewArray};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let source = [Some("equal non-inline text"), Some("different text"), None];
     let candidate = [source[0], Some("other byte content"), Some("ignored")];
@@ -199,8 +199,8 @@ fn json_membership_prepares_only_demanded_probes_and_reuses_literal_backing() {
     use super::{JsonConstantKeyCache, JsonProbeKeys, json_array, json_host, key_allocator};
     use arrow_array::LargeBinaryArray;
     use arrow_schema::Field;
-    use novarocks_constant_contract::{ConstantPolicy, ConstantValue};
-    use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+    use novarocks_constant_types::{ConstantPolicy, ConstantValue};
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 
     let json_null = b"\x02\x20".as_slice();
     let invalid_unused = b"null".as_slice();
@@ -285,7 +285,7 @@ fn invoke(control: &dyn KernelEvaluationControl) -> Result<BooleanArray, InError
     };
     let input: ArrayRef = Arc::new(Int64Array::from(vec![Some(7); 513]));
     let candidate: ArrayRef = Arc::new(Int64Array::from(vec![Some(7)]));
-    let ty = novarocks_type_contract::FunctionValueType::new(DataType::Int64, true);
+    let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true);
     let comparison =
         MembershipComparison::try_new(&ty, &ty, crate::binding_test_control()).unwrap();
     let mut state = InRows::begin_in_observed(input.len(), None, &mut observe)?;
@@ -344,7 +344,7 @@ fn inlist_core_every_real_callback_preserves_all_seven_causes_without_footer() {
 #[test]
 fn membership_comparison_keeps_exact_flat_domains_and_nullable_result() {
     use crate::ComparisonPrepareError;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     for data_type in [
         DataType::Int8,
@@ -425,7 +425,7 @@ fn malformed_membership_equality_geometry_is_an_invariant_failure() {
 
 #[test]
 fn membership_comparison_preserves_the_json_domain_and_its_failure_effects() {
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
     let control = crate::binding_test_control();
     let json = FunctionValueType::try_with_logical_type(

@@ -29,7 +29,7 @@ use crate::*;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, BinaryArray, LargeBinaryArray, builder::Int64Builder};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, KeyRelation, ValueKind, ValueLogicalType, ValueTypeRef,
 };
 use novarocks_value_arrays::{
@@ -107,11 +107,11 @@ impl PreparedAggregateKernel for CountDistinctKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -516,7 +516,7 @@ fn key_failure(
 pub(super) fn contains_variant(
     ty: &ValueTypeRef,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, novarocks_type_contract::CompileControlError> {
+) -> Result<bool, novarocks_scalar_types::CompileControlError> {
     work.step()?;
     if matches!(ty.kind(), ValueKind::Nominal(ValueLogicalType::Variant)) {
         return Ok(true);
@@ -545,14 +545,14 @@ pub(super) fn supports_variant_count<E>(
 }
 
 fn nested_supported(
-    semantic: &novarocks_type_contract::ValueTypeRef,
+    semantic: &novarocks_scalar_types::ValueTypeRef,
     ty: &DataType,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, KernelFailure> {
     work.step().map_err(compile_failure)?;
     if semantic
         .domain()
-        .is_some_and(|domain| domain != novarocks_type_contract::ValueLogicalType::LargeInt)
+        .is_some_and(|domain| domain != novarocks_scalar_types::ValueLogicalType::LargeInt)
     {
         return Ok(false);
     }

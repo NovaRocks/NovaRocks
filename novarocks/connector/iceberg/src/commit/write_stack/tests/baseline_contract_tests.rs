@@ -259,7 +259,7 @@ fn ordinary_equality_delete_sessions_apply_the_existing_table_shape_guards() {
                 equality_fields: vec![
                     ConnectorWriteFieldRequest::try_new_typed(
                         Field::new("id", DataType::Int64, false),
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                     )
                     .unwrap(),
                 ],

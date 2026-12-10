@@ -57,7 +57,7 @@ use novarocks_spi::connector::{
     MvSourceFieldPath, MvSourceSchemaObservation, MvStorageColumnRequest, MvStorageObservationPort,
 };
 
-use novarocks_execution_contract::membership::NodeVersion;
+use novarocks_cluster_types::NodeVersion;
 use novarocks_state_store_runtime::{
     StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,
 };
@@ -443,7 +443,7 @@ pub(crate) fn compose_worker_server_config(
         .worker()
         .ok_or_else(|| anyhow!("BE RPC trust snapshot requires worker listener material"))?;
     let control_endpoint = worker_trust.control_advertised_endpoint();
-    let advertise_control_endpoint = novarocks_types::AdvertiseEndpoint {
+    let advertise_control_endpoint = novarocks_cluster_types::AdvertiseEndpoint {
         host: control_endpoint.host().to_string(),
         port: control_endpoint.port(),
     };
@@ -460,7 +460,7 @@ pub(crate) fn compose_worker_server_config(
         combined_frame_envelope_bytes = frame_envelope.combined_bytes,
         "validated BE RPC ingress frame envelope"
     );
-    let advertise_endpoint = novarocks_types::AdvertiseEndpoint {
+    let advertise_endpoint = novarocks_cluster_types::AdvertiseEndpoint {
         host: worker_trust.advertised_endpoint().host().to_string(),
         port: worker_trust.advertised_endpoint().port(),
     };
@@ -1104,13 +1104,13 @@ pub fn compose_iceberg_execution_resources(
         write_resources.with_file_io(scan_io.file_runtime(), scan_io.file_io_spawner());
     let read_binding = IcebergReadBinding::for_role_resources(
         read_resources,
-        novarocks_types::ClusterRole::Worker,
+        novarocks_cluster_types::ClusterRole::Worker,
         development_catalogs,
     )
     .with_range_service(scan_io.range_service());
     let write_binding = IcebergReadBinding::for_role_resources(
         write_resources,
-        novarocks_types::ClusterRole::Worker,
+        novarocks_cluster_types::ClusterRole::Worker,
         development_catalogs,
     );
     IcebergExecutionResources::new(
@@ -1201,7 +1201,7 @@ mod tests {
     };
 
     use novarocks_attempt::config::DispatchBudget;
-    use novarocks_execution_contract::{MaxWait, OperationKind};
+    use novarocks_execution_types::{MaxWait, OperationKind};
     use novarocks_native_adapter::CoordinatorTaskTransportBudget;
     use novarocks_worker::LeaseBounds;
     use std::time::Duration;

@@ -124,7 +124,7 @@ pub(crate) struct OriginalInputLayouts {
 #[cfg(test)]
 pub(crate) fn original_input_layouts<F: Future<Output = ()>>()
 -> Result<OriginalInputLayouts, novarocks_workload_control::WorkError> {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     use novarocks_workload_control::WorkError;
     use std::alloc::Layout;
     Ok(OriginalInputLayouts {

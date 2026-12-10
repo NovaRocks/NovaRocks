@@ -26,7 +26,7 @@ use crate::effect::TaskDomainIntent as TaskDomainUpdate;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ContentFingerprint, DomainConflict, DomainProgression, DomainVersion, EdgeOpenVersion,
     ExchangeEdgeId, PlanNodeId, SplitOffer, SplitSequence, TaskDomainReceipt, TaskIdentity,
 };
@@ -471,7 +471,7 @@ pub fn verify_task_domain_receipt(
 fn verify_split_receipt(
     node: PlanNodeId,
     expected: SentSplitWatermark,
-    receipts: &[novarocks_execution_contract::PlanNodeSplitReceipt],
+    receipts: &[novarocks_execution_types::PlanNodeSplitReceipt],
 ) -> Result<(), DomainReceiptMismatch> {
     let [receipt] = receipts else {
         return Err(DomainReceiptMismatch::new(
@@ -504,10 +504,9 @@ fn as_set(edges: &[ExchangeEdgeId]) -> BTreeSet<ExchangeEdgeId> {
 #[cfg(test)]
 mod tests {
 
-    use novarocks_execution_contract::SplitWatermark;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::SplitWatermark;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     use super::*;
 
@@ -695,7 +694,7 @@ mod tests {
         assert_eq!(tracker.record(&intent), DomainProgression::Apply);
         let expected = tracker.receipt_expectation(&intent);
         let incomplete = TaskDomainReceipt::SplitAssignment {
-            nodes: vec![novarocks_execution_contract::PlanNodeSplitReceipt::new(
+            nodes: vec![novarocks_execution_types::PlanNodeSplitReceipt::new(
                 scan,
                 SplitWatermark::empty().apply_batch(sequence(1), false),
             )],
@@ -704,7 +703,7 @@ mod tests {
         assert!(verify_task_domain_receipt(&intent, &expected, &[incomplete]).is_err());
 
         let complete = TaskDomainReceipt::SplitAssignment {
-            nodes: vec![novarocks_execution_contract::PlanNodeSplitReceipt::new(
+            nodes: vec![novarocks_execution_types::PlanNodeSplitReceipt::new(
                 scan,
                 SplitWatermark::empty().apply_batch(sequence(2), true),
             )],
@@ -734,7 +733,7 @@ mod tests {
         let expected = tracker.receipt_expectation(&seal);
 
         let lost_floor = TaskDomainReceipt::SplitAssignment {
-            nodes: vec![novarocks_execution_contract::PlanNodeSplitReceipt::new(
+            nodes: vec![novarocks_execution_types::PlanNodeSplitReceipt::new(
                 scan,
                 SplitWatermark::empty().apply_no_more(),
             )],
@@ -743,7 +742,7 @@ mod tests {
         assert!(verify_task_domain_receipt(&seal, &expected, &[lost_floor]).is_err());
 
         let retained_floor = TaskDomainReceipt::SplitAssignment {
-            nodes: vec![novarocks_execution_contract::PlanNodeSplitReceipt::new(
+            nodes: vec![novarocks_execution_types::PlanNodeSplitReceipt::new(
                 scan,
                 SplitWatermark::empty()
                     .apply_batch(sequence(3), false)

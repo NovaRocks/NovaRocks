@@ -34,7 +34,7 @@ use arrow::{
     datatypes::{DataType, FieldRef, IntervalUnit, Schema, TimeUnit},
 };
 use arrow_buffer::{Buffer, MutableBuffer};
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 
 use std::{alloc::Layout, mem, ptr::NonNull};
 
@@ -65,7 +65,7 @@ fn array_layout<T>(count: usize) -> Result<Layout, FlatPoolResourceError> {
         .map_err(|_| invalid("flat reader container layout is not representable"))
 }
 pub(crate) fn arc_layout(payload: Layout) -> Result<Layout, FlatPoolResourceError> {
-    use novarocks_type_contract::owned_resources::layout::{self, LayoutResourceError};
+    use novarocks_scalar_types::owned_resources::layout::{self, LayoutResourceError};
     layout::arc_layout(payload).map_err(|error| match error {
         LayoutResourceError::ArcHeader => {
             invalid("flat reader Arc header layout is not representable")
@@ -176,10 +176,10 @@ impl Requests {
         work: &mut W,
     ) -> Result<(), W::Error> {
         let layout = if work.parent() {
-            use novarocks_type_contract::owned_resources::layout::{self, LayoutResourceError};
+            use novarocks_scalar_types::owned_resources::layout::{self, LayoutResourceError};
             layout::arc_layout(payload).map_err(|error| match error {
                 LayoutResourceError::ArcHeader | LayoutResourceError::ArcBacking => {
-                    novarocks_type_contract::CompileControlError::ResourceExhausted.into()
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted.into()
                 }
                 _ => invalid("flat reader Arc source model drift"),
             })?
@@ -443,7 +443,7 @@ pub(super) fn preflight<W: ResourceWork>(
     // the same flat walker vec![(&DataType,1)] with no children. Prefix
     // admission and its actual lifetime remain separately owned by the host.
     if !work.parent() {
-        requests.exact_vec::<novarocks_type_contract::TypeTraversalFrame<'_>, _>(1, 5, work)?;
+        requests.exact_vec::<novarocks_scalar_types::TypeTraversalFrame<'_>, _>(1, 5, work)?;
     }
     let before_constant_owner = requests.bytes;
     if !matches!(flat, FlatLayout::Null) {
@@ -464,8 +464,8 @@ pub(super) fn preflight<W: ResourceWork>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::CompileCheckpoints;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::CompileCheckpoints;
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
@@ -575,8 +575,8 @@ mod tests {
         };
         use arrow::{datatypes::Field, ipc::writer::StreamWriter, record_batch::RecordBatch};
         use novarocks_arrow_ipc_frame::VerifierOptions;
-        use novarocks_constant_contract::ConstantPolicy;
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_constant_types::ConstantPolicy;
+        use novarocks_scalar_types::FunctionValueType;
         use std::sync::Arc;
 
         let bounds = FlatStreamProjectionLimits {

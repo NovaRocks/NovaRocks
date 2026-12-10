@@ -26,7 +26,7 @@ use crate::publication::protocol_cursor::{
     ProtocolPublicationCursor, PublicationApplyDisposition, PublicationProgress,
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, CancelReason, TaskOutputFacts, TaskStatusVersion, TaskWriterFacts,
 };
 use std::num::NonZeroU64;
@@ -357,7 +357,7 @@ fn task_status_replay_cannot_move_the_applied_status_backwards() {
 
 #[test]
 fn convergence_protocol_errors_leave_the_cursor_unchanged() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         ParticipationConvergenceReceipt, ParticipationConvergenceState,
         ParticipationConvergenceVersion,
     };
@@ -373,7 +373,7 @@ fn convergence_protocol_errors_leave_the_cursor_unchanged() {
     execution
         .apply_covered_frame(exact, 1, frame(original), &mut StatusReport::default())
         .unwrap();
-    let foreign_coordinator = novarocks_types::CoordinatorProcessId::try_from_bytes(
+    let foreign_coordinator = novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
         crate::test_support::backend(701).to_bytes(),
     )
     .unwrap();
@@ -401,7 +401,7 @@ fn convergence_protocol_errors_leave_the_cursor_unchanged() {
 
 #[test]
 fn covered_convergence_publishes_final_counters_after_the_terminal_status() {
-    use novarocks_execution_contract::{TaskConvergenceVersion, TaskExecutionCounters};
+    use novarocks_execution_types::{TaskConvergenceVersion, TaskExecutionCounters};
 
     let (mut execution, mut cursor) = fixture();
     let identity = status(&execution, 1, 2).identity();

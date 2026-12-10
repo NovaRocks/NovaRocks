@@ -19,7 +19,7 @@ use novarocks_functions::{
     CompileKernelControl, EvaluationCheckpoints, KernelDiagnostic, KernelEvaluationControl,
     KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
 };
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{sync::Mutex, time::Duration};
 
 mod scalar_instance;

@@ -88,15 +88,15 @@ use crate::{
     resource_preflight_v2::{DecodeProjectionLimits, FragmentDecodeResourceModel},
 };
 
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_physical_plan::{
     self as p, CallRequestError, FragmentPackageError, FragmentStructureError,
 };
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 use std::{
     alloc::Layout,
     collections::{BTreeMap, btree_map::Entry},
@@ -372,7 +372,7 @@ fn required<T>(value: Option<T>, message: &'static str) -> Result<T, Error> {
 fn read_control_expansions<H>(
     unit: &wire::ExpressionUnit,
     definitions: &[novarocks_expression_types::ExprNode],
-    creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+    creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<novarocks_expression_types::ControlExpansions, ProjectionFailure<Error, H>> {
     use novarocks_expression_types::{
@@ -574,7 +574,7 @@ pub(crate) fn decode_fragment_package_core<H>(
 /// creator. Neither port is derived from storage or transported policies.
 pub fn decode_fragment_package_with_factory<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     raw: &[u8],
     model: &FragmentDecodeResourceModel,
@@ -610,11 +610,11 @@ pub fn decode_fragment_package_with_factory<
 /// Observation of a checked record's actual IPC body. The original bound
 /// constant pools still own their array backings and resource receipts.
 pub type ConstantRecordObserver<'a> =
-    dyn FnMut(novarocks_constant_contract::ConstantPoolId, usize) + 'a;
+    dyn FnMut(novarocks_constant_types::ConstantPoolId, usize) + 'a;
 
 pub fn decode_fragment_package_with_factory_and_funding<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     raw: &[u8],
     model: &FragmentDecodeResourceModel,
@@ -706,7 +706,7 @@ fn fund_component<T, H>(
 
 fn decode_fragment_package_factory_core<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     raw: &[u8],
     model: &FragmentDecodeResourceModel,
@@ -1457,7 +1457,7 @@ fn decode_fragment_package_factory_core<
                         demand: crate::physical_control_v2::decode_demand(root.demand)?,
                         scope,
                     });
-                    root_uses.push(novarocks_type_contract::ExpressionUseId::new(required(
+                    root_uses.push(novarocks_scalar_types::ExpressionUseId::new(required(
                         root.use_id,
                         "unit root use is absent",
                     )?));

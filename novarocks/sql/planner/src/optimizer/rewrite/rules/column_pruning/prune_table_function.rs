@@ -82,7 +82,7 @@ mod tests {
         RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         )
     }
@@ -105,7 +105,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: ColumnId::new_for_test(1),
                     name: "v".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),

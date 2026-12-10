@@ -24,7 +24,7 @@
 use std::sync::Arc;
 
 use novarocks_functions::ResolvedAggregateSignature;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 use super::unpivot::UnpivotConstant;
 

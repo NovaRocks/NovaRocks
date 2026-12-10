@@ -26,7 +26,7 @@ use crate::{
     PureFunctionMetadataOwner, PureScalarImplementation, ScalarEvaluationInstance,
     ScopedExpressionEffects, Selection, specialize_frozen_scalar, specialize_scalar,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, FunctionVolatility, PureCompileControl, SemanticParameters,
@@ -591,7 +591,7 @@ fn string_trim_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stale_
                 .is_err()
         );
         stale = input;
-        stale.context = novarocks_type_contract::ExpressionEffectContext {
+        stale.context = novarocks_scalar_types::ExpressionEffectContext {
             use_id: ExpressionUseId::new(999),
             ..stale.context.expression().unwrap()
         }

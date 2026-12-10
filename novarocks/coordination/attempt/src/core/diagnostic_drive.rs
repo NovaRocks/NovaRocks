@@ -25,7 +25,7 @@ use crate::{
     input::{DiagnosticRead, PublicationApplied},
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 
 #[derive(Debug, Default)]
 pub(super) struct DiagnosticDrive {

@@ -16,7 +16,9 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     TaskExecutionCounters, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
     identity::TaskIdentity,
     task_execution::task_convergence::{TaskConvergenceReceipt, TaskConvergenceVersion},
@@ -24,7 +26,6 @@ use novarocks_execution_contract::{
 use novarocks_query::query_control::{
     StatementExecutionWriter, StatementStagePlan, StatementTaskAcceptance, StatementTaskObservation,
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use novarocks_workload_control::ResultWindowAlias;
 
 fn capture_observation_window(

@@ -53,7 +53,7 @@ impl TaskAnswerRef<'_> {
             Self::Decided(task) => task.compose_status(),
         }
     }
-    fn initial_domains(self) -> Arc<Vec<novarocks_execution_contract::TaskDomainReceipt>> {
+    fn initial_domains(self) -> Arc<Vec<novarocks_execution_types::TaskDomainReceipt>> {
         match self {
             Self::Live(task) => task.initial_domain_receipts.clone(),
             Self::Decided(task) => task.initial_domains.clone(),
@@ -87,13 +87,11 @@ impl TaskAnswerRef<'_> {
         let status = self.status()?;
         Ok(ParticipationReplyBody::Create {
             outcome: OperationOutcome::Idempotent,
-            receipt: Arc::new(
-                novarocks_execution_contract::CreateTaskReceipt::from_shared(
-                    status.identity(),
-                    self.initial_domains(),
-                    status,
-                ),
-            ),
+            receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
+                status.identity(),
+                self.initial_domains(),
+                status,
+            )),
         })
     }
     fn expired_creation(self) -> ParticipationReplyBody {
@@ -186,7 +184,7 @@ impl<'a> AnswerView<'a> {
         ParticipationAcknowledgement {
             outcome,
             receipt: Arc::new(
-                novarocks_execution_contract::ParticipationReceipt::new(self.identity, self.state)
+                novarocks_execution_types::ParticipationReceipt::new(self.identity, self.state)
                     .with_lease(self.lease.receipt()),
             ),
             termination_cause: self.cause,
@@ -227,7 +225,7 @@ impl<'a> AnswerView<'a> {
                 self.domains.receipt(credential, progression(credential)),
             ];
             ack.receipt = Arc::new(
-                novarocks_execution_contract::ParticipationReceipt::new(self.identity, self.state)
+                novarocks_execution_types::ParticipationReceipt::new(self.identity, self.state)
                     .with_lease(self.lease.receipt())
                     .with_domains(domains),
             );
@@ -236,7 +234,7 @@ impl<'a> AnswerView<'a> {
     }
     pub(super) fn release(
         &self,
-        release: novarocks_execution_contract::ReleaseOutcome,
+        release: novarocks_execution_types::ReleaseOutcome,
     ) -> ParticipationReplyBody {
         ParticipationReplyBody::Release {
             participation: self.identity,
@@ -399,7 +397,7 @@ impl<'a> AnswerView<'a> {
                 ))
             }
             ParticipationCommand::Release => Answer::body(
-                self.release(novarocks_execution_contract::ReleaseOutcome::AlreadyTerminal),
+                self.release(novarocks_execution_types::ReleaseOutcome::AlreadyTerminal),
             ),
         })
     }

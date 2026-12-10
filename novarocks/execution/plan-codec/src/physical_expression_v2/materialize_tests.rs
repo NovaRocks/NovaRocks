@@ -34,9 +34,9 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionArgumentType, SemanticParameterId, SemanticParameterValue, SemanticParameters,
 };
 use std::{
@@ -267,7 +267,7 @@ impl Fixture {
         let parameters = SemanticParameters::try_new([(
             SemanticParameterId::new(0),
             SemanticParameterValue::StatementStartUtc(
-                novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+                novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap(),
             ),
         )])
         .unwrap();
@@ -665,7 +665,7 @@ fn owned_expressions_materialize_scalar_kinds_with_independent_payload_oracles()
             novarocks_expression_types::ExprKind::Cast {
                 expr: id(16),
                 target: DataType::Int64,
-                cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
             },
         ),
         (
@@ -1026,7 +1026,7 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
     )];
     let definitions = owned(&f, &defs);
     struct Membership<'a>(&'a [novarocks_expression_types::ExprNode]);
-    impl novarocks_type_contract::ExpressionDefinitionMembership<p::ExprId> for Membership<'_> {
+    impl novarocks_scalar_types::ExpressionDefinitionMembership<p::ExprId> for Membership<'_> {
         fn definition_count(&self) -> usize {
             self.0.len()
         }
@@ -1036,22 +1036,22 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
                 .is_some_and(|definition| definition.id == id)
         }
     }
-    let use_id = novarocks_type_contract::ExpressionUseId::new(0);
-    let region = novarocks_type_contract::EvaluationRegionId::new(0);
-    let flow = novarocks_type_contract::ExpressionControlFlow::try_new(
-        vec![novarocks_type_contract::ExpressionEvaluationRegion {
+    let use_id = novarocks_scalar_types::ExpressionUseId::new(0);
+    let region = novarocks_scalar_types::EvaluationRegionId::new(0);
+    let flow = novarocks_scalar_types::ExpressionControlFlow::try_new(
+        vec![novarocks_scalar_types::ExpressionEvaluationRegion {
             id: region,
             parent: None,
             guard: None,
         }],
-        vec![novarocks_type_contract::ExpressionInvocation {
+        vec![novarocks_scalar_types::ExpressionInvocation {
             definition: p::ExprId::new(0),
-            context: novarocks_type_contract::ExpressionEffectContext {
+            context: novarocks_scalar_types::ExpressionEffectContext {
                 use_id,
                 region,
-                demand: novarocks_type_contract::EvaluationDemand::Value,
+                demand: novarocks_scalar_types::EvaluationDemand::Value,
             },
-            control: novarocks_type_contract::ControlShape::Eager,
+            control: novarocks_scalar_types::ControlShape::Eager,
             arguments: Box::default(),
         }],
         &Membership(&definitions),
@@ -1064,7 +1064,7 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
         definitions,
         Box::from([novarocks_expression_types::ExprRoot {
             definition: p::ExprId::new(0),
-            demand: novarocks_type_contract::EvaluationDemand::Value,
+            demand: novarocks_scalar_types::EvaluationDemand::Value,
             scope: novarocks_expression_types::RootScope::AllPorts,
         }]),
         Box::from([use_id]),
@@ -1151,7 +1151,7 @@ mod caller_owned_tests;
 
 #[test]
 fn cast_modes_materialize_with_exact_target_fields() {
-    use novarocks_type_contract::TrinoCastMode as Mode;
+    use novarocks_scalar_types::TrinoCastMode as Mode;
     use wire::expression_definition::Kind as K;
     let control = Control::default();
     let fixture = Fixture::with_array_types(&control, true);

@@ -29,7 +29,7 @@ use novarocks_functions::FunctionArgument;
 use novarocks_physical_plan::{
     AggregateCall, AggregatePhase, Fragment, NodeKind, PhysicalCallSite, PhysicalNode,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 

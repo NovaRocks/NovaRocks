@@ -40,7 +40,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationConvergenceReceipt, ParticipationConvergenceState,
     ParticipationConvergenceVersion, ParticipationState, QuiesceParticipationReceipt,
     TaskConvergenceReceipt, TaskConvergenceVersion, TaskOutputFacts, TaskState, TaskStatus,
@@ -297,7 +297,7 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
     let task_receipt = TaskConvergenceReceipt::actual_stopped(
         task,
         TaskConvergenceVersion::FIRST,
-        novarocks_execution_contract::TaskExecutionCounters::default(),
+        novarocks_execution_types::TaskExecutionCounters::default(),
     );
     let quiesce = QuiesceParticipationReceipt::new_with_fence(
         participation,

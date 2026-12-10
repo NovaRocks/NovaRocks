@@ -532,11 +532,11 @@ fn validate_profile(
 }
 
 pub(super) struct RenderDiagnostic<'a> {
-    pub(super) control: &'a dyn novarocks_type_contract::PureCompileControl,
+    pub(super) control: &'a dyn novarocks_scalar_types::PureCompileControl,
     error: std::cell::RefCell<Option<SqlCompileError>>,
 }
 impl<'a> RenderDiagnostic<'a> {
-    pub(super) fn new(control: &'a dyn novarocks_type_contract::PureCompileControl) -> Self {
+    pub(super) fn new(control: &'a dyn novarocks_scalar_types::PureCompileControl) -> Self {
         Self {
             control,
             error: std::cell::RefCell::new(None),
@@ -554,7 +554,7 @@ impl<'a> RenderDiagnostic<'a> {
     }
     pub(super) fn constant(
         &self,
-        value: &novarocks_constant_contract::ConstantValue,
+        value: &novarocks_constant_types::ConstantValue,
         output: &mut dyn fmt::Write,
     ) -> fmt::Result {
         match crate::constant::write_constant_observed(value, self.control, output) {
@@ -566,22 +566,20 @@ impl<'a> RenderDiagnostic<'a> {
         &self,
         plan: &PhysicalPlan,
         reference: novarocks_physical_plan::ConstantReference,
-        expected: &novarocks_type_contract::FunctionValueType,
+        expected: &novarocks_scalar_types::FunctionValueType,
         output: &mut dyn fmt::Write,
     ) -> fmt::Result {
         let result = (|| -> Result<_, SqlCompileError> {
-            let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+            let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
                 self.control,
-                novarocks_type_contract::CompilePhase::LowerProgram,
+                novarocks_scalar_types::CompilePhase::LowerProgram,
             )?;
             let value = plan
                 .constants()
                 .resolve_observed(reference, expected, &mut work)
                 .map_err(|error| match error {
-                    novarocks_constant_contract::ConstantTableError::Control(error) => error.into(),
-                    novarocks_constant_contract::ConstantTableError::Constant(error) => {
-                        error.into()
-                    }
+                    novarocks_constant_types::ConstantTableError::Control(error) => error.into(),
+                    novarocks_constant_types::ConstantTableError::Constant(error) => error.into(),
                     other => SqlCompileError::InvalidRequest(other.to_string()),
                 })?;
             work.finish()?;
@@ -598,7 +596,7 @@ pub(super) struct ExplainRenderOutput<'control> {
     budget: ExplainRenderBudget,
     bytes: usize,
     lines: Vec<String>,
-    work: Option<novarocks_type_contract::CompileCheckpoints<'control>>,
+    work: Option<novarocks_scalar_types::CompileCheckpoints<'control>>,
 }
 
 impl<'control> ExplainRenderOutput<'control> {
@@ -613,12 +611,12 @@ impl<'control> ExplainRenderOutput<'control> {
 
     pub(super) fn new_observed(
         budget: ExplainRenderBudget,
-        control: &'control dyn novarocks_type_contract::PureCompileControl,
+        control: &'control dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, SqlCompileError> {
         let mut output = Self::new(budget);
-        output.work = Some(novarocks_type_contract::CompileCheckpoints::try_new(
+        output.work = Some(novarocks_scalar_types::CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::LowerProgram,
+            novarocks_scalar_types::CompilePhase::LowerProgram,
         )?);
         Ok(output)
     }
@@ -716,7 +714,7 @@ impl<'control> ExplainRenderOutput<'control> {
 struct BoundedStringWriter<'a, 'control> {
     output: &'a mut String,
     remaining: usize,
-    work: Option<&'a mut novarocks_type_contract::CompileCheckpoints<'control>>,
+    work: Option<&'a mut novarocks_scalar_types::CompileCheckpoints<'control>>,
     control_error: &'a mut Option<SqlCompileError>,
 }
 
@@ -802,7 +800,7 @@ pub fn render_completed_plan(
     level: ExplainLevel,
     profile: Option<&SqlCompletedExplainProfile>,
     budget: ExplainRenderBudget,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
     let context = RenderContext::new(plan, level, profile)?;
     let mut lines = ExplainRenderOutput::new_observed(budget, control)?;
@@ -1812,7 +1810,7 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 formatter.write_str(")")
             }
             ExprKind::FunctionCall { function, args }
-                if novarocks_type_contract::OperatorFunction::from_function_id(
+                if novarocks_scalar_types::OperatorFunction::from_function_id(
                     &function.function_id,
                 )
                 .is_some_and(|operator| operator.is_infix()) =>
@@ -1820,7 +1818,7 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 let [left, right] = args.as_ref() else {
                     return Err(fmt::Error);
                 };
-                let operator = novarocks_type_contract::OperatorFunction::from_function_id(
+                let operator = novarocks_scalar_types::OperatorFunction::from_function_id(
                     &function.function_id,
                 )
                 .ok_or(fmt::Error)?;
@@ -3914,16 +3912,16 @@ mod tests {
     #[test]
     fn explicit_interval_literal_display_preserves_all_three_components() {
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let ty = novarocks_type_contract::FunctionValueType::new(
+        let ty = novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Interval(arrow::datatypes::IntervalUnit::MonthDayNano),
             false,
         );
-        let value = novarocks_constant_contract::ConstantValue::from_interval_month_day_nano(
+        let value = novarocks_constant_types::ConstantValue::from_interval_month_day_nano(
             std::sync::Arc::new(ty.try_to_field("interval original").unwrap()),
             ty,
             (-7, 23, i64::MIN),
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &control,
         )
         .unwrap();
@@ -3954,13 +3952,13 @@ mod tests {
             Some(arrow::datatypes::IntervalMonthDayNano::new(0, 0, 0)),
             None,
         ]);
-        let ty = novarocks_type_contract::FunctionValueType::new(array.data_type().clone(), true);
-        let pool = novarocks_constant_contract::ConstantPool::try_new(
+        let ty = novarocks_scalar_types::FunctionValueType::new(array.data_type().clone(), true);
+        let pool = novarocks_constant_types::ConstantPool::try_new(
             std::sync::Arc::new(ty.try_to_field("original interval pool").unwrap()),
             ty,
             array.to_data(),
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &control,
         )
         .unwrap();
@@ -4078,7 +4076,7 @@ mod tests {
         use novarocks_expression_types::UnitError;
         use novarocks_failure_types::{FailureClass, FailureProjection, domain};
         use novarocks_physical_plan::{ValidationErrorCategory, ValidationErrors};
-        use novarocks_type_contract::ExpressionControlFlowError;
+        use novarocks_scalar_types::ExpressionControlFlowError;
 
         fn original_depth_rejection(message: &str) -> bool {
             let prefix = "physical plan retains 1 validation error(s); [resource-limit] fragments[";
@@ -4241,7 +4239,7 @@ mod tests {
 
     fn check_wide_boolean_chains_compile() {
         use novarocks_failure_types::FailureProjection;
-        use novarocks_type_contract::ExpressionControlFlowError;
+        use novarocks_scalar_types::ExpressionControlFlowError;
 
         let baseline = completed_sql(
             "SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1)",
@@ -4356,7 +4354,7 @@ mod tests {
             &relation.namespace,
             TableDef {
                 name: relation.table.clone(),
-                columns: vec![novarocks_types::schema::ColumnDef {
+                columns: vec![novarocks_catalog_types::schema::ColumnDef {
                     name: "order_key".to_string(),
                     data_type: DataType::Int64,
                     nullable: false,
@@ -4596,7 +4594,7 @@ mod tests {
                     name: relation.table.clone(),
                     columns: names
                         .into_iter()
-                        .map(|name| novarocks_types::schema::ColumnDef {
+                        .map(|name| novarocks_catalog_types::schema::ColumnDef {
                             name: name.to_owned(),
                             data_type: DataType::Int64,
                             nullable: true,
@@ -4727,13 +4725,15 @@ mod tests {
             planner.columns.extend(
                 [("pad", DataType::Utf8View), ("raw", DataType::BinaryView)]
                     .into_iter()
-                    .map(|(name, data_type)| novarocks_types::schema::ColumnDef {
-                        name: name.to_owned(),
-                        data_type,
-                        nullable: false,
-                        write_default: None,
-                        logical_type: None,
-                    }),
+                    .map(
+                        |(name, data_type)| novarocks_catalog_types::schema::ColumnDef {
+                            name: name.to_owned(),
+                            data_type,
+                            nullable: false,
+                            write_default: None,
+                            logical_type: None,
+                        },
+                    ),
             );
             ResolvedAnalyzerTable::from_planner(
                 Some(&relation.catalog),
@@ -4909,7 +4909,7 @@ mod tests {
                     null_ordering: novarocks_physical_plan::NullOrdering::Last,
                 },
                 inclusive: true,
-                comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
             },
             lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates,
             reduction: novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound,
@@ -5127,7 +5127,7 @@ mod tests {
         }
 
         use novarocks_expression_types::ExprKind;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionArgumentType, FunctionIntrinsicRowError, OperatorFunction,
         };
 
@@ -5406,7 +5406,7 @@ mod tests {
             .unwrap()
             .root(
                 expression,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 novarocks_expression_types::RootScope::AllPorts,
             )
             .unwrap();
@@ -5443,9 +5443,9 @@ mod tests {
         let ports = builder.node_ports(root).unwrap();
         let draft = builder.take_unit_builder(root).unwrap();
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &control,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
         )
         .unwrap();
         let unit = draft

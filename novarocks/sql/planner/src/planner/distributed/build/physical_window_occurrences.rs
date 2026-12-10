@@ -32,7 +32,7 @@ use novarocks_functions::{
 use novarocks_physical_plan::{
     FrozenPhysicalCall, NodeKind, PhysicalCallSite, PhysicalNode, WindowCallSpec,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, DecimalOverflowPolicy,
     EffectContractError, ExpressionEffects, ExpressionUseId, FunctionKind, SemanticParameterRef,
     SemanticParameters,

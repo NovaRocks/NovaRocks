@@ -31,7 +31,7 @@ use novarocks_connector_contract::{
     ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorWriteBinding,
 };
 use novarocks_proto::{catalog, physical_package_v2 as wire};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{alloc::Layout, fmt, mem::size_of};

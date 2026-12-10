@@ -22,7 +22,7 @@ use super::*;
 use arrow::datatypes::{Field, Fields};
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
-use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn intern(
@@ -543,7 +543,7 @@ fn export_original_growth_and_control_refusals_leave_published_keys_readable() {
     );
     let ids = [KeyId(0), KeyId(0)];
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let baseline = CountedExportOwner {

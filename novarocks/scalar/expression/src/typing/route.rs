@@ -18,7 +18,7 @@
 use super::{ChildTyping, TypingError};
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionBindingError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, FunctionOverloadId, ValueKind, trino_can_coerce_scalar,
 };
 

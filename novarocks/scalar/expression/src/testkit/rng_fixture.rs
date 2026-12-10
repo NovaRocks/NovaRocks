@@ -23,23 +23,21 @@ use super::{
 };
 use crate::{CompiledExprSet, EvaluationEnvironment, ScopeLayouts};
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_constant_contract::{
-    ConstantPoolId, ConstantPools, ConstantValidation, ConstantValue,
-};
+use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
 };
 use novarocks_functions::{
     FunctionArgument, KernelEvaluationControl, KernelFailure, testkit::rng_subset,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-pub const POLICY: ConstantValidation = novarocks_constant_contract::ConstantValidation::bounded(
-    novarocks_constant_contract::ConstantPolicy {
+pub const POLICY: ConstantValidation = novarocks_constant_types::ConstantValidation::bounded(
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 16,
         max_array_nodes: 128,
         max_logical_elements: 1024,

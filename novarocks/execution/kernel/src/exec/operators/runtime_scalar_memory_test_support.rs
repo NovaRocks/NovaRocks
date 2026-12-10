@@ -30,7 +30,7 @@ use crate::runtime::{
     },
 };
 use arrow::{array::ArrayRef, record_batch::RecordBatch};
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::ScalarCallFailure;
 use novarocks_expression::evaluator_view::{UnitStateTemplate, state_template};

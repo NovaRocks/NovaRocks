@@ -30,7 +30,7 @@ use crate::{
     kernel_control::{compile_failure, invalid},
 };
 use arrow_array::BinaryArray;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 enum Sketch {

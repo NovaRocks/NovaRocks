@@ -2042,7 +2042,7 @@ fn position_contribution_group(
 ) -> Result<(ConnectorMutationContributionGroup, ConnectorWriteInputShape), ConnectorError> {
     use arrow::datatypes::{DataType, Field};
     use novarocks_connector_contract::ConnectorMutationContributionGroupId;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let route = target
         .route()
@@ -2224,10 +2224,10 @@ fn resolve_statistics_field_with_declaration(
     iceberg_schema: &crate::iceberg::spec::Schema,
     field: &arrow::datatypes::Field,
     row_lineage: bool,
-    value_type: &novarocks_type_contract::FunctionValueType,
-    storage_type: Option<&novarocks_type_contract::FunctionValueType>,
+    value_type: &novarocks_scalar_types::FunctionValueType,
+    storage_type: Option<&novarocks_scalar_types::FunctionValueType>,
     authoritative: &novarocks_spi::connector::ConnectorWriteFieldRequest,
-) -> Result<Option<(i32, novarocks_type_contract::FunctionValueType)>, ConnectorError> {
+) -> Result<Option<(i32, novarocks_scalar_types::FunctionValueType)>, ConnectorError> {
     let candidates = iceberg_schema
         .as_struct()
         .fields()
@@ -3829,9 +3829,9 @@ mod statistics_contract_tests {
         arrow: &arrow::datatypes::Schema,
         field: &Field,
         lineage: bool,
-        value: &novarocks_type_contract::FunctionValueType,
+        value: &novarocks_scalar_types::FunctionValueType,
     ) -> Result<
-        Option<(i32, novarocks_type_contract::FunctionValueType)>,
+        Option<(i32, novarocks_scalar_types::FunctionValueType)>,
         novarocks_spi::connector::ConnectorError,
     > {
         let original = arrow
@@ -3855,8 +3855,8 @@ mod statistics_contract_tests {
 
     #[test]
     fn statistics_canonical_bytes_preserve_storage_identity_and_reject_forged_width() {
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         use novarocks_spi::connector::ConnectorWriteFieldRequest;
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
         let iceberg = schema(vec![Arc::new(NestedField::required(
             31,
             "payload",
@@ -3948,7 +3948,7 @@ mod statistics_contract_tests {
                 &arrow,
                 &Field::new("FOO", DataType::Int64, false),
                 false,
-                &novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                &novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             )
             .expect_err("ambiguous casing")
             .message()
@@ -3975,7 +3975,7 @@ mod statistics_contract_tests {
                     &arrow,
                     &field,
                     false,
-                    &novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    &novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 )
                 .is_err()
             );
@@ -4003,10 +4003,10 @@ mod statistics_contract_tests {
             &arrow,
             &Field::new("U", DataType::FixedSizeBinary(16), true),
             false,
-            &novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            &novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 DataType::FixedSizeBinary(16),
                 true,
-                novarocks_type_contract::ValueLogicalType::Uuid,
+                novarocks_scalar_types::ValueLogicalType::Uuid,
             )
             .unwrap(),
         )
@@ -4015,7 +4015,7 @@ mod statistics_contract_tests {
         assert_eq!(uuid_id, 7);
         assert_eq!(
             uuid.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Uuid
+            novarocks_scalar_types::ValueLogicalType::Uuid
         );
         assert_eq!(uuid.data_type(), &DataType::FixedSizeBinary(16));
         let (fixed_id, fixed) = resolve_statistics_field(
@@ -4023,14 +4023,14 @@ mod statistics_contract_tests {
             &arrow,
             &Field::new("fixed", DataType::FixedSizeBinary(16), false),
             false,
-            &novarocks_type_contract::FunctionValueType::new(DataType::FixedSizeBinary(16), false),
+            &novarocks_scalar_types::FunctionValueType::new(DataType::FixedSizeBinary(16), false),
         )
         .expect("fixed source")
         .expect("fixed field");
         assert_eq!(fixed_id, 8);
         assert_eq!(
             fixed.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         );
     }
 
@@ -4061,7 +4061,7 @@ mod statistics_contract_tests {
         let properties = [(crate::schema_mapping::nominal_declaration::PROPERTY.into(),r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"},{"id":3,"domain":"largeint"}]}"#.into())]
         .into();
         let arrow = crate::scalar_integer_domain::sql_schema(&iceberg, &properties).unwrap();
-        use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+        use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
         for (ordinal, logical) in [
             ValueLogicalType::Hll,
             ValueLogicalType::Bitmap,
@@ -4072,7 +4072,7 @@ mod statistics_contract_tests {
         .enumerate()
         {
             let field = arrow.field(ordinal);
-            let frozen = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            let frozen = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 field.data_type().clone(),
                 true,
                 logical,
@@ -4124,10 +4124,10 @@ mod statistics_contract_tests {
                     &arrow,
                     &field,
                     false,
-                    &novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                    &novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         DataType::FixedSizeBinary(16),
                         true,
-                        novarocks_type_contract::ValueLogicalType::Uuid
+                        novarocks_scalar_types::ValueLogicalType::Uuid
                     )
                     .unwrap(),
                 )
@@ -4146,10 +4146,10 @@ mod statistics_contract_tests {
         let arrow = crate::schema_mapping::sql_read_schema_from_iceberg(&iceberg)
             .expect("SQL read carrier");
         let field = Field::new("v", DataType::LargeBinary, true);
-        let frozen = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        let frozen = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Variant,
+            novarocks_scalar_types::ValueLogicalType::Variant,
         )
         .unwrap();
         let (id, value_type) = resolve_statistics_field(&iceberg, &arrow, &field, false, &frozen)
@@ -4158,12 +4158,12 @@ mod statistics_contract_tests {
         assert_eq!(id, 9);
         assert_eq!(
             value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Variant
+            novarocks_scalar_types::ValueLogicalType::Variant
         );
         assert_eq!(value_type.data_type(), &DataType::LargeBinary);
         let conflicting =
             field.with_metadata(std::collections::HashMap::<String, String>::from([(
-                novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+                novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
                 "object".into(),
             )]));
         assert_eq!(

@@ -213,7 +213,7 @@ pub(crate) fn wrap_remaining_filter_opt_scalar(
     plan: OptExpr,
     remaining: Vec<ScalarId>,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<OptExpr, crate::compiler::SqlCompileError> {
     if remaining.is_empty() {
         return Ok(plan);
@@ -279,7 +279,7 @@ fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[S
     let left_type = arena.value_type(left);
     let right_type = arena.value_type(right);
     let comparison = comparison_type(left_type, right_type).ok()?;
-    let can_follow_comparison_cast = |source: &novarocks_type_contract::FunctionValueType| {
+    let can_follow_comparison_cast = |source: &novarocks_scalar_types::FunctionValueType| {
         let target = comparison_target(&comparison, source);
         source == &target
             || crate::optimizer::scalar_expr::lossless_signed_widening(source, &target)
@@ -358,7 +358,7 @@ mod typed_legacy {
         let mut result = exprs.pop().unwrap();
         while let Some(left) = exprs.pop() {
             result = TypedExpr {
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     left.value_type.nullable() || result.value_type.nullable(),
                 ),
@@ -716,7 +716,7 @@ mod column_id_helper_tests {
     use crate::planner::payload::*;
     use crate::planner::table::TableDef;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     // -----------------------------------------------------------------------
     // collect_column_id_refs tests
@@ -729,7 +729,7 @@ mod column_id_helper_tests {
                 qualifier: None,
                 column: format!("c{}", id.0),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
@@ -750,7 +750,7 @@ mod column_id_helper_tests {
             crate::analysis::BinOp::Eq,
             col_ref_expr(id_left),
             col_ref_expr(id_right),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let result = collect_column_id_refs(&expr);
         assert_eq!(result.len(), 2);
@@ -771,7 +771,7 @@ mod column_id_helper_tests {
         let mut arena = ScalarArena::new();
         let expr = arena.intern(
             ScalarNode::ColumnRef(id),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         );
 
         let result = collect_scalar_column_id_refs_strict(&arena, expr)
@@ -786,7 +786,7 @@ mod column_id_helper_tests {
         let mut arena = ScalarArena::new();
         let expr = arena.intern(
             ScalarNode::ColumnRef(ColumnId::UNSET),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         );
 
         assert!(collect_scalar_column_id_refs_strict(&arena, expr).is_none());
@@ -800,7 +800,7 @@ mod column_id_helper_tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }
@@ -939,7 +939,7 @@ mod column_id_helper_tests {
                 BinOp::Add,
                 col_ref_expr(pass_id),
                 col_ref_expr(ColumnId::new_for_test(11)),
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             ),
             output_name: "computed".to_string(),
             output_column_id: comp_id,
@@ -1048,7 +1048,7 @@ mod column_id_helper_tests {
             .map(|(name, id)| OutputColumn {
                 column_id: ColumnId::new_for_test(*id),
                 name: name.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
 
                 is_internal: false,
             })
@@ -1082,7 +1082,7 @@ mod column_id_helper_tests {
                 qualifier: Some(qualifier.to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         }
     }
 
@@ -1091,7 +1091,7 @@ mod column_id_helper_tests {
             crate::analysis::BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -1102,7 +1102,7 @@ mod column_id_helper_tests {
                 op: crate::common::BooleanOp::And,
                 right: novarocks_sql_parser::ast::AstBox::new(right),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         }
     }
 
@@ -1189,7 +1189,7 @@ mod column_id_helper_tests {
             crate::analysis::BinOp::Gt,
             qcol("l", "a", 1),
             qcol("r", "b", 2),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         assert!(test_join_equi_keys(&two_table_join(Some(gt))).is_empty());
     }
@@ -1201,9 +1201,9 @@ mod column_id_helper_tests {
                 cast_mode: None,
                 expr: novarocks_sql_parser::ast::AstBox::new(qcol("l", "a", 1)),
                 target: DataType::Int64,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         };
         let join = two_table_join(Some(eq_expr(cast_col, qcol("r", "b", 2))));
         let keys = test_join_equi_keys(&join);
@@ -1217,7 +1217,7 @@ mod column_id_helper_tests {
             crate::analysis::BinOp::EqForNull,
             qcol("l", "a", 1),
             qcol("r", "b", 2),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         assert!(test_join_equi_keys(&two_table_join(Some(cond))).is_empty());
     }
@@ -1228,7 +1228,7 @@ mod column_id_helper_tests {
             crate::analysis::BinOp::EqForNull,
             qcol("l", "a", 1),
             qcol("r", "b", 2),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         assert!(
             test_join_equi_keys_opt(&two_table_join(Some(cond)))
@@ -1302,7 +1302,7 @@ mod column_id_helper_tests {
                             qualifier: None,
                             column: format!("{name}_source"),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             true,
                         ),
@@ -1318,7 +1318,7 @@ mod column_id_helper_tests {
                     columns: vec![OutputColumn {
                         column_id: ColumnId::new_for_test(source_id),
                         name: format!("{name}_source"),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             true,
                         ),

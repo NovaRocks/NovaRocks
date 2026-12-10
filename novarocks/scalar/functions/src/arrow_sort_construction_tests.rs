@@ -18,7 +18,7 @@ use super::*;
 use arrow_array::{ArrayRef, BinaryViewArray, Int64Array, ListViewArray, StringViewArray};
 use arrow_ord::sort::lexsort_to_indices;
 use arrow_schema::{Field, SortOptions};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{cell::Cell, sync::Arc};
 #[derive(Debug, Eq, PartialEq)]
 struct Refusal(u32);

@@ -630,7 +630,7 @@ mod tests {
             select_sql: sql.into(),
             select_query: crate::mv::domain::refresh::definition::read_stored_mv_query(
                 sql,
-                &novarocks_types::naming::TableIdentity {
+                &novarocks_catalog_types::naming::TableIdentity {
                     catalog: "ice".into(),
                     namespace: "db".into(),
                     table: "mv".into(),

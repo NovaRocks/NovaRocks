@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::physical_properties_v2::PhysicalPropertyProjectionLimits;
-use novarocks_type_contract::{CompilePhase, PureCompileControl, SemanticParameters};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl, SemanticParameters};
 use std::{alloc::Layout, collections::BTreeMap, sync::Mutex};
 const SOURCE: usize = 1 << 20;
 const CAUSES: [CompileControlError; 3] = [

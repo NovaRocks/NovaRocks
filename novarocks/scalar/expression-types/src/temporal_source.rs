@@ -21,8 +21,8 @@
 use crate::unit_creation::{UnitAllocationFailure, UnitValidationCreation, ValidationFailure};
 use crate::{ExprId, ExprKind, ExprNode};
 use arrow_schema::DataType;
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, MAX_CONTROL_DEPTH, TemporalCastKind,
     TemporalSourceDefinitions, TemporalSourceFacts, TemporalSourceKind,
 };
@@ -72,7 +72,7 @@ impl<H> From<LayoutResourceError> for TemporalSourceConstructionFailure<H> {
         Self::Resource(e)
     }
 }
-pub use novarocks_type_contract::{NonCanonicalV1FunctionName, v1_function_name};
+pub use novarocks_scalar_types::{NonCanonicalV1FunctionName, v1_function_name};
 fn dtype<'source>(
     definition: &impl Fn(ExprId) -> Option<&'source ExprNode>,
     id: ExprId,

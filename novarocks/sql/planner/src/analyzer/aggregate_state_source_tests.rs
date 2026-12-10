@@ -44,7 +44,7 @@ fn analyze(sql: &str) -> crate::analysis::ResolvedQuery {
 }
 fn state(
     query: &crate::analysis::ResolvedQuery,
-) -> &novarocks_type_contract::AggregateStateInterpretation {
+) -> &novarocks_scalar_types::AggregateStateInterpretation {
     let QueryBody::Select(select) = &query.body else {
         panic!("select")
     };
@@ -75,7 +75,7 @@ fn actual_array_calls_author_their_original_state_interpretation() {
         assert_eq!(receipt.distinct, distinct);
         assert_eq!(
             receipt.order_keys.as_ref(),
-            [novarocks_type_contract::AggregateStateOrderKey {
+            [novarocks_scalar_types::AggregateStateOrderKey {
                 ascending,
                 nulls_first
             }]

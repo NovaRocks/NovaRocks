@@ -22,7 +22,7 @@ use novarocks_failure_types::FailureProjection;
 use novarocks_functions::{
     ConstantError, FunctionBindingError, FunctionSpecializationFailure, KernelFailure,
 };
-use novarocks_type_contract::CompilePhase;
+use novarocks_scalar_types::CompilePhase;
 use std::sync::atomic::{AtomicUsize, Ordering};
 struct FooterControl(AtomicUsize);
 impl PureCompileControl for FooterControl {
@@ -37,9 +37,9 @@ impl PureCompileControl for FooterControl {
 fn refuses() -> Vec<ExprCompileError> {
     let mut cases = vec![
         ExprCompileError::Construction(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ),
-        ExprCompileError::Reference(novarocks_constant_contract::ConstantTableError::Constant(
+        ExprCompileError::Reference(novarocks_constant_types::ConstantTableError::Constant(
             ConstantError::Limit("original constant extent"),
         )),
         ExprCompileError::Arithmetic(novarocks_functions::ArithmeticPrepareError::Kernel(
@@ -55,7 +55,7 @@ fn refuses() -> Vec<ExprCompileError> {
             KernelFailure::ResourceExhausted,
         )),
     ];
-    use novarocks_type_contract::owned_resources::{
+    use novarocks_scalar_types::owned_resources::{
         arrow_metadata::hashmap_conversion_requests, btree::BTreeResourceError,
     };
     cases.extend([
@@ -98,7 +98,7 @@ fn pure_and_created_expression_refusals_keep_source_before_later_footer_control(
 }
 #[test]
 fn invariant_compile_interruption_survives_each_function_and_both_footer_paths() {
-    let raw = novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel;
+    let raw = novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel;
     let expected = raw.failure_fact();
     let cause = CompileControlError::from_domain(raw);
     let converted: Vec<ExprCompileError> = vec![

@@ -20,7 +20,7 @@
 
 use arrow_schema::{DataType, Field};
 use novarocks_arrow_ipc_frame::{checked_range, nonnegative_length};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeProfile, CompileControlError, MAX_ARROW_TYPE_PATH_DEPTH, ValueTypeError,
     visit_arrow_layout_nodes_observed,
 };

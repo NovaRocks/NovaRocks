@@ -28,7 +28,7 @@ use novarocks_expression::{
 use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::{ControlShape, EvaluationDemand};
+use novarocks_scalar_types::{ControlShape, EvaluationDemand};
 
 #[test]
 fn actual_null_tests_distinguish_success_null_from_round_error_placeholder_on_sparse_rows() {
@@ -145,7 +145,7 @@ fn actual_not_filter_requires_value_child_and_keeps_nullable_truth_semantics() {
             .prepared()
             .call_contract()
             .function_id(),
-        &novarocks_type_contract::OperatorFunction::BooleanNot.function_id()
+        &novarocks_scalar_types::OperatorFunction::BooleanNot.function_id()
     );
     let child = &flow.uses()[&parent.arguments[0]];
     assert_eq!(child.control, ControlShape::Conjunction);

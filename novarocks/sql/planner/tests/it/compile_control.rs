@@ -16,9 +16,9 @@
 // under the License.
 mod call_definitions {
     use arrow::datatypes::DataType;
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::compiler::{SqlCompileError, check_pure_call_definitions_observed};
     use novarocks_sql_testkit::sql_source;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Refuse {
         cause: CompileControlError,
@@ -60,9 +60,9 @@ mod call_definitions {
 }
 mod result_declaration {
     use arrow::datatypes::DataType;
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::compiler::ResultDeclarationError;
     use novarocks_sql_testkit::sql_source as nonnull_source;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
     struct Trace {
         calls: Mutex<Vec<(CompilePhase, u32)>>,
@@ -126,8 +126,8 @@ mod result_declaration {
 mod table_fold_parent {
     use crate::fixtures::table_parent::{Outcome, optimize, source};
     use crate::fold_observation::FoldProbe;
+    use novarocks_scalar_types::CompileControlError;
     use novarocks_sql::compiler::SqlCompileError;
-    use novarocks_type_contract::CompileControlError;
     use std::sync::{Arc, atomic::Ordering};
 
     #[test]

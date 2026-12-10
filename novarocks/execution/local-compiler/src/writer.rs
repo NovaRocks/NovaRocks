@@ -41,6 +41,7 @@
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
 use novarocks_connector_contract::ConnectorWriteRecipe;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     BindingRequirement, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,
     ProgramNodeKind, StaticLayout, StaticWriterProjection,
@@ -49,11 +50,10 @@ use novarocks_physical_plan::{
     Distribution, EdgeKind, FragmentPackage, FragmentSink, NodeKind, OutboundFragmentCut,
     PhysicalNode, ValueId, WriterRelationSchema,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::num::NonZeroUsize;
 
 /// Additional typed channels one writer-family node owns beyond its output
@@ -303,7 +303,7 @@ fn relation_layout_inner_with_creation<H>(
     schema: &WriterRelationSchema,
     slots: &[SlotId],
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<StaticLayout, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = (|| {
@@ -340,7 +340,7 @@ pub(crate) fn finish_input_layout_with_creation<H>(
     node: &PhysicalNode,
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<Option<StaticLayout>, crate::FragmentCreationError<H>> {
     let root = package
         .fragment()
@@ -391,7 +391,7 @@ pub(crate) struct WriterLoweringInput<'a> {
 )]
 pub(crate) fn lower_writer_with_creation<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &FragmentPackage,
     node: &PhysicalNode,
@@ -400,10 +400,10 @@ pub(crate) fn lower_writer_with_creation<
     input: WriterLoweringInput<'_>,
     expressions: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
 ) -> Result<LoweredWriter, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
@@ -428,7 +428,7 @@ pub(crate) fn lower_writer_with_creation<
     clippy::too_many_arguments,
     reason = "Writer source, immutable facts and original creator ports retain separate responsibilities"
 )]
-fn lower_writer_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn lower_writer_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     node: &PhysicalNode,
     id: ProgramNodeId,
@@ -436,10 +436,10 @@ fn lower_writer_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCre
     input: WriterLoweringInput<'_>,
     expressions: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
 ) -> Result<LoweredWriter, crate::FragmentCreationError<H>> {
     let NodeKind::TableWriter { target } = &node.kind else {
@@ -495,7 +495,7 @@ fn lower_writer_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCre
                 "table writer provider field has no complete value requirement",
             ))?;
         work.flush()?;
-        if novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+        if novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
             ty.typed_binding().borrowed(),
             requirement.typed_binding().borrowed(),
             binding
@@ -662,7 +662,7 @@ pub(crate) fn lower_finish_with_creation<H>(
     id: ProgramNodeId,
     input: FinishLoweringInput<'_>,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredFinish, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = (|| {

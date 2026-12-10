@@ -38,10 +38,10 @@ use arrow::{
     buffer::OffsetBuffer,
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{CompileControlError, FunctionValueType, SemanticParameters};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType, SemanticParameters};
 use std::sync::{Arc, Mutex};
 const SOURCE: usize = 1 << 20;
 const CAUSES: [CompileControlError; 3] = [
@@ -199,7 +199,7 @@ pub(crate) fn unit_from_sources(
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
     });

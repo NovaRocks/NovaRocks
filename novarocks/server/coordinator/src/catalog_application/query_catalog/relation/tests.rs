@@ -17,9 +17,9 @@
 
 use super::*;
 use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::ConnectorObjectKind;
 use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_type_contract::FunctionValueType;
 use std::collections::HashMap;
 use std::sync::{
     Mutex,
@@ -949,7 +949,7 @@ async fn production_materialization_keeps_the_frozen_snapshot_scan_and_reuses_it
 
 #[test]
 fn original_schema_source_control_is_not_reclassified_as_absence_or_a_view_probe() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, owned_resources::layout::LayoutResourceError,
     };
     let original = CompileControlError::from_domain(LayoutResourceError::SourceModel);

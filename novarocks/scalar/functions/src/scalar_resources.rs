@@ -28,7 +28,7 @@ use std::mem::size_of;
 
 use arrow_array::{Int8Array, Int16Array, Int32Array, Int64Array};
 use arrow_buffer::Buffer;
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 
 #[cfg(test)]
 mod profile;

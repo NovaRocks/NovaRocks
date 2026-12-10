@@ -540,7 +540,7 @@ mod guard_original_projection_tests {
     fn keyed_invalid_and_mva_projection_keep_the_same_original_cause() {
         let connector = ConnectorError::from_domain_static(
             ConnectorErrorKind::Interrupted,
-            novarocks_type_contract::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled,
             "actual document read refused",
         );
         let cause = connector_failure_cause(connector.clone());

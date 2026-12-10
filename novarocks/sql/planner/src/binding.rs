@@ -108,14 +108,14 @@ pub enum SqlResultConstraintOrigin {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct SqlFunctionCallFacts {
     resolved: novarocks_functions::ResolvedFunctionBinding,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     /// A real producer-supplied result target, separate from inferred selection.
     result_constraint: Option<novarocks_functions::FunctionValueType>,
     result_constraint_origin: SqlResultConstraintOrigin,
 
-    statement_start: Option<novarocks_type_contract::StatementStartUtc>,
-    time_zone: Option<novarocks_type_contract::TimeZoneKey>,
-    aggregate_state_source: Option<Arc<novarocks_type_contract::AggregateStateInterpretation>>,
+    statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
+    time_zone: Option<novarocks_scalar_types::TimeZoneKey>,
+    aggregate_state_source: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
     json_path_identity: Option<JsonPathIdentity>,
 }
 
@@ -174,7 +174,7 @@ impl SqlFunctionBinding {
 
     fn with_constraint(
         resolved: novarocks_functions::ResolvedFunctionBinding,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
         result_constraint_origin: SqlResultConstraintOrigin,
         result_constraint: Option<novarocks_functions::FunctionValueType>,
         static_effects: Option<novarocks_functions::StaticScalarCallEffects>,
@@ -198,7 +198,7 @@ impl SqlFunctionBinding {
     pub(crate) fn from_plan(
         authority: PlanBindingAuthority,
         resolved: novarocks_functions::ResolvedFunctionBinding,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> Self {
         Self::from_plan_with_constraint(
             authority,
@@ -212,7 +212,7 @@ impl SqlFunctionBinding {
     pub(crate) fn from_plan_with_constraint(
         _authority: PlanBindingAuthority,
         resolved: novarocks_functions::ResolvedFunctionBinding,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
         origin: SqlResultConstraintOrigin,
         target: Option<novarocks_functions::FunctionValueType>,
     ) -> Self {
@@ -224,9 +224,9 @@ impl SqlFunctionBinding {
         catalog: &dyn crate::compiler::SqlFunctionCatalog,
         name: &str,
         args: &[crate::analysis::TypedExpr],
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
         constant_policy: novarocks_functions::ConstantValidation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, novarocks_functions::FunctionBindingError> {
         let resolved =
             crate::analysis::select_scalar_function(catalog, name, args, constant_policy, control)?;
@@ -236,11 +236,11 @@ impl SqlFunctionBinding {
     pub(crate) fn resolve_operator_for_plan(
         authority: PlanBindingAuthority,
         catalog: &dyn crate::compiler::SqlFunctionCatalog,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         args: &[crate::analysis::TypedExpr],
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
         constant_policy: novarocks_functions::ConstantValidation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, novarocks_functions::FunctionBindingError> {
         let arguments = args
             .iter()
@@ -261,7 +261,7 @@ impl SqlFunctionBinding {
     #[cfg(test)]
     pub(crate) fn from_test(
         resolved: novarocks_functions::ResolvedFunctionBinding,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> Self {
         Self::from_plan(PlanBindingAuthority::Test, resolved, policy)
     }
@@ -270,14 +270,14 @@ impl SqlFunctionBinding {
     /// This receipt is independent of a consuming merge call's execution flags.
     pub(crate) fn with_aggregate_state_source(
         mut self,
-        facts: novarocks_type_contract::AggregateStateInterpretation,
+        facts: novarocks_scalar_types::AggregateStateInterpretation,
     ) -> Self {
         Arc::make_mut(&mut self.0).facts.aggregate_state_source = Some(Arc::new(facts));
         self
     }
     pub(crate) fn aggregate_state_source(
         &self,
-    ) -> Option<&novarocks_type_contract::AggregateStateInterpretation> {
+    ) -> Option<&novarocks_scalar_types::AggregateStateInterpretation> {
         self.0.facts.aggregate_state_source.as_deref()
     }
 
@@ -285,10 +285,10 @@ impl SqlFunctionBinding {
     /// Other semantic keys remain with their original binding authors.
     pub(crate) fn with_statement_time(
         mut self,
-        environment: Option<novarocks_type_contract::StatementTimeEnvironment>,
-        dependencies: &[novarocks_type_contract::SemanticParameterKey],
+        environment: Option<novarocks_scalar_types::StatementTimeEnvironment>,
+        dependencies: &[novarocks_scalar_types::SemanticParameterKey],
     ) -> Result<Self, novarocks_functions::FunctionBindingError> {
-        use novarocks_type_contract::SemanticParameterKey as K;
+        use novarocks_scalar_types::SemanticParameterKey as K;
         let start = dependencies.contains(&K::StatementStartUtc);
         let zone = dependencies.contains(&K::TimeZone);
         if start || zone {
@@ -311,11 +311,11 @@ impl SqlFunctionBinding {
         &self,
     ) -> impl Iterator<
         Item = (
-            novarocks_type_contract::SemanticParameterRef,
-            novarocks_type_contract::SemanticParameterValue,
+            novarocks_scalar_types::SemanticParameterRef,
+            novarocks_scalar_types::SemanticParameterValue,
         ),
     > {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             SemanticParameterId as I, SemanticParameterRef as R, SemanticParameterValue as V,
         };
         [
@@ -350,7 +350,7 @@ impl SqlFunctionBinding {
         &self.0.facts.resolved
     }
 
-    pub fn decimal_overflow_policy(&self) -> novarocks_type_contract::DecimalOverflowPolicy {
+    pub fn decimal_overflow_policy(&self) -> novarocks_scalar_types::DecimalOverflowPolicy {
         self.0.facts.decimal_overflow_policy
     }
 }
@@ -522,10 +522,10 @@ mod aggregate_identity_tests;
 /// A known SQL NULL in a strict position can decide the scalar before any
 /// runtime argument demand. Dedicated regexp control also rejects every NULL.
 pub(crate) fn strict_null_argument(
-    effects: &novarocks_type_contract::FunctionEffectDeclaration,
+    effects: &novarocks_scalar_types::FunctionEffectDeclaration,
     position: usize,
 ) -> bool {
-    use novarocks_type_contract::ArgumentControl;
+    use novarocks_scalar_types::ArgumentControl;
     match effects.argument_control {
         ArgumentControl::OrderedRegexp => true,
         ArgumentControl::OrderedNull => effects.null_behavior.rejects_null_at(position),

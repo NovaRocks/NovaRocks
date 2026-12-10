@@ -23,7 +23,7 @@ use crate::{
     ValidationErrorCategory, ValueOrigin, ValueType,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -77,7 +77,7 @@ fn input(
         roots.push(
             unit.root(
                 definition,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 novarocks_expression_types::RootScope::AllPorts,
             )
             .unwrap(),

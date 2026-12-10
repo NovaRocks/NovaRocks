@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use arrow_array::{Array, Date32Array, Float64Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffectContext, CallEffects, CallProofScope, FunctionEffectDeclaration,
     FunctionInstanceState, FunctionNullBehavior, IntervalField, IntervalQualifier,
     ObservableEffects, OperatorFunction, PureCompileControl, TemporalPrecision, TemporalType,

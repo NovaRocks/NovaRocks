@@ -25,7 +25,7 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::AggregateSequenceId;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, CompileControlError, FunctionArgumentEvaluation, FunctionArgumentType,
     FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError, FunctionOverloadId,
     FunctionValueType, FunctionVolatility, ValueLogicalType,
@@ -84,7 +84,7 @@ fn function(value: &FunctionValueType) -> BoundFunction {
         function_id: FunctionId::try_new("test.aggregate/full-signature").unwrap(),
         overload: FunctionOverloadId::try_new("test.aggregate/full-signature/one").unwrap(),
         kind: FunctionKind::Aggregate,
-        argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+        argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
             FunctionArgumentType::Value(value.clone()),
         ])),
         result_type: value.clone(),
@@ -111,7 +111,7 @@ fn aggregate(
             state_interpretation: None,
             intermediate_type: intermediate.clone(),
             state_argument_contract:
-                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
             state_format: AggregateStateFormatId::try_new("test/state-identity-v1").unwrap(),
         }),
     }

@@ -47,7 +47,7 @@ fn hmac_empty_key_stays_internal_but_undemanded_rows_are_not_read() {
         expression_text::{TextColumn, TextContext, TextError, type_expression_text},
     };
     use novarocks_expression_types::ValueId;
-    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, SemanticParameters};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, SemanticParameters};
 
     let columns = [
         ("include", DataType::Boolean),
@@ -118,7 +118,7 @@ fn hmac_empty_key_stays_internal_but_undemanded_rows_are_not_read() {
 
 #[test]
 fn byte_functions_compile_ordered_strict_calls_and_preserve_selected_values_and_data() {
-    use novarocks_type_contract::{ArgumentControl, FunctionNullBehavior};
+    use novarocks_scalar_types::{ArgumentControl, FunctionNullBehavior};
 
     let cases = [
         (

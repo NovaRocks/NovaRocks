@@ -33,10 +33,10 @@ pub(super) fn compile_sql_package_roundtrip(
         },
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_test_compile_to_execute::compiler_results::{
         compile_options, source_packages_with_declared_read_fields, validate_package,
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use prost::Message;
     use std::sync::Arc;
 

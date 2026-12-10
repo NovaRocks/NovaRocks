@@ -17,7 +17,7 @@
 
 use crate::KernelFailure;
 use crate::aggregate_scalar::{ScalarStateAllocator, ScalarWork, TrackedAggScalarValue};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, KeyComparison, KeyLeaf, KeyRelation, UnsupportedKeyType,
 };
 use novarocks_value_arrays::{

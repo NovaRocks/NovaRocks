@@ -19,7 +19,7 @@
 use std::io;
 use std::sync::{Mutex, MutexGuard};
 
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_proto_codec::rpc::RpcMethod;
 
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
@@ -253,7 +253,7 @@ impl RpcConnectionKeyCapacity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{RpcEndpoint, WorkerProcessId};
+    use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 
     fn key(peer: Option<u8>, method: RpcMethod, port: u16) -> InlineRpcChannelIdentity {
         let peer = peer.map(|suffix| {

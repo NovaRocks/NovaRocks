@@ -86,7 +86,7 @@ fn prepare_layout<'a>(
     fields: impl Iterator<
         Item = (
             &'a novarocks_spi::connector::ConnectorColumnDefinition,
-            &'a novarocks_type_contract::ValueTypeRef,
+            &'a novarocks_scalar_types::ValueTypeRef,
         ),
     >,
 ) -> Result<ConnectorPreparedAggregateStateLayout, ConnectorError> {
@@ -205,7 +205,7 @@ fn validate_state_component_types<'a>(
     declarations: impl Iterator<
         Item = (
             &'a novarocks_spi::connector::ConnectorColumnDefinition,
-            &'a novarocks_type_contract::ValueTypeRef,
+            &'a novarocks_scalar_types::ValueTypeRef,
         ),
     >,
     context: &ConnectorRequestContext,

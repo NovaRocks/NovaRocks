@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 
 use novarocks_functions::ConstantValue;
-use novarocks_type_contract::{CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 
 use super::{fixtures::*, *};
 use crate::common::LiteralValue;
@@ -50,7 +50,7 @@ fn apply_with_control(
 ) -> Result<RewriteResult, SqlCompileError> {
     let mut ctx = RewriteContext::for_query_with_settings(
         Default::default(),
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         control,
     );
     install_inputs(&mut ctx, Rc::clone(&fixture.arena));
@@ -153,7 +153,7 @@ fn evaluator_receives_original_phase_control_and_control_errors_never_decline() 
     let sum = fixture.binary(crate::common::BinOp::Add, one, one);
     let mut ctx = RewriteContext::for_query_with_settings(
         Default::default(),
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         &RejectReceiptWork,
     );
     install_inputs(&mut ctx, Rc::clone(&fixture.arena));
@@ -183,7 +183,7 @@ fn check_attempt_prefixes(
     let checkpoints = if sample_wide {
         // A wide compiled unit observes additional layout work per edge.
         // Sample the entry, work quantum, specialization tail and completion.
-        let max = novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK;
+        let max = novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK;
         let quantum = trace.iter().position(|&(_, units)| units == max).unwrap();
         let tail = trace
             .iter()
@@ -226,7 +226,7 @@ fn check_attempt_prefixes(
 #[test]
 fn real_wide_prepared_call_keeps_entry_quantum_tail_and_all_three_original_causes() {
     use novarocks_functions::{FunctionArgument, FunctionResultType};
-    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 
     let ty = FunctionValueType::new(DataType::Int64, false);
     let count = 320;
@@ -286,7 +286,7 @@ fn real_wide_prepared_call_keeps_entry_quantum_tail_and_all_three_original_cause
 #[test]
 fn actual_metadata_decline_and_successful_output_pool_keep_all_callback_prefixes() {
     use arrow::datatypes::Field;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -299,7 +299,7 @@ fn actual_metadata_decline_and_successful_output_pool_keep_all_callback_prefixes
     .unwrap();
     let list = ValueTypeRef::try_new(ValueKind::List(json), true, storage.clone()).unwrap();
     let field = Field::new("item", DataType::LargeBinary, true).with_metadata([
-        (novarocks_type_contract::NR_LOGICAL_TYPE_KEY, "json"),
+        (novarocks_scalar_types::NR_LOGICAL_TYPE_KEY, "json"),
         ("provider.fact", "positive source metadata"),
     ]);
     let layout = ValueLayout::try_new(&DataType::List(Arc::new(field)), storage).unwrap();
@@ -337,7 +337,7 @@ fn actual_metadata_decline_and_successful_output_pool_keep_all_callback_prefixes
 
 #[test]
 fn ordinary_row_error_and_invalid_operand_observe_exact_original_completion() {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     check_attempt_prefixes(
         || {
             let fixture = Fixture::new();
@@ -362,7 +362,7 @@ fn ordinary_row_error_and_invalid_operand_observe_exact_original_completion() {
                     child: malformed,
                     target: DataType::Int64,
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 },
                 FunctionValueType::new(DataType::Int64, false),
             );

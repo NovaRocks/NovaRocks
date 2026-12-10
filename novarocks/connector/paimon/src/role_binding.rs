@@ -615,7 +615,7 @@ mod suspension_tests {
         let mut request = |_| panic!("suspended schema access must not request capacity");
         let mut work = |_| panic!("suspended schema access must not start work");
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );

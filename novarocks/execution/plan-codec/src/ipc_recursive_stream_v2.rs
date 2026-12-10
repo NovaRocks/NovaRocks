@@ -34,8 +34,8 @@ use arrow::{
 };
 use arrow_buffer::Buffer;
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
@@ -151,8 +151,8 @@ impl PreparedRecursiveReader<'_, '_, '_, '_> {
 
     pub(crate) fn materialize_with_creator_observed<H>(
         self,
-        source: novarocks_constant_contract::ConstantSourceOwner,
-        creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+        source: novarocks_constant_types::ConstantSourceOwner,
+        creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
         admit: &mut crate::ipc_flat_stream_v2::progress::ReaderAdmit<
             '_,
             crate::host_projection_v2::ProjectionFailure<RecursiveReaderError, H>,
@@ -167,8 +167,8 @@ impl PreparedRecursiveReader<'_, '_, '_, '_> {
     }
     pub(crate) fn materialize_with_scope_observed<E: ReaderFailure>(
         self,
-        source: novarocks_constant_contract::ConstantSourceOwner,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<E>,
+        source: novarocks_constant_types::ConstantSourceOwner,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<E>,
         admit: &mut crate::ipc_flat_stream_v2::progress::ReaderAdmit<'_, E>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantPool, E> {
@@ -198,10 +198,10 @@ impl PreparedRecursiveReader<'_, '_, '_, '_> {
     }
     pub(crate) fn materialize_with_paired_creator_observed<H>(
         self,
-        source: novarocks_constant_contract::ConstantSourceOwner,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        pool: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        source: novarocks_constant_types::ConstantSourceOwner,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        pool: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         admit: &mut crate::ipc_flat_stream_v2::progress::ReaderAdmit<
             '_,
             crate::host_projection_v2::ProjectionFailure<
@@ -404,7 +404,7 @@ fn preflight_profile_core<'a, 'f, E: ReaderGeometryFailure>(
 ) -> Result<RecursiveConstantStream<'a, 'f>, E> {
     if admission.is_some() {
         if limits.is_some_and(|limits| input.len() > limits.max_input_bytes) {
-            return Err(novarocks_type_contract::CompileControlError::ResourceExhausted.into());
+            return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
         }
     } else {
         require(
@@ -829,13 +829,13 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
             facts.allocation_request_count_upper_bound = p.allocation_request_count_upper_bound;
             facts.coexisting_source_and_request_bytes_upper_bound = source_retained_bytes
                 .checked_add(p.new_allocation_request_bytes_upper_bound)
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             facts.cumulative_library_work_upper_bound = p.cumulative_library_work_upper_bound;
             facts.structural_request_bytes_upper_bound = p
                 .new_allocation_request_bytes_upper_bound
                 .checked_sub(facts.payload_request_bytes_upper_bound)
                 .and_then(|n| n.checked_sub(facts.diagnostic_request_bytes_upper_bound))
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
         }
         Ok(PreparedRecursiveParts {
             field,
@@ -857,7 +857,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
         &self,
         parts: PreparedRecursiveParts<'_>,
         admission: Option<&mut Admission<'_, '_, E>>,
-        source: Option<novarocks_constant_contract::ConstantSourceOwner>,
+        source: Option<novarocks_constant_types::ConstantSourceOwner>,
         mut creation: Option<crate::ipc_flat_stream_v2::reader_creation::ReaderCreation<'_, E>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantPool, E> {
@@ -875,7 +875,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
                 .and_then(|bytes| {
                     bytes.checked_sub(progress.map_or(0, |p| p.geometry_scratch_request_bytes))
                 })
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             creation.operation(
                 operation,
                 facts.retained_payload_request_bytes_upper_bound,
@@ -922,7 +922,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
             value_type.into_owned()
         };
         let pool = if let Some(a) = admission {
-            let mut capture = |f: &novarocks_constant_contract::ConstantOwnerResourceFacts| {
+            let mut capture = |f: &novarocks_constant_types::ConstantOwnerResourceFacts| {
                 a.constant(
                     f.allocation_request_bytes_upper_bound,
                     f.allocation_requests_upper_bound,
@@ -943,9 +943,8 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
                         policy,
                         source,
                         &mut |facts| {
-                            capture(facts).map_err(
-                                novarocks_constant_contract::ConstantCreationFailure::Creator,
-                            )
+                            capture(facts)
+                                .map_err(novarocks_constant_types::ConstantCreationFailure::Creator)
                         },
                         work,
                     )

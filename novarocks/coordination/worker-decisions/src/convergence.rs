@@ -22,7 +22,7 @@
 //! only permits retirement once execution, output, and runtime resources have
 //! each supplied their own positive evidence.
 
-use novarocks_execution_contract::TaskExecutionCounters;
+use novarocks_execution_types::TaskExecutionCounters;
 
 /// One immutable observation of a task's worker-local convergence.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]

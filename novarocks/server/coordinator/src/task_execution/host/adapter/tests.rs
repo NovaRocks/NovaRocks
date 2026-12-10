@@ -43,7 +43,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivation, AttemptActivationIdentity, AttemptAuthorizationLimits,
     AttemptCompletionPolicy, AttemptLifecyclePolicy, LogicalToAttemptBody,
 };
-use novarocks_execution_contract::{AdmissionEpochCapability, OperationKind};
+use novarocks_execution_types::{AdmissionEpochCapability, OperationKind};
 use std::num::NonZeroUsize;
 
 pub(crate) fn start() -> AttemptStart {
@@ -223,8 +223,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         .keys()
         .map(|participation| FrozenMember {
             participation: *participation,
-            endpoint: novarocks_execution_contract::RuntimeEndpoint::new("127.0.0.1", 19091)
-                .unwrap(),
+            endpoint: novarocks_execution_types::RuntimeEndpoint::new("127.0.0.1", 19091).unwrap(),
             observation: None,
         })
         .collect();
@@ -772,8 +771,7 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
         .keys()
         .map(|participation| FrozenMember {
             participation: *participation,
-            endpoint: novarocks_execution_contract::RuntimeEndpoint::new("127.0.0.1", 19091)
-                .unwrap(),
+            endpoint: novarocks_execution_types::RuntimeEndpoint::new("127.0.0.1", 19091).unwrap(),
             observation: None,
         })
         .collect();

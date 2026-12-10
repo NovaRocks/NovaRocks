@@ -36,6 +36,7 @@ use novarocks_execution::runtime::task::ExecutionFailure;
 use std::fmt;
 use std::sync::Arc;
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::ConnectorWriteRecipe;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
@@ -46,7 +47,6 @@ use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 use novarocks_spi::connector::ConnectorStopView;
 use novarocks_spi::connector::write_stack::validate_writer_handle_bytes;
-use novarocks_types::UniqueId;
 use novarocks_worker::TypedScanRuntime;
 use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 
@@ -64,7 +64,7 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
         Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
-    pub(crate) worker_process_id: novarocks_types::WorkerProcessId,
+    pub(crate) worker_process_id: novarocks_cluster_types::WorkerProcessId,
     pub(crate) runtime: &'a TypedScanRuntime,
     pub(crate) task_key: UniqueId,
     pub(crate) query_options: &'a QueryOptions,
@@ -88,7 +88,7 @@ impl CompiledWriterBindingError {
     fn at_domain<E>(node: ProgramNodeId, source: E) -> Self
     where
         E: std::error::Error
-            + novarocks_execution_contract::failure::FailureProjection
+            + novarocks_execution_types::failure::FailureProjection
             + Send
             + Sync
             + 'static,
@@ -118,8 +118,8 @@ impl std::error::Error for CompiledWriterBindingError {
         Some(&self.source)
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for CompiledWriterBindingError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for CompiledWriterBindingError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         self.source.failure_fact()
     }
 }
@@ -135,7 +135,7 @@ enum WriterBindingContractFailure {
         source: std::num::TryFromIntError,
     },
     WrongBinding,
-    Observation(novarocks_execution_contract::failure::BoundedDetail),
+    Observation(novarocks_execution_types::failure::BoundedDetail),
 }
 impl fmt::Display for WriterBindingContractFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -166,9 +166,9 @@ impl std::error::Error for WriterBindingContractFailure {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for WriterBindingContractFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for WriterBindingContractFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::MissingRecipe => (FailureClass::Invariant, 9720),
             Self::SummaryBinding(_) | Self::PositionShardBinding(_) => {
@@ -191,7 +191,7 @@ impl novarocks_execution_contract::failure::FailureProjection for WriterBindingC
 pub(crate) fn bind_compiled_writers(
     program: &LocalProgram,
     task: &CompiledWriteTaskFacts<'_>,
-    topology: &novarocks_execution_contract::descriptor::ExchangeTopology,
+    topology: &novarocks_execution_types::descriptor::ExchangeTopology,
 ) -> Result<CompiledWriterBindings, CompiledWriterBindingError> {
     use novarocks_local_program::ProgramOutputRole;
     for inbound in topology.inbound() {
@@ -277,14 +277,14 @@ pub(crate) fn bind_compiled_writers(
                         invalid("position shard receiver exceeds the identity range")
                     })?;
                     let inbound = topology
-                        .inbound_node(
-                            novarocks_execution_contract::descriptor::FragmentNodeId::new(node),
-                        )
+                        .inbound_node(novarocks_execution_types::descriptor::FragmentNodeId::new(
+                            node,
+                        ))
                         .ok_or_else(|| {
                             invalid("position shard receiver has no admitted inbound capability")
                         })?;
                     if inbound.delivery()
-                        != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                        != novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                         || inbound.sources().iter().any(|source| {
                             source.task().query_execution_id() != task.runtime.execution_id()
                         })
@@ -327,7 +327,7 @@ pub(crate) fn bind_compiled_writers(
                         .ok_or_else(|| invalid("the logical role has no compiled receiver"))?;
                     if receiver.role != novarocks_local_program::ProgramOutputRole::Summary(kind)
                         || receiver.delivery
-                            != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                            != novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                     {
                         return Err(invalid(
                             "the compiled input is not a strict logical summary",
@@ -336,11 +336,9 @@ pub(crate) fn bind_compiled_writers(
                     let receiver_node = i32::try_from(receiver.receiver_node)
                         .map_err(|_| invalid("summary receiver node exceeds the identity range"))?;
                     let inbound = topology
-                        .inbound_node(
-                            novarocks_execution_contract::descriptor::FragmentNodeId::new(
-                                receiver_node,
-                            ),
-                        )
+                        .inbound_node(novarocks_execution_types::descriptor::FragmentNodeId::new(
+                            receiver_node,
+                        ))
                         .ok_or_else(|| {
                             invalid("the summary receiver has no frozen inbound capability")
                         })?;
@@ -459,7 +457,7 @@ pub(crate) fn bind_compiled_writer(
                 CompiledWriterBindingError::at_domain(
                     id,
                     WriterBindingContractFailure::Observation(
-                        novarocks_execution_contract::failure::BoundedDetail::truncating(&detail),
+                        novarocks_execution_types::failure::BoundedDetail::truncating(&detail),
                     ),
                 )
             })?

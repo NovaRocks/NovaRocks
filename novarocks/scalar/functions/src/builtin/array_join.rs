@@ -21,7 +21,7 @@ use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, ListArray, StringArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, OffsetBuffer};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, PureCompileControl, TrinoCastMode, ValueLogicalType,
 };
 

@@ -23,15 +23,14 @@ use crate::{
     HostRejection, ParticipationHostInstance, ParticipationMaterializationControl,
     ReleasedParticipationEvidence, SharedFactsRequest,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     exit_work::{ExitWorkError, ObligatedFuture, run_future},
     history::HistoryCapture,
 };
 use novarocks_control_runtime_core::identity::Generation;
-use novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     future::Future,
     pin::Pin,

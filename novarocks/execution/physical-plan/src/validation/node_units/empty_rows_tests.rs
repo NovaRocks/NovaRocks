@@ -18,7 +18,7 @@
 //! The node-unit caller must observe real outer rows even when no scalar root exists.
 use super::*;
 use crate::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{collections::BTreeMap, sync::Mutex};

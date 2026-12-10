@@ -18,7 +18,7 @@ use crate::{
     ControlExpansions, ExprId, ExprNode, ExpressionCallClaim, PhysicalCallRequest, ValueId,
     ValueType,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlShape, EvaluationDemand, ExpressionControlFlow, ExpressionUseId,
     TemporalSourceDefinitions,
 };
@@ -72,7 +72,7 @@ pub struct UnitParts {
     pub(crate) expansions: ControlExpansions,
     pub claims: BTreeMap<ExpressionUseId, ExpressionCallClaim>,
     pub requests: BTreeMap<ExprId, PhysicalCallRequest>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 #[derive(Debug)]
 pub struct BoundExprSet {
@@ -84,7 +84,7 @@ pub struct BoundExprSet {
     expansions: ControlExpansions,
     claims: BTreeMap<ExpressionUseId, ExpressionCallClaim>,
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl BoundExprSet {
     pub fn ports(&self) -> &[ExprPort] {
@@ -129,7 +129,7 @@ impl BoundExprSet {
     pub fn try_from_parts_in(
         parts: UnitParts,
         limits: UnitLimits,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitError> {
         crate::validation::validate(
             &parts.ports,
@@ -143,7 +143,7 @@ impl BoundExprSet {
     }
     pub(crate) fn finish_sealed_parts(
         parts: UnitParts,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitError> {
         crate::validation_calls::validate(&parts, work)?;
         Ok(Self::from_validated_parts(parts))
@@ -167,9 +167,9 @@ impl BoundExprSet {
     pub fn try_from_parts_with_creator_in<H>(
         parts: UnitParts,
         limits: UnitLimits,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::new(temporary, retained);
         Self::try_from_parts_created_in(parts, limits, &mut creation, work)
@@ -180,8 +180,8 @@ impl BoundExprSet {
     pub fn try_from_parts_with_single_creator_in<H>(
         parts: UnitParts,
         limits: UnitLimits,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::single(creation);
         Self::try_from_parts_created_in(parts, limits, &mut creation, work)
@@ -192,10 +192,10 @@ impl BoundExprSet {
     pub fn try_from_parts_with_creator_observed_in<H>(
         parts: UnitParts,
         limits: UnitLimits,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::new(temporary, retained)
             .with_observer(observer);
@@ -206,9 +206,9 @@ impl BoundExprSet {
     pub fn try_from_parts_with_single_creator_observed_in<H>(
         parts: UnitParts,
         limits: UnitLimits,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation =
             crate::unit_creation::UnitValidationCreation::single(creation).with_observer(observer);
@@ -221,7 +221,7 @@ impl BoundExprSet {
         parts: UnitParts,
         limits: UnitLimits,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation =
             crate::unit_creation::UnitValidationCreation::pure().with_observer(observer);
@@ -231,7 +231,7 @@ impl BoundExprSet {
         parts: UnitParts,
         limits: UnitLimits,
         creation: &mut crate::unit_creation::UnitValidationCreation<'_, H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let checked = crate::validation::validate_core(
             &parts.ports,
@@ -250,9 +250,9 @@ impl BoundExprSet {
     }
     pub(crate) fn finish_sealed_parts_with_creator_in<H>(
         parts: UnitParts,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::new(temporary, retained);
         if let Err(error) = crate::validation_calls::validate_core(&parts, &mut creation, work) {
@@ -281,12 +281,12 @@ impl UnitParts {
             expansions: ControlExpansions::default(),
             claims,
             requests,
-            storage: novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            storage: novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         }
     }
     pub fn with_storage_lifetime(
         mut self,
-        storage: novarocks_type_contract::ValueTypeStorageLifetime,
+        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     ) -> Result<Self, crate::UnitError> {
         if !self.storage.is_pure() {
             return Err(crate::UnitError::invalid(
@@ -339,7 +339,7 @@ impl BoundExprSet {
     pub fn validate_structure_in(
         &self,
         limits: crate::UnitLimits,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<(), crate::UnitError> {
         crate::validation::validate(
             &self.ports,
@@ -359,9 +359,9 @@ impl BoundExprSet {
     pub fn validate_structure_with_creator_in<H>(
         &self,
         limits: crate::UnitLimits,
-        temporary: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        retained: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<(), crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::new(temporary, retained);
         crate::validation::validate_core(

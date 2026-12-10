@@ -72,7 +72,7 @@ use crate::typed_preparation_flow::StreamPreparationFlow;
 fn create_scan_stream<T>(
     schema: &novarocks_execution::exec::chunk::ChunkSchema,
     factory: &dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory,
-    create: impl FnOnce(novarocks_type_contract::ValueTypeStorageLifetime) -> T,
+    create: impl FnOnce(novarocks_scalar_types::ValueTypeStorageLifetime) -> T,
 ) -> novarocks_execution::runtime::task::ExecutionResult<Pin<Box<T>>> {
     let owner = factory.begin_typed_construction(schema)?;
     owner.request(std::alloc::Layout::new::<T>())?;
@@ -198,7 +198,7 @@ struct TypedConnectorScanStream {
     construction:
         std::sync::Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory>,
     // Only the concrete stream Box's creating scope, independent of page chunks.
-    _construction_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _construction_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     step: SplitStep,
     /// Splits taken from the queue ahead of the one being read.
     claims: VecDeque<PreparedClaim>,

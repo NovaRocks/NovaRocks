@@ -21,7 +21,7 @@ use super::{CopyConstructionError, CopyError, add, mul};
 use arrow_buffer::ScalarBuffer;
 use arrow_row::{OwnedRow, Row, RowConverter, Rows, SortField};
 use arrow_schema::DataType;
-use novarocks_type_contract::{ValueSchemaCreation, owned_resources::layout::arc_layout};
+use novarocks_scalar_types::{ValueSchemaCreation, owned_resources::layout::arc_layout};
 use std::{
     alloc::Layout,
     mem::{align_of, size_of},
@@ -31,10 +31,10 @@ use std::{
 pub enum RowConversionStructureFailure<H> {
     Construction(CopyConstructionError<H>),
     Unsupported(&'static str),
-    ValueType(novarocks_type_contract::ValueTypeError),
+    ValueType(novarocks_scalar_types::ValueTypeError),
 }
-impl<H> From<novarocks_type_contract::ValueTypeError> for RowConversionStructureFailure<H> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<H> From<novarocks_scalar_types::ValueTypeError> for RowConversionStructureFailure<H> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::ValueType(error)
     }
 }
@@ -287,8 +287,8 @@ impl<H> Model<'_, '_, '_, '_, H> {
         // envelope; no dummy array/to_data packet/second decoder is constructed.
         // This is conservative temporary wrapper/table geometry, not payload.
         let mut nodes = 0usize;
-        novarocks_type_contract::validate_arrow_layout_structure_observed(ty, |event| {
-            if matches!(event, novarocks_type_contract::ValueTypeVisit::TypeNode(_)) {
+        novarocks_scalar_types::validate_arrow_layout_structure_observed(ty, |event| {
+            if matches!(event, novarocks_scalar_types::ValueTypeVisit::TypeNode(_)) {
                 nodes = nodes
                     .checked_add(1)
                     .ok_or_else(|| CopyError::arithmetic(None))?;
@@ -431,7 +431,7 @@ mod tests {
         types::Int32Type,
     };
     use arrow_schema::Field;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use std::{cell::Cell, sync::Arc};
 
     #[test]

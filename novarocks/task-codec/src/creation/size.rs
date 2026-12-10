@@ -18,11 +18,11 @@
 //! Allocation-free sizes of the original creation grammar. These helpers
 //! create no DTO, buffer, request, resource allowance or authority.
 use super::*;
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::{
     CatalogHandle, DataStreamPartitionType, ExchangeDeliveryRequirement,
 };
-use novarocks_types::UniqueId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CreationSizeOverflow;

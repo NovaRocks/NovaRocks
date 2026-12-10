@@ -16,11 +16,10 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_proto_codec::ProtocolErrorKind;
-use novarocks_types::identity::{
-    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
 use prost::Message;
 
 fn task(attempt: u64, ordinal: u32) -> TaskIdentity {

@@ -9,11 +9,11 @@ use super::{PersistenceCodecError, encode_message, proto, required, wire};
 use crate::persistence::identity::{DocumentRevision, NativeDataVersion, PublicationIdentity};
 use crate::persistence::keyed_documents::MV_DOCUMENT_OWNER;
 use bytes::Bytes;
+use novarocks_scalar_types::CanonicalFactWriter;
 use novarocks_spi::connector::{
     ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue, DocumentIdentity,
     MV_PENDING_MARKER_FORMAT_VERSION,
 };
-use novarocks_type_contract::CanonicalFactWriter;
 use prost::Message;
 use std::collections::BTreeSet;
 use uuid::{Uuid, Variant, Version};

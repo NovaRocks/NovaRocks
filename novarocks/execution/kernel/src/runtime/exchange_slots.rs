@@ -24,19 +24,19 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeCreditPrefix, ExchangeEnd,
     ExchangeReceiptError, ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitRange,
     ExchangeUnitSequence,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
 };
 use novarocks_memory::{
     Account, CapacityError, CoverageReceipt, WorkPublicationError, lane::LaneShards,
 };
 use novarocks_memory_failure::WorkPublicationFailure;
-use novarocks_types::{UniqueId, WorkerProcessId};
 
 use super::exchange::ExchangeFailure;
 use super::exchange::online_unit::{

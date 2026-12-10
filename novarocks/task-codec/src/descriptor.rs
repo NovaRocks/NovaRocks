@@ -26,14 +26,14 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use novarocks_execution_contract::DataStreamPartitionType;
-use novarocks_execution_contract::FragmentNodeId;
-use novarocks_execution_contract::RuntimeEndpoint;
-use novarocks_execution_contract::task_execution::descriptor::{
+use novarocks_execution_types::DataStreamPartitionType;
+use novarocks_execution_types::FragmentNodeId;
+use novarocks_execution_types::RuntimeEndpoint;
+use novarocks_execution_types::task_execution::descriptor::{
     ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource, ExchangeTopology,
     TaskDescriptor,
 };
-use novarocks_execution_contract::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
+use novarocks_execution_types::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
 use novarocks_proto::novarocks;
 use novarocks_proto_codec::catalog::{decode_catalog_handles, encode_catalog_handles};
 
@@ -77,12 +77,12 @@ fn decode_unique_id(
     src: Option<&novarocks_proto::common::UniqueId>,
     path: FieldPath,
     detail: &'static str,
-) -> Result<novarocks_types::UniqueId, ProtocolError> {
+) -> Result<novarocks_cluster_types::UniqueId, ProtocolError> {
     let value = src.ok_or_else(|| missing(path, detail))?;
-    Ok(novarocks_types::UniqueId::new(value.hi, value.lo))
+    Ok(novarocks_cluster_types::UniqueId::new(value.hi, value.lo))
 }
 
-fn encode_unique_id(value: novarocks_types::UniqueId) -> novarocks_proto::common::UniqueId {
+fn encode_unique_id(value: novarocks_cluster_types::UniqueId) -> novarocks_proto::common::UniqueId {
     novarocks_proto::common::UniqueId {
         hi: value.high(),
         lo: value.low(),
@@ -209,10 +209,10 @@ fn decode_inbound(
     )?;
     let delivery = match novarocks::ExchangeDeliveryRequirement::try_from(src.delivery) {
         Ok(novarocks::ExchangeDeliveryRequirement::DemandDriven) => {
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
         }
         Ok(novarocks::ExchangeDeliveryRequirement::MustDrain) => {
-            novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+            novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
         }
         Ok(novarocks::ExchangeDeliveryRequirement::Unspecified) | Err(_) => {
             return Err(invalid_enum(
@@ -245,10 +245,10 @@ fn decode_inbound(
         sources.push(ExchangeSource::new(task, key, source.sender_ordinal));
     }
     let inbound = ExchangeInbound::try_new(node, sources, delivery).map_err(|error| match error {
-        novarocks_execution_contract::task_execution::descriptor::DescriptorError::DuplicateInboundSource(
+        novarocks_execution_types::task_execution::descriptor::DescriptorError::DuplicateInboundSource(
             _,
         ) => duplicate(path.clone(), error.to_string()),
-        novarocks_execution_contract::task_execution::descriptor::DescriptorError::InvalidInboundSenderOrdinals {
+        novarocks_execution_types::task_execution::descriptor::DescriptorError::InvalidInboundSenderOrdinals {
             ..
         } => inconsistent(path.clone(), error.to_string()),
         _ => inconsistent(path.clone(), error.to_string()),
@@ -286,10 +286,10 @@ fn encode_inbound(value: &ExchangeInbound) -> novarocks::TaskExchangeInbound {
     novarocks::TaskExchangeInbound {
         destination_node_id: value.node_id().get(),
         delivery: (match value.delivery() {
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven => {
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven => {
                 novarocks::ExchangeDeliveryRequirement::DemandDriven
             }
-            novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain => {
+            novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain => {
                 novarocks::ExchangeDeliveryRequirement::MustDrain
             }
         }) as i32,

@@ -29,10 +29,10 @@ use crate::runtime::tracked_state_allocator::expression_allocation_host;
 use arrow::array::{Int64Array, RecordBatch};
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
-use novarocks_type_contract::{
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::{
     TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
-use novarocks_types::SlotId;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, Weak};

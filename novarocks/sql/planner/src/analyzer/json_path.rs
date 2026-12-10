@@ -33,12 +33,12 @@ use novarocks_function_types::json_path::{
     JsonPathPolicy, JsonPathRegexFlags, JsonPathStep, JsonPathSubscript, JsonPathUnary,
 };
 use novarocks_functions::json_path::{PathAuthorError, PathOperation, PathResolution};
-use novarocks_sql_parser::json_path::{self as syntax, Binary, Comparison, Method, Step, Unary};
-use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileCheckpoints, CompileControlError, FunctionValueType,
     ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
+use novarocks_sql_parser::json_path::{self as syntax, Binary, Comparison, Method, Step, Unary};
+use novarocks_sql_parser::{Span, ast};
 
 use invocation::{prepare_invocation, prepare_result};
 

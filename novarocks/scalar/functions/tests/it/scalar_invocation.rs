@@ -27,7 +27,7 @@ use novarocks_functions::{
         shared_installed_builtin_owner_catalogue,
     },
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::sync::Arc;

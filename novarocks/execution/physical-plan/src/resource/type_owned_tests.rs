@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{CompilePhase, PureCompileControl, ValueLogicalType};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl, ValueLogicalType};
 use std::{
     alloc::Layout,
     collections::HashMap,
@@ -161,10 +161,10 @@ fn wide_raw(count: usize) -> (DataType, usize) {
         .map(|_| Arc::new(Field::new("", DataType::Int64, false)))
         .collect();
     let field_bytes =
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Field>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Field>())
             .unwrap()
             .size();
-    let slice = novarocks_type_contract::owned_resources::layout::arc_layout(
+    let slice = novarocks_scalar_types::owned_resources::layout::arc_layout(
         Layout::array::<Arc<Field>>(count).unwrap(),
     )
     .unwrap()
@@ -180,23 +180,23 @@ fn wide(count: usize) -> (ValueType, usize) {
     // The checked author retains independent semantic holders alongside the
     // normalized Arrow tree. Query their actual private layouts, not mirrors.
     let mut source = source
-        + novarocks_type_contract::ValueLayout::storage_allocation_layout()
+        + novarocks_scalar_types::ValueLayout::storage_allocation_layout()
             .unwrap()
             .size();
-    novarocks_type_contract::visit_value_type_observed(ty.value_type(), |visit| {
+    novarocks_scalar_types::visit_value_type_observed(ty.value_type(), |visit| {
         match visit {
-            novarocks_type_contract::ValueSemanticVisit::Node(value) => {
-                source += novarocks_type_contract::ValueTypeRef::storage_allocation_layout()
+            novarocks_scalar_types::ValueSemanticVisit::Node(value) => {
+                source += novarocks_scalar_types::ValueTypeRef::storage_allocation_layout()
                     .unwrap()
                     .size();
-                if let novarocks_type_contract::ValueKind::Struct(fields) = value.kind() {
-                    source += Layout::array::<novarocks_type_contract::ValueField>(fields.len())
+                if let novarocks_scalar_types::ValueKind::Struct(fields) = value.kind() {
+                    source += Layout::array::<novarocks_scalar_types::ValueField>(fields.len())
                         .unwrap()
                         .size();
                 }
             }
-            novarocks_type_contract::ValueSemanticVisit::NamedField(_) => {
-                source += novarocks_type_contract::ValueField::storage_allocation_layout()
+            novarocks_scalar_types::ValueSemanticVisit::NamedField(_) => {
+                source += novarocks_scalar_types::ValueField::storage_allocation_layout()
                     .unwrap()
                     .size();
             }
@@ -221,14 +221,14 @@ fn metadata_field(reserved: usize, retained: usize) -> (DataType, usize) {
         .sum();
     // This is the original one-reserve fresh-table owner, retained after
     // deletions. The public len/capacity is deliberately not the bucket model.
-    let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+    let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
         String,
         String,
     >(reserved)
     .unwrap();
     let field = Arc::new(Field::new("", DataType::Int64, false).with_metadata(metadata));
     let source = std::mem::size_of::<ValueType>()
-        + novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Field>())
+        + novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Field>())
             .unwrap()
             .size()
         + table.request_bytes_upper_bound
@@ -323,12 +323,12 @@ fn typed_semantic_author_refuses_invalid_domains_and_does_not_read_metadata() {
     assert_eq!(
         ValueType::try_with_logical_type(DataType::Utf8, true, ValueLogicalType::Variant)
             .unwrap_err(),
-        novarocks_type_contract::ValueTypeError::InvalidLogicalCarrier(ValueLogicalType::Variant)
+        novarocks_scalar_types::ValueTypeError::InvalidLogicalCarrier(ValueLogicalType::Variant)
     );
     let field = Arc::new(
         Field::new("ignored-role", DataType::Int64, false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                novarocks_type_contract::NR_LOGICAL_TYPE_KEY.to_owned(),
+                novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_owned(),
                 "unknown".to_owned(),
             )]),
         ),

@@ -42,6 +42,7 @@ use crate::{
         },
     },
 };
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_execution::runtime::task::scan::CompiledScanSources;
 use novarocks_execution::{
@@ -62,11 +63,12 @@ use novarocks_execution::{
         },
     },
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, CancelReason, CreateTask, CreationContent, ExchangeTopology, FragmentSinkKind,
     FrozenBytes, PreparedTaskFacts, TaskCreationInput, TaskDescriptor, TaskDomainUpdate,
     TaskIdentity, TaskOutputFacts, TaskState,
 };
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
 };
@@ -77,10 +79,9 @@ use novarocks_physical_plan::{
     PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultPort,
     StagePlacementPolicy,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
 };
-use novarocks_types::{StageId, TaskId, UniqueId};
 use novarocks_worker_decisions::participation::{ParticipationCommand, ParticipationReplyBody};
 use std::{any::Any, collections::BTreeMap, num::NonZeroU64, sync::Weak};
 
@@ -100,10 +101,10 @@ impl std::fmt::Display for UnexpectedInbound {
     }
 }
 impl std::error::Error for UnexpectedInbound {}
-impl novarocks_execution_contract::failure::FailureProjection for UnexpectedInbound {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        novarocks_execution_contract::failure::FailureFact::new(
-            novarocks_execution_contract::failure::FailureClass::Invariant,
+impl novarocks_execution_types::failure::FailureProjection for UnexpectedInbound {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        novarocks_execution_types::failure::FailureFact::new(
+            novarocks_execution_types::failure::FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::InboundCloseContract.reason(),
         )
     }
@@ -431,7 +432,7 @@ impl RootResultSession for CountSession {
         // encoder return; never overwrite the originating preparation failure.
         self.authority.close();
         self.channel.close(
-            novarocks_execution_contract::root_lifetime::RootRetentionClose::ParticipationAborted,
+            novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted,
         );
         let encoder = self.encoder.lock().unwrap().take();
         if let Some(encoder) = encoder {
@@ -453,7 +454,7 @@ impl ExchangeFrameTransmitter for Ports {
     }
     fn exchange_backlog_fits(
         &self,
-        _: novarocks_execution_contract::ExchangeStreamIdentity,
+        _: novarocks_execution_types::ExchangeStreamIdentity,
         _: &novarocks_execution::runtime::task::io::exchange_unit::ExchangeBacklog,
     ) -> bool {
         true
@@ -470,7 +471,7 @@ impl ExchangeFrameTransmitter for Ports {
     }
     fn register_unit_demands(
         &self,
-        _: novarocks_execution_contract::RuntimeEndpoint,
+        _: novarocks_execution_types::RuntimeEndpoint,
         _: Vec<novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
         _: tokio_util::sync::CancellationToken,
         _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity,
@@ -480,19 +481,19 @@ impl ExchangeFrameTransmitter for Ports {
     }
     fn watch_unit_facts(
         &self,
-        _: novarocks_execution_contract::RuntimeEndpoint,
-        _: novarocks_execution_contract::ExchangeStreamIdentity,
+        _: novarocks_execution_types::RuntimeEndpoint,
+        _: novarocks_execution_types::ExchangeStreamIdentity,
         _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
         panic!("CountOnly Root fixture attempted grant subscription")
     }
-    fn forget_unit_facts(&self, _: novarocks_execution_contract::ExchangeStreamIdentity) {}
+    fn forget_unit_facts(&self, _: novarocks_execution_types::ExchangeStreamIdentity) {}
     fn schedule_unit_retry(
         &self,
         _: Duration,
         _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity,
         _: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+    ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
         panic!("CountOnly Root fixture attempted Unit retry")
     }
 }
@@ -662,7 +663,7 @@ impl BundleFixture {
         &self,
         preparation: &mut TaskPreparationContext<'_>,
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
-        expected_task_key: novarocks_types::UniqueId,
+        expected_task_key: novarocks_cluster_types::UniqueId,
     ) -> TaskPreparationCapture {
         self.host_entries.fetch_add(1, Ordering::SeqCst);
         assert!(
@@ -1003,7 +1004,7 @@ impl TaskExecutionHost for CompiledTaskHost {
     fn install_inbound_capability(&self, descriptor: &TaskDescriptor) -> Result<(), HostRejection> {
         if !descriptor.topology().inbound().is_empty() {
             return Err(HostRejection::from_domain(
-                novarocks_execution_contract::TaskFailureCategory::Protocol,
+                novarocks_execution_types::TaskFailureCategory::Protocol,
                 UnexpectedInbound,
             ));
         }
@@ -1227,7 +1228,7 @@ fn start_tasks_with_lifecycle_gate(
         .build()
         .unwrap();
     let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone());
-    let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+    let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
     let result_bytes = usize::try_from(
         geometry.root_fixed_schema_cursor_driver_capacity_bytes
             + geometry.root_original_input_backing_capacity_bytes,
@@ -1663,7 +1664,7 @@ fn exercise_root_with_preparing_read_hook(
                 assert_eq!(final_status.state(), TaskState::Aborted);
                 assert_eq!(
                     final_status.termination(),
-                    Some(&novarocks_execution_contract::TerminationDetail::Aborted(
+                    Some(&novarocks_execution_types::TerminationDetail::Aborted(
                         AbortCause::QueryFailed
                     ))
                 );
@@ -1695,7 +1696,7 @@ fn exercise_root_with_preparing_read_hook(
                     MonotonicInstant::from_origin(Duration::from_secs(100)),
                     ParticipationCommand::GetFinalInfo {
                         task,
-                        stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                        stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
                     },
                 )
                 .map_err(|original| {
@@ -2037,7 +2038,7 @@ fn exercise_root_with_preparing_read_hook(
     }
     // A delivered End is an offer, never a client acknowledgement. The
     // first original R reads consumed=0 and must not carry a drain permit.
-    let offered = novarocks_execution_contract::root_result::RootResultRead::try_new(
+    let offered = novarocks_execution_types::root_result::RootResultRead::try_new(
         task,
         novarocks_result_types::RootProfileId::V1,
         novarocks_result_types::RootOutputKind::CountOnly,
@@ -2061,7 +2062,7 @@ fn exercise_root_with_preparing_read_hook(
         .block_on(read.read())
         .map_err(|original| Box::new(original) as Failure)?;
     let end = match end_delivery.reply().outcome {
-        novarocks_execution_contract::root_result::RootReadOutcome::End(end)
+        novarocks_execution_types::root_result::RootReadOutcome::End(end)
             if end.sequence.get() == 1 && end.output_rows == 1 =>
         {
             end
@@ -2086,7 +2087,7 @@ fn exercise_root_with_preparing_read_hook(
 
     // Now the client explicitly sends a new ACK-only request with consumed=1.
     // Only that actual channel-locked acknowledgement may mint RootDrained.
-    let acknowledged = novarocks_execution_contract::root_result::RootResultRead::try_new(
+    let acknowledged = novarocks_execution_types::root_result::RootResultRead::try_new(
         task,
         novarocks_result_types::RootProfileId::V1,
         novarocks_result_types::RootOutputKind::CountOnly,
@@ -2112,7 +2113,7 @@ fn exercise_root_with_preparing_read_hook(
     if ack_delivery.reply().accepted_consumed != end.sequence.get()
         || !matches!(
             ack_delivery.reply().outcome,
-            novarocks_execution_contract::root_result::RootReadOutcome::AckOnly
+            novarocks_execution_types::root_result::RootReadOutcome::AckOnly
         )
     {
         return Err(Box::new((
@@ -2280,10 +2281,10 @@ impl std::fmt::Debug for LateUpdateContent {
         f.write_str("LateUpdateContent")
     }
 }
-impl novarocks_execution_contract::CodecOwnedContent for LateUpdateContent {
-    fn fingerprint(&self) -> novarocks_execution_contract::ContentFingerprint {
+impl novarocks_execution_types::CodecOwnedContent for LateUpdateContent {
+    fn fingerprint(&self) -> novarocks_execution_types::ContentFingerprint {
         self.getters.fetch_add(1, Ordering::SeqCst);
-        novarocks_execution_contract::ContentFingerprint::from_bytes([31; 16])
+        novarocks_execution_types::ContentFingerprint::from_bytes([31; 16])
     }
     fn encoded_len(&self) -> usize {
         self.getters.fetch_add(1, Ordering::SeqCst);
@@ -2318,11 +2319,11 @@ fn exercise_retired_task_update(
     let drop_entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let disposal = Arc::new(PreparationGate::default());
     let _release = ReleasePreparationGate(disposal.clone());
-    let original = novarocks_execution_contract::UpdateTask::try_new(
+    let original = novarocks_execution_types::UpdateTask::try_new(
         operation_number(31),
         task,
         vec![TaskDomainUpdate::TaskDynamicFilter {
-            version: novarocks_execution_contract::DomainVersion::FIRST,
+            version: novarocks_execution_types::DomainVersion::FIRST,
             payload: Arc::new(LateUpdateContent {
                 getters: getters.clone(),
                 drops: drops.clone(),

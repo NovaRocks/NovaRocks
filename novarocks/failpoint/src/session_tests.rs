@@ -115,7 +115,7 @@ fn declaration_is_bounded_private_and_debug_redacted() {
 #[test]
 fn exact_process_once_claim_and_close_are_linearized() {
     let root = PrivateRoot::new();
-    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_cluster_types::WorkerProcessId::new_v7());
     let scope = SessionScope::bind(
         root.declaration(1000),
         process,
@@ -127,7 +127,7 @@ fn exact_process_once_claim_and_close_are_linearized() {
     assert!(
         grant
             .claim_once(ProcessBinding::Worker(
-                novarocks_types::WorkerProcessId::new_v7()
+                novarocks_cluster_types::WorkerProcessId::new_v7()
             ))
             .is_err()
     );
@@ -160,7 +160,7 @@ fn exact_process_once_claim_and_close_are_linearized() {
 #[test]
 fn controlled_clock_expiration_does_not_renew_or_reopen() {
     let root = PrivateRoot::new();
-    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_cluster_types::WorkerProcessId::new_v7());
     let deadline = Instant::now() + Duration::from_secs(1);
     let scope = SessionScope::bind(root.declaration(1000), process, deadline).unwrap();
     assert!(scope.is_active_at(deadline - Duration::from_nanos(1)));
@@ -177,7 +177,7 @@ fn controlled_clock_expiration_does_not_renew_or_reopen() {
 #[tokio::test(flavor = "current_thread")]
 async fn scope_cancellation_wakes_waiters_and_hit_is_only_an_observation() {
     let root = PrivateRoot::new();
-    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_cluster_types::WorkerProcessId::new_v7());
     let scope = SessionScope::bind(
         root.declaration(1000),
         process,
@@ -215,7 +215,7 @@ fn one_launch_binds_existing_identity_and_end_joins_both_helpers() {
     let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
     assert!(PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).is_err());
     let mut runner = RunnerSession::start(declaration).unwrap();
-    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_cluster_types::WorkerProcessId::new_v7());
     let mut role = prepared.bind(process).unwrap();
     assert_eq!(role.scope().process(), process);
     assert!(prepared.clone().bind(process).is_err());
@@ -255,7 +255,7 @@ fn total_lifetime_closes_without_a_new_action_or_explicit_end() {
     declaration.write_private(&path).unwrap();
     let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
     let mut runner = RunnerSession::start(declaration).unwrap();
-    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_cluster_types::WorkerProcessId::new_v7());
     let mut role = prepared.bind(process).unwrap();
     let scope = role.scope().clone();
     scope.wait_closed();
@@ -280,7 +280,7 @@ fn original_deadline_charges_late_start_and_both_helpers_actually_join() {
     std::thread::sleep(Duration::from_millis(50));
     let mut runner = RunnerSession::start_until(declaration, original_deadline).unwrap();
     assert_eq!(runner.deadline(), original_deadline);
-    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_cluster_types::WorkerProcessId::new_v7());
     let mut role = prepared.bind(process).unwrap();
     let scope = role.scope().clone();
     assert!(scope.deadline() <= original_deadline);
@@ -368,7 +368,7 @@ fn eof_closes_role_scope_without_a_marker_file_or_product_exit_claim() {
     let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
     let mut role = prepared
         .bind(ProcessBinding::Worker(
-            novarocks_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::WorkerProcessId::new_v7(),
         ))
         .unwrap();
     disconnect.send(()).unwrap();
@@ -392,7 +392,7 @@ fn invalid_handshake_cannot_bind_or_take_over_a_launch() {
             session_id: declaration.session_id,
             launch_id: declaration.launch_id,
             role: SessionRole::Worker,
-            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
+            process_id: novarocks_cluster_types::WorkerProcessId::new_v7().to_string(),
             handshake_secret: "wrong-secret".into(),
         },
     )

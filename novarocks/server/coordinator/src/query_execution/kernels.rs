@@ -638,8 +638,8 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
         use novarocks_query::sql::session::registry::{
             CatalogPropertyIdentity, CatalogPropertyMetadata, SessionCatalogPropertyAdmission,
         };
-        if catalog == novarocks_types::naming::DEFAULT_CATALOG
-            || catalog == novarocks_types::naming::SYSTEM_CATALOG
+        if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG
+            || catalog == novarocks_catalog_types::naming::SYSTEM_CATALOG
         {
             let _local = self.catalog_service.local().read().map_err(|_| {
                 QueryServiceError::new(
@@ -691,7 +691,7 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
 #[async_trait::async_trait]
 impl SessionCatalogPort for SessionCatalogResolver {
     fn database_exists(&self, database_name: &str) -> Result<bool, QueryServiceError> {
-        if database_name == novarocks_types::naming::INFORMATION_SCHEMA {
+        if database_name == novarocks_catalog_types::naming::INFORMATION_SCHEMA {
             return Ok(true);
         }
         self.catalog_service
@@ -708,7 +708,7 @@ impl SessionCatalogPort for SessionCatalogResolver {
     }
 
     fn require_external_catalog_ready(&self, catalog_name: &str) -> Result<(), QueryServiceError> {
-        if catalog_name == novarocks_types::naming::SYSTEM_CATALOG {
+        if catalog_name == novarocks_catalog_types::naming::SYSTEM_CATALOG {
             return Ok(());
         }
         let application = self.catalog_application.as_ref().ok_or_else(|| {
@@ -755,7 +755,7 @@ impl SessionCatalogPort for SessionCatalogResolver {
         catalog_name: &str,
         namespace_name: &str,
     ) -> Result<bool, QueryServiceError> {
-        if catalog_name == novarocks_types::naming::SYSTEM_CATALOG {
+        if catalog_name == novarocks_catalog_types::naming::SYSTEM_CATALOG {
             return Ok(self
                 .system_relations
                 .schemas(&novarocks_sql::system_table::SystemTableBinding::System)
@@ -765,7 +765,7 @@ impl SessionCatalogPort for SessionCatalogResolver {
                 ))
                 .any(|schema| schema == namespace_name));
         }
-        if namespace_name == novarocks_types::naming::INFORMATION_SCHEMA {
+        if namespace_name == novarocks_catalog_types::naming::INFORMATION_SCHEMA {
             return Ok(true);
         }
         crate::connector::metadata_namespace_exists_async(
@@ -795,9 +795,9 @@ impl SessionCatalogPort for SessionCatalogResolver {
 mod session_catalog_tests {
     use std::sync::Arc;
 
+    use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use novarocks_query::session_error::QueryServiceErrorKind;
     use novarocks_query::sql::catalog::SessionCatalogPort;
-    use novarocks_types::naming::DEFAULT_DATABASE;
 
     use super::{SessionCatalogResolver, SystemTableRegistry};
 

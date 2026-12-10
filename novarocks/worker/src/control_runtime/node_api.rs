@@ -30,7 +30,7 @@ use crate::{
     TaskRootDrainPermit,
     root_result_channel::{RootChannelError, RootDeliveryOwner, RootMetadataReservation},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionTicketId, CreateTask,
     EstablishParticipation, ParticipationRef, QuiesceParticipation, ReleaseParticipation,
     RenewParticipationLease, TaskCreationInput, TaskOperationId,
@@ -81,10 +81,10 @@ impl fmt::Debug for WorkerIngressResponsibility {
 pub struct WorkerTaskControl {
     node: Arc<WorkerNodeHost>,
     clock: Arc<dyn crate::WorkerMonotonicClock>,
-    backend: novarocks_types::WorkerProcessId,
+    backend: novarocks_cluster_types::WorkerProcessId,
 }
 impl crate::WorkerAdmissionEpochAuthority for WorkerTaskControl {
-    fn admission_epoch_capability(&self) -> novarocks_execution_contract::AdmissionEpochCapability {
+    fn admission_epoch_capability(&self) -> novarocks_execution_types::AdmissionEpochCapability {
         self.node.admission_epoch_capability()
     }
 }
@@ -274,7 +274,7 @@ impl WorkerTaskControl {
     pub(crate) fn from_node(
         node: Arc<WorkerNodeHost>,
         clock: Arc<dyn crate::WorkerMonotonicClock>,
-        backend: novarocks_types::WorkerProcessId,
+        backend: novarocks_cluster_types::WorkerProcessId,
     ) -> Self {
         Self {
             node,
@@ -290,7 +290,7 @@ impl WorkerTaskControl {
     pub async fn update_task(
         &self,
         participation: ParticipationRef,
-        original: novarocks_execution_contract::UpdateTask,
+        original: novarocks_execution_types::UpdateTask,
         deadline: WorkerMonotonicInstant,
         ingress: WorkerIngressResponsibility,
     ) -> Result<WorkerTaskDelivery, WorkerRequestError> {
@@ -302,7 +302,7 @@ impl WorkerTaskControl {
     }
     pub async fn advance_participation_domain(
         &self,
-        original: novarocks_execution_contract::AdvanceParticipationDomain,
+        original: novarocks_execution_types::AdvanceParticipationDomain,
         deadline: WorkerMonotonicInstant,
         ingress: WorkerIngressResponsibility,
     ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
@@ -344,21 +344,21 @@ impl WorkerTaskControl {
 
     pub fn participation_for_task(
         &self,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<ParticipationRef> {
         self.node.task_participation(task)
     }
     #[cfg(novarocks_dev_controls)]
     pub fn live_task_execution_control_for_test(
         &self,
-        identity: novarocks_execution_contract::TaskIdentity,
+        identity: novarocks_execution_types::TaskIdentity,
     ) -> Option<Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>> {
         self.node.live_task_execution_control_for_test(identity)
     }
 
     pub async fn cancel(
         &self,
-        request: novarocks_execution_contract::CancelTask,
+        request: novarocks_execution_types::CancelTask,
         deadline: WorkerMonotonicInstant,
     ) -> Result<WorkerCancelOutcome, WorkerRequestError> {
         let operation = request.envelope().operation_id();
@@ -535,7 +535,7 @@ impl WorkerTaskControl {
             )
             .await?;
         if matches!(delivery.body(), WorkerParticipationReplyBody::Release { release, .. }
-            if *release != novarocks_execution_contract::ReleaseOutcome::NotReady)
+            if *release != novarocks_execution_types::ReleaseOutcome::NotReady)
         {
             delivery.evidence = Some(self.node.released_evidence(request.participation())?);
         }
@@ -688,9 +688,9 @@ impl WorkerRootReadError {
             _ => None,
         }
     }
-    pub fn deferral(&self) -> Option<novarocks_execution_contract::root_result::RootReadDeferral> {
+    pub fn deferral(&self) -> Option<novarocks_execution_types::root_result::RootReadDeferral> {
         use super::task::TaskRootReadError;
-        use novarocks_execution_contract::root_result::RootReadDeferral;
+        use novarocks_execution_types::root_result::RootReadDeferral;
         match &self.original {
             RootReadError::Task(
                 TaskRootReadError::NotInstalled | TaskRootReadError::OwnerNotReady,
@@ -710,14 +710,14 @@ impl fmt::Display for WorkerRootReadError {
     }
 }
 impl std::error::Error for WorkerRootReadError {}
-impl novarocks_execution_contract::failure::FailureProjection for WorkerRootReadError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for WorkerRootReadError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use super::participation_host::ParticipationRequestError;
         use super::task::TaskRootReadError;
         use crate::failure_reason::WorkerFailureReason as R;
         use novarocks_control_runtime::transaction::RuntimeError;
         use novarocks_control_runtime_core::capacity::CapacityError;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         let (class, reason) = match &self.original {
             RootReadError::ForeignProcess => (FailureClass::Data, R::RootReadIdentity),
             RootReadError::Closed { .. } => {
@@ -959,8 +959,8 @@ impl WorkerTaskReadDelivery {
     pub fn dynamic_filter_payload(
         &self,
     ) -> Option<(
-        novarocks_execution_contract::DomainVersion,
-        &dyn novarocks_execution_contract::task_execution::domain::CodecOwnedContent,
+        novarocks_execution_types::DomainVersion,
+        &dyn novarocks_execution_types::task_execution::domain::CodecOwnedContent,
     )> {
         self.payload
             .as_ref()
@@ -1029,7 +1029,7 @@ impl WorkerTaskControl {
     pub async fn get_final_task_info(
         &self,
         participation: ParticipationRef,
-        request: novarocks_execution_contract::GetFinalTaskInfo,
+        request: novarocks_execution_types::GetFinalTaskInfo,
         deadline: WorkerMonotonicInstant,
     ) -> Result<WorkerTaskReadDelivery, WorkerRequestError> {
         self.task_read(
@@ -1046,7 +1046,7 @@ impl WorkerTaskControl {
     pub async fn get_dynamic_filters(
         &self,
         participation: ParticipationRef,
-        request: novarocks_execution_contract::FetchTaskDynamicFilters,
+        request: novarocks_execution_types::FetchTaskDynamicFilters,
         deadline: WorkerMonotonicInstant,
     ) -> Result<WorkerTaskReadDelivery, WorkerRequestError> {
         self.task_read(

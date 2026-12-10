@@ -19,7 +19,7 @@
 //! Task causal roles; they select no conclusion, invoke no observer and wait
 //! for neither the Core nor another queue's capacity.
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, CancelReason, OperationOutcome, TaskIdentity, TaskStatusVersion,
 };
 use std::{
@@ -57,9 +57,9 @@ impl std::fmt::Display for TaskLifecycleHandoffError {
     }
 }
 impl std::error::Error for TaskLifecycleHandoffError {}
-impl novarocks_execution_contract::failure::FailureProjection for TaskLifecycleHandoffError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+impl novarocks_execution_types::failure::FailureProjection for TaskLifecycleHandoffError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         FailureFact::new(
             FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::CausalInputUnresolved.reason(),
@@ -552,11 +552,11 @@ pub enum TaskRootDrainOutcome {
         version: TaskStatusVersion,
     },
     AlreadyTerminal {
-        state: novarocks_execution_contract::TaskState,
+        state: novarocks_execution_types::TaskState,
     },
     AwaitTerminalControl,
     OwnerFailed {
-        fact: novarocks_execution_contract::failure::FailureFact,
+        fact: novarocks_execution_types::failure::FailureFact,
     },
     Refused(OperationOutcome),
 }

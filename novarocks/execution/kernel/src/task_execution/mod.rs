@@ -32,25 +32,25 @@
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
 pub mod descriptor {
-    pub use novarocks_execution_contract::descriptor::*;
+    pub use novarocks_execution_types::descriptor::*;
 }
 pub mod domain {
-    pub use novarocks_execution_contract::domain::*;
+    pub use novarocks_execution_types::domain::*;
 }
 pub mod identity {
-    pub use novarocks_execution_contract::identity::*;
+    pub use novarocks_execution_types::identity::*;
 }
 pub mod lease {
-    pub use novarocks_execution_contract::lease::*;
+    pub use novarocks_execution_types::lease::*;
 }
 pub mod operation {
-    pub use novarocks_execution_contract::operation::*;
+    pub use novarocks_execution_types::operation::*;
 }
 pub mod status {
-    pub use novarocks_execution_contract::status::*;
+    pub use novarocks_execution_types::status::*;
 }
 pub mod transition {
-    pub use novarocks_execution_contract::transition::*;
+    pub use novarocks_execution_types::transition::*;
 }
 
-pub use novarocks_execution_contract::*;
+pub use novarocks_execution_types::*;

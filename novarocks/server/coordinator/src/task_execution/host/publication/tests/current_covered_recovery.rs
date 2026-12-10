@@ -95,7 +95,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceMode, AttemptRequestToken,
     LogicalToAttempt, LogicalToAttemptBody, MonotonicClock, MonotonicInstant,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CancelReason, ParticipationRef, ParticipationState, QuiesceParticipationReceipt, TaskIdentity,
     TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion, TerminationDetail,
 };
@@ -162,7 +162,7 @@ impl StepContext for PaidUnits<'_, '_> {
         &mut self,
         _: DispatchLane,
         _: bool,
-        _: novarocks_types::WorkerProcessId,
+        _: novarocks_cluster_types::WorkerProcessId,
         _: usize,
         _: usize,
     ) -> QueueStage {
@@ -1298,7 +1298,7 @@ fn preinstalled_protocol(
         port_output::AttemptAuthorization,
     };
     use novarocks_coordination_types::{AttemptAuthorizationDecision, AttemptAuthorizationRef};
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionTicketId, CreateTaskReceipt, DomainProgression, LeaseReceipt, OperationKind,
         OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationReceipt,
         TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
@@ -1319,7 +1319,7 @@ fn preinstalled_protocol(
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: novarocks_types::WorkerProcessId,
+            _: novarocks_cluster_types::WorkerProcessId,
             records: usize,
             _: usize,
         ) -> QueueStage {
@@ -1407,7 +1407,7 @@ fn preinstalled_protocol(
             (sources.actor, AttemptInput::Timer)
         } else if pending.is_empty() && created.len() == required && original_open.is_some() {
             if !prefix && mode.failure().is_some() {
-                use novarocks_execution_contract::{AbortCause, AbortParticipation};
+                use novarocks_execution_types::{AbortCause, AbortParticipation};
                 let mut logical_ids = novarocks_coordination_types::OperationIds::new(
                     novarocks_coordination_types::IdSeed::new(1_000_000, 100),
                 );

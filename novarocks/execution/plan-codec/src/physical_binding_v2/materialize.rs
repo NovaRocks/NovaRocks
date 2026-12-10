@@ -24,7 +24,7 @@ use crate::{
         preflight_value_type_clone_admitted, value_type_clone_preflight_work_upper_bound,
     },
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionArgumentType, FunctionId, FunctionKind, FunctionOverloadId, FunctionValueType,
 };
 use std::{alloc::Layout, mem::size_of};
@@ -96,7 +96,7 @@ pub struct MaterializedFunctionBindings<'loan, 'source> {
     source_invoice: usize,
     retained_bytes: usize,
     facts: BindingProjectionFacts,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     construction_request_upper: Option<usize>,
 }
 impl<'loan, 'source> MaterializedFunctionBindings<'loan, 'source> {
@@ -698,7 +698,7 @@ fn preflight(
         model.request::<FunctionArgumentType>(definition.arguments.len(), 2)?;
         if !definition.arguments.is_empty() {
             model.request_layouts(
-                novarocks_type_contract::FunctionArgumentTypes::storage_allocation_layout()
+                novarocks_scalar_types::FunctionArgumentTypes::storage_allocation_layout()
                     .map_err(Error::Resource)?,
                 1,
             )?;
@@ -734,7 +734,7 @@ fn preflight(
                     )?;
                     model.request::<FunctionValueType>(lambda.parameter_value_type_ids.len(), 2)?;
                     if !lambda.parameter_value_type_ids.is_empty() {
-                        model.request_layouts(novarocks_type_contract::FunctionParameterTypes::storage_allocation_layout().map_err(Error::Resource)?,1)?;
+                        model.request_layouts(novarocks_scalar_types::FunctionParameterTypes::storage_allocation_layout().map_err(Error::Resource)?,1)?;
                     }
                 }
                 None => {
@@ -762,9 +762,8 @@ fn preflight(
                 model.request::<FunctionValueType>(relation.value_type_ids.len(), 2)?;
                 if !relation.value_type_ids.is_empty() {
                     model.request_layouts(
-                        novarocks_type_contract::FunctionParameterTypes::storage_allocation_layout(
-                        )
-                        .map_err(Error::Resource)?,
+                        novarocks_scalar_types::FunctionParameterTypes::storage_allocation_layout()
+                            .map_err(Error::Resource)?,
                         1,
                     )?;
                 }
@@ -923,7 +922,7 @@ fn materialize_in<'loan, 'source>(
 }
 fn materialize_core<'loan, 'source, H>(
     token: PreparedFunctionBindingsMaterialization<'loan, 'source>,
-    creator: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creator: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<MaterializedFunctionBindings<'loan, 'source>, super::creation::Failure<H>> {
     let mut construction = super::creation::Construction { creator };
@@ -1102,7 +1101,7 @@ mod tests;
 /// observations; every actual constructor request goes to the supplied host.
 pub fn materialize_function_bindings_with_creator_in<'loan, 'source, H>(
     token: PreparedFunctionBindingsMaterialization<'loan, 'source>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<MaterializedFunctionBindings<'loan, 'source>, super::creation::Failure<H>> {
     let same = std::ptr::addr_eq(work.control(), token.headers.original_control());

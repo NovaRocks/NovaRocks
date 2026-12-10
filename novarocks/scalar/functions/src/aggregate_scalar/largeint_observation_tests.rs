@@ -130,7 +130,7 @@ fn scalar_largeint_observation_reaches_list_struct_and_both_map_children() {
         let new = Control::default();
         let a = build(&ty, values(), &old, false).unwrap();
         let b = build(&ty, values(), &new, true).unwrap();
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             b.data_type(),
             &ty
         ));

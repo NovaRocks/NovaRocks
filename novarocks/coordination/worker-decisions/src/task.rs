@@ -22,10 +22,10 @@ use crate::{
     proposal_summary::{ConclusionState, Diagnostics, ProposalSummary},
 };
 use novarocks_control_runtime_core::identity::{Generation, InputId, ReservationId};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DynamicFilterAdvertisement, OperatorStatistics, TaskResourceFacts, TaskStatus, TaskWriterFacts,
 };
-use novarocks_execution_contract::{OperationOutcome, TaskIdentity, TaskOutputFacts, TaskState};
+use novarocks_execution_types::{OperationOutcome, TaskIdentity, TaskOutputFacts, TaskState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CreationPhase {
@@ -45,8 +45,7 @@ pub struct TaskRecord {
     /// Original entity decision time, shared only by its actual Create waiters.
     pub creation_decided_at: Option<crate::lease::MonotonicInstant>,
     pub creation_reply: Option<std::sync::Arc<crate::participation::ParticipationReplyBody>>,
-    pub initial_domain_receipts:
-        std::sync::Arc<Vec<novarocks_execution_contract::TaskDomainReceipt>>,
+    pub initial_domain_receipts: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub creation_refusal: Option<AdmissionRefusal>,
     /// The original Participation self-source observed physical rejection disposal;
     /// identity remains owned until its bounded neutral inventory drain ends.
@@ -57,8 +56,8 @@ pub struct TaskRecord {
     pub installed: bool,
     pub published: TaskStatus,
     pub resources: TaskResourceFacts,
-    pub execution_counters: Option<novarocks_execution_contract::TaskExecutionCounters>,
-    pub pending_execution_counters: Option<novarocks_execution_contract::TaskExecutionCounters>,
+    pub execution_counters: Option<novarocks_execution_types::TaskExecutionCounters>,
+    pub pending_execution_counters: Option<novarocks_execution_types::TaskExecutionCounters>,
     pub writer: Option<TaskWriterFacts>,
     pub filter_advertisement: Option<DynamicFilterAdvertisement>,
     pub operator_statistics: Vec<OperatorStatistics>,
@@ -76,7 +75,7 @@ pub struct TaskRecord {
     pub(crate) stop_effect_issued: bool,
     pub actual_stopped: bool,
     pub runtime_actual_stopped_received: bool,
-    pub final_execution_counters: Option<novarocks_execution_contract::TaskExecutionCounters>,
+    pub final_execution_counters: Option<novarocks_execution_types::TaskExecutionCounters>,
     pub runtime_resources_converged_received: bool,
     /// Successful production is an intent, not an accepted result. The
     /// original completion work must actually exit before this can become a
@@ -181,7 +180,7 @@ impl TaskRecord {
     }
     pub(crate) fn compose_status(&self) -> Result<TaskStatus, crate::participation::CoreError> {
         let termination = match self.conclusion.accepted.as_ref() {
-            Some(novarocks_execution_contract::TaskConclusion::Terminated(detail)) => {
+            Some(novarocks_execution_types::TaskConclusion::Terminated(detail)) => {
                 Some(detail.clone())
             }
             _ => None,
@@ -248,7 +247,7 @@ pub(crate) fn compose_status(
     identity: TaskIdentity,
     version: u64,
     state: TaskState,
-    termination: Option<novarocks_execution_contract::TerminationDetail>,
+    termination: Option<novarocks_execution_types::TerminationDetail>,
     output: TaskOutputFacts,
     installed: bool,
     resources: TaskResourceFacts,
@@ -258,7 +257,7 @@ pub(crate) fn compose_status(
     use crate::participation::CoreError;
     let mut status = TaskStatus::try_new_with_installed(
         identity,
-        novarocks_execution_contract::TaskStatusVersion::new(version)
+        novarocks_execution_types::TaskStatusVersion::new(version)
             .map_err(|_| CoreError::VersionExhausted)?,
         state,
         termination,

@@ -19,7 +19,7 @@ use crate::binding::SqlTableBindingId;
 #[cfg(any(test, novarocks_dev_controls))]
 use crate::binding::SqlTableBindingScopeId;
 use arrow::datatypes::Schema;
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 /// Immutable version selector attached to a query-local table binding.
 ///
@@ -688,7 +688,7 @@ impl TableCompletionRetainedBytes {
                     std::alloc::Layout::array::<(i8, arrow::datatypes::FieldRef)>(fields.len())
                         .ok()
                         .and_then(|payload| {
-                            novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+                            novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
                                 .ok()
                         });
                 match backing {
@@ -715,7 +715,7 @@ impl TableCompletionRetainedBytes {
     fn add_field(&mut self, field: &arrow::datatypes::Field) {
         self.add(std::mem::size_of::<arrow::datatypes::Field>());
         self.add(field.name().len());
-        match novarocks_type_contract::owned_resources::arrow_metadata::retained_backing_upper_bound(
+        match novarocks_scalar_types::owned_resources::arrow_metadata::retained_backing_upper_bound(
             field.metadata().len(),
         ) {
             Ok(backing) => self.add(backing),
@@ -728,8 +728,8 @@ impl TableCompletionRetainedBytes {
         self.add_data_type(field.data_type());
     }
 
-    fn add_column_default(&mut self, value: &novarocks_types::schema::ColumnDefault) {
-        use novarocks_types::schema::ColumnDefault;
+    fn add_column_default(&mut self, value: &novarocks_catalog_types::schema::ColumnDefault) {
+        use novarocks_catalog_types::schema::ColumnDefault;
         match value {
             ColumnDefault::String(value) => self.add_string(value),
             ColumnDefault::Binary(value) | ColumnDefault::Fixed { bytes: value, .. } => {
@@ -772,8 +772,8 @@ impl TableCompletionRetainedBytes {
         }
     }
 
-    fn add_sql_type(&mut self, value: &novarocks_types::schema::SqlType) {
-        use novarocks_types::schema::SqlType;
+    fn add_sql_type(&mut self, value: &novarocks_catalog_types::schema::SqlType) {
+        use novarocks_catalog_types::schema::SqlType;
         match value {
             SqlType::Array(element) => {
                 self.add(std::mem::size_of::<SqlType>());

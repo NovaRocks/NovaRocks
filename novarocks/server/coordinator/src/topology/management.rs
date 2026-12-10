@@ -20,8 +20,8 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-use novarocks_execution_contract::WorkerProcessDescriptor;
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::WorkerProcessDescriptor;
 
 use super::{TopologyState, WorkerTopologyRow};
 

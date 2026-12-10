@@ -41,12 +41,12 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::start::{
     InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
     LogicalStart, ObservationBudgets,
 };
 use novarocks_query::api::{InstalledLogicalExecution, LogicalHostFact, LogicalSourceKind};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     future::Future,
     num::{NonZeroU32, NonZeroUsize},

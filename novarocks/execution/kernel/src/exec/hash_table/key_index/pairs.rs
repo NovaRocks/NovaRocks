@@ -362,7 +362,7 @@ pub(super) fn compare_fixed_pairs(
     right_rows: &[usize],
     nulls: NullPolicy,
     equality: KeyEquality,
-    binding: &novarocks_type_contract::FunctionValueType,
+    binding: &novarocks_scalar_types::FunctionValueType,
     output: &mut [u8],
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {

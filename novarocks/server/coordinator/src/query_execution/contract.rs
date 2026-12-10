@@ -193,10 +193,10 @@ enum DistributedQueryErrorBody {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DistributedQueryError {
-    domain_source: Option<novarocks_execution_contract::failure::SharedFailureCause>,
+    domain_source: Option<novarocks_execution_types::failure::SharedFailureCause>,
     kind: DistributedQueryErrorKind,
     body: DistributedQueryErrorBody,
-    compile_control: Option<novarocks_type_contract::CompileControlError>,
+    compile_control: Option<novarocks_scalar_types::CompileControlError>,
 }
 
 impl DistributedQueryError {
@@ -232,12 +232,12 @@ impl DistributedQueryError {
 
     pub(crate) fn from_source(
         kind: DistributedQueryErrorKind,
-        source: novarocks_execution_contract::failure::SharedFailureCause,
+        source: novarocks_execution_types::failure::SharedFailureCause,
     ) -> Self {
         use novarocks_failure_types::FailureProjection;
         let input = novarocks_query::execution_error::ExecutionFailureInput::new(
             source.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating_display(format_args!(
+            novarocks_execution_types::SafeDetail::truncating_display(format_args!(
                 "attempt initialization failed in its owning domain (reason {})",
                 source.failure_fact().reason(),
             )),
@@ -250,8 +250,8 @@ impl DistributedQueryError {
     }
 
     pub(crate) fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
+        use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
-        use novarocks_type_contract::CompileControlError;
         match error {
             SqlCompileError::Cancelled => {
                 Self::from_compile_control(CompileControlError::Cancelled)
@@ -300,9 +300,9 @@ impl DistributedQueryError {
             ),
         }
     }
-    fn from_compile_control(error: novarocks_type_contract::CompileControlError) -> Self {
+    fn from_compile_control(error: novarocks_scalar_types::CompileControlError) -> Self {
         let mut failure = match &error {
-            novarocks_type_contract::CompileControlError::Source(source) => {
+            novarocks_scalar_types::CompileControlError::Source(source) => {
                 Self::from_source(DistributedQueryErrorKind::ContractViolation, source.clone())
             }
             _ => Self::new(
@@ -313,7 +313,7 @@ impl DistributedQueryError {
         failure.compile_control = Some(error);
         failure
     }
-    pub fn compile_control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn compile_control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         self.compile_control.clone()
     }
 
@@ -323,7 +323,7 @@ impl DistributedQueryError {
     pub(crate) fn into_execution_failure_input(
         self,
     ) -> novarocks_query::execution_error::ExecutionFailureInput {
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         use novarocks_query::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
@@ -396,9 +396,7 @@ mod tests;
 #[cfg(test)]
 mod typed_compile_source_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{
-        FailureClass, FailureProjection, SharedFailureCause,
-    };
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_query::api::ExecutionFailurePresentation;
     use std::error::Error;
     #[test]
@@ -476,7 +474,7 @@ mod typed_compile_source_tests {
 #[cfg(test)]
 mod selected_execution_carrier_tests {
     use super::*;
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
 
     #[test]

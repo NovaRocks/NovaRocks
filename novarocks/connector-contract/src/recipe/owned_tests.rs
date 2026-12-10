@@ -18,7 +18,7 @@
 use super::*;
 use crate::{ConnectorEnvelopeHeader, ConnectorReadRelationKind};
 use bytes::Bytes;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{alloc::Layout, sync::Mutex};
 
 const SOURCE: usize = 128 * 1024 * 1024;
@@ -235,7 +235,7 @@ fn observed_read_recipe_all_relation_kinds_and_empty_columns_keep_empty_arc_requ
         assert_eq!(
             facts.requested_bytes,
             16 * 1024
-                + novarocks_type_contract::owned_resources::layout::arc_layout(
+                + novarocks_scalar_types::owned_resources::layout::arc_layout(
                     Layout::array::<ConnectorEncodedPayload>(0).unwrap()
                 )
                 .unwrap()
@@ -258,8 +258,8 @@ fn observed_read_recipe_hand_layout_and_each_axis_exact_under_cover_complete_cop
         },
     )
     .unwrap();
-    let shared = novarocks_type_contract::owned_resources::layout::bytes_shared_upper().unwrap();
-    let arc = novarocks_type_contract::owned_resources::layout::arc_layout(
+    let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper().unwrap();
+    let arc = novarocks_scalar_types::owned_resources::layout::arc_layout(
         Layout::array::<ConnectorEncodedPayload>(1).unwrap(),
     )
     .unwrap()

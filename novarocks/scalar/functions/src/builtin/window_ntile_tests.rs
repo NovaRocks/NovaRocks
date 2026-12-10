@@ -28,7 +28,7 @@ use crate::{
 };
 use arrow_array::{Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     ExpressionUseId, FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior,
     FunctionValueType, PureCompileControl, SemanticParameters, WindowBound, WindowFrame,
@@ -90,9 +90,9 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     )
 }
 
@@ -391,7 +391,7 @@ fn ntile_frozen_subset_keeps_actual_installed_attachment_and_selected_arc() {
     );
     assert_eq!(
         effects().observable_effects,
-        novarocks_type_contract::ObservableEffects::NONE
+        novarocks_scalar_types::ObservableEffects::NONE
     );
     let args = [EvaluatedArgument::Constant(f.value())];
     let peers = [WindowRowRange { start: 0, end: 6 }];

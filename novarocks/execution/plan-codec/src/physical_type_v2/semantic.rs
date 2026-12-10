@@ -23,7 +23,7 @@ use crate::{
     value_type_table::{LogicalTypeCodecError, LogicalTypeTableLimits, resources},
 };
 use novarocks_proto::value_type as wire;
-use novarocks_type_contract::{CompileCheckpoints, ValueKind, ValueTypeRef};
+use novarocks_scalar_types::{CompileCheckpoints, ValueKind, ValueTypeRef};
 
 pub(super) fn failure<H>(
     error: ProjectionFailure<LogicalTypeCodecError, H>,
@@ -104,7 +104,7 @@ impl Profile {
         fn add(a: &mut usize, b: usize) -> Result<(), E> {
             *a = a
                 .checked_add(b)
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             Ok(())
         }
         work.step()?;
@@ -125,7 +125,7 @@ impl Profile {
                     add(
                         &mut self.work,
                         field.name().len().checked_mul(8).ok_or(
-                            novarocks_type_contract::CompileControlError::ResourceExhausted,
+                            novarocks_scalar_types::CompileControlError::ResourceExhausted,
                         )?,
                     )?;
                     self.value(field.value_type(), work)?;
@@ -137,7 +137,7 @@ impl Profile {
                     add(
                         &mut self.work,
                         field.field.name().len().checked_mul(8).ok_or(
-                            novarocks_type_contract::CompileControlError::ResourceExhausted,
+                            novarocks_scalar_types::CompileControlError::ResourceExhausted,
                         )?,
                     )?;
                     self.value(field.field.value_type(), work)?;
@@ -149,7 +149,7 @@ impl Profile {
                     &mut self.work,
                     zone.len()
                         .checked_mul(8)
-                        .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?,
+                        .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?,
                 )?;
             }
             _ => {}
@@ -464,7 +464,7 @@ impl Profile {
         fn add(a: &mut usize, b: usize) -> Result<(), E> {
             *a = a
                 .checked_add(b)
-                .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
             Ok(())
         }
         let mut profile = Self {
@@ -519,7 +519,7 @@ impl Profile {
                     .checked_mul(8)
                     .and_then(|bytes| work.checked_add(bytes))
             })
-            .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)?;
+            .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
         Ok(profile)
     }
 }

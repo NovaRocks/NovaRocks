@@ -41,7 +41,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::{OperationOutcome, TaskIdentity};
+use novarocks_execution_types::{OperationOutcome, TaskIdentity};
 use std::{
     collections::{BTreeSet, VecDeque},
     future::poll_fn,
@@ -75,7 +75,7 @@ struct GatedFinalInfo {
 impl TaskResultTransport for GatedFinalInfo {
     fn final_task_info(
         &self,
-        key: novarocks_execution_contract::FinalTaskInfoKey,
+        key: novarocks_execution_types::FinalTaskInfoKey,
     ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
         let identity = key.identity();
         // Taking the one actual receiver detects a duplicate read even if
@@ -127,7 +127,7 @@ fn effect(index: usize, task: TaskIdentity) -> Arc<AttemptEffectEnvelope> {
         body: EffectBody::CollectDiagnostics {
             request: request(index),
             task,
-            stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
             deadline: Some(MonotonicInstant::from_origin(Duration::from_secs(1))),
         },
     })

@@ -14,10 +14,10 @@ doctest = false
 test-support = []
 
 [dependencies]
+novarocks-cluster-types.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-result-types.workspace = true
-novarocks-execution-contract.workspace = true
-novarocks-types.workspace = true
+novarocks-execution-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

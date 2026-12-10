@@ -21,7 +21,7 @@
 
 use super::TypeCodecError;
 use novarocks_proto::{physical_package_v2 as raw, physical_type_v2 as types};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriterTypeRootRole {
@@ -412,7 +412,7 @@ impl<'source> PackageTypeRootSources<'source> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use std::sync::Mutex;
 
     const CAUSES: [CompileControlError; 3] = [

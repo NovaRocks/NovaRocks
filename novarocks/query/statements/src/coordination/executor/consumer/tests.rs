@@ -16,9 +16,10 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{AttemptId, StageId, TaskId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_result_types::RootOutputKind;
-use novarocks_types::{AttemptId, StageId, TaskId, WorkerProcessId};
 use std::{future::Future, pin::Pin, task::Poll, time::Duration};
 use tokio::sync::mpsc;
 
@@ -55,7 +56,7 @@ fn carrier() -> RootCarrier {
 
 #[tokio::test]
 async fn exit_registration_refusals_preserve_original_fact_and_first_consumer_receiver() {
-    use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
     let owner = Arc::new(
         ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
     );
@@ -990,7 +991,7 @@ async fn independent_stop_settles_original_internal_end_after_start_waiter_vanis
 
 #[tokio::test]
 async fn original_client_dropped_receipt_keeps_query_60_unexpected() {
-    use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
     let (signal, receipt) = crate::api::result::DeliverySignal::channel();
     drop(signal);
     let error = consumed(receipt).await.unwrap_err();

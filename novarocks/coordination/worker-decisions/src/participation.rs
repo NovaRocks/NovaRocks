@@ -30,17 +30,17 @@ use crate::{
     task::{CreationPhase, TaskRecord},
 };
 use novarocks_control_runtime_core::identity::{Generation, InputId, ReservationId, ScopedWorkRef};
-use novarocks_execution_contract::operation::DomainFailureOutcome;
-use novarocks_execution_contract::{
+use novarocks_execution_types::operation::DomainFailureOutcome;
+use novarocks_execution_types::{
     AbortCause, AdmissionTicketId, LeaseSequence, LeaseValidFor, OperationOutcome,
     ParticipationRef, ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskState,
     TerminationDetail,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CancelReason, DomainProgression, DomainVersion, ExchangeEdgeId, OperationDomainFailure,
     PlanNodeId, TaskOutputFacts, TaskResourceFacts,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey,
     OperatorStatistics, TaskConvergenceVersion, TaskStatus, TaskWriterFacts,
 };
@@ -225,8 +225,8 @@ pub struct DomainRefusal {
     pub failure: OperationDomainFailure,
 }
 impl DomainRefusal {
-    fn policy(conflict: novarocks_execution_contract::DomainConflict) -> Self {
-        use novarocks_execution_contract::{
+    fn policy(conflict: novarocks_execution_types::DomainConflict) -> Self {
+        use novarocks_execution_types::{
             DomainConflict, SafeDetail,
             failure::{FailureClass, FailureFact, FailureReason, domain},
         };
@@ -451,7 +451,7 @@ pub enum ParticipationInput {
     /// Neither a Task terminal nor preparation whole-exit supplies this fact.
     CompletionExited {
         task: TaskIdentity,
-        counters: novarocks_execution_contract::TaskExecutionCounters,
+        counters: novarocks_execution_types::TaskExecutionCounters,
         operators: Option<TerminalStatistics>,
     },
     BindTaskShape {
@@ -480,7 +480,7 @@ pub enum ParticipationInput {
     },
     ExecutionCounters {
         task: TaskIdentity,
-        counters: novarocks_execution_contract::TaskExecutionCounters,
+        counters: novarocks_execution_types::TaskExecutionCounters,
         operators: Option<TerminalStatistics>,
     },
     Metrics {
@@ -633,7 +633,7 @@ pub enum ParticipationEffect {
         /// This terminal decision's protocol epoch, carried into the later
         /// independent observation of actual execution custody retirement.
         close_epoch: Generation,
-        receipt: novarocks_execution_contract::ParticipationConvergenceReceipt,
+        receipt: novarocks_execution_types::ParticipationConvergenceReceipt,
         /// The frozen Abort observed after the original HostReleased fact.
         abort_observation: Option<ParticipationAbortOrigin>,
     },
@@ -719,7 +719,7 @@ pub enum ParticipationEffect {
     InitialPreparationReady {
         task: TaskIdentity,
         progressions: Arc<Vec<DomainProgression>>,
-        refusal: Option<novarocks_execution_contract::DomainConflict>,
+        refusal: Option<novarocks_execution_types::DomainConflict>,
     },
     PublishTask {
         task: TaskIdentity,
@@ -758,7 +758,7 @@ pub enum ParticipationEffect {
     SealRoot {
         participation: ParticipationRef,
         generation: Generation,
-        reason: novarocks_execution_contract::root_lifetime::RootRetentionClose,
+        reason: novarocks_execution_types::root_lifetime::RootRetentionClose,
     },
     CloseExternalAdmission {
         participation: ParticipationRef,
@@ -876,7 +876,7 @@ struct PendingQuiesce {
 }
 #[derive(Debug)]
 struct QuiesceDecision {
-    receipt: Arc<novarocks_execution_contract::QuiesceParticipationReceipt>,
+    receipt: Arc<novarocks_execution_types::QuiesceParticipationReceipt>,
     decided_at: MonotonicInstant,
 }
 #[derive(Clone, Copy, Debug)]
@@ -1466,8 +1466,8 @@ impl LiveParticipationCore {
                 else {
                     return Err(CoreError::IllegalFact);
                 };
-                if prepare.phase() != novarocks_execution_contract::TaskFailurePhase::Preparation
-                    || execute.phase() != novarocks_execution_contract::TaskFailurePhase::Execution
+                if prepare.phase() != novarocks_execution_types::TaskFailurePhase::Preparation
+                    || execute.phase() != novarocks_execution_types::TaskFailurePhase::Execution
                     || prepare.fact() != execute.fact()
                     || prepare.detail() != execute.detail()
                 {
@@ -2095,17 +2095,17 @@ impl LiveParticipationCore {
                 if let Some(request) = self.release_request.take() {
                     step.reply(
                         request,
-                        self.release_reply(novarocks_execution_contract::ReleaseOutcome::Released),
+                        self.release_reply(novarocks_execution_types::ReleaseOutcome::Released),
                     );
                 }
                 // The original HostReleased fact follows actual Task/host
                 // retirement and the same Participation admission fence.
                 step.effects.push(ParticipationEffect::PublishParticipationConvergence {
                     close_epoch: self.generation,
-                    receipt: novarocks_execution_contract::ParticipationConvergenceReceipt::new(
+                    receipt: novarocks_execution_types::ParticipationConvergenceReceipt::new(
                         self.identity,
-                        novarocks_execution_contract::ParticipationConvergenceVersion::FIRST,
-                        novarocks_execution_contract::ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
+                        novarocks_execution_types::ParticipationConvergenceVersion::FIRST,
+                        novarocks_execution_types::ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
                     ),
                     abort_observation: self.closing.map(|closing| closing.origin),
                 });
@@ -2430,7 +2430,7 @@ impl LiveParticipationCore {
                 {
                     step.reply(
                         request,
-                        self.release_reply(novarocks_execution_contract::ReleaseOutcome::NotReady),
+                        self.release_reply(novarocks_execution_types::ReleaseOutcome::NotReady),
                     );
                 } else {
                     self.state = ParticipationState::Releasing;
@@ -2439,7 +2439,7 @@ impl LiveParticipationCore {
                     step.effects.push(ParticipationEffect::SealRoot {
                         participation: self.identity,
                         generation: self.generation,
-                        reason: novarocks_execution_contract::root_lifetime::RootRetentionClose::ParticipationReleased,
+                        reason: novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationReleased,
                     });
                     step.effects.push(ParticipationEffect::ReleaseHost {
                         participation: self.identity,
@@ -2513,7 +2513,7 @@ impl LiveParticipationCore {
     }
     fn release_reply(
         &self,
-        release: novarocks_execution_contract::ReleaseOutcome,
+        release: novarocks_execution_types::ReleaseOutcome,
     ) -> ParticipationReplyBody {
         answers::AnswerView::from_live(self).release(release)
     }
@@ -2558,7 +2558,7 @@ impl LiveParticipationCore {
                     ParticipationReplyBody::Create {
                         outcome: OperationOutcome::Idempotent,
                         receipt: Arc::new(
-                            novarocks_execution_contract::CreateTaskReceipt::from_shared(
+                            novarocks_execution_types::CreateTaskReceipt::from_shared(
                                 t.identity,
                                 t.initial_domain_receipts.clone(),
                                 Self::compose(t)?,
@@ -2746,13 +2746,11 @@ impl LiveParticipationCore {
             }
             _ if outcome == OperationOutcome::Accepted => ParticipationReplyBody::Create {
                 outcome,
-                receipt: Arc::new(
-                    novarocks_execution_contract::CreateTaskReceipt::from_shared(
-                        t.identity,
-                        t.initial_domain_receipts.clone(),
-                        Self::compose(t)?,
-                    ),
-                ),
+                receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
+                    t.identity,
+                    t.initial_domain_receipts.clone(),
+                    Self::compose(t)?,
+                )),
             },
             _ => ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome)),
         }));
@@ -3068,9 +3066,9 @@ impl LiveParticipationCore {
             participation: self.identity,
             generation: self.generation,
             reason: if origin.cause() == AbortCause::LeaseExpired {
-                novarocks_execution_contract::root_lifetime::RootRetentionClose::LeaseExpired
+                novarocks_execution_types::root_lifetime::RootRetentionClose::LeaseExpired
             } else {
-                novarocks_execution_contract::root_lifetime::RootRetentionClose::ParticipationAborted
+                novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted
             },
         });
         step.effects.push(ParticipationEffect::ContinueClose {
@@ -3413,7 +3411,7 @@ impl LiveParticipationCore {
                 // typed host failure remains the externally reported fact.
                 pending
                     .transaction
-                    .rollback(novarocks_execution_contract::DomainConflict::NotMonotonic);
+                    .rollback(novarocks_execution_types::DomainConflict::NotMonotonic);
             }
         }
         pending.completing = true;
@@ -3478,7 +3476,7 @@ impl LiveParticipationCore {
             );
             pending
                 .transaction
-                .rollback(novarocks_execution_contract::DomainConflict::NotMonotonic);
+                .rollback(novarocks_execution_types::DomainConflict::NotMonotonic);
         }
         match pending.transaction.advance() {
             P::Pending => {
@@ -3860,7 +3858,7 @@ impl LiveParticipationCore {
                 OperationOutcome::Accepted
             };
             let receipt = Arc::new(
-                novarocks_execution_contract::QuiesceParticipationReceipt::new_pending_fence(
+                novarocks_execution_types::QuiesceParticipationReceipt::new_pending_fence(
                     self.identity,
                     self.accepted_count,
                     self.state,

@@ -19,7 +19,7 @@
 
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::{FunctionArgumentType, builtin::json_sql::JsonFunction};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 use crate::exec::expr::sql_test_source::sql_source_with_declared_fields;
 

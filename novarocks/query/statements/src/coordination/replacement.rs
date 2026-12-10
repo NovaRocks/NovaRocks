@@ -21,11 +21,11 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, ParticipationAdmissionTicketReceipt, ParticipationRef,
     TaskOperationId,
 };
-use novarocks_types::identity::QueryExecutionId;
 use tokio::sync::{mpsc, watch};
 
 use novarocks_coordination_types::{LogicalExecutionActorId, MonotonicInstant};
@@ -631,7 +631,7 @@ mod failure_projection_tests {
         use super::ReplacementQualificationFailure;
         use crate::api::AttemptTopologyRequirement;
         use novarocks_coordination_types::AttemptFailureClass;
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
         let source = ReplacementQualificationFailure::OutcomeUnknown;

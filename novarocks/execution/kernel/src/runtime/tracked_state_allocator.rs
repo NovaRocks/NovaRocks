@@ -80,7 +80,7 @@ impl TrackedStateAllocator {
         &self,
     ) -> Result<
         crate::runtime::mem_tracker::TrackerLimitFailureRequestFacts,
-        novarocks_type_contract::ControlResourceError,
+        novarocks_scalar_types::ControlResourceError,
     > {
         self.tracker
             .as_ref()

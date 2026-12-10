@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, SemanticParameterId, SemanticParameterKey, ValueSchemaCreation,
     ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
@@ -32,8 +32,8 @@ impl PureCompileControl for Control {
     }
 }
 fn source() -> FrozenPhysicalCall {
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     );
     FrozenPhysicalCall {
         site: PhysicalCallSite::WriterPartial {
@@ -42,7 +42,7 @@ fn source() -> FrozenPhysicalCall {
         },
         context,
         materialized_writer_input: Some(
-            novarocks_type_contract::RelationEffectContext::materialized_input(
+            novarocks_scalar_types::RelationEffectContext::materialized_input(
                 context.identity.call,
             ),
         ),
@@ -54,7 +54,7 @@ fn source() -> FrozenPhysicalCall {
             argument_control: ArgumentControl::Aggregate,
             instance_state: FunctionInstanceState::AggregateInstance,
             observable_effects: ObservableEffects::NONE,
-            environment: Box::from([novarocks_type_contract::SemanticParameterRef {
+            environment: Box::from([novarocks_scalar_types::SemanticParameterRef {
                 id: SemanticParameterId::new(7),
                 expected_key: SemanticParameterKey::TimeZone,
             }]),

@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-catalog-types.workspace = true
+novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
 novarocks-attempt.workspace = true
 novarocks-config-declaration.workspace = true
@@ -17,7 +19,7 @@ novarocks-iceberg.workspace = true
 novarocks-paimon.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-execution.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-failpoint.workspace = true
 novarocks-coordinator.workspace = true
 novarocks-catalog.workspace = true
@@ -37,8 +39,7 @@ novarocks-state-store.workspace = true
 novarocks-state-store-runtime.workspace = true
 novarocks-sql.workspace = true
 novarocks-state-store-sqlite.workspace = true
-novarocks-type-contract.workspace = true
-novarocks-types.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-worker.workspace = true
 novarocks-workload-control.workspace = true
 anyhow.workspace = true

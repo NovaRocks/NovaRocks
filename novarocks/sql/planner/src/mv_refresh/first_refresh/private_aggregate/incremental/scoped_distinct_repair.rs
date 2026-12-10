@@ -33,7 +33,7 @@ use crate::{
         },
     },
 };
-use novarocks_type_contract::CompilePhase;
+use novarocks_scalar_types::CompilePhase;
 
 pub(in super::super) struct ScopedRepairPlan {
     pub plan: LogicalPlanNode,
@@ -501,7 +501,7 @@ fn has_direct_integral_key(
         return Ok(false);
     };
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+        novarocks_scalar_types::CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     loop {
         work.step()?;
         match &raw.kind {

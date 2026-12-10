@@ -8,7 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-failure-types.workspace = true
 arrow-array.workspace = true
 arrow-buffer.workspace = true

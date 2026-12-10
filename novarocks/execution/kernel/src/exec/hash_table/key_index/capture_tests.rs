@@ -391,7 +391,7 @@ fn original_capture_growth_failure_latches_and_cannot_be_bypassed_by_sealing_oth
     let mut builder = domain.begin_capture(&ports).unwrap();
     push_int(&mut builder, vec![Some(1)], &[0, 0], &ty, &ports);
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());

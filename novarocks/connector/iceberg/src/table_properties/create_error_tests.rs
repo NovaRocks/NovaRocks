@@ -134,14 +134,14 @@ fn property_control_capability_and_internal_paths_are_not_reclassified() {
     ));
     for original in [
         ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled,
         ),
-        ConnectorError::compile_interruption(novarocks_type_contract::CompileControlError::Source(
+        ConnectorError::compile_interruption(novarocks_scalar_types::CompileControlError::Source(
             source.clone(),
         )),
         ConnectorError::from_domain(
             ConnectorErrorKind::InvalidRequest,
-            novarocks_type_contract::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::Cancelled,
         ),
     ] {
         let error = match prepare_create_table_properties(
@@ -310,7 +310,7 @@ fn staged_mv_preserves_original_property_data_and_control_failures() {
     );
 
     let control_error = ConnectorError::compile_interruption(
-        novarocks_type_contract::CompileControlError::Cancelled,
+        novarocks_scalar_types::CompileControlError::Cancelled,
     );
     let error = prepare_mv_staged_storage(&input, &Stopped(control_error.clone()))
         .err()

@@ -23,8 +23,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::naming::SYSTEM_CATALOG;
+use novarocks_catalog_types::naming::SYSTEM_CATALOG;
+use novarocks_scalar_types::FunctionValueType;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SystemTableOccurrenceId(u32);
@@ -55,7 +55,7 @@ pub enum SystemTableLookupError {
 
 /// The reserved catalog wins over the catalog-local information schema.
 pub fn is_system_table_name(catalog: &str, schema: &str) -> bool {
-    catalog == SYSTEM_CATALOG || schema == novarocks_types::naming::INFORMATION_SCHEMA
+    catalog == SYSTEM_CATALOG || schema == novarocks_catalog_types::naming::INFORMATION_SCHEMA
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

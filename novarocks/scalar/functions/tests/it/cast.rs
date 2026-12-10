@@ -47,7 +47,7 @@ use novarocks_functions::{
         catalogue::builtin_engine_function_catalog, value_conversion::VALUE_CONVERSION_NAME,
     },
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionValueType,
     PureCompileControl, SemanticParameters, ValueLogicalType,
@@ -161,7 +161,7 @@ mod standard_conversion {
         INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE,
     };
     use novarocks_functions::{DataFailureReason, PreparedCastRecipe};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterKind, CharacterType, TrinoCastMode, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -550,7 +550,7 @@ mod standard_conversion {
     fn casts_timestamp_array_through_the_original_temporal_text_formatter() {
         use arrow_array::{ListArray, TimestampMicrosecondArray};
         use arrow_buffer::{NullBuffer, OffsetBuffer};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalPrecision, TemporalType, list_value_type_with_construction,
         };
 
@@ -713,7 +713,7 @@ mod standard_conversion {
     #[test]
     fn casts_canonicalize_char_and_comparison_orders_with_space_fill() {
         use novarocks_functions::PreparedComparisonRecipe;
-        use novarocks_type_contract::ComparisonOperator;
+        use novarocks_scalar_types::ComparisonOperator;
 
         let control = LargeIntConversionControl;
         let varchar = text(CharacterKind::Varchar, 3, false);

@@ -1162,6 +1162,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::{AttemptCredentialLeaseCollector, QueryCatalogPin};
+    use novarocks_execution_types::QueryId;
     use novarocks_proto_codec::catalog::CatalogSet;
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
     use novarocks_secret::SecretValue;
@@ -1173,7 +1174,6 @@ mod tests {
         StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
         VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
     };
-    use novarocks_types::QueryId;
 
     fn execution_id() -> QueryExecutionId {
         QueryExecutionId::new(
@@ -2047,7 +2047,8 @@ mod tests {
             );
             let other_execution = QueryExecutionId::new(
                 execution_id().query_id(),
-                novarocks_types::AttemptId::new(execution_id().attempt_id().get() + 1).unwrap(),
+                novarocks_execution_types::AttemptId::new(execution_id().attempt_id().get() + 1)
+                    .unwrap(),
             )
             .unwrap();
             assert!(terminal.verify_storage(other_execution, &original).is_err());

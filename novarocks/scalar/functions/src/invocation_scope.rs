@@ -25,7 +25,7 @@ use crate::{
     Selection,
 };
 use arrow_array::ArrayRef;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvocationInputDomainPolicy {

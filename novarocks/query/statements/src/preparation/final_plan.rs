@@ -72,7 +72,7 @@ impl CompletedPhysicalPlanCandidate {
     /// complete immutable lowering source remains available to later owners.
     pub fn for_program(
         plan: PhysicalPlan,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, FinalPlanCompletionError> {
         validate_candidate_plan(&plan, control)?;
         Ok(Self {
@@ -86,7 +86,7 @@ impl CompletedPhysicalPlanCandidate {
     /// program, including its original aggregate logical-source journal.
     pub fn for_sql_program(
         source: SqlAuthoredPhysicalPlan,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, FinalPlanCompletionError> {
         Self::try_new_sql(source, SqlDisplayIntent::Execute, Box::default(), control)
     }
@@ -95,7 +95,7 @@ impl CompletedPhysicalPlanCandidate {
         source: SqlAuthoredPhysicalPlan,
         display_intent: SqlDisplayIntent,
         display_annotations: Box<[SqlDisplayAnnotation]>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, FinalPlanCompletionError> {
         validate_candidate_plan(source.plan(), control)?;
         Ok(Self {
@@ -219,7 +219,7 @@ impl CompletedPhysicalPlanCandidate {
 
 fn validate_candidate_plan(
     plan: &PhysicalPlan,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), FinalPlanCompletionError> {
     validate_plan_observed(plan, control).map_err(|error| match error {
         PlanConstructionError::Constants(ConstantReferenceError::Control(error)) => {
@@ -534,7 +534,7 @@ pub enum FinalPlanCompletionError {
     },
     /// The original typed domain cause, without reclassifying its fact.
     Source {
-        source: novarocks_execution_contract::failure::SharedFailureCause,
+        source: novarocks_execution_types::failure::SharedFailureCause,
     },
     /// A statement the analyzer rejected, kept as the analyzer stated it.
     ///
@@ -602,7 +602,7 @@ fn access_error(error: FinalPlanAccessError) -> FinalPlanCompletionError {
 
 fn governance_error(error: novarocks_workload_control::WorkError) -> FinalPlanCompletionError {
     FinalPlanCompletionError::Source {
-        source: novarocks_execution_contract::failure::SharedFailureCause::from_static_detail(
+        source: novarocks_execution_types::failure::SharedFailureCause::from_static_detail(
             error,
             "final plan original workload operation refused",
         ),
@@ -682,15 +682,15 @@ mod tests {
     fn actual_constant_limit_keeps_the_same_source_through_completion() {
         use arrow::array::{Array, Int64Array};
         use arrow::datatypes::{DataType, Field};
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection, domain};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection, domain};
         use novarocks_physical_plan::{ConstantError, ConstantPool, ValueType};
         use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
         let source = ConstantPool::try_new(
             Arc::new(Field::new("value", DataType::Int64, false)),
             ValueType::new(DataType::Int64, false),
             Int64Array::from(vec![1, 2]).to_data(),
-            novarocks_constant_contract::ConstantValidation::bounded(
-                novarocks_constant_contract::ConstantPolicy {
+            novarocks_constant_types::ConstantValidation::bounded(
+                novarocks_constant_types::ConstantPolicy {
                     max_rows: 1,
                     max_array_nodes: 8,
                     max_logical_elements: 8,
@@ -703,7 +703,7 @@ mod tests {
                     max_library_validation_bytes: 1 << 20,
                 },
             ),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &SqlCompileControl::unbounded(),
         )
         .unwrap_err();
@@ -813,7 +813,7 @@ mod tests {
     async fn cancelled_root_keeps_original_work_cause_through_final_plan_completion() {
         use crate::cancellation::QueryCancellationView;
         use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
-        use novarocks_execution_contract::failure::FailureEvidence;
+        use novarocks_execution_types::failure::FailureEvidence;
         use novarocks_workload_control::{CancellationReason, WorkError};
 
         let source = Arc::new(NoFactSource {
@@ -958,7 +958,7 @@ mod tests {
 
     #[tokio::test]
     async fn program_publication_rechecks_selected_sources_under_every_original_refusal() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Control {
             events: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
             refusal: Option<(usize, CompileControlError)>,
@@ -1251,10 +1251,10 @@ mod tests {
 
     #[tokio::test]
     async fn completion_driver_preserves_catalog_analysis_and_original_source_refusals() {
-        use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
+        use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
         for original in [
             SqlCompileError::Cancelled,
             SqlCompileError::DeadlineExceeded,

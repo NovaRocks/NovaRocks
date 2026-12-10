@@ -21,7 +21,7 @@ mod current_covered_recovery;
 use super::*;
 use crate::task_execution::protocol_facts::AttemptProtocolFactsReceiver;
 use novarocks_attempt::publication::{ProtocolPublication, ProtocolTaskChange};
-use novarocks_execution_contract::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
+use novarocks_execution_types::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_query::api::PlanSeal;
 use novarocks_result_types::PerKind;
@@ -163,7 +163,7 @@ fn protocol_publication_preserves_typed_error_without_readmodel_mutation() {
     let foreign = TaskIdentity::new(
         root.query_execution_id(),
         root.stage_id(),
-        novarocks_types::TaskId::new(u32::MAX).unwrap(),
+        novarocks_execution_types::TaskId::new(u32::MAX).unwrap(),
         root.worker_process_id(),
     );
     let result = record.publish(
@@ -251,6 +251,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             AttemptInput, ExecutorFact, ObservationEvent, ObservationFact, ObservationFailure,
         },
     };
+    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_control_runtime::{
         actor::{ActorConfig, ActorStep},
         actor_turn::ActorRuntime,
@@ -271,12 +272,11 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
     use novarocks_coordination_types::{
         AttemptActionId, AttemptRequestToken, LogicalToAttempt, LogicalToAttemptBody,
     };
-    use novarocks_execution_contract::ParticipationRef;
+    use novarocks_execution_types::ParticipationRef;
     use novarocks_logical_execution::{
         LogicalActionId,
         effect::{LogicalEffect, LogicalEffectBody},
     };
-    use novarocks_types::CoordinatorProcessId;
     use std::{
         future::ready,
         num::NonZeroU64,

@@ -22,7 +22,7 @@ use arrow_array::{
     ListArray, StringArray, StringViewArray, StructArray, types::Int32Type,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
 use std::convert::Infallible;
@@ -403,7 +403,7 @@ fn assignment_plan(
     input: &TypedValueBinding,
     storage: &TypedValueBinding,
 ) -> Result<HydratePlan, ValueFailure<Infallible>> {
-    let proof = novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+    let proof = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
         original.borrowed(),
         input.borrowed(),
         Some(storage.borrowed()),
@@ -565,7 +565,7 @@ fn licensed_fixed_assignment_keeps_caller_refusal_and_source_custody() {
     let original = binding(DataType::FixedSizeBinary(4), false);
     let input = binding(DataType::Binary, false);
     let storage = binding(DataType::FixedSizeBinary(8), false);
-    let proof = novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+    let proof = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
         original.borrowed(),
         input.borrowed(),
         Some(storage.borrowed()),
@@ -784,7 +784,7 @@ fn licensed_view_assignment_keeps_dictionary_nulls_and_borrows_live_long_values(
 fn licensed_view_assignment_does_not_license_fixed_to_binary_view() {
     let fixed = binding(DataType::FixedSizeBinary(4), false);
     let input = binding(DataType::BinaryView, false);
-    let proof = novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+    let proof = novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
         fixed.borrowed(),
         input.borrowed(),
         Some(fixed.borrowed()),

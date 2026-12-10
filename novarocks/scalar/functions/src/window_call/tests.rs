@@ -24,7 +24,7 @@ use crate::{
 };
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, FunctionFailureBehavior, FunctionNullBehavior, FunctionVolatility,
     ObservableEffects, SemanticParameters, WindowFrameExclusion,
@@ -49,7 +49,7 @@ struct CompileControl {
 impl PureCompileControl for CompileControl {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert_eq!(phase, CompilePhase::FunctionSpecialization);
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         self.work.lock().unwrap().push(units);
         if (!self.positive_only || units > 0)
             && let Some(failure) = self.failure.clone()
@@ -115,7 +115,7 @@ impl Fixture {
                     "fixture/window-contract/exact-logical-signature",
                 )
                 .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -125,7 +125,7 @@ impl Fixture {
                 aggregate: (kind == FunctionKind::Aggregate && order.is_empty()).then(|| {
                     AggregateBindingSelection {
                         state_argument_contract:
-                            novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                            novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                         intermediate_type: i64_type(false),
                         state_format: AggregateStateFormatIdentity::try_new(
                             "fixture/window-contract/state-v1",
@@ -162,8 +162,8 @@ impl Fixture {
     }
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
-            context: (novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(0),
+            context: (novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(0),
             ))
             .into(),
             argument_uses: crate::CallArgumentUses::SelectedChannels(&self.argument_uses),

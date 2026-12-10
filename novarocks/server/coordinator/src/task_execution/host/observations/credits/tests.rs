@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::transaction::{RuntimeLedger, ScopeHandle};
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
@@ -23,9 +24,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     num::NonZeroU64,
     sync::atomic::{AtomicUsize, Ordering},

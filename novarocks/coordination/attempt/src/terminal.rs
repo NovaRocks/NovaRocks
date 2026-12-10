@@ -25,20 +25,20 @@ use crate::{
     failure::AttemptFailure,
     input::MembershipObservation,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptRequestToken, AttemptStopReason, MonotonicInstant, SelectedTaskTermination,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationKind, OperationOutcome, ParticipationRef, TaskOperationId,
 };
-use novarocks_types::WorkerProcessId;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PreReadyObservation {
     Unknown(WorkerProcessId),
     RejectedIdentity {
-        task: Option<novarocks_execution_contract::TaskIdentity>,
+        task: Option<novarocks_execution_types::TaskIdentity>,
         participation: ParticipationRef,
         operation: TaskOperationId,
         kind: OperationKind,
@@ -263,7 +263,7 @@ impl TerminalController {
         self.record(failure, None)
     }
     fn refusal(error: &TaskExecutionError) -> Option<PreReadyObservation> {
-        use novarocks_execution_contract::operation::OperationResult;
+        use novarocks_execution_types::operation::OperationResult;
         match error {
             TaskExecutionError::PreReadyEstablishRejected {
                 participation,
@@ -779,7 +779,7 @@ mod tests {
         ids::{IdSeed, OperationIds},
     };
     use novarocks_coordination_types::AttemptFailureClass;
-    use novarocks_execution_contract::{AbortCause, TerminationDetail, operation::OperationResult};
+    use novarocks_execution_types::{AbortCause, TerminationDetail, operation::OperationResult};
     use std::num::NonZeroU64;
     fn now(ms: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_millis(ms))

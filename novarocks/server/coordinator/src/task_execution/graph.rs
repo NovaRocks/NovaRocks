@@ -29,14 +29,14 @@ use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::PlacementAssignment;
 use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
 use novarocks_attempt::start::{FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::task_execution::{
     ExchangeEdgeId, ParticipationRef, PlanNodeId, TaskIdentity,
 };
+use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::UniqueId;
-use novarocks_types::identity::{QueryExecutionId, StageId, TaskId};
 
 use super::creation::{
     AttemptTopology, EdgeDestination, EdgeProducer, PricedTaskCreation, SharedEdge,
@@ -216,7 +216,7 @@ impl TaskNode {
 #[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StageNode {
-    stage: novarocks_execution_contract::StageRef,
+    stage: novarocks_execution_types::StageRef,
     #[cfg(test)]
     fragment_id: FragmentId,
     #[cfg(test)]
@@ -248,7 +248,7 @@ pub struct EdgeNode {
     producer_stage: StageId,
     consumer_stage: StageId,
     destination_node_id: FragmentNodeId,
-    delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     producers: Vec<TaskIdentity>,
     destinations: Vec<TaskIdentity>,
 }
@@ -271,7 +271,7 @@ impl EdgeNode {
         self.destination_node_id
     }
 
-    pub const fn delivery(&self) -> novarocks_execution_contract::ExchangeDeliveryRequirement {
+    pub const fn delivery(&self) -> novarocks_execution_types::ExchangeDeliveryRequirement {
         self.delivery
     }
 
@@ -871,10 +871,7 @@ pub(crate) fn build_task_graph_from_manifest(
             (
                 stage_id,
                 StageNode {
-                    stage: novarocks_execution_contract::StageRef::new(
-                        manifest.execution(),
-                        stage_id,
-                    ),
+                    stage: novarocks_execution_types::StageRef::new(manifest.execution(), stage_id),
                     #[cfg(test)]
                     fragment_id: stage_fragments[&stage_id],
                     #[cfg(test)]

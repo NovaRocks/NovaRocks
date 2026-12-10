@@ -194,7 +194,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
         KeyedDocumentObservationRequest, aggregate_state_create_documents,
         aggregate_state_table_name,
     };
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let storage =
         crate::document_storage::observation::table_object_id(fixture.table.metadata()).unwrap();
@@ -1826,7 +1826,7 @@ async fn compact_row_delta_publishes_equality_files_with_inherited_sequence() {
                 equality_fields: vec![
                     ConnectorWriteFieldRequest::try_new_typed(
                         Field::new("id", DataType::Int64, false),
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                     )
                     .unwrap(),
                 ],

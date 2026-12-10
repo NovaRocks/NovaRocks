@@ -105,9 +105,9 @@ impl<A> ReadAccessSink<A> {
     /// input/result owner; this fact grants no capacity or access authority.
     pub fn known_source_layouts() -> Result<
         [std::alloc::Layout; 2],
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+        use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
         let mutex_backing = if cfg!(all(target_os = "macos", target_pointer_width = "64")) {
             // Same pinned platform mutex policy as the original QA Source.
             std::alloc::Layout::from_size_align(64, 8)

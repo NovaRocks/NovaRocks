@@ -31,12 +31,12 @@ use novarocks_functions::selected_copy::{
     CopyConstructionError, preflight_arrow_node_structure_construction,
 };
 use novarocks_query::system_tables::SystemTableError;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_sql::system_table::SystemTableDeclaration;
-use novarocks_type_contract::owned_resources::layout::arc_layout;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_sql::system_table::SystemTableDeclaration;
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure,
     build::{ValueBuilder, WriteFailure},

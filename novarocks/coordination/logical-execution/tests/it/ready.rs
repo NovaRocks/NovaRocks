@@ -253,13 +253,13 @@ fn original_task_failure() -> novarocks_coordination_types::ExecutionFailure {
     use novarocks_coordination_types::{
         ExecutionFailure, ExecutionFailureInput, SelectedTaskTermination,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
     };
     let producer = TaskIdentity::new(
         activation(1).execution(),
-        novarocks_types::StageId::new(2).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(2).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         root(1).worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
@@ -315,7 +315,7 @@ fn queued_authoritative_root_failure_prevents_the_ready_cut_and_keeps_exact_task
     use novarocks_coordination_types::{
         AttemptRootFailure, AttemptRootProjection, SelectedTaskTermination,
     };
-    use novarocks_execution_contract::{TaskFailure, TerminationDetail};
+    use novarocks_execution_types::{TaskFailure, TerminationDetail};
     let mut f = decoded();
     let request = proposal(&mut f);
     seal_reply_without_driving(&mut f);

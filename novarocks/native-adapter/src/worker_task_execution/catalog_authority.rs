@@ -21,10 +21,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureProjection, FailureReason, domain,
 };
-use novarocks_execution_contract::{CatalogManagementMode, CodecOwnedContent, TaskFailureCategory};
+use novarocks_execution_types::{CatalogManagementMode, CodecOwnedContent, TaskFailureCategory};
 use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
 use novarocks_spi::connector::{
@@ -157,7 +157,7 @@ impl FailureProjection for CatalogAuthorityFailure {
             ) => {
                 return FailureFact::new(
                     FailureClass::Dependency,
-                    novarocks_execution_contract::descriptor::CATALOG_NOT_AVAILABLE_REASON,
+                    novarocks_execution_types::descriptor::CATALOG_NOT_AVAILABLE_REASON,
                 );
             }
             Self::Carrier => 9016,

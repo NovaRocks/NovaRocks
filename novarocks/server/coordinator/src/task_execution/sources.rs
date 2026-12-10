@@ -32,13 +32,14 @@ use novarocks_execution::task_execution::domain::{
 };
 use novarocks_execution::task_execution::identity::ParticipationRef;
 use novarocks_execution::task_execution::operation::CredentialUpdate;
-use novarocks_execution_contract::CatalogManagementMode;
+use novarocks_execution_types::CatalogManagementMode;
 use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
 use novarocks_spi::connector::{
     CatalogHandle, CredentialLeaseDescriptor, DevMemoryCatalogDefinition,
 };
 
+use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
 use novarocks_proto::catalog::CatalogSet;
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
@@ -47,7 +48,6 @@ use novarocks_task_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, Wire
 use novarocks_task_codec::operation::{
     ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
-use novarocks_types::identity::WorkerProcessId;
 
 use crate::query_execution::artifact::FragmentId;
 
@@ -432,10 +432,10 @@ mod tests {
 
     use std::num::NonZeroUsize;
 
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_physical_plan::PipelineDopDomain;
-    use novarocks_types::UniqueId;
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
 
     use crate::query_execution::artifact::PlacementAssignment;
     use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
@@ -539,7 +539,7 @@ mod tests {
         }
         let manifest = TaskManifestBinding::protocol_fixture_for_test(
             execution_id(),
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
             &schedule,
             &[],
             &processes,
@@ -618,9 +618,9 @@ mod tests {
 
     #[test]
     fn each_backend_establishes_its_own_filter_contribution() {
+        use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
         use novarocks_execution::task_execution::identity::ParticipationRef;
         use novarocks_task_codec::domain::stored_message;
-        use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 
         use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 
@@ -684,13 +684,13 @@ mod tests {
 
     #[test]
     fn managed_establish_announces_only_its_catalogs_and_descriptor_owners() {
+        use novarocks_cluster_types::CoordinatorProcessId;
         use novarocks_proto::catalog::{self, participation_catalog_assignment::Mode};
         use novarocks_spi::connector::{
             CatalogVersion, ConnectorInstanceId, CredentialLeaseId, CredentialLeaseProvider,
             StorageAccessDomainId, StorageCredentialScopePrefix,
         };
         use novarocks_task_codec::domain::{stored_credential, stored_message};
-        use novarocks_types::CoordinatorProcessId;
 
         let handle = |name| {
             CatalogHandle::new(
@@ -774,8 +774,8 @@ mod tests {
 
     #[test]
     fn the_credential_domain_is_frozen_into_every_establish() {
+        use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
         use novarocks_execution::task_execution::identity::ParticipationRef;
-        use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 
         use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 

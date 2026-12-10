@@ -401,7 +401,7 @@ pub(crate) fn field_value(
     field: &NestedField,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<
-    novarocks_type_contract::FunctionValueType,
+    novarocks_scalar_types::FunctionValueType,
     novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
 > {
     Ok(

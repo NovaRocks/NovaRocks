@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_contract::ConnectorEnvelopeHeader;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
@@ -60,14 +60,14 @@ pub enum BindingRequirement {
     },
     ExchangeInput {
         role: crate::ProgramOutputRole,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
         order: crate::ExchangeInputOrder,
         node: ProgramNodeId,
         layout: StaticLayout,
     },
     ExchangeOutput {
         role: crate::ProgramOutputRole,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
         branch: usize,
         layout: StaticLayout,
     },

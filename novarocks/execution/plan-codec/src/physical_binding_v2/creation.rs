@@ -18,7 +18,7 @@
 //! One construction body for explicit pure authors and original host creators.
 use super::BindingCodecError as Error;
 use crate::host_projection_v2::ProjectionFailure;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, CompileCheckpoints, CompileControlError, FunctionId,
     FunctionIdentityError, FunctionOverloadId, TypedFact, TypedFactSlice, ValueSchemaCreationScope,
     ValueTypeStorageLifetime, owned_resources::layout::LayoutResourceError,

@@ -17,6 +17,7 @@
 //! Actual public SQL DML optimization, Writer statistics and final publication.
 //! This fixture never constructs a replacement PhysicalPlan or state route.
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_functions::{
     AggregateBindingSelection, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionKind,
@@ -24,6 +25,7 @@ use novarocks_functions::{
 };
 use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersionId};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 use novarocks_spi::connector::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
@@ -43,8 +45,6 @@ use novarocks_sql::planning::dml::{
     DmlStatisticsSnapshot, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
     DmlWriteTargetField, compile_final_connector_write_plan,
 };
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
-use novarocks_types::schema::ColumnDef;
 use std::sync::Arc;
 
 fn writer_function_catalogues() -> (EngineFunctionCatalog, Arc<PureEngineFunctionCatalog>) {
@@ -547,7 +547,7 @@ fn wide_collect_true_actual_theta_plan_freezes_with_production_limits() {
         encode_fragment_package,
     };
     use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     use prost::Message;
     use std::collections::BTreeMap;
 

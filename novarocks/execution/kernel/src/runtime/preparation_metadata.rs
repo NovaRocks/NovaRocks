@@ -56,7 +56,7 @@ pub trait CompiledSchemaMetadataScope {
 pub enum PreparationMetadataFailure {
     MissingCompiledSite,
     SchemaRequest(crate::exec::chunk::CompiledSchemaRequestFailure),
-    Request(novarocks_type_contract::MetadataRequestError),
+    Request(novarocks_scalar_types::MetadataRequestError),
     Host(super::preparation_memory::PreparationMemoryRefusal),
 }
 impl PreparationMetadataFailure {

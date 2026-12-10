@@ -28,7 +28,7 @@ use novarocks_control_runtime::{
     coalescing_input::{CoalescingInput, Merge},
 };
 use novarocks_control_runtime_core::identity::{InputId, ScopeId};
-use novarocks_execution_contract::{ParticipationRef, RuntimeEndpoint};
+use novarocks_execution_types::{ParticipationRef, RuntimeEndpoint};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationPort,
     WorkerTopologyError,
@@ -542,6 +542,7 @@ fn start_membership_service(
 mod tests {
     use super::*;
     use crate::control_runtime::actor::TestActor;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::{
         actor::{ActorConfig, ActorStep},
         actor_turn::ActorRuntime,
@@ -552,9 +553,7 @@ mod tests {
         identity::{ActorId, Generation, Tick},
         mailbox::{InputClass, InputEnvelope},
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     struct Recorder(Arc<Mutex<Vec<MembershipView>>>);
     impl TestActor for Recorder {

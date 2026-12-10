@@ -23,7 +23,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
     FunctionInstanceState, FunctionNullBehavior, PureCompileControl, SemanticParameters,
@@ -94,9 +94,9 @@ fn compile_causes() -> [CompileControlError; 3] {
         CompileControlError::ResourceExhausted,
     ]
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(0),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(0),
     )
 }
 struct Fixture {
@@ -353,9 +353,8 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
     revised[0] = revised[0]
         .with_nullable(false)
         .expect("valid function nullability declaration");
-    *results = novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
-        revised.into_boxed_slice(),
-    );
+    *results =
+        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(revised.into_boxed_slice());
     let forged = Arc::new(forged);
     let mut bad_input = fixture.input();
     bad_input.selected = forged.as_ref();
@@ -686,7 +685,7 @@ fn explicit_dictionary_plain_ingress_and_nested_values_keep_padding_semantics() 
         plain.iter().collect::<Vec<_>>(),
         [Some("first"), None, Some("second")]
     );
-    assert!(novarocks_type_contract::arrow_data_types_exact(
+    assert!(novarocks_scalar_types::arrow_data_types_exact(
         result.columns[1].data_type(),
         kernel.contract().result_types()[1].data_type()
     ));
@@ -769,7 +768,7 @@ fn union_padding_passes_full_page_contract_while_run_encoded_input_is_refused() 
             .unwrap(),
     );
     for (index, column) in output.columns.iter().enumerate() {
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             column.data_type(),
             kernel.contract().result_types()[index].data_type()
         ));

@@ -21,15 +21,15 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContractViolation,
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
-use novarocks_execution_contract::failure::SharedFailureCause;
+use novarocks_execution_types::failure::SharedFailureCause;
 use novarocks_memory::{Account, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
-use novarocks_types::UniqueId;
 
 use crate::RuntimeFilterContractError;
 
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn m03b_rf_work_rejection_keeps_the_original_capacity_error() {
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
         use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
         use std::alloc::{GlobalAlloc, Layout, System};

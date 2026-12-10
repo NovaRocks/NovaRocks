@@ -32,15 +32,12 @@ use arrow::{
 use novarocks_execution::runtime::{
     execution_runtime::ExecutionRuntime, query_memory::QueryMemoryBinding,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_functions::FunctionValueType;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_memory::{
     AuthorityConfig, ExternalRef, MemoryAuthority,
     lane::{RecordRef, global_store},
-};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
 };
 use std::{num::NonZeroU64, sync::Arc};
 

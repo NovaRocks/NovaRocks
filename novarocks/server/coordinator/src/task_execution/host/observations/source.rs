@@ -25,7 +25,7 @@ use super::{
 };
 use novarocks_attempt::input::ReadProgressSnapshot;
 use novarocks_coordination_types::LogicalToAttempt;
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},

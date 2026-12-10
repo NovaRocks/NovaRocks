@@ -32,7 +32,7 @@ use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
     identity::DimensionId,
 };
-use novarocks_type_contract::owned_resources::{btree::node_layout, layout::arc_layout};
+use novarocks_scalar_types::owned_resources::{btree::node_layout, layout::arc_layout};
 use std::{
     alloc::Layout,
     num::NonZeroUsize,

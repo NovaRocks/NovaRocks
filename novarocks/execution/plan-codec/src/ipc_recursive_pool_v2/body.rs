@@ -28,7 +28,7 @@ use crate::{
     physical_type_v2::TypeCodecError,
 };
 use arrow::array::ArrayData;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 pub(super) fn emit(
     data: &ArrayData,

@@ -2,9 +2,9 @@
 too-many-arguments-threshold = 10
 disallowed-methods = [
     { path = "tokio::runtime::LocalRuntime::spawn_blocking", reason = "Query work starts only through a credentialed entry or a service carrier; see ADR-0218.", allow-invalid = true },
-    { path = "novarocks_types::identity::WorkerProcessId::new_v7", reason = "Identifiers are explicit driver inputs." },
-    { path = "novarocks_types::identity::CoordinatorProcessId::new_v7", reason = "Identifiers are explicit driver inputs." },
-    { path = "novarocks_execution_contract::identity::TaskOperationId::new_v7", reason = "Identifiers are explicit driver inputs." },
+    { path = "novarocks_cluster_types::WorkerProcessId::new_v7", reason = "Identifiers are explicit driver inputs." },
+    { path = "novarocks_cluster_types::CoordinatorProcessId::new_v7", reason = "Identifiers are explicit driver inputs." },
+    { path = "novarocks_execution_types::identity::TaskOperationId::new_v7", reason = "Identifiers are explicit driver inputs." },
     { path = "std::env::var_os", reason = "Pure control state receives environment facts from its driver." },
     { path = "std::env::vars", reason = "Pure control state receives environment facts from its driver." },
     { path = "std::env::vars_os", reason = "Pure control state receives environment facts from its driver." },

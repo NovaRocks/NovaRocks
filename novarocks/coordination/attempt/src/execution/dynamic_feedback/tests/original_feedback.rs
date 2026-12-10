@@ -21,7 +21,7 @@
 use super::*;
 use crate::error::TaskExecutionError;
 use crate::graph::TaskGraph;
-use novarocks_types::TaskId;
+use novarocks_execution_types::TaskId;
 
 fn same_backend_tasks() -> (QueryTaskExecution, TaskIdentity, TaskIdentity) {
     let (mut frozen, _) = crate::test_support::frozen_graph_with_strict_input(false);

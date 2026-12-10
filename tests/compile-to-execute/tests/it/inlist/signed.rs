@@ -33,7 +33,7 @@ use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_sql_testkit::{installed_builtin_owner_catalogue, signed_inlist_source};
 use novarocks_test_compile_to_execute::programs::{compiled_signed_inlist_root, membership_use};
 
-use novarocks_type_contract::ControlShape;
+use novarocks_scalar_types::ControlShape;
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {
@@ -141,8 +141,8 @@ fn inlist_signed_actual_all_widths_value_truthonly_null_sparse_sliced_empty() {
                 panic!("selected membership owner")
             };
             let [
-                novarocks_type_contract::FunctionArgumentType::Value(probe),
-                novarocks_type_contract::FunctionArgumentType::CandidateGroup { element_type },
+                novarocks_scalar_types::FunctionArgumentType::Value(probe),
+                novarocks_scalar_types::FunctionArgumentType::CandidateGroup { element_type },
             ] = prepared.call().selected().argument_types.as_ref()
             else {
                 panic!("exact two logical arguments")
@@ -342,11 +342,11 @@ fn inlist_signed_actual_match_or_null_candidate_keeps_required_case_child_error_
             );
             assert_eq!(
                 case_use.context.demand,
-                novarocks_type_contract::EvaluationDemand::Value
+                novarocks_scalar_types::EvaluationDemand::Value
             );
             assert_eq!(
                 flow.regions()[&case_use.context.region].guard.unwrap().kind,
-                novarocks_type_contract::GuardKind::CandidateAfterSource { ordinal: 1 }
+                novarocks_scalar_types::GuardKind::CandidateAfterSource { ordinal: 1 }
             );
             let definition = unit.definitions().node(membership.definition).unwrap();
             let StaticExprKind::BoundCall { args, .. } = definition.kind() else {

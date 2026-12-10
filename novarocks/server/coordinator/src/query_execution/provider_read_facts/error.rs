@@ -118,7 +118,7 @@ impl ProviderReadError {
         match self {
             Self::Connector { error, .. } => Ok(original(error)),
             Self::Codec { error, .. } => {
-                if let Some(novarocks_type_contract::CompileControlError::Source(source)) =
+                if let Some(novarocks_scalar_types::CompileControlError::Source(source)) =
                     error.compile_control_error()
                 {
                     Ok(source.clone())
@@ -233,9 +233,9 @@ mod tests {
         assert_eq!(typed.fact(), Some(expected));
         assert_eq!(typed.into_original_cause().unwrap(), original);
 
-        let codec = ConnectorCodecError::from(
-            novarocks_type_contract::CompileControlError::Source(original.clone()),
-        );
+        let codec = ConnectorCodecError::from(novarocks_scalar_types::CompileControlError::Source(
+            original.clone(),
+        ));
         assert_eq!(
             ProviderReadError::from(codec)
                 .into_original_cause()
@@ -248,7 +248,7 @@ mod tests {
     fn cpu_result_retains_complete_selected_input_and_typed_admission_evidence() {
         let execution = ExecutionFailureInput::new(
             QueryFailureReason::BlockingQueueFull.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating("original CPU queue refusal"),
+            novarocks_execution_types::SafeDetail::truncating("original CPU queue refusal"),
             ExecutionFailureSite::Coordinator,
         );
         // The selected execution fact is authoritative even if an independently

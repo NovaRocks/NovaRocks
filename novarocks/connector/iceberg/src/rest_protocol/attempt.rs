@@ -780,8 +780,8 @@ mod typed_cause_tests {
     #[test]
     fn private_attempt_debug_keeps_steps_but_never_formats_original_details() {
         let original = novarocks_spi::connector::ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::from_domain(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            novarocks_scalar_types::CompileControlError::from_domain(
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             ),
         )
         .map_message(|_| "private-secret-url-header-body".to_string());

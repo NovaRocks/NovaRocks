@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 /// The stable output-slot order for one lowered execution subtree.
 ///
@@ -71,7 +71,7 @@ impl SlotLayout {
 #[cfg(test)]
 mod tests {
     use super::SlotLayout;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     #[test]
     fn preserves_first_slot_order_and_lookup() {

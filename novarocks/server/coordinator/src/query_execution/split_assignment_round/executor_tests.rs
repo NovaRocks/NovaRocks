@@ -27,6 +27,7 @@ use novarocks_attempt::{
     publication::SplitDiagnosticObservation,
     start::PayloadRef,
 };
+use novarocks_cluster_types::UniqueId;
 use novarocks_control_runtime::{
     actor::{Actor, ActorConfig, ActorStep},
     actor_turn::ActorRuntime,
@@ -45,12 +46,12 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
+use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_spi::connector::read_stack::{
     ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
     ConnectorSplitBatch,
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorReadWireEncoder};
-use novarocks_types::{AttemptId, QueryId, UniqueId};
 use std::{
     num::NonZeroU64,
     sync::{

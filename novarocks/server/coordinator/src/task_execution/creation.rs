@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
@@ -46,12 +47,11 @@ use novarocks_execution::task_execution::{
     ExchangeTopology, FrozenBytes, OperationEnvelope, ParticipationRef, PlanNodeId, TaskDescriptor,
     TaskIdentity,
 };
-use novarocks_execution_contract::task_execution::descriptor::InboundExchangeIndex;
+use novarocks_execution_types::task_execution::descriptor::InboundExchangeIndex;
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_spi::connector::CatalogHandle;
 use novarocks_task_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
-use novarocks_types::UniqueId;
 use prost::Message;
 
 use super::error::TaskExecutionError;
@@ -117,7 +117,7 @@ pub(crate) struct SharedEdge {
     edge_id: ExchangeEdgeId,
     destination_node_id: FragmentNodeId,
     partitioning: DataStreamPartitionType,
-    delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     sender_count: NonZeroU32,
     producers: Box<[EdgeProducer]>,
     producer_ordinals: HashMap<TaskIdentity, u32>,
@@ -129,7 +129,7 @@ impl SharedEdge {
         edge_id: ExchangeEdgeId,
         destination_node_id: FragmentNodeId,
         partitioning: DataStreamPartitionType,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
         sender_count: NonZeroU32,
         producers: Vec<EdgeProducer>,
         destinations: Vec<EdgeDestination>,
@@ -968,6 +968,8 @@ pub(crate) mod tests {
     use std::num::{NonZeroU32, NonZeroUsize};
     use std::sync::Arc;
 
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution::exec::fragment::program::FragmentNodeId;
     use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
@@ -975,14 +977,10 @@ pub(crate) mod tests {
         ExchangeEdgeId, OperationEnvelope, OperationKind, ParticipationRef, TaskIdentity,
         TaskOperationId,
     };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_physical_plan::PipelineDopDomain;
     use novarocks_proto::novarocks as proto;
     use novarocks_task_codec::operation::encode_create_task;
-    use novarocks_types::UniqueId;
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
     use prost::Message;
 
     use super::*;
@@ -1034,7 +1032,7 @@ pub(crate) mod tests {
                 novarocks_physical_plan::EdgeId::new(0),
                 2,
                 20,
-                novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             )),
             0,
         )
@@ -1066,7 +1064,7 @@ pub(crate) mod tests {
             ExchangeEdgeId::new(1).expect("nonzero edge"),
             FragmentNodeId::new(20),
             DataStreamPartitionType::HashPartitioned,
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             NonZeroU32::new(width).expect("nonzero"),
             producers
                 .iter()
@@ -1097,7 +1095,7 @@ pub(crate) mod tests {
 
     #[test]
     fn position_shard_roster_follows_the_whole_inbound_sender_union() {
-        use novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain;
+        use novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
 
         let fixture = fixture();
         let original = fixture.topology.edges.values().next().unwrap();
@@ -1157,7 +1155,7 @@ pub(crate) mod tests {
         let fixture = fixture();
         let seed = |shards| {
             let mut edge = fixture.topology.edges.values().next().unwrap().clone();
-            edge.delivery = novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain;
+            edge.delivery = novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
             let receiver = &edge.destinations[0];
             let (identity, task_key) = (receiver.task, receiver.task_key);
             if shards {
@@ -1222,17 +1220,17 @@ pub(crate) mod tests {
     fn inbound_preserves_must_drain_and_rejects_mixed_delivery() {
         let fixture = fixture();
         let mut edge = fixture.topology.edges.values().next().unwrap().clone();
-        edge.delivery = novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain;
+        edge.delivery = novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
         let first_id = edge.edge_id;
         let node = edge.destination_node_id;
         let mut topology = AttemptTopology::try_new(vec![edge.clone()], &[]).unwrap();
         let input = topology.inbound(node, &[first_id]).unwrap();
         assert_eq!(
             input.delivery(),
-            novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+            novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
         );
         edge.edge_id = ExchangeEdgeId::new(2).unwrap();
-        edge.delivery = novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven;
+        edge.delivery = novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven;
         let second_id = edge.edge_id;
         topology.edges.insert(second_id, edge);
         let error = topology.inbound(node, &[first_id, second_id]).unwrap_err();

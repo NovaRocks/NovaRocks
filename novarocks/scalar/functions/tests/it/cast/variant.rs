@@ -21,7 +21,7 @@ use arrow_schema::DataType;
 use novarocks_functions::{
     CastPrepareError, DataFailureReason, EvaluatedArgument, PreparedCastRecipe, Selection,
 };
-use novarocks_type_contract::{FunctionValueType, TrinoCastMode, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, TrinoCastMode, ValueLogicalType};
 use std::sync::Arc;
 
 #[test]

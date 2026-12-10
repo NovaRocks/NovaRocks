@@ -22,7 +22,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationRegionId,
     ExpressionEffects, FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
@@ -102,7 +102,7 @@ impl Owner {
                 constant: None,
             },
             FunctionArgument::Lambda {
-                parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     Box::from([i64_type(false), i32_type(false)]),
                 ),
                 result_type: result,
@@ -113,7 +113,7 @@ impl Owner {
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/lambda-body/exact-signature")
                     .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -578,7 +578,7 @@ fn successful_nullable_null_mints_no_parent_error_and_truth_only_has_exact_boole
     let selected = Arc::get_mut(&mut owner.selected).unwrap();
     let mut argument_types = selected.argument_types.as_slice().to_vec();
     argument_types[1] = owner.arguments[1].argument_type();
-    selected.argument_types = novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+    selected.argument_types = novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
         argument_types.into_boxed_slice(),
     );
     let body = checked_body(owner.call(), true);
@@ -879,14 +879,14 @@ fn body_context_capture_domain_and_compile_observation_are_exact() {
         FunctionValueType::try_with_logical_type(
             DataType::Int64,
             false,
-            novarocks_type_contract::ValueLogicalType::LargeInt
+            novarocks_scalar_types::ValueLogicalType::LargeInt
         )
         .is_err()
     );
     let different_domain = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),
         false,
-        novarocks_type_contract::ValueLogicalType::LargeInt,
+        novarocks_scalar_types::ValueLogicalType::LargeInt,
     )
     .unwrap();
     let body = LambdaBodyContract::try_new(
@@ -985,7 +985,7 @@ fn higher_order_entry_control_precedes_wrong_kind_or_non_higher_order_rejection(
     owner.arguments.truncate(1);
     owner.uses.truncate(1);
     Arc::get_mut(&mut owner.selected).unwrap().argument_types =
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::from([owner
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::from([owner
             .arguments[0]
             .argument_type()]));
     owner.declaration.argument_control = ArgumentControl::Eager;

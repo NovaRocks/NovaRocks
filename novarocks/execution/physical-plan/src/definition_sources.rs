@@ -18,7 +18,7 @@
 //! Sole source-order borrowed definition visitor, shared with package encoding.
 //! It owns no decoder, binding resolver, runtime capability or capacity grant.
 use crate as p;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 #[derive(Clone, Copy, Debug)]
 pub enum FragmentDefinitionSource<'source> {

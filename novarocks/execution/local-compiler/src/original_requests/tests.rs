@@ -20,7 +20,7 @@ use arrow_array::{Array, Int64Array, new_null_array};
 use arrow_schema::{DataType, Field};
 use novarocks_functions::ConstantPool;
 use novarocks_physical_plan::{ConstantPoolId, ConstantReference, ConstantReferenceError};
-use novarocks_type_contract::{CompilePhase, PureCompileControl, ValueLogicalType};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 
 const PHASE: CompilePhase = CompilePhase::FunctionSpecialization;
@@ -227,7 +227,7 @@ fn original_full_lambda_and_nested_typed_null_retain_fields_and_nominal_types() 
     let pools = pools(&pool);
     let source = request(vec![
         StaticFunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 nested.clone(),
                 large.clone(),
             ])),
@@ -275,7 +275,7 @@ fn original_missing_out_of_bounds_and_full_type_errors_never_become_nonconstant(
     let pools = pools(&pool);
     let missing = request(vec![value(integer(), Some(reference(0, 1)))]);
     assert!(
-        matches!(materialize(&missing, &pools, &Control::default()), Err(ExpressionLoweringError::Reference(ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::MissingPool(id)))) if id == ConstantPoolId::new(0))
+        matches!(materialize(&missing, &pools, &Control::default()), Err(ExpressionLoweringError::Reference(ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::MissingPool(id)))) if id == ConstantPoolId::new(0))
     );
     let out_of_bounds = request(vec![value(integer(), Some(reference(u32::MAX, 3)))]);
     let error = materialize(&out_of_bounds, &pools, &Control::default()).unwrap_err();
@@ -285,7 +285,7 @@ fn original_missing_out_of_bounds_and_full_type_errors_never_become_nonconstant(
         Some(reference(u32::MAX, 1)),
     )]);
     assert!(
-        matches!(materialize(&mismatch, &pools, &Control::default()), Err(ExpressionLoweringError::Reference(ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(actual)))) if actual == reference(u32::MAX, 1))
+        matches!(materialize(&mismatch, &pools, &Control::default()), Err(ExpressionLoweringError::Reference(ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::SourceTypeMismatch(actual)))) if actual == reference(u32::MAX, 1))
     );
     prefixes(&missing, &pools, true);
     prefixes(&mismatch, &pools, true);
@@ -313,7 +313,7 @@ fn original_small_success_ordinary_tail_and_structural_extent_preserve_primary_c
     ));
     assert_eq!(*control.trace.lock().unwrap(), vec![(PHASE, 0)]);
     source.arguments = Box::from([StaticFunctionArgument::Lambda {
-        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             vec![integer(); MAX_CALL_EFFECT_ARGUMENTS + 1].into_boxed_slice(),
         ),
         result_type: integer(),

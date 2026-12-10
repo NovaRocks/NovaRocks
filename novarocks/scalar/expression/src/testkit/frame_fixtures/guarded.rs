@@ -22,7 +22,7 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::ExprKind;
 use novarocks_expression_types::ValueId;
 use novarocks_functions::{
@@ -30,7 +30,7 @@ use novarocks_functions::{
     FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,
     PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, ControlShape, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc};

@@ -35,7 +35,7 @@ use std::sync::Arc;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_physical_plan::{FragmentPackage, PhysicalPlan};
 use novarocks_plan_codec::PhysicalEncodeError;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::submission::SubmissionPlanFacts;

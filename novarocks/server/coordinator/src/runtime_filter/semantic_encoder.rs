@@ -19,8 +19,8 @@ use novarocks_plan_codec::execution_type_table::{
     ExecutionTypeTableLimits,
 };
 use novarocks_proto::{common, plan};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
-use novarocks_type_contract::LARGEINT_BYTE_WIDTH;
+use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use sha2::{Digest, Sha256};
 
 const ORDER_CONTRACT_DOMAIN: &[u8] = b"novarocks.runtime-filter.order-contract";
@@ -436,7 +436,7 @@ mod tests {
         expected: &[novarocks_physical_plan::ValueType],
     ) {
         use novarocks_plan_codec::execution_type_table::decode_execution_type_table_observed;
-        use novarocks_type_contract::ValueTypeStorageLifetime;
+        use novarocks_scalar_types::ValueTypeStorageLifetime;
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
         let table = decode_execution_type_table_observed(
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn membership_encodes_the_complete_zoned_timestamp_declaration() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
             ValueTypeStorageLifetime,
         };
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn standalone_domain_preserves_same_carrier_declarations_and_root_null_guarantees() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         for (carrier, logical) in [
             (DataType::Int32, ValueLogicalType::Physical),
             (DataType::Utf8, ValueLogicalType::Physical),
@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn json_value_is_rejected_as_a_runtime_filter_membership_carrier() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         for nullable in [false, true] {
             let json = FunctionValueType::try_with_logical_type(
                 DataType::LargeBinary,
@@ -718,10 +718,10 @@ mod tests {
             panic!("empty ordered contract must fail");
         };
         assert_eq!(err.kind(), DistributedQueryErrorKind::ContractViolation);
-        let opaque = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+        let opaque = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
             DataType::Binary,
             true,
-            novarocks_type_contract::ValueLogicalType::Hll,
+            novarocks_scalar_types::ValueLogicalType::Hll,
         )
         .expect("complete original opaque declaration");
         let error = encode_logical_domain(RuntimeFilterLogicalDomainFacts::Membership {

@@ -160,7 +160,8 @@ pub(crate) trait TaskUpdateTransport: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{AttemptId, QueryId, UniqueId};
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     struct RecordingTransport {
         observed_request_addresses: std::sync::Mutex<Vec<usize>>,

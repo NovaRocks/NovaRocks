@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_coordination_types::{IdSeed, OperationIds};
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_types::TaskOperationId;
 
 #[test]
 fn monotonic_counter_preserves_timestamp_version_and_variant_across_low_field_carry() {

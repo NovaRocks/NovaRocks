@@ -22,7 +22,7 @@ use novarocks_sql_parser::ast::Query;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_catalog::QueryCatalogService;
-use novarocks_types::naming::normalize_identifier;
+use novarocks_catalog_types::naming::normalize_identifier;
 
 use crate::catalog_application::query_catalog::{CatalogServiceSource, catalog_service_snapshot};
 use crate::query_execution::kernels as domain;
@@ -811,7 +811,7 @@ fn test_request_context(
     test_request_context_with_role(
         current_catalog,
         current_database,
-        novarocks_types::ClusterRole::Coordinator,
+        novarocks_cluster_types::ClusterRole::Coordinator,
     )
 }
 
@@ -823,14 +823,14 @@ fn test_request_context(
 fn test_request_context_with_role(
     current_catalog: Option<&str>,
     current_database: &str,
-    role: novarocks_types::ClusterRole,
+    role: novarocks_cluster_types::ClusterRole,
 ) -> novarocks_query::admitted_query_context::RequestContext {
-    use novarocks_execution_contract::{RuntimeEndpoint, WorkerProcessDescriptor};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
     use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
     use novarocks_query::cancellation::QueryCancellationSource;
     use novarocks_query::request_session::RequestSessionContext;
-    use novarocks_types::WorkerProcessId;
 
     let cancellation = QueryCancellationSource::new();
     RequestContext::new(
@@ -865,16 +865,11 @@ fn test_request_context_with_role(
                             .expect("valid control endpoint"),
                         "test-deployment",
                         "test-build",
-                        novarocks_execution_contract::membership::NodeVersion::try_new(
-                            "novarocks-test",
-                        )
-                        .unwrap(),
+                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
                         4096,
                         Some(
-                            novarocks_execution_contract::InstallationNodeId::try_new(
-                                "worker-test",
-                            )
-                            .unwrap(),
+                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
+                                .unwrap(),
                         ),
                     )
                     .expect("valid test descriptor"),
@@ -932,11 +927,11 @@ fn standalone_now_ms() -> i64 {
 )]
 fn require_backend_management_role(
     statement: &str,
-    role: novarocks_types::ClusterRole,
+    role: novarocks_cluster_types::ClusterRole,
 ) -> Result<(), String> {
     match role {
-        novarocks_types::ClusterRole::Coordinator => Ok(()),
-        novarocks_types::ClusterRole::Worker => Err(format!(
+        novarocks_cluster_types::ClusterRole::Coordinator => Ok(()),
+        novarocks_cluster_types::ClusterRole::Worker => Err(format!(
             "{statement} is not available in role=worker; backend management is owned by StarRocks FE"
         )),
     }

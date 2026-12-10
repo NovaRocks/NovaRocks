@@ -29,7 +29,7 @@ use crate::{
 use arrow_array::{Array, ArrayRef, Float64Array, UInt64Array, types::Decimal128Type};
 use arrow_array::{PrimitiveArray, builder::PrimitiveBuilder, types::ArrowPrimitiveType};
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::Arc;
 /// Frozen by the exact preparation owner, never reselected from a SQL name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -457,7 +457,7 @@ mod tests {
         ConstantPolicy, ConstantPool, EvaluatedArgument, FunctionValueType,
         ScalarEvaluationInstance, Selection,
     };
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     use std::{sync::Mutex, time::Duration};
 
     #[derive(Default)]

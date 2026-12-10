@@ -19,7 +19,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffectContext, CallEffects, CallProofScope, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, OperatorFunction,
     PureCompileControl, SemanticParameterRef, SemanticParameters,

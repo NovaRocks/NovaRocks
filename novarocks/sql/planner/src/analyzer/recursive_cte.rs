@@ -20,8 +20,8 @@
 
 use std::num::NonZeroU32;
 
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use novarocks_sql_parser::ast::{self, AstBox, Ident, SetOperator};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, CompilePhase};
 
 use super::AnalyzerContext;
 use super::query_prepass::{RecursiveCteDefinition, derive_column_aliases};

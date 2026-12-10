@@ -135,7 +135,7 @@ impl SourceKernel for TypedValuesSource {
             })?;
         let layout = std::alloc::Layout::array::<ArrayRef>(batch.num_columns()).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?;
         owner.request(layout)?;
@@ -144,7 +144,7 @@ impl SourceKernel for TypedValuesSource {
             .try_reserve_exact(batch.num_columns())
             .map_err(|_| {
                 ConstructionFailure::Control(
-                    novarocks_type_contract::CompileControlError::ResourceExhausted,
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
                 )
             })?;
         columns.extend(batch.columns().iter().cloned());

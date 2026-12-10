@@ -34,12 +34,12 @@ use arrow::datatypes::{Field, Schema};
 use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionArgument};
 use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode, WriterAggregateCall};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 use novarocks_spi::connector::{
     ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
     ConnectorWriteRouteId, StatisticsArtifactIdentity, StatisticsRequiredAggregation,
     StatisticsScanColumn,
 };
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
 use std::{cell::RefCell, sync::Mutex};
 
 #[derive(Default)]

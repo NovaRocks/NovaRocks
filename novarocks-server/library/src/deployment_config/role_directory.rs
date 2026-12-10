@@ -24,9 +24,9 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::Result;
+use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::{parse_boolean, parse_enum};
 use novarocks_connector_contract::CatalogManagementMode;
-use novarocks_types::ClusterRole;
 
 use crate::launch::{LaunchLocation, role_name};
 

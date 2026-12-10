@@ -43,7 +43,7 @@ use crate::deployment_config::{
 };
 use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
 use crate::state_store_limits::StateStoreLimitOverrides;
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
 
 pub(crate) fn invalid(
     input: &RoleDirectory,

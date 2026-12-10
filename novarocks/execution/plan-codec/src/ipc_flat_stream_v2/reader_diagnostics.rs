@@ -374,8 +374,8 @@ pub(crate) fn preflight_field<W: ResourceWork>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::CompileCheckpoints;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::CompileCheckpoints;
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
 
     struct Trace {

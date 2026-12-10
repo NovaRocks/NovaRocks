@@ -24,7 +24,7 @@ use crate::*;
 use arrow_array::*;
 use arrow_buffer::i256;
 use arrow_schema::DataType;
-use novarocks_type_contract::{CompileCheckpoints, ValueLogicalType};
+use novarocks_scalar_types::{CompileCheckpoints, ValueLogicalType};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +144,7 @@ pub(super) fn validate_contract(
     } else if op == BasicOperation::Avg {
         match types().next() {
             Some(t @ DataType::Decimal128(..)) => {
-                novarocks_type_contract::canonical_agg_decimal_type("avg", t)
+                novarocks_scalar_types::canonical_agg_decimal_type("avg", t)
                     .ok_or_else(|| invalid("AVG decimal type is unsupported"))?
             }
             Some(t @ DataType::Decimal256(..)) => t.clone(),
@@ -258,11 +258,11 @@ impl PreparedAggregateKernel for BasicKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;

@@ -28,6 +28,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     use novarocks_query::preparation::{
         CompletedPhysicalPlanCandidate, CompletedPlanWithAccess, ReadAccessSink,
     };
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType};
     use novarocks_spi::connector::{
         ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
         ConnectorWriteRouteId, write_stack::WriteTargetOrdinal,
@@ -44,7 +45,6 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         DmlFinalizedWriteTargetSet, DmlStatisticsSnapshot, DmlWritePlanInput, DmlWritePlanShape,
         DmlWriteTarget, DmlWriteTargetField,
     };
-    use novarocks_type_contract::{CompilePhase, FunctionValueType};
 
     let columns = vec![col("id"), col("v")];
     // Two source rows exercise the same matched UPDATE and unmatched INSERT
@@ -217,7 +217,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             pre_expand_keyed_assert: Some(mor_merge_pre_expand_assertion()),
             shape: DmlWritePlanShape::Dataflow,
         },
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
     .expect("real optimizer and MERGE change-stream preparation");
     assert!(
@@ -383,7 +383,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     );
     assert_eq!(
         summary_fact.delivery(),
-        novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+        novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
     );
     let mut wrong_role = physical.edges().clone();
     wrong_role.get_mut(&summary.edge).unwrap().role =
@@ -744,7 +744,7 @@ impl MergeSealedRecipes {
                         field.column.data_type.clone(),
                         field.column.nullable,
                     ),
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         field.column.data_type.clone(),
                         field.column.nullable,
                     ),

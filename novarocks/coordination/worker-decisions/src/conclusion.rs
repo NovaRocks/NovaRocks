@@ -17,7 +17,7 @@
 
 //! Worker-specific projection of the shared conclusion author.
 use crate::proposal_summary::{ConclusionState, Diagnostics, ProposalSummary, SourceId};
-use novarocks_execution_contract::{TaskConclusion, TaskState, TerminationDetail};
+use novarocks_execution_types::{TaskConclusion, TaskState, TerminationDetail};
 
 pub struct ConclusionPublication {
     pub changed: bool,

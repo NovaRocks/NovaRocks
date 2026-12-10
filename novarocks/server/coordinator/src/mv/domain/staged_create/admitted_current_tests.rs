@@ -744,7 +744,7 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
     let mut cpu = CurrentCpuFixture::new();
     let refusal = ConnectorError::from_domain_static(
         ConnectorErrorKind::Interrupted,
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
         "original Current document refusal",
     );
     let original = std::error::Error::source(&refusal)

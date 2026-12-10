@@ -26,8 +26,8 @@ use crate::api::{
     StatementBackendHealthFailure,
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -89,7 +89,7 @@ impl PendingBackendCleanupRefusal {
         use crate::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
-        use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         let (fact, detail) = match self {
             Self::Registry(error) => (error.failure_fact(), error.safe_detail()),
             other => (
@@ -332,7 +332,7 @@ impl BackendActiveCustodyRegistry {
         drop(slots);
     }
     pub(super) fn slot_layout() -> std::alloc::Layout {
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             ActiveSlot,
         >())
         .expect("fixed original backend return slot layout")
@@ -623,7 +623,8 @@ fn protocol(detail: &'static str) -> QueryExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{CoordinatorProcessId, StageId, TaskId, WorkerProcessId};
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::{StageId, TaskId};
 
     fn execution(query: QueryId) -> QueryExecutionId {
         QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap()

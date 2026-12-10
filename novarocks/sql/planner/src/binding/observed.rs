@@ -24,7 +24,7 @@ use novarocks_function_types::json_path::{
     JsonPathDispatch, JsonPathInputFormat, JsonPathOutput, JsonPathPolicy, JsonPathScalarRecipe,
 };
 use novarocks_functions::{ConstantError, FunctionArgumentType, FunctionResultType};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::{collections::hash_map::DefaultHasher, hash::Hasher};
@@ -100,7 +100,7 @@ pub(crate) fn visit_fields<'a, E>(
     if let Some(path) = &binding.0.facts.json_path_identity {
         visit(Number(u128::MAX - 1))?;
         visit_path(path, &mut visit)?;
-        use novarocks_type_contract::SemanticParameterValue;
+        use novarocks_scalar_types::SemanticParameterValue;
         for (reference, value) in binding.statement_time_parameters() {
             visit(Number(reference.expected_key as u128))?;
             visit(Number(reference.id.get().into()))?;
@@ -276,9 +276,9 @@ impl SqlFunctionBinding {
                         hash.write_u8(u8::from(ty.nullable()));
                         work.step()?;
                         let carrier =
-                            novarocks_type_contract::arrow_data_type_fingerprint_with_profile_observed::<
+                            novarocks_scalar_types::arrow_data_type_fingerprint_with_profile_observed::<
                                 ConstantError,
-                            >(ty.data_type(), novarocks_type_contract::ArrowTypeProfile::CanonicalValue, &mut || {
+                            >(ty.data_type(), novarocks_scalar_types::ArrowTypeProfile::CanonicalValue, &mut || {
                                 work.step().map_err(Into::into)
                             })
                             .map_err(SqlCompileError::from)?;

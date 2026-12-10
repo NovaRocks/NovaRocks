@@ -629,7 +629,7 @@ fn a_provider_without_a_public_field_author_refuses_explicitly() {
         Ok(())
     };
     let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut work,
     );

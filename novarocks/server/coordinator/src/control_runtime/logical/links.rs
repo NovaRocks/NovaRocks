@@ -71,7 +71,7 @@ struct Slot {
 }
 pub(crate) struct LogicalAttemptLinks {
     slots: Vec<Arc<Slot>>,
-    routes: Mutex<BTreeMap<(u64, novarocks_types::QueryExecutionId, u64), usize>>,
+    routes: Mutex<BTreeMap<(u64, novarocks_execution_types::QueryExecutionId, u64), usize>>,
     changes: Arc<Notify>,
     observations: OnceLock<Arc<super::observation::LogicalObservations>>,
 }
@@ -254,7 +254,9 @@ impl LogicalAttemptLinks {
             original: Some(original),
         })
     }
-    fn key(a: AttemptActivationIdentity) -> (u64, novarocks_types::QueryExecutionId, u64) {
+    fn key(
+        a: AttemptActivationIdentity,
+    ) -> (u64, novarocks_execution_types::QueryExecutionId, u64) {
         (a.actor().get(), a.execution(), a.generation())
     }
     pub(crate) fn endpoint(

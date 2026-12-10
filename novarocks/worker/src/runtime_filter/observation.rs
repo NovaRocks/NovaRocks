@@ -29,10 +29,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     ArtifactUnsupportedReason, LiveTerminal, LogicalVersion, UnavailableReason,
 };
-use novarocks_types::UniqueId;
 
 use super::domain::{
     BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendEnvelopeKind,

@@ -36,9 +36,9 @@ use std::sync::{Arc, Weak};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, LocalQuerySequence, QueryExecutionId, QueryIdAttribution,
-    QueryProcessNamespace,
+use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_execution_types::{
+    AttemptId, LocalQuerySequence, QueryExecutionId, QueryIdAttribution, QueryProcessNamespace,
 };
 use novarocks_workload_control::{
     CancellationReason, PollCompletion, PollTurnCompletion, RoleBackingRetirementObserver,
@@ -56,7 +56,7 @@ use crate::api::{
 };
 use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
 use crate::preparation::OutputContract;
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 use super::{
     LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeRegistryError,
@@ -2200,12 +2200,11 @@ mod tests {
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
         FrozenExecutionDescription, OutputContract,
     };
+    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_coordination_types::{MonotonicClock, RecoveryMode};
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryProcessNamespace};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryProcessNamespace,
-    };
     use novarocks_workload_control::{
         CancellationReason, PollCompletion, ResourceConfig, RolePollBank, RootWork, WorkClass,
         WorkError, WorkOwner, WorkRequest, WorkloadConfig, WorkloadControl,

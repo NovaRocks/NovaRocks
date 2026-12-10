@@ -33,7 +33,7 @@ use crate::{
     physical_value_origin_v2::decode_phase_with,
 };
 use novarocks_expression_types::BoundFunction;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind,
     FunctionValueType, PureCompileControl,
 };
@@ -54,7 +54,7 @@ pub struct MaterializedAggregateBindings<'loan, 'headers, 'source> {
     source_invoice: usize,
     retained_bytes: usize,
     facts: BindingProjectionFacts,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     construction_request_upper: Option<usize>,
 }
 impl<'loan, 'headers, 'source> MaterializedAggregateBindings<'loan, 'headers, 'source> {
@@ -273,13 +273,13 @@ fn preflight(
             )?;
         }
         if let Some(receipt) = &raw.state_interpretation {
-            model.request::<novarocks_type_contract::AggregateStateOrderKey>(
+            model.request::<novarocks_scalar_types::AggregateStateOrderKey>(
                 receipt.order_keys.len(),
                 2,
             )?;
             if !receipt.order_keys.is_empty() {
                 model.request_layouts(
-                    novarocks_type_contract::AggregateStateOrderKeys::storage_allocation_layout()
+                    novarocks_scalar_types::AggregateStateOrderKeys::storage_allocation_layout()
                         .map_err(Error::Resource)?,
                     1,
                 )?;
@@ -391,7 +391,7 @@ fn materialize_core<'loan, 'headers, 'source>(
 }
 fn materialize_created_core<'loan, 'headers, 'source, H>(
     prepared: PreparedAggregateBindingsMaterialization<'loan, 'headers, 'source>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     MaterializedAggregateBindings<'loan, 'headers, 'source>,
@@ -526,7 +526,7 @@ mod tests;
 /// Create the already validated aggregate table under the original host.
 pub fn materialize_aggregate_bindings_with_creator_in<'loan, 'headers, 'source, H>(
     prepared: PreparedAggregateBindingsMaterialization<'loan, 'headers, 'source>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     MaterializedAggregateBindings<'loan, 'headers, 'source>,

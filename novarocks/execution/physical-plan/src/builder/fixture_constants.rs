@@ -35,12 +35,12 @@ pub(crate) fn finish(
     builder.finish_observed(&FixtureControl)
 }
 struct FixtureControl;
-impl novarocks_type_contract::PureCompileControl for FixtureControl {
+impl novarocks_scalar_types::PureCompileControl for FixtureControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }

@@ -20,7 +20,7 @@ use crate::physical_binding_v2::finish;
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::{BoundFunction, LegacyBindingMetadata};
 use novarocks_physical_plan::{AggregatePhase, AggregateSequenceId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, CompileControlError, CompilePhase, FunctionArgumentEvaluation,
     FunctionArgumentType, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
     FunctionOverloadId, FunctionValueType, FunctionVolatility, PureCompileControl,
@@ -99,11 +99,11 @@ fn fixture(phase: AggregatePhase) -> AggregateBinding {
             FunctionId::try_new("test/f").unwrap(),
             FunctionOverloadId::try_new("test/o").unwrap(),
             FunctionKind::Aggregate,
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![
                     FunctionArgumentType::Value(dictionary()),
                     FunctionArgumentType::Lambda {
-                        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                             vec![FunctionValueType::new(DataType::Int64, false), parameter]
                                 .into_boxed_slice(),
                         ),
@@ -442,7 +442,7 @@ fn wide_aggregate_copy_has_real_prepare_quantum_and_sampled_emit_prefixes() {
     let mut source = fixture(AggregatePhase::Partial {
         sequence: AggregateSequenceId::new(u32::MAX),
     });
-    source.function.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+    source.function.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
         (0..320)
             .map(|i| {
                 FunctionArgumentType::Value(FunctionValueType::new(DataType::Int64, i % 2 == 1))

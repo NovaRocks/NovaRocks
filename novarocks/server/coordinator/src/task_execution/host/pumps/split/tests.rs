@@ -19,8 +19,9 @@ use super::*;
 use crate::query_execution::connector_domain::PlanNodeAssignmentState;
 use crate::query_execution::split_assignment::TaskUpdateTransportErrorKind;
 use crate::wake::CountingWake;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
 use novarocks_spi::connector::ConnectorReadWireEncoder;
-use novarocks_types::{AttemptId, QueryId, StageId, TaskId, WorkerProcessId};
 
 /// A split source is never enumerated by these tests, so only the encoder
 /// methods a terminal marker reaches may be reachable.

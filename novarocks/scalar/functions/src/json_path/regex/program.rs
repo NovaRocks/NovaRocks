@@ -19,7 +19,7 @@ use super::parse::{Anchor, Node, Parsed, Reference, Repeat};
 use super::{JsonRegexCompileError as Error, Stored, append};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_function_types::json_path::JsonPathRegexFlags;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 #[derive(Clone, Copy)]
 pub(super) enum Instruction {

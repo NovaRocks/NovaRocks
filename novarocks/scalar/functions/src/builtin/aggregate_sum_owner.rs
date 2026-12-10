@@ -25,7 +25,7 @@ use super::catalogue::BuiltinAggregateResolver;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl, ValueLogicalType,
@@ -126,7 +126,7 @@ impl SumOwner {
 
 fn physical(ty: &FunctionValueType, data_type: &DataType) -> bool {
     ty.logical_type() == ValueLogicalType::Physical
-        && novarocks_type_contract::arrow_data_types_exact(ty.data_type(), data_type)
+        && novarocks_scalar_types::arrow_data_types_exact(ty.data_type(), data_type)
 }
 
 /// The exact domain of a selected SUM: its input carrier and the result and
@@ -264,7 +264,7 @@ impl AggregateSignatureResolver for SumOwner {
     fn state_argument_contract(
         &self,
         selected_overload: &crate::AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
         self.resolver.state_argument_contract(selected_overload)
     }

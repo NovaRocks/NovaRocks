@@ -200,12 +200,12 @@ fn dynamic_relations(count: usize, environment: &[SemanticParameterRef]) -> Frag
             node,
             call: ordinal,
         };
-        let identity = novarocks_type_contract::RelationCallId::new(if ordinal == 0 {
+        let identity = novarocks_scalar_types::RelationCallId::new(if ordinal == 0 {
             u32::MAX
         } else {
             ordinal - 1
         });
-        let context = novarocks_type_contract::RelationEffectContext::call(identity);
+        let context = novarocks_scalar_types::RelationEffectContext::call(identity);
         let mut effects = declared_effects(
             FunctionKind::Window,
             CallProofScope::Relation(context.identity),
@@ -218,7 +218,7 @@ fn dynamic_relations(count: usize, environment: &[SemanticParameterRef]) -> Frag
             context,
             materialized_writer_input: None,
             effects,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         });
         requests.push((site, zero_argument_request()));
     }

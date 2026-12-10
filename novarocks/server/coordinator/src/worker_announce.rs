@@ -24,11 +24,11 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::post,
 };
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_http_access::HttpAccess;
 use novarocks_rpc_trust::{
     INTERNAL_ANNOUNCE_BEARER_HEADER, RpcTrust, is_unspecified_rpc_reference_host,
 };
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 
 /// 253 ASCII DNS bytes, the colon separator, and up to five port digits.
 const MAX_ENDPOINT_BYTES: usize = 259;

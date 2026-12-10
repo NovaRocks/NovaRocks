@@ -66,7 +66,7 @@ fn processor_for_key_count(
     Arc<MemTracker>,
 ) {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = if distinct {
         aggregate_catalog(&[("multi_distinct_count", PureKernelAbi::AggregateV1)])
@@ -569,7 +569,7 @@ fn compiled_aggregate_reports_resource_refusal_before_discarding_unpublished_wor
         report: Arc<RuntimeErrorState>,
         observed: Arc<std::sync::Mutex<Option<ExecutionFailure>>>,
     }
-    impl novarocks_type_contract::ValueTypeStorageHold for ObserveDrop {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for ObserveDrop {}
     impl Drop for ObserveDrop {
         fn drop(&mut self) {
             *self.observed.lock().unwrap() = self.report.error();
@@ -580,12 +580,12 @@ fn compiled_aggregate_reports_resource_refusal_before_discarding_unpublished_wor
     processor.apply_for_test(&state, input.clone()).unwrap();
     let report = state.error_state();
     let observed = Arc::new(std::sync::Mutex::new(None));
-    let marker = novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(ObserveDrop {
+    let marker = novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(ObserveDrop {
         report: report.clone(),
         observed: observed.clone(),
     }));
     let prefix = input.clone().retaining_array_type_storage_observed::<
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError
     >(&marker, |_| Ok(())).unwrap();
     drop(marker);
     processor.emission = Some(AggregateOutputCursor {

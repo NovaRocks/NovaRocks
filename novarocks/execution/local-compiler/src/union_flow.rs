@@ -22,7 +22,7 @@ use novarocks_expression_types::{
 };
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
 use novarocks_local_program::{ProgramRootRef, ProgramUnitId, StaticLayout};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, EvaluationDemand, FunctionValueType, ValueSchemaCreation,
     ValueSchemaCreationFactory, ValueSchemaCreationScope,
 };
@@ -78,7 +78,7 @@ pub(crate) fn compile_reads<H, F: ValueSchemaCreationFactory<H>>(
         work,
     )?;
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     let mut roots = Vec::new();
     crate::creation::reserve_vec(
@@ -114,7 +114,15 @@ pub(crate) fn compile_reads<H, F: ValueSchemaCreationFactory<H>>(
     // These public source containers belong to the enclosing caller, while
     // the builder's private definition/root Vecs are funded by its own API.
     if declarations.capacity() != declarations.len() && !declarations.is_empty() {
-        crate::creation::request(std::alloc::Layout::array::<(ValueId,FunctionValueType)>(declarations.len()).map_err(|_|novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)?,creation,work)?;
+        crate::creation::request(
+            std::alloc::Layout::array::<(ValueId, FunctionValueType)>(declarations.len()).map_err(
+                |_| {
+                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
+                },
+            )?,
+            creation,
+            work,
+        )?;
     }
     let port = ExprPort {
         values: declarations.into_boxed_slice(),

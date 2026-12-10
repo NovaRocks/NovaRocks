@@ -32,14 +32,15 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
 use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeGrantNotice, ExchangeGrantWake, ExchangeStreamObservation, ExchangeUnitStateListener,
 };
-use novarocks_execution_contract::ExchangeStreamIdentity;
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
-use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_execution_types::ExchangeStreamIdentity;
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
+use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeStreamFacts, ExchangeUnitCloseDisposition,
 };
 use novarocks_memory::attribution::future::AttributedFuture;
@@ -47,7 +48,6 @@ use novarocks_memory::lane::LaneShards;
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
-use novarocks_types::WorkerProcessId;
 use prost::Message;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;

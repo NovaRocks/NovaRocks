@@ -26,7 +26,7 @@ mod tests;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, FieldRef, Fields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, ArrayCommonTypeFailure, BorrowedTypedValueBinding, CallEffects,
     CallProofScope, CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionEffectDeclaration,
     FunctionId, FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior,
@@ -979,7 +979,7 @@ fn make_list_type(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<FunctionValueType, FunctionBindingError> {
     let mut observe = |request| observe_construction(request, work);
-    novarocks_type_contract::list_value_type_with_construction(
+    novarocks_scalar_types::list_value_type_with_construction(
         item,
         nullable,
         ValueTypeStorageLifetime::pure(),

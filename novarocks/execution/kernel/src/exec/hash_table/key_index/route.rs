@@ -37,7 +37,7 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
 use std::{num::NonZeroUsize, ops::Range, sync::Arc};
 
@@ -770,7 +770,7 @@ fn checkpoint(work: &RouteWork<'_>) -> ExecutionResult<()> {
 }
 fn arithmetic() -> ExecutionFailure {
     ConstructionFailure::from(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     )
     .into()
 }

@@ -21,8 +21,8 @@ use super::{
     mem_tracker::{MemTracker, MemTrackerLimitInstallError},
     query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
 };
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_memory::{Account, CapacityError};
-use novarocks_types::QueryExecutionId;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -178,8 +178,8 @@ impl Drop for QueryTaskGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_memory::{AccountKind, ExternalRef, MemoryAuthority};
-    use novarocks_types::{AttemptId, QueryId};
 
     fn context() -> Arc<QueryContext> {
         let authority = Arc::new(

@@ -23,6 +23,7 @@ mod retention;
 pub use retention::ProcedureRetentionDuration;
 
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_spi::connector::{
     ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataSize, ConnectorProviderId,
     DdlPropertyType, DdlPropertyValue,
@@ -31,7 +32,6 @@ use novarocks_sql_parser::{
     Span,
     ast::{CallArgument, Expr, Ident},
 };
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
 use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };

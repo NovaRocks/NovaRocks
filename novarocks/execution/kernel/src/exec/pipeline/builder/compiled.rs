@@ -1064,7 +1064,7 @@ fn build_recursive_node(
                     .receiver_port
                     .receiver_pin(
                         crate::runtime::task::io::ExchangeReceiverKey {
-                            task_key: novarocks_types::identity::UniqueId::new(
+                            task_key: novarocks_cluster_types::UniqueId::new(
                                 binding.key.task_key_hi,
                                 binding.key.task_key_lo,
                             ),
@@ -1428,7 +1428,7 @@ fn build_recursive_node(
                         )
                     })?;
                     let binding =
-                        novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                        novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                             binding.clone(),
                         )
                         .map_err(ExecutionFailure::from_domain)?;
@@ -1533,11 +1533,11 @@ fn finish_linear_aggregate(
                 .and_then(|unit| {
                     let root = unit.root(reference.root)?;
                     match unit.types().get(root.definition.index())? {
-                        novarocks_type_contract::FunctionArgumentType::Value(ty) => Some(ty),
+                        novarocks_scalar_types::FunctionArgumentType::Value(ty) => Some(ty),
                         _ => None,
                     }
                 })
-                .is_some_and(|ty| novarocks_type_contract::contains_variant(ty.value_type()))
+                .is_some_and(|ty| novarocks_scalar_types::contains_variant(ty.value_type()))
         }),
         _ => false,
     };
@@ -1616,14 +1616,14 @@ fn place_compiled_aggregate_groups(
     ctx: &mut PipelineBuildContext,
     node_id: i32,
     layout: &novarocks_local_program::StaticLayout,
-    slots: Vec<novarocks_types::SlotId>,
+    slots: Vec<novarocks_local_program::SlotId>,
 ) -> ExecutionResult<PipelineBuildResult> {
     if slots.is_empty() {
         return Ok(gather_to_one(build, ctx, node_id));
     }
     let partitions = build.pipeline.dop as usize;
     let keys = frozen_routing_keys(layout, &slots)?;
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
     let algorithm = PartitionHashAlgorithm::for_grouping_value_types(keys.iter().map(|(_, ty)| ty));
     Ok(match algorithm {
         PartitionHashAlgorithm::VariantGroupingV1 => shuffle_local_partition(
@@ -1691,14 +1691,14 @@ fn build_position_shards(
     node_id: i32,
     ports: (
         &[novarocks_local_program::ProgramPositionShardInput],
-        &[novarocks_types::SlotId; 9],
+        &[novarocks_local_program::SlotId; 9],
     ),
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
     use crate::exec::operators::position_shard::PositionShardFactory;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let invalid = |detail| program_failure(FragmentBindingErrorKind::InvalidAssignment, detail);
     let (inputs, output_slots) = ports;
@@ -1893,11 +1893,11 @@ fn validate_set_branches(
 
 fn frozen_routing_keys(
     layout: &novarocks_local_program::StaticLayout,
-    slots: &[novarocks_types::SlotId],
+    slots: &[novarocks_local_program::SlotId],
 ) -> ExecutionResult<
     Vec<(
-        novarocks_types::SlotId,
-        novarocks_type_contract::FunctionValueType,
+        novarocks_local_program::SlotId,
+        novarocks_scalar_types::FunctionValueType,
     )>,
 > {
     slots
@@ -1910,7 +1910,7 @@ fn frozen_routing_keys(
                 )
             })?;
             let ty =
-                novarocks_type_contract::FunctionValueType::try_from_typed_binding(binding.clone())
+                novarocks_scalar_types::FunctionValueType::try_from_typed_binding(binding.clone())
                     .map_err(ExecutionFailure::from_domain)?;
             Ok((*slot, ty))
         })

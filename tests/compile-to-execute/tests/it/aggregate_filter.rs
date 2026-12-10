@@ -26,11 +26,11 @@ use novarocks_physical_plan::{
     AggregateCall, AggregatePhase, Distribution, Fragment, FragmentId, NodeKind, PhysicalNode,
     PhysicalPlan, ValueId, ValueOrigin,
 };
+use novarocks_scalar_types::EvaluationDemand;
 use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source};
 use novarocks_test_compile_to_execute::programs::{
     programs_with_catalogue, programs_with_checked_catalogue,
 };
-use novarocks_type_contract::EvaluationDemand;
 
 fn aggregates(
     plan: &PhysicalPlan,

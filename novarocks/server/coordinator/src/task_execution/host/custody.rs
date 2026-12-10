@@ -461,7 +461,7 @@ impl<T: Send + 'static> HostDisposal<T> {
         _close: fn(T) -> F,
     ) -> Result<
         [std::alloc::Layout; 6],
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     >
     where
         F: Future<Output = ()> + Send + 'static,
@@ -496,9 +496,9 @@ impl<T: Send + 'static> HostDisposal<T> {
 
     pub(crate) fn backing_layouts() -> Result<
         [std::alloc::Layout; 5],
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         use std::alloc::Layout;
         fn carrier<T, F>(_: HostDisposalFactory<T, F>) -> Layout {
             Layout::new::<F>()
@@ -1400,8 +1400,8 @@ pub(crate) struct CustodyLayouts {
     pub(crate) disposal_carrier: std::alloc::Layout,
 }
 pub(crate) fn storage_layouts()
--> Result<CustodyLayouts, novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+-> Result<CustodyLayouts, novarocks_scalar_types::owned_resources::layout::LayoutResourceError> {
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     use std::alloc::Layout;
     fn carrier_layout<F>(_: fn(ExitObligation, RpcDisposalBody, PanicSink) -> F) -> Layout {
         Layout::new::<F>()

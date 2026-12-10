@@ -22,7 +22,7 @@
 use super::{checkpoint_at, invariant, prepared::sort_by_key, reserve_push, vector};
 use crate::{exec::pipeline::operator::InputConstructionOwner, runtime::task::ExecutionResult};
 use arrow::array::{ArrayRef, BinaryViewArray};
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{ValueViolation, batch::OwnedBytesPage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

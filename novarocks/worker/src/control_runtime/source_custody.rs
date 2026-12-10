@@ -42,7 +42,7 @@ use novarocks_execution::runtime::{
     execution_health::{ExecutionExitOrigin, ExecutionHealth},
     task::ExecutionFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     RetainedTaskSource, SourceRetentionCapability, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
@@ -728,6 +728,7 @@ impl Drop for Marker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::{
         obligation::{ReservationObligation, WorkObligation},
         transaction::{RuntimeError, RuntimeLedger, ScopeHandle},
@@ -738,11 +739,11 @@ mod tests {
         identity::{ConsumerId, DimensionId, Generation},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcceptedConclusion, AcceptedTaskConclusion, TaskConclusion, TaskFailure, TerminationDetail,
         failure::FailureProjection,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::{
         mem::ManuallyDrop,
         num::NonZeroU64,

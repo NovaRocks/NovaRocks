@@ -35,8 +35,8 @@ use novarocks_physical_plan::{
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
     PropertyProofProjectionLimits, ResultField, ResultPort, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::EvaluationDemand;
-use novarocks_type_contract::{
+use novarocks_scalar_types::EvaluationDemand;
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
 };
 use std::{

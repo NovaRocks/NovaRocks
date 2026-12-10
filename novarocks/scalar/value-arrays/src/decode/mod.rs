@@ -129,7 +129,7 @@ struct DecodedBottom {
     array: ArrayRef,
     covered: SelectionSet,
     owned_descriptor_bytes: usize,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 /// A decoded result owns Arrow aliases and never borrows a mutable cache. This
 /// remains valid if the context is cleared, replaced or moved to another thread.
@@ -141,7 +141,7 @@ pub struct DecodedBytes {
     dictionary: bool,
     flattened: bool,
     utf8: bool,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl DecodedBytes {
     pub fn len(&self) -> usize {
@@ -791,7 +791,7 @@ fn convert_original<E>(
     growth: &mut Growth<'_, E>,
     work: &mut Work<'_, E>,
     stats: &mut ConversionStats,
-    storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
     observe: &mut StructureObserver<'_, E>,
 ) -> Result<Arc<DecodedBottom>, ValueFailure<E>> {
     let layout = if ByteLayout::from_data_type(source.data_type())
@@ -1300,7 +1300,7 @@ mod tests {
 
     #[test]
     fn prepared_bottom_and_published_aliases_keep_actual_source_and_creator_custody() {
-        use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
         struct Hold;
         impl ValueTypeStorageHold for Hold {}
         let hold = Arc::new(Hold);
@@ -1350,7 +1350,7 @@ mod tests {
 
     #[test]
     fn copy_on_write_bottom_keeps_current_creator_without_chaining_previous_creators() {
-        use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
         struct Hold;
         impl ValueTypeStorageHold for Hold {}
         let first_hold = Arc::new(Hold);
@@ -1509,7 +1509,7 @@ mod tests {
             let cause = Arc::new(83);
             let published = Cell::new(false);
             let refused = Cell::new(false);
-            let table = novarocks_type_contract::owned_resources::layout::arc_layout(
+            let table = novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::array::<Buffer>(1).unwrap(),
             )
             .unwrap();

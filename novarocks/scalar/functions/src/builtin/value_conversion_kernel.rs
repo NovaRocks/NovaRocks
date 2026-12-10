@@ -51,7 +51,7 @@ use arrow_array::{
 use arrow_buffer::i256;
 use arrow_schema::DataType;
 use arrow_select::take::{TakeOptions, take};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, ExpressionEffectContext,
     PureCompileControl, arrow_data_types_exact_observed,
 };

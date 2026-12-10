@@ -18,7 +18,7 @@
 use super::*;
 use crate::builtin::catalogue::builtin_engine_function_catalog;
 use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, StructArray};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, RelationCallId, RelationEffectContext,
     SemanticParameters,

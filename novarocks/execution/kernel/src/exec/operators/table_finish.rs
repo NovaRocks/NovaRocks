@@ -100,7 +100,12 @@ use crate::runtime::profile::{OperatorProfiles, ProfileUnit};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 
 #[derive(Clone, Debug, Default)]
-struct FinishCoverageCalls(Vec<(novarocks_types::SlotId, novarocks_types::SlotId)>);
+struct FinishCoverageCalls(
+    Vec<(
+        novarocks_local_program::SlotId,
+        novarocks_local_program::SlotId,
+    )>,
+);
 impl FinishCoverageCalls {
     fn len(&self) -> usize {
         self.0.len()
@@ -110,7 +115,12 @@ impl FinishCoverageCalls {
     }
     fn iter(
         &self,
-    ) -> impl Iterator<Item = (novarocks_types::SlotId, novarocks_types::SlotId)> + '_ {
+    ) -> impl Iterator<
+        Item = (
+            novarocks_local_program::SlotId,
+            novarocks_local_program::SlotId,
+        ),
+    > + '_ {
         self.0.iter().copied()
     }
 }
@@ -123,13 +133,16 @@ impl FinishCoverageCalls {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FinishStatisticsCoverage {
     calls: FinishCoverageCalls,
-    mappings: Option<Vec<(u32, novarocks_types::SlotId)>>,
+    mappings: Option<Vec<(u32, novarocks_local_program::SlotId)>>,
 }
 
 impl FinishStatisticsCoverage {
     pub(crate) fn new(
-        calls: Vec<(novarocks_types::SlotId, novarocks_types::SlotId)>,
-        mappings: Option<Vec<(u32, novarocks_types::SlotId)>>,
+        calls: Vec<(
+            novarocks_local_program::SlotId,
+            novarocks_local_program::SlotId,
+        )>,
+        mappings: Option<Vec<(u32, novarocks_local_program::SlotId)>>,
     ) -> Self {
         Self {
             calls: FinishCoverageCalls(calls),
@@ -797,7 +810,7 @@ impl TableFinishOperator {
             .auxiliary_channels()
             .iter()
             .map(|channel| {
-                let slot = novarocks_types::SlotId::new(channel.slot_id());
+                let slot = novarocks_local_program::SlotId::new(channel.slot_id());
                 let index = chunk
                     .chunk_schema()
                     .index_of(slot)
@@ -1140,11 +1153,11 @@ pub(crate) fn root_artifact_chunk_with_construction(
                     "artifact source declaration is absent",
                 )
             })?;
-        let source = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+        let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
             source.typed_binding().clone(),
         )
         .map_err(ExecutionFailure::from_domain)?;
-        let expected = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+        let expected = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
             expected.typed_binding().clone(),
         )
         .map_err(ExecutionFailure::from_domain)?;
@@ -1162,7 +1175,7 @@ pub(crate) fn root_artifact_chunk_with_construction(
         root_schema,
         |step| {
             let arc = |payload| {
-                novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+                novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
                     .map_err(ConstructionFailure::Resource)
             };
             match step {

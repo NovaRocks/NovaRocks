@@ -30,7 +30,7 @@ use novarocks_physical_plan::{
     ResultField, ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueOrigin,
     extract_fragment_packages,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl, SemanticParameters,
 };
 use std::collections::BTreeMap;

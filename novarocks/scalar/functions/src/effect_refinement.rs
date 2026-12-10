@@ -19,42 +19,42 @@
 // Design: ADR-0238-self-contained-expression-units-and-explicit-environments.md
 //! share the implementation owner; this interface never performs name lookup.
 use crate::{FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase,
     DecimalOverflowPolicy, EffectContractError, FunctionEffectDeclaration, PureCompileControl,
     SemanticParameterRef, SemanticParameters,
 };
 use std::{collections::BTreeSet, error::Error, fmt};
 
-pub use novarocks_type_contract::MAX_CALL_EFFECT_ARGUMENTS;
+pub use novarocks_scalar_types::MAX_CALL_EFFECT_ARGUMENTS;
 
 /// Actual runtime demand is separate from the immutable selected signature.
 /// A merge reads one state occurrence; it never re-evaluates logical inputs.
 #[derive(Clone, Copy, Debug)]
 pub enum CallArgumentUses<'a> {
-    SelectedChannels(&'a [Option<novarocks_type_contract::ExpressionUseId>]),
+    SelectedChannels(&'a [Option<novarocks_scalar_types::ExpressionUseId>]),
     JsonPath {
-        channels: &'a [Option<novarocks_type_contract::ExpressionUseId>],
+        channels: &'a [Option<novarocks_scalar_types::ExpressionUseId>],
         path: &'a novarocks_function_types::json_path::JsonPathCall<
-            novarocks_constant_contract::ConstantReference,
+            novarocks_constant_types::ConstantReference,
         >,
     },
     CandidateGroup {
-        probe: novarocks_type_contract::ExpressionUseId,
-        candidates: &'a [novarocks_type_contract::ExpressionUseId],
+        probe: novarocks_scalar_types::ExpressionUseId,
+        candidates: &'a [novarocks_scalar_types::ExpressionUseId],
     },
     TemporalSources {
-        facts: &'a novarocks_type_contract::TemporalSourceFacts,
+        facts: &'a novarocks_scalar_types::TemporalSourceFacts,
         channels: &'a [crate::TemporalSourceChannel<'a>],
     },
     MaterializedInput {
-        context: novarocks_type_contract::RelationEffectContext,
-        input_type: &'a novarocks_type_contract::FunctionValueType,
+        context: novarocks_scalar_types::RelationEffectContext,
+        input_type: &'a novarocks_scalar_types::FunctionValueType,
     },
     AggregateMerge {
         phase: crate::AggregateKernelPhase,
-        state_context: novarocks_type_contract::CallEffectContext,
-        state_input_type: &'a novarocks_type_contract::FunctionValueType,
+        state_context: novarocks_scalar_types::CallEffectContext,
+        state_input_type: &'a novarocks_scalar_types::FunctionValueType,
     },
 }
 impl CallArgumentUses<'_> {
@@ -126,7 +126,7 @@ impl CallArgumentUses<'_> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct CallEffectInput<'a> {
-    pub context: novarocks_type_contract::CallEffectContext,
+    pub context: novarocks_scalar_types::CallEffectContext,
     pub argument_uses: CallArgumentUses<'a>,
     pub function_id: &'a FunctionId,
     pub kind: FunctionKind,
@@ -199,7 +199,7 @@ pub trait FunctionEffectOwner: Send + Sync {
         selected: &FunctionBindingSelection,
         _logical_argument_count: usize,
         _control: &dyn PureCompileControl,
-    ) -> Result<novarocks_type_contract::ArgumentControl, Self::Error> {
+    ) -> Result<novarocks_scalar_types::ArgumentControl, Self::Error> {
         Ok(self.declaration(function, selected)?.argument_control)
     }
     fn validate_and_refine(
@@ -275,7 +275,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
         .map_err(CallEffectRefinementError::Control)?;
     let result = (|| {
-        if input.environment.len() > novarocks_type_contract::MAX_SEMANTIC_PARAMETERS {
+        if input.environment.len() > novarocks_scalar_types::MAX_SEMANTIC_PARAMETERS {
             return Err(CallEffectRefinementError::Control(
                 CompileControlError::ResourceExhausted,
             ));
@@ -403,7 +403,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 control,
             )
             .map_err(CallEffectRefinementError::Owner)?;
-        novarocks_type_contract::validate_selected_argument_control(
+        novarocks_scalar_types::validate_selected_argument_control(
             declaration.argument_control,
             selected_control,
         )
@@ -411,7 +411,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         // Body demand is an exact owner fact, never inferred from a name or the
         // function result type. This ABI has one lambda body argument; another
         // lambda-bearing protocol must add its own closed declaration.
-        if let novarocks_type_contract::ArgumentControl::HigherOrder {
+        if let novarocks_scalar_types::ArgumentControl::HigherOrder {
             body_ordinal,
             body_demand,
         } = declaration.argument_control
@@ -423,10 +423,10 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                     "higher-order body ordinal does not identify the selected lambda argument",
                 ));
             };
-            if body_demand == novarocks_type_contract::EvaluationDemand::TruthOnly
+            if body_demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
                 && (*result_type.data_type() != arrow_schema::DataType::Boolean
                     || result_type.logical_type()
-                        != novarocks_type_contract::ValueLogicalType::Physical)
+                        != novarocks_scalar_types::ValueLogicalType::Physical)
             {
                 return Err(CallEffectRefinementError::InvalidInput(
                     "higher-order TruthOnly body requires an exact Boolean result type",
@@ -444,8 +444,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             }
         } else {
             for argument in &input.selected.argument_types {
-                if declaration.argument_control
-                    != novarocks_type_contract::ArgumentControl::TypeOnly
+                if declaration.argument_control != novarocks_scalar_types::ArgumentControl::TypeOnly
                     && matches!(argument, crate::FunctionArgumentType::Lambda { .. })
                 {
                     return Err(CallEffectRefinementError::InvalidInput(
@@ -459,9 +458,9 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             CallArgumentUses::SelectedChannels(uses) => {
                 if matches!(
                     declaration.argument_control,
-                    novarocks_type_contract::ArgumentControl::TemporalSource(_)
-                        | novarocks_type_contract::ArgumentControl::CandidateGroup
-                        | novarocks_type_contract::ArgumentControl::JsonPath
+                    novarocks_scalar_types::ArgumentControl::TemporalSource(_)
+                        | novarocks_scalar_types::ArgumentControl::CandidateGroup
+                        | novarocks_scalar_types::ArgumentControl::JsonPath
                 ) {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "call requires its exact source argument protocol",
@@ -471,8 +470,8 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                     if use_id.is_none()
                         != matches!(
                             selected_control,
-                            novarocks_type_contract::ArgumentControl::TypeOnly
-                                | novarocks_type_contract::ArgumentControl::NoArguments
+                            novarocks_scalar_types::ArgumentControl::TypeOnly
+                                | novarocks_scalar_types::ArgumentControl::NoArguments
                         )
                     {
                         return Err(CallEffectRefinementError::InvalidInput(
@@ -483,7 +482,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 }
             }
             CallArgumentUses::JsonPath { channels, path } => {
-                if selected_control != novarocks_type_contract::ArgumentControl::JsonPath {
+                if selected_control != novarocks_scalar_types::ArgumentControl::JsonPath {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "SQL/JSON path requires its exact scope control",
                     ));
@@ -517,7 +516,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 }
             }
             CallArgumentUses::CandidateGroup { candidates, .. } => {
-                if selected_control != novarocks_type_contract::ArgumentControl::CandidateGroup {
+                if selected_control != novarocks_scalar_types::ArgumentControl::CandidateGroup {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "candidate group differs from its exact owner control",
                     ));
@@ -531,7 +530,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 input_type: _,
             } => {
                 if declaration.argument_control
-                    != novarocks_type_contract::ArgumentControl::Aggregate
+                    != novarocks_scalar_types::ArgumentControl::Aggregate
                     || !input
                         .context
                         .relation()
@@ -551,9 +550,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                             "temporal source requires an expression context",
                         ))?;
                 if declaration.argument_control
-                    != novarocks_type_contract::ArgumentControl::TemporalSource(
-                        facts.shape().kind(),
-                    )
+                    != novarocks_scalar_types::ArgumentControl::TemporalSource(facts.shape().kind())
                 {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "temporal source channels require their exact owner control",
@@ -563,8 +560,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 for (ordinal, channel) in channels.iter().enumerate() {
                     if roles[ordinal] != Some(channel.role)
                         || channel.context.use_id == context.use_id
-                        || channel.context.demand
-                            != novarocks_type_contract::EvaluationDemand::Value
+                        || channel.context.demand != novarocks_scalar_types::EvaluationDemand::Value
                         || (ordinal == 0) != (channel.context.region == context.region)
                         || channels[..ordinal]
                             .iter()
@@ -601,7 +597,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             }
             CallArgumentUses::AggregateMerge { .. } => {
                 if declaration.argument_control
-                    != novarocks_type_contract::ArgumentControl::Aggregate
+                    != novarocks_scalar_types::ArgumentControl::Aggregate
                 {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "aggregate merge requires its exact aggregate owner control",
@@ -692,7 +688,7 @@ fn validate_input_types<E: Error>(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CallEffectRefinementError<E>> {
     use crate::{FunctionArgument, FunctionArgumentType, FunctionResultType};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let validate = |value: &FunctionValueType, work: &mut CompileCheckpoints<'_>| {
         crate::kernel_input::validate_type_observed(value, work).map_err(input_type_failure::<E>)
@@ -936,33 +932,33 @@ impl RefinedCallEffects<'_> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScopedExpressionEffects {
-    context: novarocks_type_contract::ExpressionEffectContext,
-    effects: novarocks_type_contract::ExpressionEffects,
+    context: novarocks_scalar_types::ExpressionEffectContext,
+    effects: novarocks_scalar_types::ExpressionEffects,
 }
 impl ScopedExpressionEffects {
     pub(crate) fn into_call_effects(self) -> crate::ScopedCallEffects {
         crate::ScopedCallEffects::new(self.context.into(), self.effects)
     }
-    pub const fn pure_value(context: novarocks_type_contract::ExpressionEffectContext) -> Self {
+    pub const fn pure_value(context: novarocks_scalar_types::ExpressionEffectContext) -> Self {
         Self {
             context,
-            effects: novarocks_type_contract::ExpressionEffects::PURE_VALUE,
+            effects: novarocks_scalar_types::ExpressionEffects::PURE_VALUE,
         }
     }
     /// The compiler owns non-function primitive effects (cast/comparison/etc.).
     pub const fn primitive(
-        context: novarocks_type_contract::ExpressionEffectContext,
-        effects: novarocks_type_contract::ExpressionEffects,
+        context: novarocks_scalar_types::ExpressionEffectContext,
+        effects: novarocks_scalar_types::ExpressionEffects,
     ) -> Self {
         Self { context, effects }
     }
-    pub const fn context(self) -> novarocks_type_contract::ExpressionEffectContext {
+    pub const fn context(self) -> novarocks_scalar_types::ExpressionEffectContext {
         self.context
     }
     pub fn for_use(
         self,
-        context: novarocks_type_contract::ExpressionEffectContext,
-    ) -> Result<novarocks_type_contract::ExpressionEffects, EffectContractError> {
+        context: novarocks_scalar_types::ExpressionEffectContext,
+    ) -> Result<novarocks_scalar_types::ExpressionEffects, EffectContractError> {
         if self.context != context {
             return Err(EffectContractError::ProofScopeMismatch);
         }
@@ -977,13 +973,13 @@ impl ScopedExpressionEffects {
         Ok(Self {
             effects: self
                 .effects
-                .join(novarocks_type_contract::ExpressionEffects {
+                .join(novarocks_scalar_types::ExpressionEffects {
                     may_raise_invocation_data: false,
                     value_stability: call.value_stability,
                     may_raise_row_error: call.own_row_error
-                        == novarocks_type_contract::FunctionIntrinsicRowError::MayRaise,
+                        == novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise,
                     has_instance_state: call.instance_state
-                        != novarocks_type_contract::FunctionInstanceState::None,
+                        != novarocks_scalar_types::FunctionInstanceState::None,
                     observable_effects: call.observable_effects,
                 }),
             ..self
@@ -1004,7 +1000,7 @@ impl ScopedExpressionEffects {
     pub fn join_control_argument<D: Copy>(
         self,
         child: Self,
-        flow: &novarocks_type_contract::ExpressionControlFlow<D>,
+        flow: &novarocks_scalar_types::ExpressionControlFlow<D>,
         ordinal: usize,
     ) -> Result<Self, EffectContractError> {
         let owner = flow
@@ -1075,7 +1071,7 @@ mod tests {
         FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionOverloadId,
         FunctionResultType, FunctionValueType,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
         FunctionNullBehavior, FunctionVolatility, ObservableEffects, SemanticParameterId,
         SemanticParameterKey, SemanticParameterValue,
@@ -1182,7 +1178,7 @@ mod tests {
             FunctionValueType::from_legacy_declared_projection(arrow_schema::DataType::Int64, true);
         FunctionBindingSelection {
             overload: FunctionOverloadId::try_new("fixture/effect/i64").unwrap(),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 vec![FunctionArgumentType::Value(ty.clone())].into_boxed_slice(),
             ),
             result_type: FunctionResultType::Scalar(ty),
@@ -1208,15 +1204,15 @@ mod tests {
         let parameters = SemanticParameters::try_new([(
             environment[0].id,
             SemanticParameterValue::StatementStartUtc(
-                novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
             ),
         )])
         .unwrap();
-        let argument_uses = [Some(novarocks_type_contract::ExpressionUseId::new(1))];
-        let context = novarocks_type_contract::ExpressionEffectContext {
-            use_id: novarocks_type_contract::ExpressionUseId::new(0),
-            region: novarocks_type_contract::EvaluationRegionId::new(0),
-            demand: novarocks_type_contract::EvaluationDemand::Value,
+        let argument_uses = [Some(novarocks_scalar_types::ExpressionUseId::new(1))];
+        let context = novarocks_scalar_types::ExpressionEffectContext {
+            use_id: novarocks_scalar_types::ExpressionUseId::new(0),
+            region: novarocks_scalar_types::EvaluationRegionId::new(0),
+            demand: novarocks_scalar_types::EvaluationDemand::Value,
         };
         let input = CallEffectInput {
             context: context.into(),
@@ -1238,8 +1234,8 @@ mod tests {
         let arguments = ScopedExpressionEffects::pure_value(context);
         let composed = result.compose_for_use(input, arguments).unwrap();
         assert!(composed.for_use(context).unwrap().may_raise_row_error);
-        let other_context = novarocks_type_contract::ExpressionEffectContext {
-            use_id: novarocks_type_contract::ExpressionUseId::new(8),
+        let other_context = novarocks_scalar_types::ExpressionEffectContext {
+            use_id: novarocks_scalar_types::ExpressionUseId::new(8),
             ..context
         };
         assert_eq!(
@@ -1252,7 +1248,7 @@ mod tests {
             ),
             Err(EffectContractError::CallIdentityMismatch)
         );
-        let other_arguments = [Some(novarocks_type_contract::ExpressionUseId::new(8))];
+        let other_arguments = [Some(novarocks_scalar_types::ExpressionUseId::new(8))];
         assert_eq!(
             result.compose_for_use(
                 CallEffectInput {
@@ -1291,8 +1287,8 @@ mod tests {
                         true,
                     ),
                     1,
-                    novarocks_constant_contract::ConstantValidation::bounded(
-                        novarocks_constant_contract::ConstantPolicy {
+                    novarocks_constant_types::ConstantValidation::bounded(
+                        novarocks_constant_types::ConstantPolicy {
                             max_rows: 1,
                             max_array_nodes: 1,
                             max_logical_elements: 1,
@@ -1327,8 +1323,8 @@ mod tests {
         );
         assert!(
             composed
-                .for_use(novarocks_type_contract::ExpressionEffectContext {
-                    demand: novarocks_type_contract::EvaluationDemand::TruthOnly,
+                .for_use(novarocks_scalar_types::ExpressionEffectContext {
+                    demand: novarocks_scalar_types::EvaluationDemand::TruthOnly,
                     ..context
                 })
                 .is_err()
@@ -1420,7 +1416,7 @@ mod tests {
                     CompileControlError::DeadlineExceeded,
                     CompileControlError::ResourceExhausted,
                     CompileControlError::from_domain(
-                        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
                     ),
                 ] {
                     let control = FrozenControl {
@@ -1463,7 +1459,7 @@ mod tests {
         let relaxed = SemanticParameters::try_new([(
             environment[0].id,
             SemanticParameterValue::StatementStartUtc(
-                novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+                novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap(),
             ),
         )])
         .unwrap();
@@ -1472,15 +1468,15 @@ mod tests {
             ..input
         };
         let no_own_error = refine_call_effects(&owner, relaxed_input, &Control(false)).unwrap();
-        let child_context = novarocks_type_contract::ExpressionEffectContext {
+        let child_context = novarocks_scalar_types::ExpressionEffectContext {
             use_id: argument_uses[0].unwrap(),
             ..context
         };
         let child = ScopedExpressionEffects::primitive(
             child_context,
-            novarocks_type_contract::ExpressionEffects {
+            novarocks_scalar_types::ExpressionEffects {
                 may_raise_row_error: true,
-                ..novarocks_type_contract::ExpressionEffects::PURE_VALUE
+                ..novarocks_scalar_types::ExpressionEffects::PURE_VALUE
             },
         );
         let arguments = ScopedExpressionEffects::pure_value(context)
@@ -1497,8 +1493,8 @@ mod tests {
         assert!(
             arguments
                 .join_same_region(ScopedExpressionEffects::pure_value(
-                    novarocks_type_contract::ExpressionEffectContext {
-                        region: novarocks_type_contract::EvaluationRegionId::new(1),
+                    novarocks_scalar_types::ExpressionEffectContext {
+                        region: novarocks_scalar_types::EvaluationRegionId::new(1),
                         ..child_context
                     }
                 ))
@@ -1583,22 +1579,22 @@ mod tests {
             (
                 environment[0].id,
                 SemanticParameterValue::TimeZone(
-                    novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                    novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                 ),
             ),
             (
                 environment[1].id,
                 SemanticParameterValue::TimeZone(
-                    novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                    novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
                 ),
             ),
         ])
         .unwrap();
-        let argument_uses = [Some(novarocks_type_contract::ExpressionUseId::new(1))];
-        let context = novarocks_type_contract::ExpressionEffectContext {
-            use_id: novarocks_type_contract::ExpressionUseId::new(0),
-            region: novarocks_type_contract::EvaluationRegionId::new(0),
-            demand: novarocks_type_contract::EvaluationDemand::Value,
+        let argument_uses = [Some(novarocks_scalar_types::ExpressionUseId::new(1))];
+        let context = novarocks_scalar_types::ExpressionEffectContext {
+            use_id: novarocks_scalar_types::ExpressionUseId::new(0),
+            region: novarocks_scalar_types::EvaluationRegionId::new(0),
+            demand: novarocks_scalar_types::EvaluationDemand::Value,
         };
         let input = CallEffectInput {
             context: context.into(),
@@ -1659,15 +1655,15 @@ mod tests {
         let parameters = SemanticParameters::try_new([(
             environment[0].id,
             SemanticParameterValue::StatementStartUtc(
-                novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
             ),
         )])
         .unwrap();
-        let uses = [Some(novarocks_type_contract::ExpressionUseId::new(1))];
-        let context = novarocks_type_contract::ExpressionEffectContext {
-            use_id: novarocks_type_contract::ExpressionUseId::new(0),
-            region: novarocks_type_contract::EvaluationRegionId::new(0),
-            demand: novarocks_type_contract::EvaluationDemand::Value,
+        let uses = [Some(novarocks_scalar_types::ExpressionUseId::new(1))];
+        let context = novarocks_scalar_types::ExpressionEffectContext {
+            use_id: novarocks_scalar_types::ExpressionUseId::new(0),
+            region: novarocks_scalar_types::EvaluationRegionId::new(0),
+            demand: novarocks_scalar_types::EvaluationDemand::Value,
         };
         let input = CallEffectInput {
             context: context.into(),
@@ -1686,7 +1682,7 @@ mod tests {
             proof_scope: CallProofScope::Unconditional,
         };
         let source = CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         );
         let baseline = Tail {
             calls: Default::default(),

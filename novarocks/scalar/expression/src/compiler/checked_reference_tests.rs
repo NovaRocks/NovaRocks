@@ -19,10 +19,10 @@
 use super::*;
 use arrow::array::{Array, ArrayRef, Int64Array, StructArray};
 use arrow::datatypes::{DataType, Field};
-use novarocks_constant_contract::{ConstantPool, ConstantPoolId, ConstantPools, ConstantReference};
+use novarocks_constant_types::{ConstantPool, ConstantPoolId, ConstantPools, ConstantReference};
 use novarocks_expression_types::{BoundExprSetBuilder, RootScope, UnitLimits};
 use novarocks_functions::{EngineFunctionCatalogBuilder, InstalledPureKernel};
-use novarocks_type_contract::{EvaluationDemand, FunctionValueType, SemanticParameters};
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};
 use std::{collections::HashMap, sync::Mutex};
 struct Control {
     trace: Mutex<Vec<(CompilePhase, u32)>>,
@@ -60,8 +60,8 @@ impl PureCompileControl for Control {
     }
 }
 fn policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 1024,
             max_array_nodes: 4096,
             max_logical_elements: 1_000_000,
@@ -147,7 +147,7 @@ fn checked_package(pool: &ConstantPool, ordinals: &[u32]) -> (BoundExprSet, Cons
         .insert(ConstantPoolId::new(u32::MAX), pool.clone())
         .unwrap();
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     for &ordinal in ordinals {
         let definition = builder
@@ -318,7 +318,7 @@ fn checked_reference_preparation_rejects_payload_or_projection_full_type_mismatc
     // published checked slice remains read-only for every real consumer.
     let mut declarations = lowered.types.to_vec();
     declarations[id.index()] = FunctionArgumentType::Value(ty);
-    lowered.types = novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+    lowered.types = novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
         declarations.into_boxed_slice(),
     );
     assert!(matches!(

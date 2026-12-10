@@ -1203,7 +1203,7 @@ impl TableWriterOperator {
             .skip(self.next_auxiliary)
             .find_map(|(index, channel)| {
                 let array = aggregate
-                    .column_by_slot_id(novarocks_types::SlotId::new(channel.slot_id()))
+                    .column_by_slot_id(novarocks_local_program::SlotId::new(channel.slot_id()))
                     .ok()?;
                 (array.len() > self.aggregate_output_row
                     && !array.is_null(self.aggregate_output_row))
@@ -1307,8 +1307,8 @@ impl TableWriterOperator {
             let mut best = 0;
             for (index, (channel, padding)) in channels.iter().zip(padding).enumerate().skip(first)
             {
-                let array =
-                    aggregate.column_by_slot_id(novarocks_types::SlotId::new(channel.slot_id()))?;
+                let array = aggregate
+                    .column_by_slot_id(novarocks_local_program::SlotId::new(channel.slot_id()))?;
                 if array.is_null(self.aggregate_output_row) {
                     continue;
                 }
@@ -1397,7 +1397,7 @@ impl TableWriterOperator {
             if selected.binary_search(&index).is_ok() {
                 columns.push(
                     aggregate
-                        .column_by_slot_id(novarocks_types::SlotId::new(channel.slot_id()))?
+                        .column_by_slot_id(novarocks_local_program::SlotId::new(channel.slot_id()))?
                         .slice(self.aggregate_output_row, 1),
                 );
             } else {
@@ -1617,6 +1617,7 @@ pub(crate) mod tests {
 
     use arrow::array::Int32Array;
     use arrow::datatypes::{DataType, Field, Schema};
+    use novarocks_local_program::SlotId;
     use novarocks_spi::connector::write_stack::{
         ConnectorBatchWriter, ConnectorCommitFragment, ProviderWriteRuntime, WriteRuntimeAdapter,
         WriterAuxiliaryChannel, WriterMultiplexSchema,
@@ -1627,7 +1628,6 @@ pub(crate) mod tests {
         ConnectorRequestContext, ConnectorStopOwner, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
-    use novarocks_types::SlotId;
     use tokio::sync::Notify;
 
     use super::*;
@@ -2392,7 +2392,7 @@ pub(crate) mod tests {
 
     #[derive(Clone)]
     pub(crate) struct ProjectionRecipe {
-        pub(super) ty: novarocks_type_contract::FunctionValueType,
+        pub(super) ty: novarocks_scalar_types::FunctionValueType,
         schema: arrow::datatypes::SchemaRef,
     }
     pub(crate) struct WriterFixture {
@@ -2483,7 +2483,7 @@ pub(crate) mod tests {
     }
     pub(crate) fn identity_projection() -> ProjectionRecipe {
         ProjectionRecipe {
-            ty: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            ty: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             schema: writer_input_schema(),
         }
     }
@@ -2493,19 +2493,19 @@ pub(crate) mod tests {
             writer_input_schema(),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         );
-        let value = novarocks_type_contract::FunctionValueType::new(DataType::Int32, false);
+        let value = novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false);
         let slot = crate::exec::chunk::ChunkSlotSchema::try_new_typed(
             SlotId::new(1),
             layout.schema().fields()[0].clone(),
             value.typed_binding().clone(),
             None,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         Arc::new(
             ChunkSchema::try_new_typed(
                 vec![slot],
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
             .unwrap(),
         )
@@ -2520,7 +2520,7 @@ pub(crate) mod tests {
         crate::exec::chunk::typed_fixture::chunk(
             batch,
             &[SlotId::new(1)],
-            &[novarocks_type_contract::FunctionValueType::new(
+            &[novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 false,
             )],
@@ -2553,7 +2553,7 @@ pub(crate) mod tests {
                 WriterAuxiliaryChannel::try_new(
                     10_000 + index as u32,
                     format!("partial_{index}"),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
                 )
                 .unwrap()
             })
@@ -2579,12 +2579,12 @@ pub(crate) mod tests {
     }
 
     struct FixtureCompileControl;
-    impl novarocks_type_contract::PureCompileControl for FixtureCompileControl {
+    impl novarocks_scalar_types::PureCompileControl for FixtureCompileControl {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
     }
@@ -2594,7 +2594,7 @@ pub(crate) mod tests {
     /// evaluator is constructed. Provider recipe validation and LocalCompiler
     /// remain the actual authors of the projection's checked frozen port.
     pub(crate) fn compiled_projection(
-        ty: novarocks_type_contract::FunctionValueType,
+        ty: novarocks_scalar_types::FunctionValueType,
         provider_schema: arrow::datatypes::SchemaRef,
         errors: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
     ) -> (
@@ -2610,7 +2610,7 @@ pub(crate) mod tests {
         };
         use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan::*;
-        use novarocks_type_contract::{EvaluationDemand, FunctionValueType, SemanticParameters};
+        use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};
         use std::collections::BTreeMap;
         let control = FixtureCompileControl;
         assert_eq!(provider_schema.fields().len(), 1);
@@ -2673,7 +2673,7 @@ pub(crate) mod tests {
             ty.clone(),
             array.to_data(),
             crate::exec::expr::test_support::constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &control,
         )
         .unwrap();
@@ -2918,7 +2918,7 @@ pub(crate) mod tests {
             fn compile_private(
                 &self,
                 draft: &ConnectorWriteRecipeDraft,
-                _: &dyn novarocks_type_contract::PureCompileControl,
+                _: &dyn novarocks_scalar_types::PureCompileControl,
             ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>>
             {
                 Ok(draft.clone())
@@ -2989,17 +2989,17 @@ pub(crate) mod tests {
             _cause: crate::exec::pipeline::operator::ConstructionFailure,
         },
         Layout {
-            _cause: novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+            _cause: novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
         },
         Calls {
             _cause: novarocks_local_program::PreparedWriterCallsError,
         },
     }
-    impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+    impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
         for CountPreparationFailure
     {
         fn from(
-            cause: novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+            cause: novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
         ) -> Self {
             Self::Layout { _cause: cause }
         }
@@ -3018,7 +3018,7 @@ pub(crate) mod tests {
             .slots()
             .iter()
             .map(|slot| {
-                novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+                novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                     slot.typed_binding().clone(),
                 )
                 .unwrap()
@@ -3037,7 +3037,7 @@ pub(crate) mod tests {
         state: &RuntimeState,
     ) -> LocalPreparedWriterPartial {
         use novarocks_functions::*;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CallProofScope, DecimalOverflowPolicy, ExpressionEffects, RelationCallId,
             RelationEffectContext, SemanticParameters,
         };
@@ -3323,7 +3323,7 @@ pub(crate) mod tests {
         let writer_rows = Arc::clone(&execution.writer_rows);
         let expected_schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
         let projection = ProjectionRecipe {
-            ty: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            ty: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             schema: expected_schema.clone(),
         };
         let node = WriterFixture::try_new(
@@ -3705,7 +3705,7 @@ pub(crate) mod tests {
         let channel = WriterAuxiliaryChannel::try_new(
             20_000,
             "huge",
-            novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
         )
         .expect("binary auxiliary channel");
         let relation = WriterMultiplexRelationSchema::try_new(
@@ -3845,7 +3845,7 @@ pub(crate) mod tests {
                 WriterAuxiliaryChannel::try_new(
                     30_000 + u32::try_from(index).expect("channel index"),
                     format!("binary_partial_{index}"),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
                 )
                 .expect("binary channel")
             })

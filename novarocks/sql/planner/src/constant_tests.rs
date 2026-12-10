@@ -20,10 +20,8 @@ use arrow::{
     array::{Array, Date64Array, Float32Array},
     datatypes::{DataType, i256},
 };
-use novarocks_constant_contract::{
-    ConstantError, ConstantPolicy, ConstantValidation, ConstantValue,
-};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantError, ConstantPolicy, ConstantValidation, ConstantValue};
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
 use std::sync::Mutex;
@@ -241,7 +239,7 @@ fn syntax_text_binary_nominal_and_typed_null_have_one_complete_source_type() {
             false,
             ValueLogicalType::Json
         ),
-        Err(novarocks_type_contract::ValueTypeError::InvalidLogicalCarrier(ValueLogicalType::Json))
+        Err(novarocks_scalar_types::ValueTypeError::InvalidLogicalCarrier(ValueLogicalType::Json))
     ));
     for carrier in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
         for nullable in [false, true] {
@@ -533,8 +531,8 @@ fn syntax_constructor_policy_limits_are_exact_at_boundary_and_refuse_one_below()
     use novarocks_failure_types::{FailureClass, FailureProjection, domain};
     let declared = ty(DataType::Int64, false);
     let syntax = LiteralValue::Int(7);
-    let exact = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let exact = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 1,
             ..policy()
         },
@@ -546,8 +544,8 @@ fn syntax_constructor_policy_limits_are_exact_at_boundary_and_refuse_one_below()
             .unwrap(),
         Some(7)
     );
-    let low = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let low = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 0,
             ..policy()
         },
@@ -675,7 +673,7 @@ fn syntax_decimal_accepts_explicit_sign_and_fraction_without_integer_digits() {
 }
 #[test]
 fn pure_nominal_constant_author_keeps_semantics_out_of_field_metadata() {
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     let control = Control::new(None);
     for (literal, carrier, domain) in [
         (

@@ -17,7 +17,7 @@
 
 //! Worker-owned observation of the current local admission epoch.
 
-use novarocks_execution_contract::AdmissionEpochCapability;
+use novarocks_execution_types::AdmissionEpochCapability;
 
 /// The exact admission epoch a new task-context acquisition must freeze.
 ///

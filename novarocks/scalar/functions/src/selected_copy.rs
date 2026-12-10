@@ -151,7 +151,7 @@ enum ScratchCoverage {
 pub enum CopyConstructionError<H> {
     Copy(CopyError),
     Creator(H),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
 }
 impl<H> From<CopyError> for CopyConstructionError<H> {
     fn from(error: CopyError) -> Self {
@@ -163,10 +163,10 @@ impl<H> From<KernelFailure> for CopyConstructionError<H> {
         Self::Copy(CopyError::Control(error))
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for CopyConstructionError<H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Resource(error)
     }
 }
@@ -177,11 +177,11 @@ enum WorkObservation<'a, E> {
     Creator(&'a mut dyn FnMut(bool) -> Result<(), E>),
 }
 impl<E: From<CopyError>> WorkObservation<'_, E> {
-    fn type_profile(&self) -> novarocks_type_contract::ArrowTypeProfile {
+    fn type_profile(&self) -> novarocks_scalar_types::ArrowTypeProfile {
         match self {
-            Self::Value(_) => novarocks_type_contract::ArrowTypeProfile::Value,
+            Self::Value(_) => novarocks_scalar_types::ArrowTypeProfile::Value,
             Self::Legacy(_) | Self::Creator(_) => {
-                novarocks_type_contract::ArrowTypeProfile::Physical
+                novarocks_scalar_types::ArrowTypeProfile::Physical
             }
         }
     }
@@ -195,11 +195,11 @@ impl<E: From<CopyError>> WorkObservation<'_, E> {
     }
 }
 enum ExactComparisonFailure<E> {
-    Type(novarocks_type_contract::ValueTypeError),
+    Type(novarocks_scalar_types::ValueTypeError),
     Work(E),
 }
-impl<E> From<novarocks_type_contract::ValueTypeError> for ExactComparisonFailure<E> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for ExactComparisonFailure<E> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Type(error)
     }
 }
@@ -212,7 +212,7 @@ struct CopyObservation<'a, E = CopyError>(
 );
 impl<'a, E: From<CopyError>> CopyObservation<'a, E> {
     fn exact_types(&mut self, left: &DataType, right: &DataType) -> Result<bool, E> {
-        novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
+        novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<
             ExactComparisonFailure<E>,
         >(left, right, self.0.type_profile(), || {
             self.step().map_err(ExactComparisonFailure::Work)
@@ -1795,7 +1795,7 @@ pub fn preflight_original_take(
 pub fn preflight_take_construction<H>(
     array: &dyn Array,
     indices: CopyIndexView<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     control: &dyn crate::KernelEvaluationControl,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     let observed = crate::KernelControlObservation::new(control);
@@ -1820,7 +1820,7 @@ pub fn preflight_take_construction<H>(
 pub fn preflight_take_construction_unified_observed<H>(
     array: &dyn Array,
     indices: CopyIndexView<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), H>,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     take_construction_core(
@@ -1838,8 +1838,8 @@ pub fn preflight_take_construction_unified_observed<H>(
 pub fn preflight_take_construction_observed<H>(
     array: &dyn Array,
     indices: CopyIndexView<'_>,
-    temporary: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    retained: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    temporary: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    retained: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), H>,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     take_construction_core(
@@ -1853,14 +1853,14 @@ pub fn preflight_take_construction_observed<H>(
     )
 }
 enum TakeConstructionPorts<'a, 'b, 'c, H> {
-    Unified(&'a mut novarocks_type_contract::ValueSchemaCreation<'b, H>),
+    Unified(&'a mut novarocks_scalar_types::ValueSchemaCreation<'b, H>),
     Paired {
-        temporary: &'a mut novarocks_type_contract::ValueSchemaCreation<'b, H>,
-        retained: &'a mut novarocks_type_contract::ValueSchemaCreation<'c, H>,
+        temporary: &'a mut novarocks_scalar_types::ValueSchemaCreation<'b, H>,
+        retained: &'a mut novarocks_scalar_types::ValueSchemaCreation<'c, H>,
     },
 }
 impl<'a, 'b, 'c, H> TakeConstructionPorts<'a, 'b, 'c, H> {
-    fn temporary(&mut self) -> &mut novarocks_type_contract::ValueSchemaCreation<'b, H> {
+    fn temporary(&mut self) -> &mut novarocks_scalar_types::ValueSchemaCreation<'b, H> {
         match self {
             Self::Unified(port) => port,
             Self::Paired { temporary, .. } => temporary,
@@ -1940,8 +1940,8 @@ fn take_construction_core<H>(
 pub fn preflight_take_structure_construction<H>(
     array: &dyn Array,
     indices: CopyIndexView<'_>,
-    temporary: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    retained: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    temporary: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    retained: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), H>,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     let mut work = |boundary| observe(boundary).map_err(CopyConstructionError::Creator);
@@ -2268,7 +2268,7 @@ pub fn preflight_extend_multi_construction<H>(
     sources: &[&dyn Array],
     segments: &[ExtendSegment],
     constructor_capacity: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     control: &dyn crate::KernelEvaluationControl,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     preflight_extend_multi_construction_with_layout(
@@ -2286,11 +2286,11 @@ pub fn preflight_extend_multi_construction<H>(
 /// actual sources retain the original exact source-to-source comparison and
 /// encoding, metadata and physical null declarations. It grants no capacity.
 pub fn preflight_extend_multi_for_layout_construction<H>(
-    layout: &novarocks_type_contract::ValueLayout,
+    layout: &novarocks_scalar_types::ValueLayout,
     sources: &[&dyn Array],
     segments: &[ExtendSegment],
     constructor_capacity: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     control: &dyn crate::KernelEvaluationControl,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     preflight_extend_multi_construction_with_layout(
@@ -2307,8 +2307,8 @@ fn preflight_extend_multi_construction_with_layout<H>(
     sources: &[&dyn Array],
     segments: &[ExtendSegment],
     constructor_capacity: usize,
-    expected: Option<&novarocks_type_contract::ValueLayout>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    expected: Option<&novarocks_scalar_types::ValueLayout>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     control: &dyn crate::KernelEvaluationControl,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     let observed = crate::KernelControlObservation::new(control);
@@ -2373,8 +2373,8 @@ pub fn preflight_extend_multi_structure_construction<H>(
     sources: &[&dyn Array],
     segments: &[ExtendSegment],
     constructor_capacity: usize,
-    temporary: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    retained: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    temporary: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    retained: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     observe: &mut impl FnMut(bool) -> Result<(), H>,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     let mut work = |boundary| observe(boundary).map_err(CopyConstructionError::Creator);

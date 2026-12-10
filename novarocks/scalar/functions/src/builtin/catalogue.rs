@@ -42,7 +42,7 @@ use super::signature::declared_map;
 use super::string_binary::ByteOperation;
 use super::{registry, resolver};
 use crate::{FunctionBindingCreationFailure, FunctionVolatility};
-use novarocks_type_contract::{CompileCheckpoints, PureCompileControl, ValueLogicalType};
+use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl, ValueLogicalType};
 pub fn resolved_aggregate_signature_from_binding(
     binding: ResolvedFunctionBinding,
 ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
@@ -89,7 +89,7 @@ pub fn resolve_bound_aggregate(
 ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
     let mut work = CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )?;
     let result = (|| {
         let mut arguments = Vec::with_capacity(update_arg_types.len());
@@ -270,7 +270,7 @@ impl AggregateSignatureResolver for BuiltinAggregateResolver {
     fn state_argument_contract(
         &self,
         selected_overload: &AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
         let declaration = self.declaration_for_overload(selected_overload)?;
         if selected_overload != &builtin_overload_identity(declaration)? {
@@ -332,8 +332,8 @@ impl AggregateSignatureResolver for BuiltinAggregateResolver {
 // downstream planners/codecs never infer them from names or carrier types.
 fn builtin_aggregate_state_argument_contract(
     name: &str,
-) -> novarocks_type_contract::AggregateStateArgumentContract {
-    use novarocks_type_contract::AggregateStateArgumentContract;
+) -> novarocks_scalar_types::AggregateStateArgumentContract {
+    use novarocks_scalar_types::AggregateStateArgumentContract;
     match name {
         "count" | "min" | "max" => AggregateStateArgumentContract::ValueRootNullabilityIndependent,
         _ => AggregateStateArgumentContract::ExactSignature,
@@ -716,7 +716,7 @@ fn builtin_aggregate_output_nullable(name: &str) -> bool {
     !matches!(
         name,
         "count"
-            | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
+            | novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME
             | "count_if"
             | "multi_distinct_count"
             | "count_state_signed"
@@ -730,7 +730,7 @@ fn builtin_aggregate_output_nullable(name: &str) -> bool {
 }
 
 fn builtin_aggregate_intermediate_nullable(name: &str) -> bool {
-    name == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
+    name == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME
         || builtin_aggregate_output_nullable(name)
 }
 
@@ -769,7 +769,7 @@ fn builtin_overload_identity(
 }
 
 const INTERNAL_ONE_ARG_AGGREGATES: &[&str] = &[
-    novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME,
+    novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME,
     "count_distinct_state",
     "count_distinct_state_merge",
     "approx_count_distinct_state_merge",
@@ -1091,7 +1091,7 @@ fn builtin_scalar_semantics(name: &str) -> FunctionSemantics {
         intrinsic_row_error: match builtin_disposition(name) {
             Some(BuiltinDisposition::InstalledScalar(fact)) => fact,
             Some(BuiltinDisposition::WindowBoundary) => {
-                novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated
+                novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
             }
             _ => unreachable!("only explicitly admitted builtin implementations have semantics"),
         },
@@ -1331,7 +1331,7 @@ impl FixedScalarResultDecision<'_> {
         self.materialize_with_construction(
             result,
             &mut super::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 None,
             ),
         )
@@ -1514,9 +1514,9 @@ impl BuiltinScalarResolver {
         }
         if matches!(name, "__map_element_at" | "__map_subscript" | "element_at")
             && let Some(collection) = argument_types.first()
-            && let novarocks_type_contract::ValueKind::Map { key, .. } =
+            && let novarocks_scalar_types::ValueKind::Map { key, .. } =
                 collection.value_type().kind()
-            && novarocks_type_contract::KeyRelation::Equal
+            && novarocks_scalar_types::KeyRelation::Equal
                 .validate_type_observed(key, |_| work.step())?
                 .is_err()
         {
@@ -1536,7 +1536,7 @@ impl BuiltinScalarResolver {
                     let FunctionArgument::Value { value_type, .. } = original else {
                         return Err(FunctionBindingError::NoMatchingOverload);
                     };
-                    if !novarocks_type_contract::array_common_coercion_types_valid_observed(
+                    if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
                         value_type,
                         selected,
                         || work.step(),
@@ -1687,7 +1687,7 @@ impl BuiltinScalarResolver {
         }
         Ok(FunctionBindingSelection {
             overload: self.overloads[index].clone(),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 argument_types.into_boxed_slice(),
             ),
             result_type: FunctionResultType::Scalar(resolved.return_type),
@@ -1744,7 +1744,7 @@ impl BuiltinScalarResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
         self.validate_selected_with_creation(selected, request, Some(creation), control)
@@ -1753,7 +1753,7 @@ impl BuiltinScalarResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         control: &dyn PureCompileControl,
     ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
         binding_control::created_scope(control, |work| {
@@ -1877,7 +1877,7 @@ pub(super) struct BuiltinUnnestResolver;
 fn bind_builtin_unnest_with_creation<H>(
     request: FunctionBindingRequest<'_>,
     original_overload: Option<&FunctionOverloadId>,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<FunctionBindingSelection, crate::FunctionBindingCreationFailure<H>> {
     use super::scalar_construction::{borrow_creator, with_binding_creation};
@@ -1950,7 +1950,7 @@ impl BuiltinUnnestResolver {
         overload: &FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
         original_overload: Option<&FunctionOverloadId>,
-        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FunctionBindingSelection, crate::FunctionBindingCreationFailure<H>> {
         request_types_with_constants(request, work)?;
@@ -1964,7 +1964,7 @@ impl BuiltinUnnestResolver {
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
         original_overload: &FunctionOverloadId,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
         self.validate_selected_with_creation(
@@ -1980,7 +1980,7 @@ impl BuiltinUnnestResolver {
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
         original_overload: Option<&FunctionOverloadId>,
-        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         control: &dyn PureCompileControl,
     ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
         binding_control::created_scope(control, |work| {
@@ -2078,7 +2078,7 @@ pub(crate) struct BuiltinDynamicScalarResolver {
 fn dynamic_argument_data_types_with_creation<H>(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<Vec<DataType>, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
         cx.array::<DataType>(request.arguments.len())
@@ -2140,7 +2140,7 @@ fn utf8_constant<'a>(
     };
     work.flush()?;
     let text = value.utf8_observed(
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         work.control(),
     )?;
     Ok(text)
@@ -2248,7 +2248,7 @@ pub fn dynamic_scalar_data_type(name: &str, argument_types: &[DataType]) -> Opti
         name,
         argument_types,
         &mut super::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
     )
@@ -2348,7 +2348,7 @@ fn dynamic_scalar_data_type_with_construction<E>(
 fn full_list_item_with_creation<H>(
     ty: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     if ty.logical_type() != ValueLogicalType::Physical {
         return Err(FunctionBindingError::NoMatchingOverload.into());
@@ -2365,7 +2365,7 @@ fn full_list_item_with_creation<H>(
 fn full_map_items_with_creation<H>(
     ty: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<(FunctionValueType, FunctionValueType), FunctionBindingCreationFailure<H>> {
     if ty.logical_type() != ValueLogicalType::Physical {
         return Err(FunctionBindingError::NoMatchingOverload.into());
@@ -2391,7 +2391,7 @@ fn dynamic_value<H>(
     nullable: bool,
     domain: ValueLogicalType,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| cx.value(ty, nullable, domain))
 }
@@ -2399,7 +2399,7 @@ fn dynamic_nullable<H>(
     ty: &FunctionValueType,
     nullable: bool,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| cx.nullable(ty, nullable))
 }
@@ -2407,7 +2407,7 @@ fn dynamic_list<H>(
     item: &FunctionValueType,
     nullable: bool,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
         super::signature::declared_list_with_construction(item, nullable, cx)
@@ -2418,7 +2418,7 @@ fn dynamic_map<H>(
     value: &FunctionValueType,
     nullable: bool,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
         super::signature::declared_map_with_construction(key, value, nullable, cx)
@@ -2428,7 +2428,7 @@ fn dynamic_struct<H>(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
         super::signature::declared_struct_with_construction(fields, nullable, cx)
@@ -2463,7 +2463,7 @@ pub(super) fn row_field_ordinal(
     work.flush()?;
     index
         .signed_integer_observed(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             work.control(),
         )?
         .and_then(|index| usize::try_from(index).ok())
@@ -2479,7 +2479,7 @@ fn bind_dynamic_scalar_result_with_creation<H>(
     name: &str,
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
-    mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     if super::json_path_owner::NAMES.contains(&name) {
         let result = request.expected_result_type.ok_or_else(|| {
@@ -2579,7 +2579,7 @@ fn bind_dynamic_scalar_result_with_creation<H>(
         ) {
             return Err(FunctionBindingError::NoMatchingOverload.into());
         }
-        if novarocks_type_contract::KeyRelation::Identical
+        if novarocks_scalar_types::KeyRelation::Identical
             .validate_type_observed(key.value_type(), |_| work.step())?
             .is_err()
         {
@@ -2596,15 +2596,15 @@ fn bind_dynamic_scalar_result_with_creation<H>(
     if function_id.as_str() == "builtin.scalar/__array_literal/v1" {
         let arguments = dynamic_values_with_creation(request, work, borrow_creator(&mut creation))?;
         return with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-            novarocks_type_contract::array_constructor_result_with_construction(
+            novarocks_scalar_types::array_constructor_result_with_construction(
                 &arguments,
                 cx.storage(),
                 cx.observer(),
             )
             .map_err(|error| match error {
-                novarocks_type_contract::ArrayCommonTypeFailure::Construction(source) => source,
-                novarocks_type_contract::ArrayCommonTypeFailure::Rule(reason) => {
-                    use novarocks_type_contract::ArrayCommonRuleFailure as Rule;
+                novarocks_scalar_types::ArrayCommonTypeFailure::Construction(source) => source,
+                novarocks_scalar_types::ArrayCommonTypeFailure::Rule(reason) => {
+                    use novarocks_scalar_types::ArrayCommonRuleFailure as Rule;
                     let error = match reason {
                         Rule::IncompatibleDomains | Rule::IncompatibleScalarTypes => {
                             FunctionBindingError::NoMatchingOverload
@@ -2619,7 +2619,7 @@ fn bind_dynamic_scalar_result_with_creation<H>(
                             )
                         }
                     };
-                    novarocks_type_contract::ValueConstructionFailure::Observer(error.into())
+                    novarocks_scalar_types::ValueConstructionFailure::Observer(error.into())
                 }
             })
         });
@@ -2902,7 +2902,7 @@ impl BuiltinDynamicScalarResolver {
         &self,
         request: FunctionBindingRequest<'_>,
         work: &mut CompileCheckpoints<'_>,
-        mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     ) -> Result<FunctionBindingSelection, FunctionBindingCreationFailure<H>> {
         request_types_with_constants(request, work)?;
         if request.logical_argument_count != request.arguments.len() {
@@ -2958,7 +2958,7 @@ impl BuiltinDynamicScalarResolver {
                     cx,
                 )
             })?;
-            let admitted = novarocks_type_contract::KeyRelation::Identical
+            let admitted = novarocks_scalar_types::KeyRelation::Identical
                 .validate_type_observed(key.value_type(), |_| work.step())?;
             if admitted.is_err() {
                 return Err(
@@ -3093,7 +3093,7 @@ impl BuiltinDynamicScalarResolver {
                 .value_type()
                 .child_type_at(0)
                 .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            if novarocks_type_contract::KeyRelation::Identical
+            if novarocks_scalar_types::KeyRelation::Identical
                 .validate_type_with_json_observed(item, |_| work.step())?
                 .is_err()
             {
@@ -3121,7 +3121,7 @@ impl BuiltinDynamicScalarResolver {
                         work,
                         borrow_creator(&mut creation),
                     )?;
-                    if !novarocks_type_contract::array_common_coercion_types_valid_observed(
+                    if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
                         source,
                         &target,
                         || work.step(),
@@ -3160,7 +3160,7 @@ impl BuiltinDynamicScalarResolver {
                     // concrete nested shape before preparing the selected kernel.
                     let target =
                         dynamic_list(item, source.nullable(), work, borrow_creator(&mut creation))?;
-                    if !novarocks_type_contract::array_common_coercion_types_valid_observed(
+                    if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
                         source,
                         &target,
                         || work.step(),
@@ -3193,7 +3193,7 @@ impl BuiltinDynamicScalarResolver {
                     )?;
                     work.step()?;
                     if target.value_type().contains_number_leaf() {
-                        if !novarocks_type_contract::array_common_coercion_types_valid_observed(
+                        if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
                             source,
                             &target,
                             || work.step(),
@@ -3241,7 +3241,7 @@ impl BuiltinDynamicScalarResolver {
     fn resolve_with_creation<H>(
         &self,
         request: FunctionBindingRequest<'_>,
-        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingCreationFailure<H>> {
         binding_control::created_scope(control, |work| {
@@ -3252,7 +3252,7 @@ impl BuiltinDynamicScalarResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         self.validate_selected_with_creation(selected, request, Some(creation), control)
@@ -3261,7 +3261,7 @@ impl BuiltinDynamicScalarResolver {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         binding_control::created_scope(control, |work| {
@@ -3329,7 +3329,7 @@ pub(super) fn returns_null_on_unknown(
     signature: &str,
     actuals: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, novarocks_type_contract::CompileControlError> {
+) -> Result<bool, novarocks_scalar_types::CompileControlError> {
     if matches!(
         builtin_disposition(name),
         Some(BuiltinDisposition::WindowBoundary)
@@ -3351,7 +3351,7 @@ pub(super) fn returns_null_on_unknown(
 fn scalar_overload_effects(
     name: &str,
     signature: &str,
-) -> Option<novarocks_type_contract::FunctionEffectDeclaration> {
+) -> Option<novarocks_scalar_types::FunctionEffectDeclaration> {
     match name {
         name if super::window_ranking_owner::operation(name).is_some() => {
             Some(super::window_ranking_owner::effects())
@@ -3741,7 +3741,7 @@ pub fn contribute_builtin_functions(
     for operator in super::temporal_arithmetic_owner::OPERATORS {
         builder.register(super::temporal_arithmetic_owner::definition(operator)?)?;
     }
-    for operator in novarocks_type_contract::OperatorFunction::ALL {
+    for operator in novarocks_scalar_types::OperatorFunction::ALL {
         if operator.arithmetic().is_some() || operator.comparison_overload_text().is_some() {
             builder.register(super::binary_operator_owner::definition(operator)?)?;
         }
@@ -4069,7 +4069,7 @@ pub fn contribute_builtin_functions(
                 "map_agg" => Some(super::aggregate_map_owner::effects()),
                 "count" => Some(super::aggregate_count_owner::effects()),
                 "multi_distinct_count" => Some(super::aggregate_count_distinct_owner::effects()),
-                "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME => {
+                "any_value" | novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME => {
                     Some(super::aggregate_any_value_owner::effects())
                 }
                 "percentile_approx" | "percentile_approx_weighted" => {
@@ -4095,7 +4095,7 @@ pub fn contribute_builtin_functions(
                 argument_evaluation: FunctionArgumentEvaluation::Eager,
                 failure_behavior: FunctionFailureBehavior::Propagate,
                 intrinsic_row_error:
-                    novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                    novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
             },
             identity: overload_id,
             argument_pattern: declaration.signature.into(),
@@ -4238,7 +4238,7 @@ pub fn contribute_builtin_functions(
         }
         if matches!(
             declaration.name,
-            "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
+            "any_value" | novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME
         ) {
             register(super::aggregate_any_value_owner::definition(
                 declaration.name,
@@ -4325,7 +4325,7 @@ pub fn contribute_builtin_functions(
                 volatility: FunctionVolatility::Immutable,
                 argument_evaluation: FunctionArgumentEvaluation::Eager,
                 failure_behavior: FunctionFailureBehavior::Propagate,
-                intrinsic_row_error: novarocks_type_contract::FunctionIntrinsicRowError::NoRowError,
+                intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
             },
             identity: FunctionOverloadId::try_new(BUILTIN_UNNEST_OVERLOAD_ID).map_err(|error| {
                 FunctionCatalogError::InvalidStableIdentity {
@@ -4398,7 +4398,7 @@ mod tests {
 
     #[test]
     fn original_builtin_state_law_matches_signature_port_declaration_and_selection() {
-        use novarocks_type_contract::AggregateStateArgumentContract;
+        use novarocks_scalar_types::AggregateStateArgumentContract;
 
         let catalog = build_builtin_engine_function_catalog().unwrap();
         for (name, expected) in [
@@ -4842,7 +4842,7 @@ mod tests {
         assert_eq!(binding.kind, FunctionKind::Table);
         assert_eq!(
             binding.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
         );
         catalog
             .validate_bound(
@@ -4864,7 +4864,7 @@ mod tests {
         assert_eq!(
             binding.selected.result_type,
             FunctionResultType::Relation(
-                novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice()
                 )
             )
@@ -5295,7 +5295,7 @@ mod tests {
     }
     #[test]
     fn selected_builtin_row_effects_follow_exact_implementation_contract() {
-        use novarocks_type_contract::FunctionIntrinsicRowError as Own;
+        use novarocks_scalar_types::FunctionIntrinsicRowError as Own;
         let catalog = build_builtin_engine_function_catalog().unwrap();
         for (name, arguments, expected) in [
             (
@@ -5337,7 +5337,7 @@ mod tests {
 
     #[test]
     fn array_ordering_binding_closes_comparator_domain() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
             ValueTypeStorageLifetime,
         };
@@ -5588,7 +5588,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 bound.semantics.intrinsic_row_error,
-                novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+                novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
             );
         }
     }
@@ -5617,7 +5617,7 @@ fn nullable_arguments(
 fn dynamic_values_with_creation<'a, H>(
     request: FunctionBindingRequest<'a>,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<Vec<&'a FunctionValueType>, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| {
         cx.array::<&FunctionValueType>(request.arguments.len())
@@ -5762,7 +5762,7 @@ pub fn array_projection_diagnostic_private_test_catalog() -> EngineFunctionCatal
 #[cfg(test)]
 mod aggregate_recipe_tests {
     use super::*;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, ValueKind};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, ValueKind};
     struct Control;
     impl PureCompileControl for Control {
         fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
@@ -5877,19 +5877,19 @@ mod aggregate_recipe_tests {
                 .is_err()
         );
         let output = FunctionValueType::try_from_value(
-            novarocks_type_contract::ValueTypeRef::try_new(
+            novarocks_scalar_types::ValueTypeRef::try_new(
                 ValueKind::List(json.with_nullable(false).unwrap().value_type().clone()),
                 true,
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
             .unwrap(),
-            novarocks_type_contract::ValueLayout::try_new(
+            novarocks_scalar_types::ValueLayout::try_new(
                 &DataType::List(Arc::new(arrow_schema::Field::new(
                     "item",
                     DataType::LargeBinary,
                     false,
                 ))),
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
             .unwrap(),
         )
@@ -5960,7 +5960,7 @@ mod explicit_domain_owner_regression_tests {
             let mut declarations = changed.selected.argument_types.as_slice().to_vec();
             declarations[0] = FunctionArgumentType::Value(list(!nullable));
             changed.selected.argument_types =
-                novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     declarations.into_boxed_slice(),
                 );
             assert_eq!(bound.selected.result_type, changed.selected.result_type);

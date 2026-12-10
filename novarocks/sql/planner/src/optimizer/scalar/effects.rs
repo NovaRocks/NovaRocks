@@ -21,7 +21,7 @@ use crate::analysis::scalar_effects::{
     ScalarEffectQuery, ScalarEffects, call_demands_values, call_effects,
 };
 use crate::compiler::{SqlCompileError, SqlFunctionCatalog};
-use novarocks_type_contract::{FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{FunctionValueType, PureCompileControl};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -55,7 +55,7 @@ impl ScalarArena {
         &self,
         id: ScalarId,
         control: &dyn PureCompileControl,
-    ) -> Result<Option<novarocks_type_contract::ArgumentControl>, SqlCompileError> {
+    ) -> Result<Option<novarocks_scalar_types::ArgumentControl>, SqlCompileError> {
         let ScalarNode::FunctionCall { binding, .. } = self.node(id) else {
             return Ok(None);
         };
@@ -133,7 +133,7 @@ fn definition_effects(
     }
     query
         .control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+        .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let effects = match node {
         ScalarNode::ColumnRef(_)
         | ScalarNode::LocalValue(_)

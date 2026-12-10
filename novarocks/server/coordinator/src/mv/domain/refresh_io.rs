@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_spi::connector::ConnectorRequestContext;
-use novarocks_types::naming::TableIdentity;
 
 // This inspector is pure over the sealed metadata loaded by its caller.
 pub(crate) fn observe_loaded_refresh_base(

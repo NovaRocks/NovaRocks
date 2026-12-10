@@ -21,7 +21,7 @@ use crate::{
     FunctionEffectOwnerError, FunctionOverloadId, FunctionValueType, refine_call_effects,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, EvaluationDemand, EvaluationRegionId,
     ExpressionUseId, FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
@@ -60,13 +60,13 @@ impl Fixture {
             (
                 0,
                 SemanticParameterValue::StatementStartUtc(
-                    novarocks_type_contract::StatementStartUtc::try_new(-17, 0).unwrap(),
+                    novarocks_scalar_types::StatementStartUtc::try_new(-17, 0).unwrap(),
                 ),
             ),
             (
                 u32::MAX,
                 SemanticParameterValue::TimeZone(
-                    novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                    novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
                 ),
             ),
         ];
@@ -84,7 +84,7 @@ impl Fixture {
                 .chain([(
                     SemanticParameterId::new(88),
                     SemanticParameterValue::TimeZone(
-                        novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                        novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                     ),
                 )]),
         )
@@ -102,7 +102,7 @@ impl Fixture {
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/call-contract/frozen-settings-i64")
                     .unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
@@ -306,7 +306,7 @@ fn exact_nonempty_frozen_parameter_closure_preserves_values_and_drops_unused_sco
     assert_eq!(
         contract.parameters().get(SemanticParameterId::new(0)),
         Some(&SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(-17, 0).unwrap()
+            novarocks_scalar_types::StatementStartUtc::try_new(-17, 0).unwrap()
         ))
     );
     assert_eq!(
@@ -314,7 +314,7 @@ fn exact_nonempty_frozen_parameter_closure_preserves_values_and_drops_unused_sco
             .parameters()
             .get(SemanticParameterId::new(u32::MAX)),
         Some(&SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap()
         ))
     );
     assert!(Arc::ptr_eq(contract.selected_owner(), &fixture.selected));
@@ -423,4 +423,4 @@ fn value_equal_foreign_parameter_table_is_not_the_refined_input_borrow() {
     assert_eq!(fixture.refinements.load(Ordering::Relaxed), 1);
 }
 
-use novarocks_type_contract::ExpressionEffectContext;
+use novarocks_scalar_types::ExpressionEffectContext;

@@ -1500,13 +1500,13 @@ mod tests {
             left: col_ref(1, "a"),
             right: col_ref(2, "b"),
             null_safe: false,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         }));
         assert!(!rf_key_types_match(&PhysicalHashJoinEqCondition {
             left: col_ref(1, "a"),
             right: col_ref_with_type(2, "b", DataType::Utf8),
             null_safe: false,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         }));
     }
 
@@ -1701,7 +1701,7 @@ mod tests {
         let control = crate::optimizer::test_optimizer_control();
         let condition = TypedExpr {
             kind: ExprKind::Literal(crate::analysis::LiteralValue::Bool(false)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         let argument = crate::analysis::function_argument(
             &condition,
@@ -1727,7 +1727,7 @@ mod tests {
                 volatility: resolved.semantics.volatility,
                 binding: crate::binding::SqlFunctionBinding::from_test(
                     resolved,
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
                 args: vec![condition].into(),
                 distinct: false,
@@ -1738,14 +1738,14 @@ mod tests {
             BinOp::Div,
             int(12),
             col_ref(1, "probe_key"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
-        let bool_type = novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false);
+        let bool_type = novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false);
         let division = crate::common::binary_operator::test_operator(
             BinOp::Gt,
             div,
             int(3),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let total = TypedExpr {
             kind: ExprKind::IsNull {
@@ -2520,7 +2520,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -2537,7 +2537,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
         }
     }
 
@@ -2548,14 +2548,14 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn typed_expr(kind: ExprKind) -> TypedExpr {
         TypedExpr {
             kind,
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -2572,7 +2572,7 @@ mod tests {
             BinOp::Add,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -2581,7 +2581,7 @@ mod tests {
             left,
             right,
             null_safe,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         }
     }
 

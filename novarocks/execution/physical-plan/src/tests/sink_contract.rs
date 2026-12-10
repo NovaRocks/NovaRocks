@@ -83,13 +83,13 @@ fn literal_root(
     let value_field_root_0 = builder.root_definition(
         node,
         effect_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     let value_field_root_1 = builder.root_definition(
         node,
         input_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     builder
@@ -175,7 +175,7 @@ fn change_event_root_with_assignment(
                 builder.root_definition(
                     node,
                     definition,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     crate::RootScope::Port(0),
                 )
             });

@@ -28,7 +28,7 @@ use crate::control_runtime::{
     request_endpoint::RequestNotice,
 };
 use novarocks_control_runtime::owned_return::{OwnedReturnReader, OwnedReturnSender};
-use novarocks_execution_contract::{AdvanceParticipationDomain, UpdateTask};
+use novarocks_execution_types::{AdvanceParticipationDomain, UpdateTask};
 use std::{mem::ManuallyDrop, sync::Mutex};
 
 struct State {
@@ -168,7 +168,7 @@ impl RejectedDomainCapture {
         &mut self,
         ports: &super::super::task_io::TaskIoPorts,
         registration: &novarocks_control_runtime::actor_turn::ActorRegistration,
-        participation: novarocks_execution_contract::ParticipationRef,
+        participation: novarocks_execution_types::ParticipationRef,
         endpoint: &ParticipationRequestEndpoint,
     ) -> Result<(), ParticipationRequestError> {
         let Some(job) = self.job.take() else {

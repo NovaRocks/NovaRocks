@@ -165,7 +165,7 @@ impl StatisticsCollectionProgram {
             ));
         }
         let mut inputs =
-            BTreeMap::<usize, (&str, &novarocks_type_contract::FunctionValueType)>::new();
+            BTreeMap::<usize, (&str, &novarocks_scalar_types::FunctionValueType)>::new();
         for requirement in &required {
             let input = requirement.input();
             if let Some((name, value_type)) =
@@ -739,8 +739,8 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
     use novarocks_execution::exec::chunk::Chunk;
+    use novarocks_local_program::SlotId;
     use novarocks_spi::connector::StatisticsArtifactIdentity;
-    use novarocks_types::SlotId;
 
     use super::{StatisticsDecodeFailure, StatisticsRootResultDecoder};
 
@@ -750,7 +750,7 @@ mod tests {
     }
 
     fn collection_requirement(
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
         field_id: i32,
     ) -> novarocks_spi::connector::StatisticsRequiredAggregation {
         novarocks_spi::connector::StatisticsRequiredAggregation::try_new(
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn statistics_program_keeps_exact_tagged_scan_columns() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for (carrier, logical) in [
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
@@ -815,7 +815,7 @@ mod tests {
 
     #[test]
     fn statistics_program_rejects_same_ordinal_with_a_different_root_domain() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for (carrier, logical) in [
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
@@ -845,7 +845,7 @@ mod tests {
 
     #[test]
     fn statistics_scan_field_admission_rejects_unknown_and_wrong_tags() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType, ValueTypeError,
         };
 

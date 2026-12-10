@@ -23,6 +23,7 @@
 use crate::lowering::FragmentCompileError;
 use arrow_array::new_empty_array;
 use arrow_schema::DataType;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     DiagnosticSourceNodeId, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance,
     MetricAggregation, OperatorMetricAggregation, ProgramChannelLayoutRole, ProgramChannelSite,
@@ -31,10 +32,9 @@ use novarocks_local_program::{
 use novarocks_physical_plan::{
     Distribution, FragmentPackage, NodeKind, PhysicalNode, RowMultiplicity,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionValueType, ValueLogicalType,
 };
-use novarocks_types::SlotId;
 use std::sync::Arc;
 
 pub(crate) struct PlannedGenerateSeries {
@@ -137,7 +137,7 @@ pub(crate) fn lower_with_creation<H>(
     output_slots: &[SlotId],
     definitions: &crate::expressions::RootMap,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredGenerateSeries, crate::FragmentCreationError<H>> {
     let ids = parameter_ids(physical)?;
     let width = ids.iter().flatten().count();

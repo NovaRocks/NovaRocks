@@ -24,9 +24,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, MAX_CALL_EFFECT_ARGUMENTS,
     PureCallPreparation, ScopedRelationalEffects,
 };
-use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind};
 use {
     novarocks_expression_types::BoundFunction,
     novarocks_physical_plan::{
@@ -55,8 +53,8 @@ impl From<CompileControlError> for PhysicalAggregateRequestError {
         Self::Control(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for PhysicalAggregateRequestError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for PhysicalAggregateRequestError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         PhysicalArgumentError::from(error).into()
     }
 }
@@ -123,7 +121,7 @@ impl AuthoredPhysicalAggregateUpdateRequest<'_> {
     /// no inferred policy for callers requiring an authenticated journal loan.
     pub fn captured_decimal_overflow_policy(
         &self,
-    ) -> Option<novarocks_type_contract::DecimalOverflowPolicy> {
+    ) -> Option<novarocks_scalar_types::DecimalOverflowPolicy> {
         match &self.arguments {
             AggregateUpdateArguments::OwnedPhysical(_) => None,
             AggregateUpdateArguments::Canonical { captured, .. } => {
@@ -465,7 +463,7 @@ pub(crate) struct AuthoredPhysicalAggregateMergeRequest<'entry, 'source> {
     state_inputs: super::lowered_draft::CheckedAggregateStateInputs<'source>,
     state_id: ExprId,
     state: &'source novarocks_expression_types::ExprNode,
-    state_interpretation: Option<Arc<novarocks_type_contract::AggregateStateInterpretation>>,
+    state_interpretation: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
     phase: AggregateKernelPhase,
     selected: Arc<FunctionBindingSelection>,
 }
@@ -509,7 +507,7 @@ impl AuthoredPhysicalAggregateMergeRequest<'_, '_> {
             None => self.entry.captured().request(),
         }
     }
-    pub fn decimal_overflow_policy(&self) -> novarocks_type_contract::DecimalOverflowPolicy {
+    pub fn decimal_overflow_policy(&self) -> novarocks_scalar_types::DecimalOverflowPolicy {
         self.entry.captured().binding().decimal_overflow_policy()
     }
     pub fn preparation(&self, arguments: ScopedRelationalEffects) -> PureCallPreparation {

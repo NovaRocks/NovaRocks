@@ -485,7 +485,7 @@ pub(crate) struct RepeatOp {
 pub(crate) struct PersistentGroupingHashOp {
     pub(crate) key_columns: Box<[crate::column_id::ColumnId]>,
     pub(crate) output_columns: Vec<OutputColumn>,
-    pub(crate) algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+    pub(crate) algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
 }
 
 #[derive(Clone, Debug)]
@@ -512,7 +512,7 @@ pub(crate) struct ChangeEventSpec {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ChangeEventOutputExpr {
-    pub(crate) write_input: Option<novarocks_type_contract::WriteInputDeclaration>,
+    pub(crate) write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub(crate) output_column_id: ColumnId,
     pub(crate) expr: Option<ScalarId>,
 }
@@ -634,7 +634,7 @@ pub(crate) struct PhysicalHashJoinEqCondition {
     pub left: ScalarId,
     pub right: ScalarId,
     pub null_safe: bool,
-    pub match_relation: novarocks_type_contract::JoinKeyMatch,
+    pub match_relation: novarocks_scalar_types::JoinKeyMatch,
 }
 
 #[derive(Clone, Debug)]
@@ -814,7 +814,7 @@ mod aggregate_stage_tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -830,7 +830,7 @@ mod aggregate_stage_tests {
                 qualifier: Some("t".to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),

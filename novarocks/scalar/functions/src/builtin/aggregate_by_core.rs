@@ -412,7 +412,7 @@ fn decode_tracked_scalar<A: ScalarStateAllocator>(
 ) -> Result<Option<TrackedAggScalarValue<A>>, KernelFailure> {
     // The frozen logical carrier already bounds every valid value path.
     // Reject corrupt state before recursive allocation/destruction can exceed it.
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(source_failure::malformed(
             "max_by/min_by state exceeds the frozen value nesting depth",
         ));

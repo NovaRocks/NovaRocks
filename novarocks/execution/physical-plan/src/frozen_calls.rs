@@ -21,7 +21,7 @@ use crate::{
     AggregateBinding, BoundFunction, BoundTableFunction, Fragment, FragmentId, NodeId, NodeKind,
     TopNReduction,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase,
     DecimalOverflowPolicy, EffectContractError, EvaluationDemand, FunctionKind,
     MAX_CONTROL_USE_REFERENCES, PureCompileControl, RelationCallId, RelationEffectContext,
@@ -104,7 +104,7 @@ pub enum FrozenCallError {
     ReplicaEquivalence(PhysicalCallSite),
     ReplicaExpression {
         node: NodeId,
-        invocation: novarocks_type_contract::ExpressionUseId,
+        invocation: novarocks_scalar_types::ExpressionUseId,
     },
 }
 impl fmt::Display for FrozenCallError {
@@ -137,28 +137,28 @@ fn finish_frozen_calls<T>(
     work.finish()?;
     result
 }
-type ResourceAdmission<'a> = dyn FnMut(&novarocks_type_contract::ControlOwnedResourceFacts) -> Result<(), CompileControlError>
+type ResourceAdmission<'a> = dyn FnMut(&novarocks_scalar_types::ControlOwnedResourceFacts) -> Result<(), CompileControlError>
     + 'a;
-fn resource_error(error: novarocks_type_contract::ControlResourceError) -> FrozenCallError {
+fn resource_error(error: novarocks_scalar_types::ControlResourceError) -> FrozenCallError {
     match error {
-        novarocks_type_contract::ControlResourceError::Control(cause) => {
+        novarocks_scalar_types::ControlResourceError::Control(cause) => {
             FrozenCallError::Control(cause)
         }
-        novarocks_type_contract::ControlResourceError::SourceModel(message) => {
+        novarocks_scalar_types::ControlResourceError::SourceModel(message) => {
             FrozenCallError::ResourceSource(message)
         }
     }
 }
-fn resource_control(error: novarocks_type_contract::ControlResourceError) -> CompileControlError {
+fn resource_control(error: novarocks_scalar_types::ControlResourceError) -> CompileControlError {
     match error {
-        novarocks_type_contract::ControlResourceError::Control(cause) => cause,
-        source @ novarocks_type_contract::ControlResourceError::SourceModel(_) => {
+        novarocks_scalar_types::ControlResourceError::Control(cause) => cause,
+        source @ novarocks_scalar_types::ControlResourceError::SourceModel(_) => {
             CompileControlError::from_domain(source)
         }
     }
 }
 fn admit_resources(
-    counter: &novarocks_type_contract::ControlResourceCounter,
+    counter: &novarocks_scalar_types::ControlResourceCounter,
     admit: &mut Option<&mut ResourceAdmission<'_>>,
 ) -> Result<(), FrozenCallError> {
     if let Some(admit) = admit.as_mut() {
@@ -185,17 +185,17 @@ impl FrozenFragmentCalls {
     }
     pub fn construction_resources(
         count: usize,
-    ) -> Result<novarocks_type_contract::ControlOwnedResourceFacts, FrozenCallError> {
+    ) -> Result<novarocks_scalar_types::ControlOwnedResourceFacts, FrozenCallError> {
         Self::construction_resources_with_writer_inputs(count, count)
     }
     pub fn construction_resources_with_writer_inputs(
         count: usize,
         writer_inputs: usize,
-    ) -> Result<novarocks_type_contract::ControlOwnedResourceFacts, FrozenCallError> {
+    ) -> Result<novarocks_scalar_types::ControlOwnedResourceFacts, FrozenCallError> {
         if count > MAX_CONTROL_USE_REFERENCES || writer_inputs > count {
             return Err(FrozenCallError::TooManyItems);
         }
-        let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+        let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
         resources
             .tree::<PhysicalCallSite, FrozenPhysicalCall>(count)
             .map_err(resource_error)?;
@@ -213,7 +213,7 @@ impl FrozenFragmentCalls {
         fragment: &Fragment,
         calls: Vec<FrozenPhysicalCall>,
         admit: &mut impl FnMut(
-            &novarocks_type_contract::ControlOwnedResourceFacts,
+            &novarocks_scalar_types::ControlOwnedResourceFacts,
         ) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FrozenCallError> {
@@ -228,7 +228,7 @@ impl FrozenFragmentCalls {
         if calls.len() > MAX_CONTROL_USE_REFERENCES {
             return Err(FrozenCallError::TooManyItems);
         }
-        let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+        let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
         if admit.is_some() {
             resources
                 .merge(Self::construction_resources(calls.len())?)
@@ -260,7 +260,7 @@ impl FrozenFragmentCalls {
             value.validate_fragment_core(
                 fragment,
                 Some(&mut |child| {
-                    let mut combined = novarocks_type_contract::ControlResourceCounter::default();
+                    let mut combined = novarocks_scalar_types::ControlResourceCounter::default();
                     combined.merge(base).map_err(resource_control)?;
                     combined.merge(*child).map_err(resource_control)?;
                     parent(&combined.facts())
@@ -286,7 +286,7 @@ impl FrozenFragmentCalls {
         &self,
         fragment: &Fragment,
         admit: &mut impl FnMut(
-            &novarocks_type_contract::ControlOwnedResourceFacts,
+            &novarocks_scalar_types::ControlOwnedResourceFacts,
         ) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), FrozenCallError> {
@@ -302,7 +302,7 @@ impl FrozenFragmentCalls {
         if self.fragment != fragment.id() {
             return Err(FrozenCallError::WrongFragment);
         }
-        let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+        let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
         if admit.is_some() {
             if !precharged {
                 resources
@@ -310,11 +310,11 @@ impl FrozenFragmentCalls {
                     .map_err(resource_error)?;
             }
             let lookups =
-                novarocks_type_contract::ControlResourceCounter::lookup_work(self.entries.len())
+                novarocks_scalar_types::ControlResourceCounter::lookup_work(self.entries.len())
                     .map_err(resource_error)?;
             resources
                 .work(
-                    novarocks_type_contract::control_resource_mul(
+                    novarocks_scalar_types::control_resource_mul(
                         lookups,
                         fragment
                             .nodes()
@@ -387,13 +387,13 @@ impl FrozenFragmentCalls {
                     .tree::<SemanticParameterRef, ()>(n)
                     .map_err(resource_error)?;
                 resources
-                    .tree::<novarocks_type_contract::SemanticParameterKey, ()>(n)
+                    .tree::<novarocks_scalar_types::SemanticParameterKey, ()>(n)
                     .map_err(resource_error)?;
                 resources
-                    .tree::<novarocks_type_contract::SemanticParameterKey, ()>(n)
+                    .tree::<novarocks_scalar_types::SemanticParameterKey, ()>(n)
                     .map_err(resource_error)?;
                 resources
-                    .buffer::<novarocks_type_contract::SemanticParameterKey>(n, 2)
+                    .buffer::<novarocks_scalar_types::SemanticParameterKey>(n, 2)
                     .map_err(resource_error)?;
                 admit_resources(&resources, &mut admit)?;
             }
@@ -707,7 +707,7 @@ impl Fragment {
         mut self,
         calls: Vec<FrozenPhysicalCall>,
         admit: &mut impl FnMut(
-            &novarocks_type_contract::ControlOwnedResourceFacts,
+            &novarocks_scalar_types::ControlOwnedResourceFacts,
         ) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FrozenCallError> {

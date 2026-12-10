@@ -18,7 +18,7 @@
 //! The original role's fixed receipt, not an execution or settlement authority.
 use crate::api::logical_runtime::LogicalExit;
 use crate::api::{QueryExecutionError, QueryExecutionErrorKind};
-use novarocks_types::identity::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_workload_control::PollCompletion;
 use std::{
     alloc::Layout,
@@ -659,11 +659,11 @@ impl LogicalOwnerFailureObservation {
             .upgrade()
             .map(|original| original.owner_failure())
             .ok_or_else(|| {
-                use novarocks_execution_contract::failure::FailureProjection;
+                use novarocks_execution_types::failure::FailureProjection;
                 QueryExecutionError::from_execution(
                     crate::execution_error::ExecutionFailureInput::new(
                         crate::execution_error::QueryFailureReason::ResultProtocol.failure_fact(),
-                        novarocks_execution_contract::SafeDetail::truncating(
+                        novarocks_execution_types::SafeDetail::truncating(
                             "original logical supervision source is unavailable",
                         ),
                         crate::execution_error::ExecutionFailureSite::Coordinator,
@@ -907,13 +907,13 @@ impl LogicalExecutionExitObserver {
     /// pointees, platform Mutex and waker internals remain original-owner facts.
     pub fn metadata_geometry() -> Result<
         LogicalExecutionExitGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         Ok(LogicalExecutionExitGeometry {
-            source: novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+            source: novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
                 OriginalLogicalExit,
             >())?,
-            backend_body: novarocks_type_contract::owned_resources::layout::arc_layout(
+            backend_body: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 Layout::new::<tokio::sync::Mutex<OriginalBackendPreparation>>(),
             )?,
             observer: Layout::new::<Self>(),

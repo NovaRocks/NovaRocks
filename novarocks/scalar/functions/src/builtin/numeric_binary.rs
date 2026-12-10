@@ -28,7 +28,7 @@ use crate::{
 use arrow_array::Float64Array;
 use arrow_array::{Array, ArrayRef, builder::Float64Builder};
 use arrow_schema::DataType;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::Arc;
 fn checked_view<'a>(
     array: &'a ArrayRef,

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_spi::connector::{
     ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
     ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
@@ -36,7 +37,6 @@ use novarocks_spi::connector::{
     ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
     ExternalMutationOutcome, ProviderBindingEpoch,
 };
-use novarocks_types::naming::normalize_identifier;
 
 use crate::catalog::admission::{
     CatalogAdmissionRequest, CatalogAdmissionTarget, CatalogOperation, connector_unsupported,
@@ -4970,7 +4970,7 @@ mod tests {
                         default_namespace: "source_db".into(),
                         columns: vec![novarocks_spi::connector::ConnectorViewColumn {
                             name: "a".into(),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 arrow::datatypes::DataType::Int32,
                                 true,
                             ),
@@ -5217,7 +5217,7 @@ mod tests {
             definition.raw_sql = "SELECT CAST(1 AS tinyint) AS a".into();
             definition.columns = vec![novarocks_spi::connector::ConnectorViewColumn {
                 name: "a".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int8,
                     false,
                 ),
@@ -10664,8 +10664,8 @@ mod tests {
             panic!("struct");
         };
         assert_eq!(
-            novarocks_type_contract::field_logical_type(&fields[1]).unwrap(),
-            novarocks_type_contract::ValueLogicalType::Hll
+            novarocks_scalar_types::field_logical_type(&fields[1]).unwrap(),
+            novarocks_scalar_types::ValueLogicalType::Hll
         );
     }
 

@@ -21,7 +21,7 @@ use crate::kernel_input::EvaluationCheckpoints;
 use crate::*;
 use arrow_array::{Array, ArrayRef, ListArray, make_array};
 use arrow_data::transform::MutableArrayData;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Debug)]

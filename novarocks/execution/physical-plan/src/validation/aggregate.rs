@@ -23,7 +23,7 @@ use crate::{
     AggregatePhase, Distribution, Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan,
     RootOrdinal, ValueId,
 };
-use novarocks_type_contract::{JSON_GROUP_REPRESENTATIVE_ID, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{JSON_GROUP_REPRESENTATIVE_ID, ValueKind, ValueLogicalType};
 
 fn json_group_representative_update_matches(
     plan: &PhysicalPlan,
@@ -304,10 +304,10 @@ fn json_group_representative_requires_every_ordered_state_key() {
 enum StateSignatureComparisonError {
     WorkExhausted,
     InvalidType,
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<novarocks_type_contract::ValueTypeError> for StateSignatureComparisonError {
-    fn from(_: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for StateSignatureComparisonError {
+    fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::InvalidType
     }
 }
@@ -322,7 +322,7 @@ fn state_value_types_match(
         if !left.same_value_domain_observed(right, || charge(1))? {
             return Ok(false);
         }
-        novarocks_type_contract::arrow_data_types_exact_observed::<StateSignatureComparisonError>(
+        novarocks_scalar_types::arrow_data_types_exact_observed::<StateSignatureComparisonError>(
             left.data_type(),
             right.data_type(),
             || charge(1),
@@ -337,7 +337,7 @@ fn aggregate_bindings_match_with(
     actual: &crate::AggregateBinding,
     charge: &mut impl FnMut(usize) -> Result<(), StateSignatureComparisonError>,
 ) -> Result<bool, StateSignatureComparisonError> {
-    use novarocks_type_contract::{AggregateStateArgumentContract, FunctionArgumentType};
+    use novarocks_scalar_types::{AggregateStateArgumentContract, FunctionArgumentType};
     let (Some(expected_state), Some(actual_state)) = (&expected.merge_state, &actual.merge_state)
     else {
         return Ok(false);
@@ -451,8 +451,8 @@ pub(crate) fn aggregate_bindings_match(
 pub fn aggregate_bindings_match_observed(
     expected: &crate::AggregateBinding,
     actual: &crate::AggregateBinding,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-) -> Result<bool, novarocks_type_contract::CompileControlError> {
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<bool, novarocks_scalar_types::CompileControlError> {
     work.flush()?;
     let result = aggregate_bindings_match_with(expected, actual, &mut |units| {
         for _ in 0..units {
@@ -468,7 +468,7 @@ pub fn aggregate_bindings_match_observed(
         }
         Err(StateSignatureComparisonError::Control(cause)) => Err(cause),
         Err(StateSignatureComparisonError::WorkExhausted) => {
-            Err(novarocks_type_contract::CompileControlError::ResourceExhausted)
+            Err(novarocks_scalar_types::CompileControlError::ResourceExhausted)
         }
         Err(StateSignatureComparisonError::InvalidType) => {
             work.flush()?;
@@ -624,8 +624,8 @@ pub fn aggregate_topn_grouped_parent_matches_observed(
     fragment: &Fragment,
     aggregate: &crate::PhysicalNode,
     topn: &crate::PhysicalNode,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-) -> Result<bool, novarocks_type_contract::CompileControlError> {
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<bool, novarocks_scalar_types::CompileControlError> {
     work.flush()?;
     let result =
         aggregate_topn_grouped_parent_matches_with(fragment, aggregate, topn, &mut |units| {
@@ -642,7 +642,7 @@ pub fn aggregate_topn_grouped_parent_matches_observed(
         }
         Err(StateSignatureComparisonError::Control(cause)) => Err(cause),
         Err(StateSignatureComparisonError::WorkExhausted) => {
-            Err(novarocks_type_contract::CompileControlError::ResourceExhausted)
+            Err(novarocks_scalar_types::CompileControlError::ResourceExhausted)
         }
         Err(StateSignatureComparisonError::InvalidType) => {
             work.flush()?;

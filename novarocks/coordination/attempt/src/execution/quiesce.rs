@@ -19,7 +19,7 @@
 
 use super::QueryTaskExecution;
 use crate::{capacity::StepContext, error::TaskExecutionError};
-use novarocks_execution_contract::{ParticipationRef, QuiesceParticipationReceipt};
+use novarocks_execution_types::{ParticipationRef, QuiesceParticipationReceipt};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -195,7 +195,7 @@ impl QueryTaskExecution {
                 &mut self,
                 _: crate::config::DispatchLane,
                 _: bool,
-                _: novarocks_types::WorkerProcessId,
+                _: novarocks_cluster_types::WorkerProcessId,
                 _: usize,
                 _: usize,
             ) -> crate::capacity::QueueStage {

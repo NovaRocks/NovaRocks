@@ -20,7 +20,7 @@ use crate::unit_creation::{UnitMessage, UnitValidationCreation, ValidationFailur
 use crate::{ConstantReference, ExprKind, ExprNode, RootOrdinal, UnitError, UnitParts, ValueType};
 use novarocks_function_types::FunctionArgument;
 use novarocks_function_types::json_path::JsonPathPolicy;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, ControlShape, EffectContractError,
     ExpressionControlFlowError, FunctionKind, MAX_CONTROL_DEPTH, OperatorFunction,
 };
@@ -96,9 +96,9 @@ pub(crate) fn validate_core<'a, H>(
                     "invocation definition is absent",
                 )
             })?;
-        if invocation.context.demand == novarocks_type_contract::EvaluationDemand::TruthOnly
+        if invocation.context.demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
             && (*node.ty.data_type() != arrow_schema::DataType::Boolean
-                || node.ty.logical_type() != novarocks_type_contract::ValueLogicalType::Physical)
+                || node.ty.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical)
         {
             return Err(ValidationFailure::invalid(
                 Some(node.id),

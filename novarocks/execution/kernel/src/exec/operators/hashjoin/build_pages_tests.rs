@@ -116,7 +116,7 @@ pub(crate) fn chunk(array: ArrayRef, nullable: bool) -> crate::exec::chunk::Chun
     )]));
     crate::exec::chunk::typed_fixture::chunk(
         RecordBatch::try_new(schema, vec![array]).unwrap(),
-        &[novarocks_types::SlotId::new(1)],
+        &[novarocks_local_program::SlotId::new(1)],
         &[ty],
     )
 }

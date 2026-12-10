@@ -22,9 +22,9 @@
 //! identifiers used by connector traits.
 
 use novarocks_catalog::CatalogApplicationPort;
+use novarocks_catalog_types::naming::{resolve_catalog_namespace_name, resolve_catalog_table_name};
 use novarocks_spi::connector::ConnectorProviderId;
 use novarocks_sql::semantic::ObjectName;
-use novarocks_types::naming::{resolve_catalog_namespace_name, resolve_catalog_table_name};
 
 /// Preserve typed virtual-target refusal before any external catalog lookup.
 /// Existing target/preparation diagnostics retain their original text channel.

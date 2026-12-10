@@ -35,6 +35,7 @@ use novarocks_spi::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     ConnectorChangeWindowPartitionImpact, ConnectorRequestContext,
 };
+use novarocks_sql::column_value_type::ColumnValueType;
 
 pub(crate) struct MvRefreshPreparationInput {
     pub(crate) query_memory_budget_bytes: u64,
@@ -755,7 +756,9 @@ async fn prepare_managed_repartition_transition(
     let mut visible_sources = std::collections::HashSet::new();
     for column in &analysis.output_columns {
         novarocks_spi::connector::ConnectorOperationControl::check_active(connector_context)?;
-        visible_sources.insert(novarocks_types::naming::normalize_identifier(&column.name)?);
+        visible_sources.insert(novarocks_catalog_types::naming::normalize_identifier(
+            &column.name,
+        )?);
     }
     let write_lease = retained_target
         .binding
@@ -1449,7 +1452,7 @@ pub(crate) async fn prepare_aggregate_result(
     )
     .await?;
     let identity = state.identity();
-    let table = novarocks_types::naming::TableIdentity::new(
+    let table = novarocks_catalog_types::naming::TableIdentity::new(
         identity.instance_id.as_str(),
         &identity.namespace,
         &identity.table,
@@ -1714,7 +1717,10 @@ async fn mv_refresh_publication_intent(
     expected_target_snapshot_id: Option<i64>,
     admitted: &crate::mv::domain::staged_create::AdmittedMvPublication,
     technique: MvRefreshPublicationTechnique,
-    snapshots: &BTreeMap<SqlMvRelationOccurrenceId, (novarocks_types::naming::TableIdentity, i64)>,
+    snapshots: &BTreeMap<
+        SqlMvRelationOccurrenceId,
+        (novarocks_catalog_types::naming::TableIdentity, i64),
+    >,
     base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     previous_sources: &[RefreshStateBaselineSource],
     definition_fingerprint: String,

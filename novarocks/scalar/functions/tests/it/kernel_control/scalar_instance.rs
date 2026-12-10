@@ -34,7 +34,7 @@ use novarocks_functions::{
     RowDataError, ScalarCallContract, ScalarCallInput, ScalarEvaluationInstance,
     ScalarKernelInstance, ScopedExpressionEffects, SelectedValues, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionArgumentTypes,
     FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,

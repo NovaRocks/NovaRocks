@@ -38,8 +38,8 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, PureCompileControl};
 use novarocks_sql_parser::{ast, build};
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, PureCompileControl};
 
 /// One ordered aggregate arm's original source windows. Unchanged arms keep
 /// their occurrence census and produce no signed T rows.

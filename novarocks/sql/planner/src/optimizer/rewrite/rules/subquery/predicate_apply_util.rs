@@ -47,7 +47,7 @@ pub(super) fn lift_correlated_inner_opt(
     inner: OptExpr,
     outer_correlation_column_ids: &[ColumnId],
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<LiftedInnerOpt>, crate::compiler::SqlCompileError> {
     let OptExpr {
         op,
@@ -123,7 +123,7 @@ fn expose_predicate_inner_columns_opt(
     predicate: ScalarId,
     child: &OptExpr,
     outer_correlation_column_ids: &[ColumnId],
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<ScalarProjectItem>>, crate::compiler::SqlCompileError> {
     let outer_ids: HashSet<ColumnId> = outer_correlation_column_ids.iter().copied().collect();
     let projected_ids: HashSet<ColumnId> = items.iter().map(|item| item.output_column_id).collect();
@@ -352,7 +352,7 @@ mod legacy {
     pub(super) fn literal_true() -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Bool(true)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         }
     }
 
@@ -363,7 +363,7 @@ mod legacy {
             BinOp::Eq,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 }
@@ -405,7 +405,7 @@ mod tests {
                 columns: vec![OutputColumn {
                     column_id: INNER_K,
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
@@ -428,7 +428,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -439,7 +439,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
         }
     }
 
@@ -448,7 +448,7 @@ mod tests {
             crate::common::BinOp::Eq,
             col_ref(INNER_K, "k"),
             col_ref(OUTER_K, "k"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -457,7 +457,7 @@ mod tests {
             crate::common::BinOp::Eq,
             typed_col_ref(INNER_K, "k", inner_type),
             typed_col_ref(OUTER_K, "k", outer_type),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -466,7 +466,7 @@ mod tests {
             crate::common::BinOp::Eq,
             col_ref(MISSING_INNER, "missing_k"),
             col_ref(OUTER_K, "k"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -491,7 +491,7 @@ mod tests {
                 items: vec![ProjectItem {
                     expr: TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),

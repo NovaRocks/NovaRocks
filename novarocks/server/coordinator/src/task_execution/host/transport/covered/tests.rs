@@ -47,6 +47,7 @@ use novarocks_attempt::{
     effect::{AttemptEffect, EffectClass},
     observation::SubscriptionRequest,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{ActorHostTurn, ProcessClock},
@@ -59,10 +60,8 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_workload_control::{CancellationReason, WorkClass, WorkError, WorkRequest};
 use std::{
     num::NonZeroU64,
@@ -548,7 +547,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         obligation::WorkObligation, transaction::RuntimeError,
     };
     use novarocks_control_runtime_core::history::HistoryFact;
-    use novarocks_execution_contract::RuntimeEndpoint;
+    use novarocks_execution_types::RuntimeEndpoint;
     use novarocks_query::api::{
         WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
     };

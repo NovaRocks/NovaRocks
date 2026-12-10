@@ -38,9 +38,7 @@ use super::*;
 use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
-use novarocks_execution_contract::root_result::{
-    RootReadOutcome, RootReadResponse, RootResultRead,
-};
+use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultRead};
 use novarocks_query::api::{BoundedRootReadPort, RetainedRootReply};
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 
@@ -83,7 +81,7 @@ impl RootWireFixture {
             TaskOperationId::new_v7(),
             participation,
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            novarocks_execution_contract::AdmissionEpochCapability::try_from_bytes([0x58; 16])
+            novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x58; 16])
                 .unwrap(),
         );
         let receipt = Self::send(
@@ -130,7 +128,7 @@ impl RootWireFixture {
         let lengths = seed.lengths().unwrap();
         let parts = seed.freeze(lengths).unwrap();
         let create = crate::task_execution::creation::CreateTaskIntent::new(
-            novarocks_execution_contract::OperationEnvelope::with_default_wait(
+            novarocks_execution_types::OperationEnvelope::with_default_wait(
                 TaskOperationId::new_v7(),
                 OperationKind::CreateTask,
             ),
@@ -223,9 +221,7 @@ impl RootWireFixture {
     }
 }
 
-fn reply(
-    original: &RetainedRootReply,
-) -> &novarocks_execution_contract::root_result::RootResultReply {
+fn reply(original: &RetainedRootReply) -> &novarocks_execution_types::root_result::RootResultReply {
     let RootReadResponse::Reply(reply) = original.response() else {
         panic!("the actual installed peer must answer a protocol receipt")
     };

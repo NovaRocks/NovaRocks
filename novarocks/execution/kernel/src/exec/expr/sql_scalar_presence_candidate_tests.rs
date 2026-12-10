@@ -20,10 +20,10 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionKind, FunctionSpecializationFailure,
     FunctionValueType, ResolvedFunctionBinding,
 };
+use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 use novarocks_sql::compiler::{
     SqlCompileControl, SqlFunctionCatalog, builtin_sql_function_catalog,
 };
-use novarocks_type_contract::{CompileControlError, PureCompileControl};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

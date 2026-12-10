@@ -21,7 +21,7 @@ use super::wire_size as size;
 use super::*;
 use crate::domain::MANAGED_CATALOG_DOMAIN_TAG;
 use crate::domain::{WireContent, WireCredential, stored_credential, stored_message};
-use novarocks_execution_contract::task_execution::{
+use novarocks_execution_types::task_execution::{
     domain::{
         ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, EdgeOpenVersion,
         ExchangeEdgeId, PlanNodeId, SplitOffer,
@@ -32,8 +32,8 @@ use novarocks_execution_contract::task_execution::{
     },
     status::{AbortCause, CancelReason},
 };
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_proto::{catalog, filter};
-use novarocks_types::identity::{StageId, TaskId};
 use std::time::Duration;
 
 fn pair(bound: u32) -> (ParticipationRef, TaskIdentity) {
@@ -212,7 +212,7 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
         let (participation, _) = pair(value);
         let acquire=AcquireParticipationAdmissionTicket::new(TaskOperationId::new_v7(),participation,
             LeaseValidFor::new(Duration::from_millis(value as u64)).unwrap(),
-            novarocks_execution_contract::task_execution::identity::AdmissionEpochCapability::try_from_bytes([0x62;16]).unwrap());
+            novarocks_execution_types::task_execution::identity::AdmissionEpochCapability::try_from_bytes([0x62;16]).unwrap());
         ordinary(
             size::acquire(acquire),
             encode_acquire_participation_admission_ticket(acquire),
@@ -259,7 +259,7 @@ fn acquire_establish_and_renew_match_original_wire_at_scalar_and_nested_length_b
 #[test]
 fn managed_catalog_assignments_have_exact_establish_and_advance_wire_sizes() {
     use catalog::participation_catalog_assignment::Mode;
-    use novarocks_execution_contract::CatalogManagementMode;
+    use novarocks_execution_types::CatalogManagementMode;
 
     let handles = catalog::CatalogHandles {
         handles: vec![catalog::CatalogHandle {
@@ -638,9 +638,7 @@ fn create_prices_empty_fields_and_every_original_length_prefix_boundary() {
 #[derive(Debug)]
 struct ForeignContent;
 impl CodecOwnedContent for ForeignContent {
-    fn fingerprint(
-        &self,
-    ) -> novarocks_execution_contract::task_execution::domain::ContentFingerprint {
+    fn fingerprint(&self) -> novarocks_execution_types::task_execution::domain::ContentFingerprint {
         ContentFingerprint::from_bytes([0; 16])
     }
     fn encoded_len(&self) -> usize {
@@ -648,15 +646,13 @@ impl CodecOwnedContent for ForeignContent {
     }
 }
 struct ForeignCredential;
-impl novarocks_execution_contract::task_execution::domain::ConfidentialContent
-    for ForeignCredential
-{
+impl novarocks_execution_types::task_execution::domain::ConfidentialContent for ForeignCredential {
     fn encoded_len(&self) -> usize {
         0
     }
     fn matches(
         &self,
-        _: &dyn novarocks_execution_contract::task_execution::domain::ConfidentialContent,
+        _: &dyn novarocks_execution_types::task_execution::domain::ConfidentialContent,
     ) -> bool {
         false
     }

@@ -26,7 +26,7 @@
 use novarocks_execution::runtime::task::{
     LocalTaskOutcome, LocalTaskTerminalFact, TaskCancelDetail,
 };
-use novarocks_execution_contract::AdmissionTicketId;
+use novarocks_execution_types::AdmissionTicketId;
 use novarocks_worker::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits};
 use novarocks_worker::{
     AdmissionEpochCapability, LeaseBounds, NODE_CONTROL_STEP_BUDGET,
@@ -48,50 +48,48 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
 use novarocks_execution::runtime::task::io::{
     ResultWriteAdmission, ResultWriteCredit, RootResultWriteSpec,
 };
-use novarocks_execution_contract::TaskOutputFacts;
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::TaskOutputFacts;
+use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts, ResourceScope,
     domain,
 };
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_execution_contract::root_result::{
+use novarocks_execution_types::result_support::ResultSupportGeometry;
+use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultData,
     RootResultEnd, RootResultRead, RootResultReply,
 };
-use novarocks_execution_contract::task_execution::creation::{
+use novarocks_execution_types::task_execution::creation::{
     CreationContent, FrozenBytes, PreparedTaskFacts, TaskCreationInput,
 };
-use novarocks_execution_contract::task_execution::descriptor::{
+use novarocks_execution_types::task_execution::descriptor::{
     ExchangeTopology, FragmentSinkKind, TaskDescriptor,
 };
-use novarocks_execution_contract::task_execution::domain::{
+use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, PlanNodeId,
 };
-use novarocks_execution_contract::task_execution::identity::{
+use novarocks_execution_types::task_execution::identity::{
     ParticipationRef, TaskIdentity, TaskOperationId,
 };
-use novarocks_execution_contract::task_execution::lease::{LeaseSequence, LeaseValidFor};
-use novarocks_execution_contract::task_execution::operation::{
+use novarocks_execution_types::task_execution::lease::{LeaseSequence, LeaseValidFor};
+use novarocks_execution_types::task_execution::operation::{
     AcquireParticipationAdmissionTicket, CreateTask, CredentialUpdate, EstablishParticipation,
     OperationOutcome, QuiesceParticipation, ReleaseParticipation, RenewParticipationLease,
     TaskDomainUpdate,
 };
-use novarocks_execution_contract::task_execution::status::{AbortCause, CancelReason};
-use novarocks_execution_contract::task_execution::transition::ParticipationState;
+use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
+use novarocks_execution_types::task_execution::transition::ParticipationState;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_native_adapter::root_result_reader::{
     RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
 };
 use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
-    WorkerProcessId,
 };
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::RootResultChannel;
@@ -172,7 +170,7 @@ impl ParticipationHostInstance for FixtureParticipationHost {
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_contract::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection> {
         Ok(())
     }
@@ -260,7 +258,7 @@ impl Runnable {
             && self.control.accepted().is_some_and(|accepted| {
                 matches!(
                     accepted.neutral().conclusion(),
-                    novarocks_execution_contract::TaskConclusion::Terminated(_)
+                    novarocks_execution_types::TaskConclusion::Terminated(_)
                 )
             })
     }
@@ -385,7 +383,7 @@ struct RootChild(Arc<RootResultChannel>);
 impl TaskPreparationChild for RootChild {
     fn request_rollback(&self) {
         self.0.close(
-            novarocks_execution_contract::root_lifetime::RootRetentionClose::ParticipationReleased,
+            novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationReleased,
         );
     }
     fn poll_exit(&self) -> TaskPreparationChildExit {
@@ -558,7 +556,7 @@ impl TaskExecutionHost for Host {
         &self,
         _: &TaskDescriptor,
         _: &TaskDomainUpdate,
-        _operation: novarocks_execution_contract::TaskOperationId,
+        _operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<u64>, HostRejection> {
         Ok(None)
     }
@@ -1895,7 +1893,7 @@ async fn installation_in_progress_is_preparing_without_new_read_holder() {
     assert_eq!(
         unary_decoded_response(&data, &request, 0),
         RootReadResponse::Deferred(
-            novarocks_execution_contract::root_result::RootReadDeferred::for_request(
+            novarocks_execution_types::root_result::RootReadDeferred::for_request(
                 &request,
                 RootReadDeferral::Preparing,
             )
@@ -2421,7 +2419,7 @@ async fn unary_extra_metadata_is_pregranted_before_ack_or_projection() {
     let data = unary_data(&mut body).await;
     let response = unary_decoded_response(&data, &read, 1);
     assert_eq!(response, RootReadResponse::Deferred(
-        novarocks_execution_contract::root_result::RootReadDeferred::for_request(
+        novarocks_execution_types::root_result::RootReadDeferred::for_request(
             &read,
             send_metadata_busy(
                 reader_metadata + novarocks_native_adapter::root_result_unary::rpc_root_unary_metadata_bytes(),
@@ -2509,7 +2507,7 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     assert_eq!(
         unary_decoded_response(&third_data, &read, 0),
         RootReadResponse::Deferred(
-            novarocks_execution_contract::root_result::RootReadDeferred::for_request(
+            novarocks_execution_types::root_result::RootReadDeferred::for_request(
                 &read,
                 read_holders_busy(),
             )

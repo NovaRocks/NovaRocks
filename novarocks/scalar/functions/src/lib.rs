@@ -171,11 +171,11 @@ pub use kernel_input::{
     validate_required_input_rows_observed, visit_selected_nulls,
 };
 pub use lambda_rows::*;
-pub use novarocks_constant_contract::{
+pub use novarocks_constant_types::{
     ConstantCreationFailure, ConstantError, ConstantOwnerResourceFacts, ConstantPolicy,
     ConstantPool, ConstantResourceFacts, ConstantValidation, ConstantValue,
 };
-pub use novarocks_type_contract::{
+pub use novarocks_scalar_types::{
     AggregateStateArgumentContract, AggregateStateFormatId as AggregateStateFormatIdentity,
     FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior, FunctionId,
     FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
@@ -412,13 +412,13 @@ pub trait AggregateSignatureResolver: Send + Sync {
     /// carrier-only kernel signature is materialized.
     fn validate_value_arguments(
         &self,
-        argument_types: &[novarocks_type_contract::FunctionValueType],
+        argument_types: &[novarocks_scalar_types::FunctionValueType],
     ) -> Result<(), FunctionResolutionError> {
         for argument in argument_types {
             argument
                 .validate()
                 .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?;
-            if argument.logical_type() != novarocks_type_contract::ValueLogicalType::Physical {
+            if argument.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
                 return Err(FunctionResolutionError::BadSignature(
                     "aggregate family does not declare this root logical identity".into(),
                 ));
@@ -444,9 +444,9 @@ pub trait AggregateSignatureResolver: Send + Sync {
     fn state_argument_contract(
         &self,
         _selected_overload: &AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
-        Ok(novarocks_type_contract::AggregateStateArgumentContract::ExactSignature)
+        Ok(novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature)
     }
 
     /// Whether this aggregate can produce NULL.
@@ -477,7 +477,7 @@ pub trait AggregateSignatureResolver: Send + Sync {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionResolutionError {
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
     UnknownFunction,
     HiddenFunction,
     NoMatchingSignature {
@@ -488,7 +488,7 @@ pub enum FunctionResolutionError {
         candidates: usize,
     },
     BadSignature(String),
-    ResultType(novarocks_type_contract::ValueTypeError),
+    ResultType(novarocks_scalar_types::ValueTypeError),
 }
 
 impl fmt::Display for FunctionResolutionError {
@@ -520,14 +520,14 @@ impl std::error::Error for FunctionResolutionError {
     }
 }
 
-impl From<novarocks_type_contract::CompileControlError> for FunctionResolutionError {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for FunctionResolutionError {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Control(error)
     }
 }
 
 impl FunctionResolutionError {
-    pub fn control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         match self {
             Self::Control(error) => Some(error.clone()),
             _ => None,
@@ -536,14 +536,14 @@ impl FunctionResolutionError {
 }
 
 #[cfg(test)]
-pub fn binding_test_control() -> &'static dyn novarocks_type_contract::PureCompileControl {
+pub fn binding_test_control() -> &'static dyn novarocks_scalar_types::PureCompileControl {
     struct Control;
-    impl novarocks_type_contract::PureCompileControl for Control {
+    impl novarocks_scalar_types::PureCompileControl for Control {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
     }
@@ -814,13 +814,13 @@ pub trait TypedAggregateFamily: Send + Sync + 'static {
     /// carrier-only kernel signature is materialized.
     fn validate_value_arguments(
         &self,
-        argument_types: &[novarocks_type_contract::FunctionValueType],
+        argument_types: &[novarocks_scalar_types::FunctionValueType],
     ) -> Result<(), FunctionResolutionError> {
         for argument in argument_types {
             argument
                 .validate()
                 .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?;
-            if argument.logical_type() != novarocks_type_contract::ValueLogicalType::Physical {
+            if argument.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
                 return Err(FunctionResolutionError::BadSignature(
                     "aggregate family does not declare this root logical identity".into(),
                 ));
@@ -846,9 +846,9 @@ pub trait TypedAggregateFamily: Send + Sync + 'static {
     fn state_argument_contract(
         &self,
         _selected_overload: &AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
-        Ok(novarocks_type_contract::AggregateStateArgumentContract::ExactSignature)
+        Ok(novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature)
     }
 
     /// Whether this family can produce NULL. See
@@ -1002,7 +1002,7 @@ impl<F: TypedAggregateFamily> AggregateSignatureResolver for TypedFamilySignatur
 
     fn validate_value_arguments(
         &self,
-        argument_types: &[novarocks_type_contract::FunctionValueType],
+        argument_types: &[novarocks_scalar_types::FunctionValueType],
     ) -> Result<(), FunctionResolutionError> {
         self.family.validate_value_arguments(argument_types)
     }
@@ -1021,7 +1021,7 @@ impl<F: TypedAggregateFamily> AggregateSignatureResolver for TypedFamilySignatur
     fn state_argument_contract(
         &self,
         selected_overload: &AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
         self.family.state_argument_contract(selected_overload)
     }
@@ -1281,7 +1281,7 @@ impl AggregateSignatureResolver for ExactAggregateResolver {
                 .iter()
                 .zip(argument_types)
                 .all(|(expected, actual)| {
-                    novarocks_type_contract::arrow_data_types_exact(expected, actual)
+                    novarocks_scalar_types::arrow_data_types_exact(expected, actual)
                 })
         {
             return Err(FunctionResolutionError::NoMatchingSignature {

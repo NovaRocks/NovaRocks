@@ -36,23 +36,19 @@ use novarocks_execution::{
         task::ExecutionFailureCause,
     },
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_compiler::{
     FragmentCompileError, ProjectMetadataScope, ProjectOutputRequestFacts,
 };
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_type_contract::{CompleteMetadataRequestFacts, MetadataRequestError};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
+use novarocks_scalar_types::{CompleteMetadataRequestFacts, MetadataRequestError};
 use std::{cell::Cell, sync::Arc};
 
-fn preparation_identity(
-    binding: &QueryMemoryBinding,
-) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
-    novarocks_execution_contract::TaskIdentity::new(
+fn preparation_identity(binding: &QueryMemoryBinding) -> novarocks_execution_types::TaskIdentity {
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{StageId, TaskId};
+    novarocks_execution_types::TaskIdentity::new(
         binding.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
@@ -355,7 +351,7 @@ fn project_metadata_original_body_error_keeps_owned_bytes_through_the_real_host(
 
 #[test]
 fn project_metadata_original_worker_stop_refuses_compile_body_with_exact_cause() {
-    use novarocks_execution_contract::task_execution::status::{AbortCause, CancelReason};
+    use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
     for stop in [
         PreparationStop::Cancel(CancelReason::UpstreamNoLongerNeeded),
         PreparationStop::Abort(AbortCause::QueryFailed),
@@ -536,7 +532,7 @@ fn analytic_schema_private_rpc_loan_rejects_wrong_program_kind_site_and_layout_b
 }
 #[test]
 fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_body() {
-    use novarocks_execution_contract::task_execution::status::{AbortCause, CancelReason};
+    use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
     for stop in [
         PreparationStop::Cancel(CancelReason::UpstreamNoLongerNeeded),
         PreparationStop::Abort(AbortCause::QueryFailed),
@@ -613,7 +609,7 @@ fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
             TypeMaterializationNamespace,
         },
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
     };
     use std::alloc::Layout;
@@ -632,7 +628,7 @@ fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
         counts: &'a Counts,
     }
     impl ValueSchemaCreationScope<TypeConstructionError> for Scope<'_> {
-        fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+        fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
             self.inner.storage_lifetime()
         }
         fn request_layout(&mut self, layout: Layout) -> Result<(), TypeConstructionError> {
@@ -663,7 +659,7 @@ fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
             visit: &mut dyn FnMut(Layout) -> Result<(), E>,
         ) -> Result<(), E>
         where
-            E: From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+            E: From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
         {
             self.inner.visit_scope_allocation_layouts(visit)
         }
@@ -743,7 +739,7 @@ fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
                 record(&counts, bytes);
                 Ok(())
             };
-            let mut observed = novarocks_type_contract::ValueSchemaCreation::new(storage, &mut request, &mut opaque);
+            let mut observed = novarocks_scalar_types::ValueSchemaCreation::new(storage, &mut request, &mut opaque);
             novarocks_plan_codec::physical_package_v2::decode_fragment_package_with_factory_and_funding(
                 &select_one_producer().0, &interpreter.model, &interpreter.decode_limits,
                 &mut observed, &factory, &Control, &mut invoices,
@@ -762,11 +758,11 @@ fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
 #[test]
 fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_body() {
     use novarocks_execution::runtime::task::ExecutionFailure;
-    use novarocks_execution_contract::failure::{FailureEvidence, FailureProjection};
+    use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
     for raw in [
         ExecutionFailure::from(novarocks_functions::KernelFailure::ResourceExhausted),
         ExecutionFailure::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
         ),
     ] {
         let binding = binding(64 << 20);

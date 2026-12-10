@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use crate::FunctionValueType;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType};
 
 /// Literal parameters of a Trino character declaration. Widths are SQL
 /// type facts, independent of the Utf8 carrier and the current value.
@@ -202,7 +202,7 @@ impl Signature {
 
     pub(super) fn public_signature(
         &self,
-        result_domain: Option<novarocks_type_contract::ValueLogicalType>,
+        result_domain: Option<novarocks_scalar_types::ValueLogicalType>,
     ) -> crate::FunctionPublicSignature {
         let mut arguments = String::new();
         for (index, argument) in self.args.iter().enumerate() {
@@ -216,10 +216,10 @@ impl Signature {
         }
         let mut result = String::new();
         match result_domain {
-            Some(novarocks_type_contract::ValueLogicalType::Json) => result.push_str("json"),
-            Some(novarocks_type_contract::ValueLogicalType::Hll) => result.push_str("hyperloglog"),
-            Some(novarocks_type_contract::ValueLogicalType::Bitmap) => result.push_str("bitmap"),
-            Some(novarocks_type_contract::ValueLogicalType::Percentile) => {
+            Some(novarocks_scalar_types::ValueLogicalType::Json) => result.push_str("json"),
+            Some(novarocks_scalar_types::ValueLogicalType::Hll) => result.push_str("hyperloglog"),
+            Some(novarocks_scalar_types::ValueLogicalType::Bitmap) => result.push_str("bitmap"),
+            Some(novarocks_scalar_types::ValueLogicalType::Percentile) => {
                 result.push_str("percentile")
             }
             _ => self.ret.write_public_sql(&mut result),
@@ -447,7 +447,7 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         // Named decimals, like Any, fall through to the polymorphic pass
         // so the concrete decimal is bound before its use in the return type.
         (TypeSpec::LargeInt, DataType::FixedSizeBinary(width))
-            if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH =>
+            if *width == novarocks_scalar_types::LARGEINT_BYTE_WIDTH =>
         {
             true
         }
@@ -548,7 +548,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         TypeSpec::Date => DataType::Date32,
         TypeSpec::Datetime => DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
         TypeSpec::LargeInt => {
-            DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH)
+            DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH)
         }
         TypeSpec::Decimal128Of(name) | TypeSpec::Decimal256Of(name) => bindings
             .lookup(name)
@@ -616,7 +616,7 @@ use super::scalar_construction::{
 /// `Strict` requires every occurrence to bind to the same concrete type
 /// — used by the polymorphic match pass.
 ///
-/// `Widening` merges conflicting bindings via [`novarocks_type_contract::wider_type`]
+/// `Widening` merges conflicting bindings via [`novarocks_scalar_types::wider_type`]
 /// — used by the widening-cast match pass, which is what makes a call
 /// like `coalesce(Int8, Int64)` match the signature
 /// `coalesce(Any("T"), Any("T"), ...) -> Any("T")` and yield `Int64`.
@@ -781,7 +781,7 @@ impl Bindings {
             name,
             dt,
             &mut ScalarConstruction::<std::convert::Infallible>::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 None,
             ),
         )
@@ -948,7 +948,7 @@ fn merge_undecided_fields_with_construction<E>(
     // Metadata::clone shares its immutable Arc and requests no allocation.
     let field = field.with_metadata(existing.metadata().clone());
     creation.exact(|| {
-        novarocks_type_contract::owned_resources::layout::arc_layout(
+        novarocks_scalar_types::owned_resources::layout::arc_layout(
             std::alloc::Layout::new::<Field>(),
         )
     })?;
@@ -980,7 +980,7 @@ pub(crate) fn unify(
         bindings,
         mode,
         &mut ScalarConstruction::<std::convert::Infallible>::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
     )
@@ -1166,10 +1166,10 @@ pub(super) fn merge_value_types_with_construction<E>(
 }
 
 fn semantic_domains_agree(
-    left: &novarocks_type_contract::ValueTypeRef,
-    right: &novarocks_type_contract::ValueTypeRef,
+    left: &novarocks_scalar_types::ValueTypeRef,
+    right: &novarocks_scalar_types::ValueTypeRef,
 ) -> bool {
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     if matches!(left.kind(), ValueKind::Scalar(DataType::Null))
         || matches!(right.kind(), ValueKind::Scalar(DataType::Null))
     {
@@ -1187,19 +1187,19 @@ fn semantic_domains_agree(
 }
 
 fn declared_collection_with_construction<E>(
-    kind: novarocks_type_contract::ValueKind,
+    kind: novarocks_scalar_types::ValueKind,
     layout: DataType,
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
     let storage = creation.storage();
-    let semantic = novarocks_type_contract::ValueTypeRef::try_new_with_construction(
+    let semantic = novarocks_scalar_types::ValueTypeRef::try_new_with_construction(
         kind,
         nullable,
         storage.clone(),
         creation.observer(),
     )?;
-    let layout = novarocks_type_contract::ValueLayout::try_new_with_construction(
+    let layout = novarocks_scalar_types::ValueLayout::try_new_with_construction(
         &layout,
         storage,
         creation.observer(),
@@ -1209,12 +1209,12 @@ fn declared_collection_with_construction<E>(
 pub(crate) fn declared_list(
     item: &FunctionValueType,
     nullable: bool,
-) -> Result<FunctionValueType, novarocks_type_contract::ValueTypeError> {
+) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
     declared_list_with_construction(
         item,
         nullable,
         &mut ScalarConstruction::<std::convert::Infallible>::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
     )
@@ -1234,7 +1234,7 @@ pub(super) fn declared_list_exact_with_construction<E>(
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
-    let kind = novarocks_type_contract::ValueKind::List(item.value_type().clone());
+    let kind = novarocks_scalar_types::ValueKind::List(item.value_type().clone());
     let layout =
         DataType::List(creation.field("item", item.data_type().clone(), item.nullable())?);
     declared_collection_with_construction(kind, layout, nullable, creation)
@@ -1244,13 +1244,13 @@ pub(crate) fn declared_map(
     key: &FunctionValueType,
     value: &FunctionValueType,
     nullable: bool,
-) -> Result<FunctionValueType, novarocks_type_contract::ValueTypeError> {
+) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
     declared_map_with_construction(
         key,
         value,
         nullable,
         &mut ScalarConstruction::<std::convert::Infallible>::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
     )
@@ -1273,7 +1273,7 @@ pub(super) fn declared_map_exact_values_with_construction<E>(
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
     let key = creation.nullable(key, false)?;
-    let kind = novarocks_type_contract::ValueKind::Map {
+    let kind = novarocks_scalar_types::ValueKind::Map {
         key: key.value_type().clone(),
         value: value.value_type().clone(),
     };
@@ -1292,12 +1292,12 @@ pub(super) fn declared_map_exact_values_with_construction<E>(
 pub(crate) fn declared_struct(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
-) -> Result<FunctionValueType, novarocks_type_contract::ValueTypeError> {
+) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
     declared_struct_with_construction(
         fields,
         nullable,
         &mut ScalarConstruction::<std::convert::Infallible>::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
     )
@@ -1317,7 +1317,7 @@ pub(super) fn declared_struct_fields_with_construction<E>(
     exact_children: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
-    creation.array::<novarocks_type_contract::ValueField>(fields.len())?;
+    creation.array::<novarocks_scalar_types::ValueField>(fields.len())?;
     let mut semantics = Vec::with_capacity(fields.len());
     creation.array::<Field>(fields.len())?;
     let mut layouts = Vec::with_capacity(fields.len());
@@ -1335,7 +1335,7 @@ pub(super) fn declared_struct_fields_with_construction<E>(
         ));
         let storage = creation.storage();
         semantics.push(
-            novarocks_type_contract::ValueField::from_string_with_construction(
+            novarocks_scalar_types::ValueField::from_string_with_construction(
                 name,
                 field.value_type().clone(),
                 storage,
@@ -1343,7 +1343,7 @@ pub(super) fn declared_struct_fields_with_construction<E>(
             )?,
         );
     }
-    let kind = novarocks_type_contract::ValueKind::Struct(semantics.into());
+    let kind = novarocks_scalar_types::ValueKind::Struct(semantics.into());
     creation.fields_from_values(layouts.len())?;
     let layout = DataType::Struct(layouts.into());
     declared_collection_with_construction(kind, layout, nullable, creation)
@@ -1426,10 +1426,10 @@ pub(super) fn unify_value_with_construction<E>(
                         | DataType::Int64
                 ) =>
         {
-            use novarocks_type_contract::ValueKind::Scalar;
+            use novarocks_scalar_types::ValueKind::Scalar;
             let base = Scalar(DataType::Decimal128(1, 0));
             let Some(Scalar(decimal)) =
-                novarocks_type_contract::trino_common_scalar_kind(ty.value_type().kind(), &base)
+                novarocks_scalar_types::trino_common_scalar_kind(ty.value_type().kind(), &base)
             else {
                 return Ok(false);
             };

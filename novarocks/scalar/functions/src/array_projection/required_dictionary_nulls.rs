@@ -18,7 +18,7 @@
 //! Typed ingress delegates active-ancestor and key validation to the value owner.
 use super::{ArrayNormalizationStep, ArrayProjectionFailure};
 use arrow_array::ArrayRef;
-use novarocks_type_contract::TypedValueBinding;
+use novarocks_scalar_types::TypedValueBinding;
 pub fn validate_required_dictionary_children<E, F>(
     source: &ArrayRef,
     binding: &TypedValueBinding,

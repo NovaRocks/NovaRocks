@@ -113,7 +113,7 @@ pub(crate) fn project_prepared_with_port<P: ProjectionPort>(
 
 enum InspectionFailure<E> {
     Binding(crate::FunctionBindingError),
-    Type(novarocks_type_contract::ValueTypeError),
+    Type(novarocks_scalar_types::ValueTypeError),
     Observer(E),
 }
 impl<E> From<crate::FunctionBindingError> for InspectionFailure<E> {
@@ -121,8 +121,8 @@ impl<E> From<crate::FunctionBindingError> for InspectionFailure<E> {
         Self::Binding(source)
     }
 }
-impl<E> From<novarocks_type_contract::ValueTypeError> for InspectionFailure<E> {
-    fn from(source: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for InspectionFailure<E> {
+    fn from(source: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Type(source)
     }
 }
@@ -254,7 +254,7 @@ fn project_at_with_port<P: ProjectionPort>(
             field
         }
     };
-    if !novarocks_type_contract::arrow_data_types_exact_observed::<InspectionFailure<P::Failure>>(
+    if !novarocks_scalar_types::arrow_data_types_exact_observed::<InspectionFailure<P::Failure>>(
         out_values.data_type(),
         output_field.data_type(),
         || port.step().map_err(InspectionFailure::Observer),

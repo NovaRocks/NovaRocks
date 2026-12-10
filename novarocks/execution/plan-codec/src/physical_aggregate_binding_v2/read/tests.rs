@@ -21,7 +21,7 @@ use crate::physical_type_v2::{
     DecodedTypeTable, TypeProjectionLimits, decode_type_table, encode_type_table,
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},

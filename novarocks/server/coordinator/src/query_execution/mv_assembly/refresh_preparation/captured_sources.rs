@@ -18,6 +18,7 @@
 //! Completed source facts owned by one refresh Root. Pending work stays in its I/O gate.
 
 use super::async_facts::PreparationError;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_spi::connector::read_stack::{
     ConnectorPreparedSourceRead, ConnectorReadSourceSelection,
 };
@@ -25,7 +26,6 @@ use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorExactSemanticRevision, ConnectorProviderBindingKey,
     ConnectorTableMetadata, ConnectorTableObjectId,
 };
-use novarocks_types::naming::TableIdentity;
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct CapturedRefreshSource {
@@ -356,7 +356,7 @@ mod tests {
             Arc::new(arrow::datatypes::Schema::new(vec![
                 arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, false),
             ])),
-            vec![novarocks_type_contract::FunctionValueType::new(
+            vec![novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             )],

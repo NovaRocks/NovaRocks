@@ -21,15 +21,15 @@ use std::time::Duration;
 
 use crate::result_batch::{FetchResult, ResultBatch};
 use bytes::Bytes;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::BoundedExchangePayload;
 use novarocks_execution::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit,
 };
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_execution_contract::task_execution::operation::ResultByteLimit;
-use novarocks_types::UniqueId;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::task_execution::operation::ResultByteLimit;
 use tokio::sync::Notify;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -90,10 +90,10 @@ impl std::fmt::Display for ResultReservationError {
     }
 }
 impl std::error::Error for ResultReservationError {}
-impl novarocks_execution_contract::failure::FailureProjection for ResultReservationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for ResultReservationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         let (reason, requested, limit, scope) = match self {
             Self::ProcessLimit { requested, limit } => (
                 R::ResultProcessReservation,
@@ -1625,13 +1625,12 @@ mod tests {
     use super::*;
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::{DataType, Field};
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
     use novarocks_execution::runtime::exchange::encode_chunks_bounded_with_creation;
     use novarocks_execution::runtime::task::io::ResultAbort;
-    use novarocks_types::SlotId;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_local_program::SlotId;
 
     fn granted_result_credit(admission: ResultWriteAdmission) -> ResultWriteCredit {
         match admission {
@@ -1665,9 +1664,7 @@ mod tests {
             ExecutionFailure,
             io::{TaskIoError, TaskIoErrorKind, TaskIoOperation},
         };
-        use novarocks_execution_contract::failure::{
-            FailureClass, FailureProjection, ResourceScope,
-        };
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection, ResourceScope};
         use std::error::Error;
         let budget = ResultRetainedBudget::new(NonZeroUsize::new(8).unwrap());
         let handle = ResultBufferWriteObligation::open(
@@ -2007,7 +2004,7 @@ mod tests {
     }
 
     fn test_typed_chunk() -> Chunk {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let pure = ValueTypeStorageLifetime::pure();

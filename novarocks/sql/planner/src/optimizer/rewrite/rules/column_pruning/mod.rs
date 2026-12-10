@@ -91,7 +91,7 @@ pub(crate) fn auto_fill_column_id(ctx: &mut RewriteContext) -> Option<ColumnId> 
             f.create(
                 None,
                 "auto_fill".to_string(),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int8,
                     false,
                 ),
@@ -135,7 +135,7 @@ mod tests {
     use crate::analysis::{BinOp, ExprKind, LiteralValue, OutputColumn, ProjectItem, TypedExpr};
     use crate::column_id::ColumnId;
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -163,7 +163,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }
@@ -176,7 +176,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
@@ -323,12 +323,12 @@ mod tests {
                     col_ref(id_b, "b"),
                     TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(7)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             false,
                         ),
                     },
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
             }),
             vec![scan],
@@ -392,7 +392,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -407,7 +407,7 @@ mod tests {
                     OutputColumn {
                         column_id: out_b,
                         name: "b".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             false,
                         ),
@@ -417,7 +417,7 @@ mod tests {
                     OutputColumn {
                         column_id: out_sum,
                         name: "sum_c".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),

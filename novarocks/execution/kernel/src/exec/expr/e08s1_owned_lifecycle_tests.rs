@@ -20,8 +20,8 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionValueType, PureCallLifecycle as Lifecycle,
     PureKernelAbi,
 };
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::{SqlCompileControl, builtin_sql_function_catalog};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

@@ -49,7 +49,7 @@ fn comparison_conversions_keep_each_side_nullability_and_late_output_null_policy
                     assert_eq!(step.target().nullable(), source.nullable());
                     assert_eq!(
                         step.cast_mode(),
-                        novarocks_type_contract::TrinoCastMode::Implicit
+                        novarocks_scalar_types::TrinoCastMode::Implicit
                     );
                 }
                 PlannedConversion::ValueConversion { .. } => {
@@ -64,7 +64,7 @@ fn comparison_conversions_keep_each_side_nullability_and_late_output_null_policy
 fn explicit_array_modes_survive_identity_and_reject_foreign_type_boundaries() {
     use arrow::datatypes::Field;
     use novarocks_functions::{CastPrepareError, PreparedCastRecipe};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
     let control = crate::compiler::SqlCompileControl::unbounded();
     let catalog = crate::functions::builtin_sql_function_catalog();
     let ty = FunctionValueType::new(

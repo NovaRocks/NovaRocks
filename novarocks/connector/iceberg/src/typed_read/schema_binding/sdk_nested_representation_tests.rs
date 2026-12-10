@@ -446,7 +446,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
     let mut request = |_: std::alloc::Layout| Ok(());
     let mut work = |_: usize| Ok(());
     let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut work,
     );
@@ -460,7 +460,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
             .child_at(0)
             .unwrap()
             .logical_type(),
-        novarocks_type_contract::ValueLogicalType::LargeInt
+        novarocks_scalar_types::ValueLogicalType::LargeInt
     );
     assert_eq!(
         exact
@@ -469,7 +469,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
             .child_at(1)
             .unwrap()
             .logical_type(),
-        novarocks_type_contract::ValueLogicalType::LargeInt
+        novarocks_scalar_types::ValueLogicalType::LargeInt
     );
     let sliced = scan.materialize(&batch.slice(1, 2), None, &facts).unwrap();
     let list = sliced[0].as_any().downcast_ref::<ListArray>().unwrap();

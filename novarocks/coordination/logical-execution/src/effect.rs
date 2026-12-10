@@ -26,8 +26,8 @@ use novarocks_coordination_types::{
     ExecutionFailureInput, MonotonicInstant, QueryExecutionError, RuntimeFilterDiagnostic,
     logical_port::LogicalToAttempt,
 };
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
-use novarocks_types::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,7 +86,7 @@ pub enum BackendEffect {
     /// This is neither a Worker close nor an ACK/consumer/Source exit receipt.
     SealRootRead {
         activation: AttemptActivationIdentity,
-        sealed: novarocks_execution_contract::root_lifetime::RootReadSealed,
+        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
     },
     FinishResources {
         activation: AttemptActivationIdentity,

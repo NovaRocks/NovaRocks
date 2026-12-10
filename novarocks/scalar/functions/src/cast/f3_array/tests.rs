@@ -1439,7 +1439,7 @@ fn p05_timestamp_decimal_overflow_selected_cases() {
         } else {
             vec![Some(-1), None, Some(10)]
         };
-        assert!(!novarocks_type_contract::is_checked_decimal_numeric_cast(
+        assert!(!novarocks_scalar_types::is_checked_decimal_numeric_cast(
             input.data_type(),
             &target
         ));
@@ -1497,9 +1497,9 @@ fn p05_timestamp_decimal_overflow_selected_cases() {
 
 fn p05_timestamp_decimal_preparation_contract() {
     let context = ExpressionEffectContext {
-        use_id: novarocks_type_contract::ExpressionUseId::new(805),
-        region: novarocks_type_contract::EvaluationRegionId::new(5),
-        demand: novarocks_type_contract::EvaluationDemand::Value,
+        use_id: novarocks_scalar_types::ExpressionUseId::new(805),
+        region: novarocks_scalar_types::EvaluationRegionId::new(5),
+        demand: novarocks_scalar_types::EvaluationDemand::Value,
     };
     for target in [DataType::Decimal128(5, 2), DataType::Decimal256(5, 2)] {
         for (policy, allow) in [

@@ -26,7 +26,7 @@ use crate::{
     compiler::lambda::{self, LexicalReferences},
     creation::ProgramCreation,
 };
-use novarocks_constant_contract::{ConstantError, ConstantTableError};
+use novarocks_constant_types::{ConstantError, ConstantTableError};
 use novarocks_expression_types::{
     CallRequestMaterializationError, ExprId, ExprKind, ExprNode, ExpressionCallClaim, SealedUnit,
     TemporalSourceProjectionError,
@@ -35,7 +35,7 @@ use novarocks_functions::{
     CallArgumentUses, CallEffectInput, PreparedCastRecipe, PureCallPreparation, PureKernelAbi,
     ScopedExpressionEffects, TemporalSourceChannel,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeProfile, CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase,
     ControlShape, ExpressionEffectContext, ExpressionUseId,
     arrow_data_types_exact_with_profile_observed,
@@ -80,7 +80,7 @@ fn compose(
     let flow = unit.control_flow();
     let depth_limit = flow
         .physical_use_depth()
-        .max(novarocks_type_contract::MAX_CONTROL_DEPTH);
+        .max(novarocks_scalar_types::MAX_CONTROL_DEPTH);
     let mut summaries = BTreeMap::new();
     let mut claims = BTreeMap::new();
     let mut lexical_references = LexicalReferences::default();
@@ -311,10 +311,10 @@ fn author_call(
         .get(&source.id)
         .and_then(|request| request.json_path.as_ref());
     let shape = match selected_control {
-        novarocks_type_contract::ArgumentControl::JsonPath => {
+        novarocks_scalar_types::ArgumentControl::JsonPath => {
             path.map(|path| ControlShape::JsonPath(path.control()))
         }
-        novarocks_type_contract::ArgumentControl::TemporalSource(kind) => {
+        novarocks_scalar_types::ArgumentControl::TemporalSource(kind) => {
             let source_plan = temporal.ok_or(CallAuthorError::scalar_invalid(
                 "missing same-emission temporal source facts",
             ))?;
@@ -582,7 +582,7 @@ fn author_primitive(
     unit: &SealedUnit,
     inputs: &CallAuthorInputs<'_>,
     source: &ExprNode,
-    invocation: &novarocks_type_contract::ExpressionInvocation<ExprId>,
+    invocation: &novarocks_scalar_types::ExpressionInvocation<ExprId>,
     summaries: &BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ScopedExpressionEffects, CallAuthorError> {

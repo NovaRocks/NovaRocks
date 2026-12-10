@@ -20,7 +20,7 @@ use crate::task_execution::creation::{
     AttemptTopology, CreateTaskIntent, TaskCreationFacts, TaskCreationSeed, TaskTopologyView,
 };
 use crate::task_execution::intent::{RequestWindows, TaskOperationQueuePreparation};
-use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+use novarocks_execution_types::failure::{FailureClass, FailureProjection};
 use novarocks_task_codec::TransportMessageLimits;
 use prost::Message;
 use std::collections::BTreeMap;
@@ -39,7 +39,7 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
         TaskCreationFacts {
             identity,
             participation: participation(backend),
-            task_key: novarocks_types::UniqueId::new(1, 1),
+            task_key: novarocks_cluster_types::UniqueId::new(1, 1),
             pipeline_dop: NonZeroUsize::new(1).unwrap(),
             split_plan_nodes: Vec::new(),
             instance_ordinal: 0,
@@ -66,9 +66,7 @@ fn system_fragment(padding: usize) -> Arc<crate::rpc::fragment_encoder::frozen::
         record_batch::RecordBatch,
     };
     use novarocks_physical_plan as p;
-    use novarocks_type_contract::{
-        FunctionValueType, SemanticParameters, ValueTypeStorageLifetime,
-    };
+    use novarocks_scalar_types::{FunctionValueType, SemanticParameters, ValueTypeStorageLifetime};
     let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
     let node = p::NodeId::new(0);
     let mut builder = p::FragmentBuilder::new(p::FragmentId::new(1));

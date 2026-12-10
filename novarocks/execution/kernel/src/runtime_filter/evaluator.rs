@@ -119,13 +119,13 @@ pub trait RuntimeFilterArtifactQuery: Send + Sync {
     /// The exact, frozen Arrow data type accepted by this artifact.
     fn data_type(&self) -> &DataType;
 
-    fn temporal_type(&self) -> Option<novarocks_type_contract::TemporalType> {
+    fn temporal_type(&self) -> Option<novarocks_scalar_types::TemporalType> {
         None
     }
 
     /// The declared temporal family when the artifact consumes normalized
     /// relational keys. Compact membership can keep its raw equality owner.
-    fn temporal_relation_key_type(&self) -> Option<novarocks_type_contract::TemporalType> {
+    fn temporal_relation_key_type(&self) -> Option<novarocks_scalar_types::TemporalType> {
         self.temporal_type()
     }
 
@@ -315,7 +315,7 @@ pub(super) fn row_carrier_matches(expected: &DataType, actual: &DataType) -> boo
         || (matches!(expected, DataType::Utf8 | DataType::Utf8View)
             && matches!(actual, DataType::Dictionary(key, value)
             if key.as_ref() == &DataType::Int32
-                && novarocks_type_contract::dictionary_value_layout(expected).as_ref() == Some(value.as_ref())))
+                && novarocks_scalar_types::dictionary_value_layout(expected).as_ref() == Some(value.as_ref())))
 }
 
 fn evaluate_rows_with<P: RowQueryPolicy>(
@@ -426,7 +426,7 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
                 },
             ),
             DataType::FixedSizeBinary(width)
-                if *width == novarocks_type_contract::LARGEINT_BYTE_WIDTH =>
+                if *width == novarocks_scalar_types::LARGEINT_BYTE_WIDTH =>
             {
                 evaluate_data(
                     policy,
@@ -435,11 +435,10 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
                     &data,
                     logical_version,
                     |data, row| {
-                        let value =
-                            novarocks_functions::largeint::i128_from_be_bytes(&fixed_value::<16>(
-                                data, row,
-                            )?)
-                            .map_err(|_| violation("invalid FixedSizeBinary(16) LargeInt value"))?;
+                        let value = novarocks_functions::largeint::i128_from_be_bytes(
+                            &fixed_value::<16>(data, row)?,
+                        )
+                        .map_err(|_| violation("invalid FixedSizeBinary(16) LargeInt value"))?;
                         Ok(RuntimeFilterScalarRef::LargeInt(value))
                     },
                 )

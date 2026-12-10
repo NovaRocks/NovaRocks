@@ -138,7 +138,7 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
         let fail = |e: WorkError| {
             StatisticsApplicationError::from_connector_error(
                 novarocks_spi::connector::ConnectorError::compile_interruption(
-                    novarocks_type_contract::CompileControlError::Source(
+                    novarocks_scalar_types::CompileControlError::Source(
                         novarocks_failure_types::SharedFailureCause::new(e),
                     ),
                 ),

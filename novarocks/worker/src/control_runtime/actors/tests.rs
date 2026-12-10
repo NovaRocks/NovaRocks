@@ -20,6 +20,7 @@
 use super::*;
 use crate::control_admission::Dimension;
 use crate::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, StorageNeed};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{ActorRuntime, ActorTurnError, FailureSourceState, InputPhase},
@@ -35,12 +36,10 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::failure::FailureProjection;
-use novarocks_execution_contract::{
+use novarocks_execution_types::failure::FailureProjection;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     LeaseValidFor, OperationOutcome, ParticipationRef, TaskOperationId,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker_decisions::participation::ParticipationCommand;
 use novarocks_worker_decisions::{
@@ -80,7 +79,7 @@ pub(in crate::control_runtime) fn operation(n: u8) -> TaskOperationId {
 /// real Participation bootstrap tests instead consume their actual Materialize ticket.
 pub(in crate::control_runtime) fn initial_establishment()
 -> novarocks_worker_decisions::participation::ParticipationEstablishment {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionTicketId, ContentFingerprint, CredentialDomainId, CredentialEpoch,
     };
     novarocks_worker_decisions::participation::ParticipationEstablishment {
@@ -115,7 +114,7 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
         PreparationOutcome, PreparationQueue,
     };
     use crate::task_port::TaskPendingNotice;
-    use novarocks_execution_contract::{CreationContent, FrozenBytes, TaskCreationInput};
+    use novarocks_execution_types::{CreationContent, FrozenBytes, TaskCreationInput};
     use std::{any::Any, sync::Arc};
     struct Pending;
     impl TaskPendingNotice for Pending {
@@ -181,7 +180,7 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     );
     let target = novarocks_control_runtime::publication::PublishedSnapshot::new(
         &f.scope,
-        Arc::new(novarocks_execution_contract::TaskStatus::created(task)),
+        Arc::new(novarocks_execution_types::TaskStatus::created(task)),
     );
     drop(
         f.runtime
@@ -1038,7 +1037,7 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     };
     use novarocks_control_runtime::transaction::RuntimeError;
     use novarocks_control_runtime_core::scope::ScopeError;
-    use novarocks_execution_contract::{CreationContent, FrozenBytes, TaskCreationInput};
+    use novarocks_execution_types::{CreationContent, FrozenBytes, TaskCreationInput};
     use std::{
         any::Any,
         sync::{
@@ -1089,16 +1088,16 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     let assignment_pointer = std::ptr::from_ref(assignment.as_ref());
     let frozen = FrozenBytes::freeze(bytes::Bytes::from(vec![3, 5, 7]));
     let input = TaskCreationInput::new(frozen.clone(), assignment);
-    let descriptor = novarocks_execution_contract::TaskDescriptor::try_new(
+    let descriptor = novarocks_execution_types::TaskDescriptor::try_new(
         task,
-        novarocks_types::UniqueId::new(1, 1),
+        novarocks_cluster_types::UniqueId::new(1, 1),
         std::num::NonZeroUsize::new(1).unwrap(),
         vec![],
-        novarocks_execution_contract::ExchangeTopology::try_new(vec![], vec![]).unwrap(),
+        novarocks_execution_types::ExchangeTopology::try_new(vec![], vec![]).unwrap(),
     )
     .unwrap();
     let request = Arc::new(
-        novarocks_execution_contract::CreateTask::try_new(
+        novarocks_execution_types::CreateTask::try_new(
             operation(1),
             f.identity,
             descriptor,
@@ -1562,7 +1561,7 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
     );
     let aborted = f.run(
         ParticipationInput::Request(ParticipationCommand::Abort {
-            cause: novarocks_execution_contract::AbortCause::QueryFailed,
+            cause: novarocks_execution_types::AbortCause::QueryFailed,
         }),
         Some(operation(2)),
     );
@@ -1587,7 +1586,7 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
             task: identity,
             generation: close,
             intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                novarocks_execution_contract::AbortCause::QueryFailed,
+                novarocks_execution_types::AbortCause::QueryFailed,
             ),
         },
         None,
@@ -1606,7 +1605,7 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
 
 #[test]
 fn process_control_and_participation_share_one_scheduler_with_independent_original_custody() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcquireParticipationAdmissionTicket, AdmissionTicketId, ContentFingerprint,
         CredentialDomainId, CredentialEpoch, ParticipationState,
     };
@@ -1828,15 +1827,15 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         ControlInput::EstablishmentDecided {
             participation: next,
             decision: novarocks_worker_decisions::participation::ParticipationEstablishmentDecision {
-                state: novarocks_execution_contract::ParticipationState::Active,
+                state: novarocks_execution_types::ParticipationState::Active,
                 outcome: Ok(OperationOutcome::Accepted),
                 acknowledgement: Some(
                     novarocks_worker_decisions::participation::ParticipationAcknowledgement {
                         outcome: OperationOutcome::Accepted,
                         receipt: std::sync::Arc::new(
-                            novarocks_execution_contract::ParticipationReceipt::new(
+                            novarocks_execution_types::ParticipationReceipt::new(
                                 next,
-                                novarocks_execution_contract::ParticipationState::Active,
+                                novarocks_execution_types::ParticipationState::Active,
                             )
                             .with_lease(
                                 novarocks_worker_decisions::lease::InstalledLease::install_initial(
@@ -1915,7 +1914,7 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
 fn host_publications_follow_core_order_without_waiting_for_old_body_capture_retirement() {
     use crate::control_runtime::effect_dispatch::{DispatchError, EffectDispatch};
     use novarocks_control_runtime::publication::PublishedSnapshot;
-    use novarocks_execution_contract::{TaskState, TaskStatus};
+    use novarocks_execution_types::{TaskState, TaskStatus};
     use std::sync::Arc;
     let mut f = Fixture::new();
     let identity = task(f.identity, 1);
@@ -2021,7 +2020,7 @@ fn host_publications_follow_core_order_without_waiting_for_old_body_capture_reti
 fn actual_conclusion_and_status_publication_precede_stop_dispatch_and_reply_visibility() {
     use crate::control_runtime::effect_dispatch::EffectDispatch;
     use novarocks_control_runtime::publication::{PublishedReply, PublishedSnapshot};
-    use novarocks_execution_contract::{CancelReason, TaskConclusion, TaskState, TaskStatus};
+    use novarocks_execution_types::{CancelReason, TaskConclusion, TaskState, TaskStatus};
     use std::sync::Arc;
     let mut f = Fixture::new();
     let identity = task(f.identity, 1);
@@ -2190,7 +2189,7 @@ fn exercise_fragment_roles_with_preparation(
         task_port::TaskPendingNotice,
     };
     use novarocks_control_runtime_core::identity::ConsumerId;
-    use novarocks_execution_contract::{CreationContent, FrozenBytes, TaskCreationInput};
+    use novarocks_execution_types::{CreationContent, FrozenBytes, TaskCreationInput};
     use std::{
         any::Any,
         sync::{
@@ -2309,26 +2308,26 @@ fn exercise_fragment_roles_with_preparation(
         FrozenBytes::freeze(bytes::Bytes::new()),
         Box::new(Assignment),
     );
-    let inbound = novarocks_execution_contract::ExchangeInbound::try_new(
-        novarocks_execution_contract::FragmentNodeId::new(7),
-        vec![novarocks_execution_contract::ExchangeSource::new(
+    let inbound = novarocks_execution_types::ExchangeInbound::try_new(
+        novarocks_execution_types::FragmentNodeId::new(7),
+        vec![novarocks_execution_types::ExchangeSource::new(
             self::task(f.identity, 2),
-            novarocks_types::UniqueId::new(2, 2),
+            novarocks_cluster_types::UniqueId::new(2, 2),
             0,
         )],
-        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+        novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
     )
     .unwrap();
-    let descriptor = novarocks_execution_contract::TaskDescriptor::try_new(
+    let descriptor = novarocks_execution_types::TaskDescriptor::try_new(
         task,
-        novarocks_types::UniqueId::new(1, 1),
+        novarocks_cluster_types::UniqueId::new(1, 1),
         std::num::NonZeroUsize::new(1).unwrap(),
         vec![],
-        novarocks_execution_contract::ExchangeTopology::try_new(vec![], vec![inbound]).unwrap(),
+        novarocks_execution_types::ExchangeTopology::try_new(vec![], vec![inbound]).unwrap(),
     )
     .unwrap();
     let request = Arc::new(
-        novarocks_execution_contract::CreateTask::try_new(
+        novarocks_execution_types::CreateTask::try_new(
             operation(1),
             f.identity,
             descriptor,
@@ -2543,7 +2542,7 @@ fn exercise_fragment_roles_with_preparation(
         let canceled = f.send(
             ParticipationInput::Request(ParticipationCommand::Cancel {
                 task,
-                reason: novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+                reason: novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
             }),
             Some(operation(3)),
             InputClass::Control,
@@ -2698,7 +2697,7 @@ fn exercise_fragment_roles_with_preparation(
                         .unwrap()
                         .failure_fact()
                         .class(),
-                    novarocks_execution_contract::failure::FailureClass::Invariant
+                    novarocks_execution_types::failure::FailureClass::Invariant
                 );
                 assert!(std::ptr::eq(
                     accepted.as_ref(),
@@ -3339,7 +3338,7 @@ fn lifecycle_event_report_cannot_use_its_prefix_as_its_own_core_receipt() {
     use crate::control_runtime::causal::TaskCausalInbox;
     use novarocks_control_runtime::actor_turn::Clock;
     use novarocks_control_runtime_core::completion::Consumption;
-    use novarocks_execution_contract::{CancelReason, TaskConclusionProposal};
+    use novarocks_execution_types::{CancelReason, TaskConclusionProposal};
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -3421,7 +3420,7 @@ fn lifecycle_event_report_cannot_use_its_prefix_as_its_own_core_receipt() {
 #[test]
 fn actual_causal_registration_order_seals_each_prefix_and_does_not_wait_for_host_effect_exit() {
     use novarocks_control_runtime_core::completion::Consumption;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         CancelReason, TaskConclusion, TaskConclusionProposal, TerminationDetail,
     };
     let mut h = CausalHarness::new(2);
@@ -3433,7 +3432,7 @@ fn actual_causal_registration_order_seals_each_prefix_and_does_not_wait_for_host
     ));
     second_sender.registered();
     h.ingress.submit(TaskConclusionProposal::Aborted(
-        novarocks_execution_contract::AbortCause::PeerTaskFailed,
+        novarocks_execution_types::AbortCause::PeerTaskFailed,
     ));
     first_sender.registered();
     let earlier = h.inbox.deliver_next().unwrap().unwrap();
@@ -3474,7 +3473,7 @@ fn actual_causal_registration_order_seals_each_prefix_and_does_not_wait_for_host
 #[test]
 fn actual_task_close_handoff_advances_the_next_prefix_generation_in_the_same_fifo() {
     use novarocks_control_runtime_core::completion::Consumption;
-    use novarocks_execution_contract::{AbortCause, CancelReason, TaskConclusionProposal};
+    use novarocks_execution_types::{AbortCause, CancelReason, TaskConclusionProposal};
     let mut h = CausalHarness::new(2);
     // Close and settlement are already admitted responsibilities. The actual
     // Participation stop commit must not be bypassed by fresh external admission.
@@ -3767,7 +3766,7 @@ fn source_core_receipt_names_its_real_prefix_and_retirement_returns_both_reap_wi
     use crate::task_proposal_ingress::PairRoute;
     use novarocks_control_runtime::actor_turn::Clock;
     use novarocks_execution::runtime::task::ExecutionFailure;
-    use novarocks_execution_contract::{TaskConclusionProposal, TaskFailurePhase};
+    use novarocks_execution_types::{TaskConclusionProposal, TaskFailurePhase};
     use novarocks_worker_decisions::proposal_summary::SourceId;
     use std::sync::{
         Arc, Mutex,
@@ -3783,8 +3782,8 @@ fn source_core_receipt_names_its_real_prefix_and_retirement_returns_both_reap_wi
     }
     impl std::error::Error for OriginalSource {}
     impl FailureProjection for OriginalSource {
-        fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-            use novarocks_execution_contract::failure::{
+        fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+            use novarocks_execution_types::failure::{
                 FailureClass, FailureFact, FailureReason, domain,
             };
             FailureFact::new(

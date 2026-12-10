@@ -38,7 +38,7 @@ use novarocks_physical_plan::{
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
     ValueDef, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
@@ -331,7 +331,7 @@ fn package_with_outputs(
         .unwrap();
     assert_eq!(
         effects.argument_control,
-        novarocks_type_contract::ArgumentControl::OrderedNull
+        novarocks_scalar_types::ArgumentControl::OrderedNull
     );
     builder
         .unit(second_project)
@@ -339,7 +339,7 @@ fn package_with_outputs(
         .definition_control(
             call_definition,
             novarocks_expression_types::DefinitionControl {
-                shape: novarocks_type_contract::ControlShape::OrderedNull,
+                shape: novarocks_scalar_types::ControlShape::OrderedNull,
                 temporal_sources: None,
             },
         )
@@ -458,7 +458,7 @@ fn package_with_outputs(
                             environment: &[],
                             parameters: &parameters,
                             decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                            proof_scope: novarocks_type_contract::CallProofScope::Region(
+                            proof_scope: novarocks_scalar_types::CallProofScope::Region(
                                 context.region,
                             ),
                         },

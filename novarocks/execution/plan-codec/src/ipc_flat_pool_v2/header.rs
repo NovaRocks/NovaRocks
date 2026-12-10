@@ -25,8 +25,8 @@ use crate::{
 use arrow::array::ArrayData;
 use arrow::ipc;
 use flatbuffers::FlatBufferBuilder;
-use novarocks_constant_contract::ConstantPool;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::CompileCheckpoints;
 
 fn invalid() -> TypeCodecError {
     TypeCodecError::InvalidShape("flat pool batch metadata differs from checked geometry")

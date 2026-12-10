@@ -32,7 +32,7 @@ use arrow_array::{
     ListArray, ListViewArray, MapArray, StructArray, UnionArray, make_array,
 };
 use arrow_schema::{DataType, Field, FieldRef, Fields, UnionFields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeDepth, ArrowTypeProfile, MAX_ARROW_TYPE_PATH_DEPTH, ValueTypeError,
     visit_arrow_layout_nodes_observed,
 };
@@ -500,10 +500,10 @@ where
 
 enum CarrierMergeError<E> {
     Caller(E),
-    ValueType(novarocks_type_contract::ValueTypeError),
+    ValueType(novarocks_scalar_types::ValueTypeError),
 }
-impl<E> From<novarocks_type_contract::ValueTypeError> for CarrierMergeError<E> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<E> From<novarocks_scalar_types::ValueTypeError> for CarrierMergeError<E> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::ValueType(error)
     }
 }
@@ -517,7 +517,7 @@ where
     E: From<ArrayProjectionFailure>,
     F: for<'b> FnMut(ArrayNormalizationStep<'b>) -> Result<(), E>,
 {
-    let same = novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
+    let same = novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<
         CarrierMergeError<E>,
     >(left, right, ArrowTypeProfile::Value, || {
         observe(ArrayNormalizationStep::InspectConstructionWork { units: 1 })
@@ -1586,7 +1586,7 @@ mod typed_source_tests {
     #[test]
     fn excessive_actual_type_depth_retains_its_type_contract_reason() {
         let mut ty = DataType::Int32;
-        for _ in 0..=novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+        for _ in 0..=novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             ty = DataType::List(Arc::new(Field::new("item", ty, true)));
         }
         let field = Arc::new(Field::new("root", ty, true));
@@ -1595,11 +1595,11 @@ mod typed_source_tests {
                 .unwrap_err();
         assert!(matches!(
             failure,
-            ArrayProjectionFailure::ValueType(novarocks_type_contract::ValueTypeError::TooDeep)
+            ArrayProjectionFailure::ValueType(novarocks_scalar_types::ValueTypeError::TooDeep)
         ));
         assert_eq!(
             failure.failure_fact(),
-            novarocks_type_contract::ValueTypeError::TooDeep.failure_fact()
+            novarocks_scalar_types::ValueTypeError::TooDeep.failure_fact()
         );
         assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
     }
@@ -1617,7 +1617,7 @@ mod typed_source_tests {
             KernelFailure::InvalidProgram(KernelDiagnostic::new("original invalid")),
             KernelFailure::Internal(KernelDiagnostic::new("original internal")),
             KernelFailure::Operational(KernelDiagnostic::new("original operational")),
-            KernelFailure::from(novarocks_type_contract::ValueTypeError::TooManyNodes),
+            KernelFailure::from(novarocks_scalar_types::ValueTypeError::TooManyNodes),
         ] {
             let mut refused = false;
             let result = normalize_execution_field_observed::<KernelFailure, _>(&source, |step| {

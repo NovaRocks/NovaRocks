@@ -279,7 +279,7 @@ fn shuffle_compiled_group_input_slots(
     build: PipelineBuildResult,
     ctx: &mut PipelineBuildContext,
     owner_node_id: i32,
-    slots: Vec<novarocks_types::SlotId>,
+    slots: Vec<novarocks_local_program::SlotId>,
     partition_count: usize,
 ) -> PipelineBuildResult {
     let distribution = Distribution::HashInputSlots {
@@ -302,8 +302,8 @@ fn shuffle_compiled_map_group_keys(
     ctx: &mut PipelineBuildContext,
     owner_node_id: i32,
     keys: Vec<(
-        novarocks_types::SlotId,
-        novarocks_type_contract::FunctionValueType,
+        novarocks_local_program::SlotId,
+        novarocks_scalar_types::FunctionValueType,
     )>,
     partition_count: usize,
 ) -> PipelineBuildResult {
@@ -329,10 +329,10 @@ fn shuffle_compiled_typed_keys(
     ctx: &mut PipelineBuildContext,
     owner_node_id: i32,
     keys: Vec<(
-        novarocks_types::SlotId,
-        novarocks_type_contract::FunctionValueType,
+        novarocks_local_program::SlotId,
+        novarocks_scalar_types::FunctionValueType,
     )>,
-    applies: Option<novarocks_types::SlotId>,
+    applies: Option<novarocks_local_program::SlotId>,
     partition_count: usize,
 ) -> PipelineBuildResult {
     if partition_count <= 1 {

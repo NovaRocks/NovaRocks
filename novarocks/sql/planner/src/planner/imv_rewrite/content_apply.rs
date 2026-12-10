@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::column_value_type::ColumnValueType;
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{FunctionValueType, PartitionHashAlgorithm};
+use novarocks_scalar_types::{FunctionValueType, PartitionHashAlgorithm};
 
 use crate::analysis::{ExprKind, OutputColumn, ProjectItem, TypedExpr};
 use crate::common::{CHANGE_OP_COLUMN, ICEBERG_FILE_PATH_COL, ICEBERG_ROW_POS_COL};
@@ -29,7 +30,7 @@ use crate::planner::{
     payload::{PlanProjectNode, PlanScanNode},
     table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef},
 };
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 use super::{
     action_column::ImvActionColumn,

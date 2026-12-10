@@ -51,7 +51,7 @@ impl JsonPathOutputHost {
                 "SQL/JSON output requires both original allocation owners",
             ));
         }
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         let charge = OpaqueRetainedCharge::try_new(Arc::clone(construction))?;
         let bytes = arc_layout(Layout::new::<Self>())
             .map_err(KernelFailure::from_domain)?

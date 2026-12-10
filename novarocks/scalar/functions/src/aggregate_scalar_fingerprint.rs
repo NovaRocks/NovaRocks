@@ -27,9 +27,9 @@ mod extent_failure;
 use extent_failure::{LengthKind, checked_encoded_len_add, checked_u32_len};
 
 pub(crate) fn temporal_key(
-    declaration: novarocks_type_contract::TemporalType,
-    value: novarocks_type_contract::TemporalValue,
-) -> Result<novarocks_type_contract::TemporalRelationKey, crate::KernelFailure> {
+    declaration: novarocks_scalar_types::TemporalType,
+    value: novarocks_scalar_types::TemporalValue,
+) -> Result<novarocks_scalar_types::TemporalRelationKey, crate::KernelFailure> {
     value
         .relation_key(declaration)
         .map_err(|_| crate::aggregate_scalar::temporal_scalar_contract())

@@ -21,8 +21,8 @@ use super::*;
 use crate::tests::unit_fixture::DefinitionFixture;
 use arrow_array::{Array, ArrayRef, Int64Array, StringArray, new_null_array};
 use arrow_schema::{DataType, Field};
-use novarocks_constant_contract::ConstantPolicy;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_constant_types::ConstantPolicy;
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::{Arc, Mutex};
 
 struct Control {
@@ -137,7 +137,7 @@ fn constant_fragment(
         let expression = builder.root_definition(
             crate::NodeId::new(8),
             expression,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let value = builder
@@ -187,7 +187,7 @@ fn package_input(
         pruning,
         cuts: crate::FragmentCuts::default(),
         result: None,
-        parameters: novarocks_type_contract::SemanticParameters::try_new([]).unwrap(),
+        parameters: novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
         annotations: Box::default(),
@@ -303,7 +303,7 @@ fn actual_plan_and_package_publication_refuse_missing_ordinal_and_full_type_mism
                 0 => assert_eq!(
                     error,
                     ConstantReferenceError::Table(
-                        novarocks_constant_contract::ConstantTableError::MissingPool(
+                        novarocks_constant_types::ConstantTableError::MissingPool(
                             ConstantPoolId::new(u32::MAX)
                         )
                     )
@@ -317,9 +317,7 @@ fn actual_plan_and_package_publication_refuse_missing_ordinal_and_full_type_mism
                 2 => assert_eq!(
                     error,
                     ConstantReferenceError::Table(
-                        novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(
-                            reference
-                        )
+                        novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference)
                     )
                 ),
                 _ => unreachable!(),
@@ -491,7 +489,7 @@ fn actual_publication_keeps_primary_control_every_callback_and_ordinary_tail() {
         crate::FragmentPackage::try_new(input.clone(), package_admission(), &baseline),
         Err(crate::FragmentPackageError::Constant(
             ConstantReferenceError::Table(
-                novarocks_constant_contract::ConstantTableError::MissingPool(_)
+                novarocks_constant_types::ConstantTableError::MissingPool(_)
             )
         ))
     ));

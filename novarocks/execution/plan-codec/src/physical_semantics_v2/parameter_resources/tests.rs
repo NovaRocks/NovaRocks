@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{CompileControlError, SemanticParameterKey};
+use novarocks_scalar_types::{CompileControlError, SemanticParameterKey};
 use std::sync::Mutex;
 
 const SOURCE: usize = 1 << 20;
@@ -108,37 +108,37 @@ fn bounded_parameters_keep_all_raw_variants_scoped_keys_and_sparse_ids() {
     assert_eq!(
         table.get(SemanticParameterId::new(u32::MAX)),
         Some(&SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(i64::MIN, 0).unwrap()
+            novarocks_scalar_types::StatementStartUtc::try_new(i64::MIN, 0).unwrap()
         ))
     );
     assert_eq!(
         table.get(SemanticParameterId::new(0)),
         Some(&SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("Asia/Shanghai").unwrap()
         ))
     );
     assert_eq!(
         table.get(SemanticParameterId::new(2)),
         Some(&SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("+08:00").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("+08:00").unwrap()
         ))
     );
     assert_eq!(
         table.get(SemanticParameterId::new(4)),
         Some(&SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("+08:00").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("+08:00").unwrap()
         ))
     );
     assert_eq!(
         table.get(SemanticParameterId::new(5)),
         Some(&SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap()
         ))
     );
     assert_eq!(
         table.get(SemanticParameterId::new(6)),
         Some(&SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap()
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap()
         ))
     );
     assert_eq!(
@@ -322,7 +322,7 @@ fn bounded_parameters_timezone_byte_edges_and_empty_request_counts_follow_origin
         assert_eq!(
             table.get(SemanticParameterId::new(0)),
             Some(&SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse(zone).unwrap()
+                novarocks_scalar_types::TimeZoneKey::parse(zone).unwrap()
             ))
         );
     }
@@ -483,21 +483,21 @@ fn bounded_parameter_sending_every_callback_and_real_source_quantum_use_original
     let zone = SemanticParameters::try_new([(
         SemanticParameterId::new(0),
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("America/Argentina/Buenos_Aires").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("America/Argentina/Buenos_Aires").unwrap(),
         ),
     )])
     .unwrap();
     let short = SemanticParameters::try_new([(
         SemanticParameterId::new(0),
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
     let offset = SemanticParameters::try_new([(
         SemanticParameterId::new(0),
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("+14:00").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("+14:00").unwrap(),
         ),
     )])
     .unwrap();
@@ -531,7 +531,7 @@ fn bounded_parameter_sending_every_callback_and_real_source_quantum_use_original
         (
             SemanticParameterId::new(id),
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         )
     }))

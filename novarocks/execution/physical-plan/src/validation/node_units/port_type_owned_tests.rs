@@ -20,7 +20,7 @@ use super::*;
 use crate::*;
 use arrow_schema::{DataType, Field};
 use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, UnitLimits};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use std::{

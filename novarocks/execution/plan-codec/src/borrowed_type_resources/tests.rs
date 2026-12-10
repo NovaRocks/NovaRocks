@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow::datatypes::{DataType, Field, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
 };
 use std::{collections::HashMap, sync::Mutex};
@@ -152,7 +152,7 @@ fn borrowed_type_binding_ignores_source_attributes_but_preserves_scalar_paramete
 
 #[test]
 fn borrowed_type_binding_checks_nested_nominal_semantics_before_publication() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let author = |json: bool| {
@@ -596,7 +596,7 @@ fn admitted_comparison_known_cached_pair_refusal_precedes_pending_observation() 
 
 #[test]
 fn independent_deep_owners_cover_foreign_equal_and_mismatching_comparison_work() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
     let author = |json: bool, timezone: &str| {

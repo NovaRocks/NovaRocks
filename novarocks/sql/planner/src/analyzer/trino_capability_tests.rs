@@ -4,10 +4,10 @@ use super::analyze;
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast::{Query, Relation, SetExpr, SyntaxEq, TableFunctionArgumentValue};
 use novarocks_sql_parser::parser::parse_query;
-use novarocks_type_contract::FunctionValueType;
 use novarocks_user_error::ErrorPhase;
 
 struct NoCatalog;
@@ -124,7 +124,7 @@ fn assert_row_field_dereference(source: &str) {
 
 #[test]
 fn temporal_sql_reaches_its_selected_types_after_query_preanalysis() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         IntervalField, IntervalQualifier, TemporalPrecision, TemporalType,
     };
 
@@ -201,7 +201,7 @@ fn parsed_trino_queries_reach_their_declared_analyzer_capability_gate() {
                 let ty = FunctionValueType::try_with_logical_type(
                     DataType::LargeBinary,
                     true,
-                    novarocks_type_contract::ValueLogicalType::Json,
+                    novarocks_scalar_types::ValueLogicalType::Json,
                 )
                 .unwrap();
                 assert_single_analyzed_type(&source.replacen('?', input, 1), ty);
@@ -266,7 +266,7 @@ fn assert_interval_type(source: &str) {
     assert!(
         matches!(
             field.value_type.value_type().temporal(),
-            Some(novarocks_type_contract::TemporalType::Interval(qualifier)) if !qualifier.is_year_month()
+            Some(novarocks_scalar_types::TemporalType::Interval(qualifier)) if !qualifier.is_year_month()
         ),
         "{source}"
     );
@@ -470,7 +470,7 @@ fn json_query_default_wrapper_spellings_have_the_same_type() {
 
 #[test]
 fn variant_subscript_and_null_test_keep_the_nominal_sql_domain() {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     let expected = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,

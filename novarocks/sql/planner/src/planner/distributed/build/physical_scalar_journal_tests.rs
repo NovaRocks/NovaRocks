@@ -28,9 +28,9 @@ use crate::{
     },
 };
 use arrow::{array::Array, datatypes::DataType};
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 use novarocks_physical_plan::{ConstantReference, Fragment};
-use novarocks_type_contract::{DecimalOverflowPolicy, PureCompileControl, ValueLogicalType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, PureCompileControl, ValueLogicalType};
 use std::sync::Mutex;
 
 const PHASE: CompilePhase = CompilePhase::FunctionSpecialization;

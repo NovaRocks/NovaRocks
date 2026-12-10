@@ -337,7 +337,7 @@ impl SourceFixture {
         requested: &ConnectorViewIdentity,
     ) -> Option<ConnectorCurrentView> {
         use crate::mv::domain::rewrite::context::arrow_type_from_provider_type;
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
 
         let facts = &self.projection.facts;
         let mut public = fixture_public_view(&self.current.view.table, facts.definition());
@@ -541,7 +541,7 @@ impl SourceFixture {
         let types = fields
             .iter()
             .map(|v| {
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     v.data_type().clone(),
                     v.is_nullable(),
                 )
@@ -1162,7 +1162,7 @@ impl MvStorageObservationPort for SourceFixture {
         paths: &[MvSourceFieldPath],
         _: ConnectorRequestContext,
     ) -> Result<MvSourceBindingObservation, ConnectorError> {
-        use novarocks_type_contract::CanonicalFactWriter;
+        use novarocks_scalar_types::CanonicalFactWriter;
 
         assert_eq!(metadata.table.payload().as_ref(), b"original-source-18");
         let object_id = self.initial_object();
@@ -1866,7 +1866,7 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
         .unwrap()
         .clone();
     let context = source.captured_context.lock().unwrap().take().unwrap();
-    let table = novarocks_types::naming::TableIdentity::new("ice", "sales", "orders");
+    let table = novarocks_catalog_types::naming::TableIdentity::new("ice", "sales", "orders");
     if initial_schema == InitialSourceSchema::UnrelatedField {
         let io = explain.reader.original_io_for_test();
         let captured = io.captured_sources().require(&table).unwrap();

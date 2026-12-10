@@ -57,7 +57,7 @@ use arrow::array::Int64Array;
 use arrow::array::new_null_array;
 #[cfg(test)]
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 /// Mirror the output contract used by the running Repeat operator when a
 /// fragment is frozen, including grouping slots appended after its input.
@@ -165,20 +165,20 @@ fn repeat_configuration(detail: impl std::fmt::Display) -> ExecutionFailure {
 pub(crate) fn repeat_output_chunk_schema_observed<'a, E>(
     input_schema: &'a arrow::datatypes::Schema,
     input_slots: &[SlotId],
-    binding_at: impl Fn(usize) -> Option<(&'a novarocks_type_contract::TypedValueBinding, Option<i32>)>,
-    input_storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    binding_at: impl Fn(usize) -> Option<(&'a novarocks_scalar_types::TypedValueBinding, Option<i32>)>,
+    input_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     null_slot_ids: &[Vec<SlotId>],
     grouping_slot_ids: &[SlotId],
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     mut temporary: impl FnMut(std::alloc::Layout) -> Result<(), E>,
     mut request: impl FnMut(std::alloc::Layout) -> Result<(), E>,
     mut work: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<ChunkSchemaRef, E>
 where
     E: From<crate::exec::chunk::ChunkConstructionFailure>
-        + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
+        + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
 {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef,
         owned_resources::{
             hashmap,
@@ -877,7 +877,7 @@ mod typed_owner_tests {
     };
     use arrow::array::{Array, LargeBinaryArray, ListArray};
     use arrow::buffer::{OffsetBuffer, ScalarBuffer};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -1272,7 +1272,7 @@ fn validate_repeat_layouts(
     temporary: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
 ) -> ExecutionResult<()> {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind,
         owned_resources::{hashmap, layout::LayoutResourceError},
     };
@@ -1385,7 +1385,7 @@ pub(crate) fn validate_repeat_input<'a>(
     chunk: &Chunk,
     schema: &arrow::datatypes::Schema,
     slots: &[SlotId],
-    binding_at: impl Fn(usize) -> Option<&'a novarocks_type_contract::TypedValueBinding>,
+    binding_at: impl Fn(usize) -> Option<&'a novarocks_scalar_types::TypedValueBinding>,
     factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
 ) -> ExecutionResult<()> {
     use crate::exec::pipeline::operator::ConstructionFailure;
@@ -1427,7 +1427,7 @@ pub(crate) fn repeat_output_columns_owned(
 ) -> ExecutionResult<Chunk> {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use novarocks_functions::selected_copy::{self, CopyConstructionError};
-    use novarocks_type_contract::ValueSchemaCreation;
+    use novarocks_scalar_types::ValueSchemaCreation;
     use std::alloc::Layout;
     fn failure(
         cause: CopyConstructionError<ConstructionFailure>,
@@ -1444,7 +1444,7 @@ pub(crate) fn repeat_output_columns_owned(
     retained.request(
         Layout::array::<arrow::array::ArrayRef>(output.slots().len()).map_err(|_| {
             ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?,
     )?;

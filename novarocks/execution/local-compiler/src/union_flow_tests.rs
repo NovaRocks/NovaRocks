@@ -22,7 +22,7 @@ use crate::{
     union_lowering_tests::{self as fixture, Case},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, MAX_CONTROL_USE_REFERENCES,
     PureCompileControl,
 };

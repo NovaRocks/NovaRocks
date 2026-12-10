@@ -1,7 +1,7 @@
 //! Wire conversion for transport-neutral lifecycle identities.
 
+pub use novarocks_execution_types::{AttemptId, QueryExecutionId};
 use novarocks_proto::{common, novarocks};
-pub use novarocks_types::{AttemptId, QueryExecutionId};
 
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 
@@ -25,7 +25,7 @@ pub fn decode_query_execution_id(
         )
     })?;
     QueryExecutionId::new(
-        novarocks_types::QueryId::new(query_id.hi, query_id.lo),
+        novarocks_execution_types::QueryId::new(query_id.hi, query_id.lo),
         attempt_id,
     )
     .map_err(|error| {
@@ -54,8 +54,8 @@ mod tests {
         AttemptId, QueryExecutionId, decode_query_execution_id, encode_query_execution_id,
     };
     use crate::ProtocolErrorKind;
+    use novarocks_execution_types::QueryId;
     use novarocks_proto::{common, novarocks};
-    use novarocks_types::QueryId;
 
     #[test]
     fn round_trips_a_query_execution_identity_through_proto() {

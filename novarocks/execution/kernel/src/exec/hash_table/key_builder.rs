@@ -129,7 +129,7 @@ pub(super) fn group_key_component_len(
 }
 pub(super) fn group_key_request_arithmetic() -> ExecutionFailure {
     ExecutionFailure::from_domain(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     )
 }
 
@@ -480,7 +480,7 @@ pub(crate) fn canonical_nullable_equals_observed(
 pub(crate) fn canonical_nullable_equals_with_policy_observed<const CONTENT: bool>(
     array: &ArrayRef,
     row: usize,
-    declaration: Option<&novarocks_type_contract::ValueTypeRef>,
+    declaration: Option<&novarocks_scalar_types::ValueTypeRef>,
     expected: &[u8],
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<bool> {
@@ -511,7 +511,7 @@ pub(crate) fn append_temporal_nullable_tracked_observed<
 >(
     array: &ArrayRef,
     row: usize,
-    declaration: &novarocks_type_contract::ValueTypeRef,
+    declaration: &novarocks_scalar_types::ValueTypeRef,
     out: &mut AggregateVec<u8>,
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
@@ -746,7 +746,7 @@ pub(crate) fn canonical_group_key_fnv_hash_observed(
 pub(crate) fn canonical_typed_group_key_hash_observed(
     array: &ArrayRef,
     row: usize,
-    declaration: &novarocks_type_contract::ValueTypeRef,
+    declaration: &novarocks_scalar_types::ValueTypeRef,
     crc: bool,
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<Option<u64>> {
@@ -788,7 +788,7 @@ pub(crate) fn canonical_typed_group_key_hash_observed(
 /// NUMBER authors store one payload for each grouping identity. Partition
 /// hashes consume that same payload after checking the declared leaf.
 pub(super) fn checked_number_key_bytes(bytes: &[u8]) -> ExecutionResult<&[u8]> {
-    novarocks_type_contract::NumberRef::decode(bytes).map_err(group_key_encoding_contract)?;
+    novarocks_scalar_types::NumberRef::decode(bytes).map_err(group_key_encoding_contract)?;
     Ok(bytes)
 }
 
@@ -1008,13 +1008,13 @@ fn encode_group_key_non_null_value_with_policy<
 >(
     array: &ArrayRef,
     row: usize,
-    declaration: Option<&novarocks_type_contract::ValueTypeRef>,
+    declaration: Option<&novarocks_scalar_types::ValueTypeRef>,
     out: &mut S,
     work: &mut W,
 ) -> ExecutionResult<()> {
     work.step()?;
-    if let Some(ty) = declaration.and_then(novarocks_type_contract::ValueTypeRef::temporal) {
-        use novarocks_type_contract::TemporalCarrier;
+    if let Some(ty) = declaration.and_then(novarocks_scalar_types::ValueTypeRef::temporal) {
+        use novarocks_scalar_types::TemporalCarrier;
         let nullable = declaration.expect("temporal declaration").nullable();
         let values = novarocks_value_arrays::decode::PreparedTemporalArray::bind(
             ty,
@@ -1176,7 +1176,7 @@ fn encode_group_key_non_null_value_with_policy<
         | DataType::LargeBinary => {
             let (value, marker, component) = canonical_byte_value(array, row)?;
             if declaration.is_some_and(|ty| {
-                ty.domain() == Some(novarocks_type_contract::ValueLogicalType::Number)
+                ty.domain() == Some(novarocks_scalar_types::ValueLogicalType::Number)
             }) {
                 checked_number_key_bytes(value)?;
             }
@@ -1413,7 +1413,7 @@ fn encode_nullable_nested_with_policy<
 >(
     array: &ArrayRef,
     row: usize,
-    declaration: Option<&novarocks_type_contract::ValueTypeRef>,
+    declaration: Option<&novarocks_scalar_types::ValueTypeRef>,
     out: &mut S,
     context: &'static str,
     work: &mut W,
@@ -1423,7 +1423,7 @@ fn encode_nullable_nested_with_policy<
         if declaration.is_some_and(|ty| {
             !ty.nullable()
                 && (ty.temporal().is_some()
-                    || ty.domain() == Some(novarocks_type_contract::ValueLogicalType::Number))
+                    || ty.domain() == Some(novarocks_scalar_types::ValueLogicalType::Number))
         }) {
             return Err(group_key_encoding_contract(
                 "required partition key is NULL",

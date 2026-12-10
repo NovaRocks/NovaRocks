@@ -48,8 +48,8 @@ impl std::error::Error for TypeMaterializationRefusal {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for TypeMaterializationRefusal {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for TypeMaterializationRefusal {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         match self {
             Self::Interrupted(source) => source.failure_fact(),
         }
@@ -156,13 +156,13 @@ pub fn materialize_package_types_for_test(
     package: &novarocks_proto::physical_package_v2::FragmentPackage,
     source_retained_bytes: usize,
     limits: novarocks_plan_codec::physical_type_v2::PackageTypeProjectionLimits,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     preparation: &PreparationControlLoan<'_>,
     journal: &mut TypeMaterializationJournal,
 ) -> Result<DecodedTypeTable, ProjectionFailure<TypeCodecError, TypeMaterializationRefusal>> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Decode,
+        novarocks_scalar_types::CompilePhase::Decode,
     )?;
     let mut host = TypeMaterializationHost::new(preparation, journal);
     let result =

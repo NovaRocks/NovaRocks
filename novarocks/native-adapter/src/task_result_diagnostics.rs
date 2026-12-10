@@ -4,7 +4,7 @@
 //! result reader settles an exact result. This module owns neither a result buffer nor
 //! a fragment-addressed compatibility fetch path.
 
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_proto as proto;
 
 /// Emits only after the exact result owner settled the read.
@@ -45,9 +45,9 @@ pub fn emit_task_fetch_marker(
 pub fn emit_root_read_marker(
     controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
     identity: TaskIdentity,
-    outcome: &novarocks_execution_contract::root_result::RootReadOutcome,
+    outcome: &novarocks_execution_types::root_result::RootReadOutcome,
 ) -> Result<(), String> {
-    use novarocks_execution_contract::root_result::RootReadOutcome;
+    use novarocks_execution_types::root_result::RootReadOutcome;
     use proto::novarocks::fetch_result_response::Status as FetchStatus;
 
     let (status, sequence, eos, payload_bytes) = match outcome {
@@ -127,8 +127,9 @@ fn typed_fetch_marker(
 #[cfg(test)]
 mod tests {
     use super::{proto, should_emit_typed_fetch_marker, typed_fetch_marker};
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use proto::novarocks::fetch_result_response::Status as FetchStatus;
 
     #[test]

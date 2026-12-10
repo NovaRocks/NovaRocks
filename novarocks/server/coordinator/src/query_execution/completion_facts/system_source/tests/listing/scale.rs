@@ -30,11 +30,11 @@ use novarocks_query::{
     preparation::{FinalPlanCompletionDriver, ReadAccessSink},
     system_tables::{SystemTableRegistration, SystemTableRegistry, SystemTableScope},
 };
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::{
     compiler::*,
     system_table::{SystemTableBinding, SystemTableColumn},
 };
-use novarocks_type_contract::FunctionValueType;
 use prost::Message;
 use std::collections::BTreeMap;
 
@@ -97,20 +97,18 @@ fn receive_and_run(
     bytes: &[u8],
     control: &SqlCompileControl,
 ) -> Vec<novarocks_execution::exec::chunk::Chunk> {
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::{
         execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig},
         function_set::ExecutionFunctionSetBuilder,
         mem_tracker::MemTracker,
         query_memory::QueryMemoryBinding,
     };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_memory::{
         AccountKind, AuthorityConfig, ExternalRef, LimitDimension, MemoryAuthority,
     };
     use novarocks_native_adapter::worker_task_execution::*;
-    use novarocks_types::{
-        QueryId,
-        identity::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId},
-    };
     let authority = Arc::new(
         MemoryAuthority::new(AuthorityConfig::new(512 << 20, 384 << 20, 128 << 20)).unwrap(),
     );
@@ -121,7 +119,7 @@ fn receive_and_run(
     let execution =
         QueryExecutionId::new(QueryId::new(53, 65536), AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::try_new(execution, authority.clone(), account).unwrap();
-    let task = novarocks_execution_contract::TaskIdentity::new(
+    let task = novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
@@ -320,7 +318,8 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
                 "this real FE package crosses the retired descriptor ceiling"
             );
             assert!(
-                artifact.content().bytes().len() < novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                artifact.content().bytes().len()
+                    < novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                 "default RPC message geometry includes the indivisible package"
             );
         }

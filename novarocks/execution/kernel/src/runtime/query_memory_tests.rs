@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 use super::*;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::QueryId;
+use novarocks_execution_types::{AttemptId, StageId, TaskId};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef};
-use novarocks_types::QueryId;
-use novarocks_types::identity::{AttemptId, StageId, TaskId, WorkerProcessId};
 fn authority() -> Arc<MemoryAuthority> {
     let mut cfg = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);
     cfg.max_accounts = 32;

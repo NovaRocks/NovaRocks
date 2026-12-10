@@ -28,13 +28,13 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime_filter::{
     BlockingSnapshotSubscription, ConsumerActivation, LivePollOutcome, LiveTerminal,
     LogicalVersion, NonBlockingLiveSubscription, RuntimeFilterSnapshot,
     RuntimeFilterSubscriptionPin, SnapshotAcquireOutcome, UnavailableReason,
 };
-use novarocks_types::UniqueId;
 
 use super::{
     BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendRouteEdgeId,

@@ -73,6 +73,7 @@ use crate::mv::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
 use novarocks_catalog::CatalogApplicationPort;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingOccurrence};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
@@ -101,7 +102,6 @@ use novarocks_sql::planning::mv::{
 use novarocks_sql::planning::mv::{SqlMvApplyKeySourceFacts, extract_join_aliases};
 use novarocks_sql::semantic::TableColumnDef;
 use novarocks_sql_parser::{Span, ast};
-use novarocks_types::naming::TableIdentity;
 
 /// SQL-owned bridge for refresh planning.  It owns only analysis and immutable
 /// facts; all durable intent, ref mutations, and writer execution are handed
@@ -461,8 +461,8 @@ pub(crate) fn finish_mv_create_preparation(
 }
 
 pub(crate) fn stateless_mv_runtime_layout()
--> novarocks_types::mv_aggregate_layout::MvAggregateRuntimeLayout {
-    novarocks_types::mv_aggregate_layout::MvAggregateRuntimeLayout::try_new(
+-> novarocks_sql::mv_aggregate_layout::MvAggregateRuntimeLayout {
+    novarocks_sql::mv_aggregate_layout::MvAggregateRuntimeLayout::try_new(
         "__row_id__".to_string(),
         Vec::new(),
         Vec::new(),

@@ -21,7 +21,7 @@ use crate::testkit::{PassThroughCallHost, numeric_fixtures::compiled_cast};
 use arrow::array::TimestampNanosecondArray;
 use arrow::datatypes::TimeUnit;
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 #[test]
 fn timestamp_narrowing_uses_no_function_instances() {

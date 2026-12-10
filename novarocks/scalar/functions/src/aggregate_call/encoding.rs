@@ -158,7 +158,7 @@ pub(super) fn validate_typed_argument(
                     _ => false,
                 };
                 if !concrete
-                    || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+                    || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                         source.data_type(),
                         values.data_type(),
                         || work.step(),

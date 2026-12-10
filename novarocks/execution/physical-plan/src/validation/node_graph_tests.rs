@@ -19,7 +19,7 @@ use super::{NodeGraphEvent, validate_node_graph, visit_node_graph_child_first};
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
 use crate::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
 };
 use std::collections::{BTreeMap, BTreeSet};

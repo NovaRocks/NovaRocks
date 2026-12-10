@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 use arrow_array::new_empty_array;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, EvaluationDemand, ExpressionEffectContext,
     ExpressionUseId, FunctionKind, FunctionValueType, PureCompileControl,
 };
@@ -470,7 +470,7 @@ pub(crate) fn validate_body_output(
     if !output
         .selection()
         .same_rows_observed(selection, || work.step())?
-        || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
             output.values().data_type(),
             body.result_type().data_type(),
             || work.step(),

@@ -17,11 +17,11 @@
 
 use super::*;
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::owned_resources::{
+use novarocks_scalar_types::owned_resources::{
     layout::arc_layout,
     metadata_materialization::{MaterializedFieldNamespace, MetadataFieldLoan},
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     TypedValueBinding, ValueKind, ValueLayout, ValueSchemaCreation, ValueTypeRef,
     ValueTypeStorageLifetime,
 };

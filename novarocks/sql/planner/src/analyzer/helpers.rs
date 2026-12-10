@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::column_value_type::ColumnValueType;
 #[cfg(test)]
 use arrow::datatypes::DataType;
 use novarocks_sql_parser::ast;
@@ -23,19 +24,19 @@ use crate::analyze_error::AnalyzeError;
 
 /// Preserve the authored domain while changing a scope's null padding.
 pub(super) fn with_nullability(
-    ty: novarocks_type_contract::FunctionValueType,
+    ty: novarocks_scalar_types::FunctionValueType,
     nullable: bool,
-) -> novarocks_type_contract::FunctionValueType {
+) -> novarocks_scalar_types::FunctionValueType {
     ty.with_nullable(nullable)
         .expect("validated value root nullability transform")
 }
 
 /// A read-only SQL spelling projection of the sole value-domain identity.
 pub(crate) fn sql_logical_projection(
-    logical: novarocks_type_contract::ValueLogicalType,
-) -> Option<novarocks_types::schema::SqlType> {
-    use novarocks_type_contract::ValueLogicalType as V;
-    use novarocks_types::schema::SqlType as S;
+    logical: novarocks_scalar_types::ValueLogicalType,
+) -> Option<novarocks_catalog_types::schema::SqlType> {
+    use novarocks_catalog_types::schema::SqlType as S;
+    use novarocks_scalar_types::ValueLogicalType as V;
     match logical {
         V::Json => Some(S::Json),
         V::Number => Some(S::Number),
@@ -48,28 +49,28 @@ pub(crate) fn sql_logical_projection(
 }
 
 enum ColumnProjectionError {
-    Source(novarocks_types::ColumnValueTypeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Source(crate::column_value_type::ColumnValueTypeError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<novarocks_types::ColumnValueTypeError> for ColumnProjectionError {
-    fn from(error: novarocks_types::ColumnValueTypeError) -> Self {
+impl From<crate::column_value_type::ColumnValueTypeError> for ColumnProjectionError {
+    fn from(error: crate::column_value_type::ColumnValueTypeError) -> Self {
         Self::Source(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for ColumnProjectionError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for ColumnProjectionError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(error.into())
     }
 }
 
 /// Catalog declaration validation borrows the original request's control.
 pub(super) fn column_value_type(
-    column: &novarocks_types::schema::ColumnDef,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<novarocks_type_contract::FunctionValueType, AnalyzeError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    column: &novarocks_catalog_types::schema::ColumnDef,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .map_err(AnalyzeError::control)?;
     let result = column
@@ -92,11 +93,11 @@ pub(super) fn column_value_type(
 }
 
 pub(super) fn validate_value_type(
-    ty: &novarocks_type_contract::FunctionValueType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    ty: &novarocks_scalar_types::FunctionValueType,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), AnalyzeError> {
     use novarocks_functions::KernelFailure;
-    use novarocks_type_contract::{CompileCheckpoints, CompileControlError, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)
         .map_err(AnalyzeError::control)?;
     let result = novarocks_functions::validate_function_value_type_observed(ty, &mut work).map_err(
@@ -124,17 +125,17 @@ pub(super) fn validate_value_type(
 
 /// Keep the SQL value-type admission at the common assignment boundary.
 pub(super) fn assignment_common_value_type(
-    left: &novarocks_type_contract::FunctionValueType,
-    right: &novarocks_type_contract::FunctionValueType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<novarocks_type_contract::FunctionValueType, AnalyzeError> {
-    use novarocks_type_contract::{AssignmentCommonTypeError, CompileCheckpoints, CompilePhase};
+    left: &novarocks_scalar_types::FunctionValueType,
+    right: &novarocks_scalar_types::FunctionValueType,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
+    use novarocks_scalar_types::{AssignmentCommonTypeError, CompileCheckpoints, CompilePhase};
 
     validate_value_type(left, control)?;
     validate_value_type(right, control)?;
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)
         .map_err(AnalyzeError::control)?;
-    let result = novarocks_type_contract::assignment_common_value_type(left, right, &mut work);
+    let result = novarocks_scalar_types::assignment_common_value_type(left, right, &mut work);
     work.finish_result(result, AssignmentCommonTypeError::Control)
         .map_err(|error| match error {
             AssignmentCommonTypeError::Control(cause) => AnalyzeError::control(cause),
@@ -149,8 +150,8 @@ pub(super) fn assignment_common_value_type(
 pub(super) fn sql_type_to_value_type(
     sql_type: &ast::TypeName,
     nullable: bool,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<novarocks_type_contract::FunctionValueType, AnalyzeError> {
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
     novarocks_expression::typing::declaration::resolve_trino_type(sql_type, nullable, control)
         .map_err(type_declaration_error)
 }
@@ -1430,7 +1431,7 @@ mod tests {
         assert_eq!(value.data_type(), &DataType::LargeBinary);
         assert_eq!(
             value.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Variant
+            novarocks_scalar_types::ValueLogicalType::Variant
         );
         assert!(value.nullable());
     }
@@ -1570,10 +1571,10 @@ mod tests {
     }
     #[test]
     fn final_row_and_datetime_nodes_preserve_anonymity_and_exact_temporal_declarations() {
-        use novarocks_sql_parser::{Span, ast, build};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalPrecision, TemporalType, ValueKind, ValueLogicalType,
         };
+        use novarocks_sql_parser::{Span, ast, build};
         let control = crate::compiler::SqlCompileControl::unbounded();
         let row = build::row_type(vec![ast::RowDataTypeField {
             name: None,

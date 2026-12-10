@@ -380,7 +380,7 @@ pub(super) async fn capture(
         .as_ref()
         .ok_or_else(|| contract_error("Aggregate prefix has no exact state table"))?
         .identity();
-    let state = novarocks_types::naming::TableIdentity::new(
+    let state = novarocks_catalog_types::naming::TableIdentity::new(
         state.instance_id.as_str(),
         &state.namespace,
         &state.table,

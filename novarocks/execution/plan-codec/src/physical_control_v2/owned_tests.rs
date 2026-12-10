@@ -208,7 +208,7 @@ fn original_owned_arc_geometry_and_all_six_axes_have_independent_refusal_oracles
     // The checked flow publishes two guarded map payloads and one guarded
     // root-use slice derived by the flow owner. Independently compute the
     // Arc geometry; the retired wire RootBinding buffer is not charged.
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ExpressionEvaluationRegion, ExpressionInvocation, ValueTypeStorageLifetime,
         owned_resources::layout::arc_layout,
     };

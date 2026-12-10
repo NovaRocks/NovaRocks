@@ -160,9 +160,9 @@ pub(crate) enum RpcTaskTransportCreationError {
     Registration(crate::rpc::transport_supervisor::RpcTransportRegistrationError),
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for RpcTaskTransportCreationError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for RpcTaskTransportCreationError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let code = match self {
@@ -178,7 +178,7 @@ impl novarocks_execution_contract::failure::FailureProjection for RpcTaskTranspo
     }
 }
 impl RpcTaskTransportCreationError {
-    pub(crate) fn safe_detail(&self) -> novarocks_execution_contract::SafeDetail {
+    pub(crate) fn safe_detail(&self) -> novarocks_execution_types::SafeDetail {
         let message = match self {
             Self::BudgetMismatch => {
                 "attempt task transport budget differs from the process supervisor"
@@ -187,7 +187,7 @@ impl RpcTaskTransportCreationError {
             Self::DuplicateBackend { .. } => "task transport repeats a backend process",
             Self::Registration(error) => return error.safe_detail(),
         };
-        novarocks_execution_contract::SafeDetail::truncating(message)
+        novarocks_execution_types::SafeDetail::truncating(message)
     }
 }
 impl fmt::Display for RpcTaskTransportCreationError {

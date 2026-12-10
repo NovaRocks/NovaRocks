@@ -23,7 +23,7 @@ use super::{
 };
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
-use novarocks_type_contract::{ValueSchemaCreation, owned_resources::vec::original_resize_growth};
+use novarocks_scalar_types::{ValueSchemaCreation, owned_resources::vec::original_resize_growth};
 use std::{alloc::Layout, ops::Range};
 
 #[derive(Debug)]
@@ -31,10 +31,10 @@ pub enum ConcatStructureFailure<H> {
     Construction(CopyConstructionError<H>),
     /// Original constructor-model source error, never a caller/host cause.
     Source(crate::array_projection::ArrayProjectionFailure),
-    ValueType(novarocks_type_contract::ValueTypeError),
+    ValueType(novarocks_scalar_types::ValueTypeError),
 }
-impl<H> From<novarocks_type_contract::ValueTypeError> for ConcatStructureFailure<H> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<H> From<novarocks_scalar_types::ValueTypeError> for ConcatStructureFailure<H> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::ValueType(error)
     }
 }
@@ -148,7 +148,7 @@ pub fn preflight_concat_structure_construction<H>(
     ))?;
     for source in sources.iter().skip(1) {
         work(true)?;
-        let same = novarocks_type_contract::arrow_data_types_exact_observed::<
+        let same = novarocks_scalar_types::arrow_data_types_exact_observed::<
             ConcatStructureFailure<H>,
         >(source.data_type(), first.data_type(), || {
             work(false).map_err(ConcatStructureFailure::from)
@@ -265,7 +265,7 @@ mod tests {
     use arrow_array::{
         BinaryArray, DictionaryArray, Int32Array, Int64Array, StringArray, StringViewArray,
     };
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use std::{cell::Cell, sync::Arc};
 
     #[test]

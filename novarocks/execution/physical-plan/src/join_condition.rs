@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow_schema::DataType;
-use novarocks_type_contract::{JSON_CANONICAL_VIEW_FUNCTION_ID, JoinKeyMatch, ValueLogicalType};
+use novarocks_scalar_types::{JSON_CANONICAL_VIEW_FUNCTION_ID, JoinKeyMatch, ValueLogicalType};
 
 use crate::{Distribution, EdgeId, ExprKind, Fragment, NodeKind, ValueId, ValueOrigin};
 

@@ -45,7 +45,7 @@ pub struct DmlError {
     publication_terminal: Option<LakePublicationTerminal>,
     user_error: Option<UserError>,
     engine_error_code: Option<EngineErrorCode>,
-    compile_control: Option<novarocks_type_contract::CompileControlError>,
+    compile_control: Option<novarocks_scalar_types::CompileControlError>,
     staged_create_preparation: Option<Box<DmlStagedCreateFailure>>,
 }
 
@@ -62,7 +62,7 @@ pub enum DmlExecutionError {
     Engine(String),
     Compilation(novarocks_failure_types::SharedFailureCause),
     Analyze(AnalyzeError),
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
 
 impl From<crate::catalog_application::resolver::TargetResolutionError> for DmlExecutionError {
@@ -107,13 +107,13 @@ impl DmlExecutionError {
                 None => Self::Analyze(error),
             },
             novarocks_sql::compiler::SqlCompileError::Cancelled => {
-                Self::Control(novarocks_type_contract::CompileControlError::Cancelled)
+                Self::Control(novarocks_scalar_types::CompileControlError::Cancelled)
             }
             novarocks_sql::compiler::SqlCompileError::DeadlineExceeded => {
-                Self::Control(novarocks_type_contract::CompileControlError::DeadlineExceeded)
+                Self::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
             }
             novarocks_sql::compiler::SqlCompileError::ResourceExhausted => {
-                Self::Control(novarocks_type_contract::CompileControlError::ResourceExhausted)
+                Self::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
             }
             novarocks_sql::compiler::SqlCompileError::CompilationSource(source) => {
                 Self::Compilation(source)
@@ -126,7 +126,7 @@ impl DmlExecutionError {
         error: novarocks_query::preparation::FinalPlanCompletionError,
     ) -> Self {
         use novarocks_query::preparation::FinalPlanCompletionError as E;
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         match error {
             E::Cancelled { .. } => Self::Control(CompileControlError::Cancelled),
             E::DeadlineExceeded => Self::Control(CompileControlError::DeadlineExceeded),
@@ -150,7 +150,7 @@ impl DmlExecutionError {
             Self::Application(error) => DmlError::from_application(error),
             Self::Engine(error) => DmlError::executor(error),
             Self::Compilation(source) => DmlError::compile_control(
-                novarocks_type_contract::CompileControlError::Source(source),
+                novarocks_scalar_types::CompileControlError::Source(source),
             ),
             Self::Analyze(error) => match error.control_error() {
                 Some(error) => DmlError::compile_control(error),
@@ -374,19 +374,19 @@ impl DmlError {
 
     pub(crate) fn with_compile_control(
         mut self,
-        cause: Option<novarocks_type_contract::CompileControlError>,
+        cause: Option<novarocks_scalar_types::CompileControlError>,
     ) -> Self {
         self.compile_control = cause;
         self
     }
-    pub(crate) fn compile_control(error: novarocks_type_contract::CompileControlError) -> Self {
+    pub(crate) fn compile_control(error: novarocks_scalar_types::CompileControlError) -> Self {
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::ExecutionFailureSite;
         let mut failure = match &error {
-            novarocks_type_contract::CompileControlError::Source(source) => {
+            novarocks_scalar_types::CompileControlError::Source(source) => {
                 Self::from_execution(ExecutionFailureInput::new(
                     source.failure_fact(),
-                    novarocks_execution_contract::SafeDetail::truncating(
+                    novarocks_execution_types::SafeDetail::truncating(
                         "DML compilation failed in its source domain",
                     ),
                     ExecutionFailureSite::Coordinator,
@@ -399,7 +399,7 @@ impl DmlError {
     }
     pub(crate) fn compile_control_error(
         &self,
-    ) -> Option<novarocks_type_contract::CompileControlError> {
+    ) -> Option<novarocks_scalar_types::CompileControlError> {
         self.compile_control.clone()
     }
 
@@ -481,7 +481,7 @@ impl std::error::Error for DmlError {
 #[cfg(test)]
 mod compile_control_tests {
     use super::*;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
 
     fn completed_sql_source() -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
         use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
@@ -524,8 +524,8 @@ mod compile_control_tests {
         use arrow::datatypes::{DataType, Field};
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
+        use novarocks_scalar_types::{CompilePhase, PureCompileControl};
         use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError};
-        use novarocks_type_contract::{CompilePhase, PureCompileControl};
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},

@@ -62,7 +62,7 @@ pub(super) fn physical_filter(
                 null_ordering,
             },
             inclusive: true,
-            comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+            comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
         lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
         reduction: RuntimeFilterReduction::TightenOrderedBound,
@@ -128,12 +128,12 @@ fn ordered_fixture() -> Fixture {
 fn ordered_fixture_with_residual(residual: Option<ScanResidualAuthor>) -> Fixture {
     ordered_fixture_with_parameters(
         residual,
-        novarocks_type_contract::SemanticParameters::try_new([]).unwrap(),
+        novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
     )
 }
 fn ordered_fixture_with_parameters(
     residual: Option<ScanResidualAuthor>,
-    parameters: novarocks_type_contract::SemanticParameters,
+    parameters: novarocks_scalar_types::SemanticParameters,
 ) -> Fixture {
     let key = |value: Option<&str>| {
         value.map_or(

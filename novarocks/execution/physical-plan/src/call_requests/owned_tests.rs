@@ -14,7 +14,7 @@
 //! Original request component publication on one caller-owned meter.
 use super::*;
 use arrow_array::{Array, Int64Array};
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 
 const CALLER: CompilePhase = CompilePhase::LowerProgram;
 #[derive(Default)]
@@ -170,9 +170,7 @@ fn caller_owned_complete_binding_and_sparse_coverage_keep_first_control_refusal(
     for wrong in [
         request(vec![]),
         request(vec![FunctionArgument::Lambda {
-            parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-                Box::default(),
-            ),
+            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
             result_type: integer(true),
         }]),
         request(vec![value(nested(false, false, "foreign"))]),

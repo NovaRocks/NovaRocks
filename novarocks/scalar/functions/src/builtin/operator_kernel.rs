@@ -24,7 +24,7 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, ComparisonOperator, DecimalOverflowPolicy, OperatorFunction,
     PureCompileControl, ValueLogicalType,
 };

@@ -26,9 +26,9 @@ use arrow::datatypes::DataType;
 #[cfg(test)]
 use arrow::datatypes::Int32Type;
 #[cfg(test)]
-use novarocks_type_contract::ValueKind;
+use novarocks_scalar_types::ValueKind;
 #[cfg(test)]
-use novarocks_type_contract::ValueTypeRef;
+use novarocks_scalar_types::ValueTypeRef;
 
 use super::{
     construction_failure::ChunkConstructionFailure,
@@ -43,7 +43,7 @@ use novarocks_functions::array_projection::validate_required_dictionary_children
 /// binding; it performs no hydration, metadata reconstruction or value cast.
 pub(super) fn validate_required_values<E, F>(
     array: &arrow::array::ArrayRef,
-    binding: &novarocks_type_contract::TypedValueBinding,
+    binding: &novarocks_scalar_types::TypedValueBinding,
     observe: &mut F,
 ) -> Result<(), E>
 where
@@ -89,10 +89,10 @@ mod tests {
     use arrow::array::{ArrayData, Int32Array, StringArray};
     use arrow::buffer::{NullBuffer, OffsetBuffer};
     use arrow::datatypes::Field;
-    use novarocks_type_contract::{
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueField, ValueLayout, ValueTypeStorageLifetime,
     };
-    use novarocks_types::SlotId;
     use std::sync::Arc;
 
     fn dictionary(keys: Vec<i32>) -> ArrayRef {

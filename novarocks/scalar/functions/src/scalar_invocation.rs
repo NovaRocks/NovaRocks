@@ -89,7 +89,7 @@ pub type CheckedInvocationScalarPreparation<O> = for<'a, 'b> fn(
     CallEffectInput<'a>,
     &crate::CheckedCallEffectInput<'b>,
     Arc<ScalarCallContract>,
-    &dyn novarocks_type_contract::PureCompileControl,
+    &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
     Arc<dyn PreparedInvocationScalarKernel>,
     crate::CheckedOwnerFailure<KernelFailure>,
@@ -104,7 +104,7 @@ pub trait PureInvocationScalarImplementation:
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<ScalarCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<dyn PreparedInvocationScalarKernel>, KernelFailure>;
     /// Registered production entry point for this exact overload.
     fn checked_invocation_scalar_preparation(
@@ -122,7 +122,7 @@ pub trait PureInvocationScalarImplementation:
         _input: CallEffectInput<'_>,
         _checked: &crate::CheckedCallEffectInput<'_>,
         _contract: Arc<ScalarCallContract>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<dyn PreparedInvocationScalarKernel>, crate::CheckedOwnerFailure<KernelFailure>>
     {
         Err(crate::CheckedOwnerFailure::UnconvertedOwner)
@@ -149,7 +149,7 @@ pub fn specialize_invocation_scalar<O: PureInvocationScalarImplementation + ?Siz
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
     arguments: ScopedExpressionEffects,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<InvocationScalarSpecialization, FunctionSpecializationFailure> {
     specialize_invocation_scalar_once(owner, input, selected, None, arguments, control)
 }
@@ -157,9 +157,9 @@ pub fn specialize_frozen_invocation_scalar<O: PureInvocationScalarImplementation
     owner: &O,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
-    frozen: &novarocks_type_contract::CallEffects,
+    frozen: &novarocks_scalar_types::CallEffects,
     arguments: ScopedExpressionEffects,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<InvocationScalarSpecialization, FunctionSpecializationFailure> {
     specialize_invocation_scalar_once(owner, input, selected, Some(frozen), arguments, control)
 }
@@ -167,9 +167,9 @@ fn specialize_invocation_scalar_once<O: PureInvocationScalarImplementation + ?Si
     owner: &O,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
-    frozen: Option<&novarocks_type_contract::CallEffects>,
+    frozen: Option<&novarocks_scalar_types::CallEffects>,
     arguments: ScopedExpressionEffects,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<InvocationScalarSpecialization, FunctionSpecializationFailure> {
     specialize_invocation_scalar_once_core(
         owner,
@@ -198,9 +198,9 @@ pub(crate) fn specialize_invocation_scalar_once_checked<
     checked: &crate::CheckedCallEffectInput<'_>,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
-    frozen: Option<&novarocks_type_contract::CallEffects>,
+    frozen: Option<&novarocks_scalar_types::CallEffects>,
     arguments: ScopedExpressionEffects,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<InvocationScalarSpecialization, crate::CheckedOwnerFailure<FunctionSpecializationFailure>>
 {
     specialize_invocation_scalar_once_core(
@@ -240,9 +240,9 @@ fn specialize_invocation_scalar_once_core<
     _owner: &O,
     input: CallEffectInput<'a>,
     selected: Arc<FunctionBindingSelection>,
-    _frozen: Option<&novarocks_type_contract::CallEffects>,
+    _frozen: Option<&novarocks_scalar_types::CallEffects>,
     arguments: ScopedExpressionEffects,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     refine: impl FnOnce(
         ScopedExpressionEffects,
     ) -> Result<(crate::RefinedCallEffects<'a>, ScopedExpressionEffects), E>,
@@ -265,7 +265,7 @@ fn specialize_invocation_scalar_once_core<
     let effects = effects.with_invocation_data_capability();
     control
         .checkpoint(
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
             0,
         )
         .map_err(FunctionSpecializationFailure::Control)?;

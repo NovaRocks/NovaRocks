@@ -58,14 +58,14 @@ pub use frozen_pruning::*;
 pub use identity::*;
 pub use join_condition::*;
 pub use novarocks_connector_contract::{ConnectorWriteRouteId, WriteTargetOrdinal};
-pub use novarocks_constant_contract::{
+pub use novarocks_constant_types::{
     ConstantError, ConstantPolicy, ConstantPool, ConstantPools, ConstantReference,
     ConstantResourceFacts, ConstantTableError, ConstantValue,
 };
 pub use novarocks_function_types::FunctionArgument as StaticFunctionArgument;
 pub use novarocks_function_types::FunctionCandidate as StaticFunctionCandidate;
-pub use novarocks_type_contract::FunctionValueType as ValueType;
-pub use novarocks_type_contract::{
+pub use novarocks_scalar_types::FunctionValueType as ValueType;
+pub use novarocks_scalar_types::{
     AggregateStateFormatId, BucketLayoutAlgorithm, DecimalOverflowPolicy,
     FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior, FunctionId,
     FunctionIdentityError, FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId,

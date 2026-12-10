@@ -867,11 +867,11 @@ mod retained_tests {
     use novarocks_attempt::port_output::{
         AttemptAuthorization, AttemptToLogical, AttemptToLogicalBody,
     };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::causal_input::CausalInputObligation;
     use novarocks_control_runtime_core::mailbox::InputClass;
     use novarocks_coordination_types::{IdSeed, OperationIds, logical_port::LogicalToAttempt};
-    use novarocks_execution_contract::ParticipationRef;
-    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::ParticipationRef;
     use std::time::Duration;
 
     #[tokio::test]

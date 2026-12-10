@@ -188,7 +188,7 @@ pub(super) fn assert_scalar_broadcast_equivalent(
         PureCallPreparation, ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
     };
     use arrow_array::UInt64Array;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameters,
     };

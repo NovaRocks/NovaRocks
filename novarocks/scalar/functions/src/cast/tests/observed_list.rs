@@ -21,7 +21,7 @@ use crate::{ConstantPolicy, ConstantPool, KernelDiagnostic, SelectedValues, Sele
 use arrow_array::{ArrayRef, ListArray, NullArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::Field;
-use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -463,7 +463,7 @@ fn list_cast_recipe_constant_null_root_broadcast_and_nested_logical_identity_gua
     };
     let mut meta = field.metadata().clone();
     meta.insert(
-        novarocks_type_contract::NR_LOGICAL_TYPE_KEY.to_string(),
+        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
         "json".to_string(),
     );
     let json = DataType::List(Arc::new(
@@ -538,7 +538,7 @@ fn list_cast_core_keeps_the_exact_child_failure_and_has_no_observation_footer() 
 }
 
 fn null_list_json_types() -> (ArrayRef, FunctionValueType, FunctionValueType) {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let source: ArrayRef = Arc::new(ListArray::new(
         Arc::new(Field::new("item", DataType::Null, true)),
         OffsetBuffer::new(ScalarBuffer::from(vec![0, 0, 1, 1, 3])),
@@ -594,11 +594,11 @@ fn null_list_to_json_or_utf8_keeps_actual_rows_and_nonzero_constant_ordinal() {
     for target in [target, physical] {
         let domain = target.child_at(0).unwrap().logical_type();
         assert_eq!(
-            novarocks_type_contract::is_null_list_to_json_cast(&source, &target),
+            novarocks_scalar_types::is_null_list_to_json_cast(&source, &target),
             domain == ValueLogicalType::Json
         );
         assert_eq!(
-            novarocks_type_contract::preserves_value_domains_observed::<std::convert::Infallible>(
+            novarocks_scalar_types::preserves_value_domains_observed::<std::convert::Infallible>(
                 source.value_type(),
                 target.value_type(),
                 |_| Ok(())
@@ -702,13 +702,13 @@ fn null_list_to_json_or_utf8_keeps_actual_rows_and_nonzero_constant_ordinal() {
 
 #[test]
 fn null_list_to_json_or_utf8_keeps_exact_profile_journal_and_original_refusals() {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let (input, source, target) = null_list_json_types();
     let ordinary = FunctionValueType::new(
         DataType::List(Arc::new(Field::new("item", DataType::Int64, true))),
         true,
     );
-    assert!(!novarocks_type_contract::is_null_list_to_json_cast(
+    assert!(!novarocks_scalar_types::is_null_list_to_json_cast(
         &source, &ordinary
     ));
     assert_eq!(
@@ -759,7 +759,7 @@ fn null_list_to_json_or_utf8_keeps_exact_profile_journal_and_original_refusals()
         required_physical,
         physical.with_nullable(false).unwrap(),
     ] {
-        assert!(!novarocks_type_contract::is_null_list_to_json_cast(
+        assert!(!novarocks_scalar_types::is_null_list_to_json_cast(
             &source, &wrong
         ));
         assert!(

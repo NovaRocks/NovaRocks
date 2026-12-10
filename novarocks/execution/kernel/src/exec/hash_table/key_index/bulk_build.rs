@@ -43,7 +43,7 @@ use crate::{
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
 use novarocks_memory::Account;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueViolation;
 use std::{
     num::NonZeroUsize,
@@ -1631,7 +1631,7 @@ impl AssignmentChunk<'_> {
 }
 fn arithmetic() -> ExecutionFailure {
     ConstructionFailure::from(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     )
     .into()
 }

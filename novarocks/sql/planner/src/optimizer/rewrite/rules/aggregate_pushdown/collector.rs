@@ -433,7 +433,7 @@ mod tests {
             .map(|spec| OutputColumn {
                 column_id: spec.output_column_id,
                 name: spec.name.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             })
@@ -466,7 +466,7 @@ mod tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
         }
     }
 
@@ -481,7 +481,7 @@ mod tests {
                 qualifier: Some(qualifier.into()),
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(ty, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(ty, true),
         }
     }
 
@@ -560,7 +560,7 @@ mod tests {
                     // the collector can match group_by ColumnIds to scan columns.
                     column_id: test_col_id(alias, n),
                     name: (*n).into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(ty.clone(), false),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(ty.clone(), false),
 
                     is_internal: false,
                 })
@@ -635,7 +635,7 @@ mod tests {
             BinOp::Eq,
             col_ref_typed(a, DataType::Int64),
             col_ref_typed(b, DataType::Int64),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -754,7 +754,7 @@ mod tests {
             BinOp::Add,
             col_ref_typed("a", DataType::Int64),
             col_ref_typed("b", DataType::Int64),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let arg_id = intern_typed(
             &mut arena,
@@ -798,7 +798,7 @@ mod tests {
                 args: (vec![]).into(),
                 distinct: false,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Float64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
         };
         let arg_id = intern_typed(
             &mut arena,
@@ -983,7 +983,7 @@ mod tests {
             BinOp::Eq,
             qualified_col_ref_typed("cs", "cs_sold_date_sk", DataType::Int64),
             qualified_col_ref_typed("d", "d_date_sk", DataType::Int64),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let join = join_opt(JoinKind::Inner, Some(cond), cs, d, &mut arena);
         let sum_arg = intern_typed(
@@ -1174,7 +1174,7 @@ mod tests {
                         BinOp::Eq,
                         qualified_col_ref_typed("l", "c0", DataType::Int64),
                         qualified_col_ref_typed("r", "c0", DataType::Int64),
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     ),
                 ),
                 op: crate::common::BooleanOp::And,
@@ -1183,11 +1183,11 @@ mod tests {
                         BinOp::Eq,
                         qualified_col_ref_typed("l", "c1", DataType::Utf8),
                         qualified_col_ref_typed("r", "c1", DataType::Utf8),
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     ),
                 ),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         let join = join_opt(JoinKind::Inner, Some(cond), a, b, &mut arena);
 

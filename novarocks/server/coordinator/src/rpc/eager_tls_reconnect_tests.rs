@@ -142,7 +142,7 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
     )?;
     let deadline = tokio::time::Instant::now()
         + Duration::from_millis(
-            novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+            novarocks_execution_types::result_support::ResultSupportGeometry::V1
                 .transport_connect_deadline_ms,
         );
     let (close_first, closed_first) = oneshot::channel();

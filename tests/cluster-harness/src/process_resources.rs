@@ -125,7 +125,7 @@ pub struct RoleDirectoryLaunch {
     pub local_sql_port: Option<u16>,
     pub native_data_port: Option<u16>,
     pub native_control_port: Option<u16>,
-    pub control_endpoint: Option<novarocks_types::RpcEndpoint>,
+    pub control_endpoint: Option<novarocks_cluster_types::RpcEndpoint>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

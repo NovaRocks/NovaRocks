@@ -22,7 +22,7 @@ use novarocks_coordination_types::{
     ExecutionFailureSite, PreReadyProcessReplacementWitness, QueryFailureReason,
     TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationKind, OperationOutcome, SafeDetail, TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureProjection},
 };

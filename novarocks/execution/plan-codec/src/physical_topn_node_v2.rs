@@ -39,7 +39,7 @@ use crate::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, OrderedComparisonAlgorithm};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, OrderedComparisonAlgorithm};
 type Error = TopNNodeCodecError;
 
 #[derive(Clone, Copy, Debug)]

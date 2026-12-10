@@ -24,7 +24,7 @@ pub(crate) use read::{TemporalReadProjection, contains_temporal};
 
 use crate::iceberg::spec::{PrimitiveType, Type};
 use arrow::datatypes::{DataType, Field, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TemporalValueError,
     TimeZoneKey, ValueKind, ValueTypeError, ValueTypeRef,
 };
@@ -152,7 +152,7 @@ pub(crate) fn matches_projection<E: From<ValueTypeError>>(
                 && field_matches(&declared.value_field, &source[1], &target[1], value, work)?)
         }
         (Type::Primitive(_) | Type::Variant(_), _, _, _) => {
-            novarocks_type_contract::data_type_layout_matches_carrier_observed(target, source, work)
+            novarocks_scalar_types::data_type_layout_matches_carrier_observed(target, source, work)
         }
         _ => Ok(false),
     }
@@ -214,7 +214,7 @@ pub(crate) fn compatible(storage: TemporalType, input: TemporalType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::PICOS_PER_MICROSECOND;
+    use novarocks_scalar_types::PICOS_PER_MICROSECOND;
 
     #[test]
     fn negative_nanos_and_utc_instants_round_trip() {

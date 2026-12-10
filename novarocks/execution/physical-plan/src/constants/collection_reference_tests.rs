@@ -99,7 +99,7 @@ fn collection_fragment(
     let expression = builder.root_definition(
         project,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let input = builder
@@ -607,9 +607,9 @@ fn collection_gate_original_three_causes_stop_each_actual_prefix_including_ordin
             assert_eq!(
                 result,
                 Err(ConstantReferenceError::Table(
-                    novarocks_constant_contract::ConstantTableError::MissingPool(
-                        ConstantPoolId::new(u32::MAX)
-                    )
+                    novarocks_constant_types::ConstantTableError::MissingPool(ConstantPoolId::new(
+                        u32::MAX
+                    ))
                 ))
             );
         } else {

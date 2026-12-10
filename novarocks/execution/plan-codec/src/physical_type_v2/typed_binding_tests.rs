@@ -18,7 +18,7 @@
 use super::*;
 use crate::host_projection_v2::{AdmissionRefusal, ProjectionFailure};
 use novarocks_proto::{physical_package_v2 as package, plan, value_type as logical};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageHold,
     ValueTypeStorageLifetime,
 };
@@ -193,7 +193,7 @@ fn typed_semantic_external_metadata_and_dictionary_descriptors_remain_independen
             true,
         )
         .with_metadata(HashMap::from([(
-            novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+            novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
             "unknown-source-attribute".into(),
         )])),
     );
@@ -229,7 +229,7 @@ fn typed_semantic_external_metadata_and_dictionary_descriptors_remain_independen
     );
     let mut request = |_: std::alloc::Layout| Ok::<(), CompileControlError>(());
     let mut opaque = |_: usize| Ok::<(), CompileControlError>(());
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
         ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut opaque,
@@ -243,7 +243,7 @@ fn typed_semantic_external_metadata_and_dictionary_descriptors_remain_independen
         &mut work,
     )
     .unwrap();
-    assert!(novarocks_type_contract::arrow_fields_exact(
+    assert!(novarocks_scalar_types::arrow_fields_exact(
         source_decoded
             .field_observed(u32::MAX, &mut work)
             .unwrap()
@@ -365,7 +365,7 @@ fn typed_semantic_writer_pairs_its_explicit_binding_while_preserving_source_meta
     .unwrap();
     let source =
         Field::new("input", DataType::LargeBinary, false).with_metadata(HashMap::from([(
-            novarocks_type_contract::NR_LOGICAL_TYPE_KEY.into(),
+            novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
             "external-fact".into(),
         )]));
     let binding = c::ConnectorWriteFieldBinding::try_new_typed(
@@ -450,7 +450,7 @@ fn typed_semantic_writer_pairs_its_explicit_binding_while_preserving_source_meta
     work.finish().unwrap();
     assert_eq!(decoded.value_type(0), Some(&expected));
     assert!(decoded.field_execution_type(u32::MAX).is_none());
-    assert!(novarocks_type_contract::arrow_fields_exact(
+    assert!(novarocks_scalar_types::arrow_fields_exact(
         decoded.source_field(u32::MAX).unwrap(),
         &source
     ));

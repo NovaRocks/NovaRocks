@@ -318,7 +318,7 @@ fn collect_literal_equalities_inner(
 pub(crate) fn make_column_ref_expr(
     arena: &mut ScalarArena,
     column: &OutputColumn,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     let result = arena.intern_observed(
         ScalarNode::ColumnRef(column.column_id),
@@ -334,15 +334,15 @@ pub(crate) fn make_eq_literal_predicate(
     arena: &mut ScalarArena,
     column: &OutputColumn,
     literal: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     let left = make_column_ref_expr(arena, column, control)?;
     crate::optimizer::scalar::intern_scalar_operator(
         functions,
         arena,
-        novarocks_type_contract::OperatorFunction::Equal,
+        novarocks_scalar_types::OperatorFunction::Equal,
         [left, literal],
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         control,
     )
 }
@@ -350,9 +350,9 @@ pub(crate) fn make_eq_literal_predicate(
 pub(crate) fn combine_with_and(
     arena: &mut ScalarArena,
     predicates: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let mut predicates = predicates.into_iter();
     let Some(mut left) = predicates.next() else {
         return Ok(None);
@@ -364,14 +364,14 @@ pub(crate) fn combine_with_and(
                 op: crate::common::BooleanOp::And,
                 right,
             },
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 DataType::Boolean,
                 arena.nullable(left) || arena.nullable(right),
             ),
             control,
         )?;
     }
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     Ok(Some(left))
 }
 
@@ -383,10 +383,10 @@ pub(crate) fn literal_equal_observed(
     left: ScalarId,
     right_arena: &ScalarArena,
     right: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
     use crate::compiler::SqlCompileError;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let result = (|| {
         let same_type = left_arena
@@ -445,7 +445,7 @@ pub(crate) fn literal_equal_observed(
 fn equal_literal_bytes(
     left: &[u8],
     right: &[u8],
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
     let same_len = left.len() == right.len();
     work.step()?;
@@ -476,14 +476,14 @@ mod tests {
     fn col(arena: &mut ScalarArena, id: u32) -> ScalarId {
         arena.intern(
             ScalarNode::ColumnRef(ColumnId(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
     fn lit(arena: &mut ScalarArena, value: i64) -> ScalarId {
         arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
@@ -497,7 +497,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -535,7 +535,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -750,7 +750,7 @@ mod tests {
                         left: left_key,
                         right: right_key,
                         null_safe: true,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],
                     residual: None,
                 },
@@ -795,7 +795,7 @@ mod tests {
                         left: left_key,
                         right: right_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],
                     residual: None,
                 },
@@ -823,11 +823,11 @@ mod tests {
     fn cv_node(
         array: std::sync::Arc<dyn arrow::array::Array>,
         ordinal: u32,
-        logical: novarocks_type_contract::ValueLogicalType,
+        logical: novarocks_scalar_types::ValueLogicalType,
         nullable: bool,
         metadata: &str,
     ) -> (ScalarArena, ScalarId, novarocks_functions::ConstantValue) {
-        let ty = novarocks_type_contract::FunctionValueType::try_from_legacy_declared_projection(
+        let ty = novarocks_scalar_types::FunctionValueType::try_from_legacy_declared_projection(
             array.data_type().clone(),
             nullable,
             logical,
@@ -840,7 +840,7 @@ mod tests {
             ty.clone(),
             array.to_data(),
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap()
@@ -860,7 +860,7 @@ mod tests {
     #[test]
     fn literal_identity_compares_selected_cv_and_complete_source_without_pool_or_scalar_id_keys() {
         use arrow::array::{Int64Array, LargeBinaryArray};
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         use std::sync::Arc;
         let (left, l, lv) = cv_node(
             Arc::new(Int64Array::from(vec![99, 7])),
@@ -976,11 +976,11 @@ mod tests {
     #[test]
     fn literal_identity_keeps_legacy_syntax_nan_zero_rules_without_implicit_cv_interchange() {
         use arrow::array::{Float64Array, Int64Array};
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         use std::sync::Arc;
         let mut left = ScalarArena::new();
         let mut right = ScalarArena::new();
-        let ty = novarocks_type_contract::FunctionValueType::new(DataType::Float64, false);
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false);
         let a = left.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Float(f64::from_bits(
                 0x7ff8000000000001,

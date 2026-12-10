@@ -18,7 +18,7 @@
 //! Value-layer events retain the existing construction observer's ownership.
 use super::{ArrayNormalizationStep, ArrayPathStep, ArrayProjectionFailure};
 use arrow_array::ArrayRef;
-use novarocks_type_contract::{TypedValueBinding, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{TypedValueBinding, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ValueFailure,
     decode::ValueConversionContext,
@@ -38,7 +38,7 @@ pub fn observe_value_hydration<E>(
     event: HydrateEvent<'_>,
     observe: &mut impl for<'a> FnMut(ArrayNormalizationStep<'a>) -> Result<(), E>,
 ) -> Result<(), E> {
-    let mut path_storage = [ArrayPathStep::ListItem; novarocks_type_contract::MAX_VALUE_TYPE_DEPTH];
+    let mut path_storage = [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];
     let convert_path = |path: &[HydratePathStep], storage: &mut [ArrayPathStep]| {
         for (input, output) in path.iter().zip(storage) {
             *output = match input {

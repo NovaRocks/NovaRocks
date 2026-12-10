@@ -19,7 +19,7 @@
 //! pre-admitted window; logical ACK, read seal and timeouts do not free it.
 
 use super::QueryExecutionError;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskIdentity,
     root_lifetime::RootReadSealed,
     root_result::{

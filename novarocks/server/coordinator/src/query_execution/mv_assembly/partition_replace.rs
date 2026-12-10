@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::persistence::schema::MvPartitionContract;
 use novarocks_spi::connector::read_stack::{
     ConnectorExactPartitionSliceVolume, ConnectorExactSourcePartitionSlice,
@@ -32,7 +33,6 @@ use novarocks_spi::connector::{
 use novarocks_sql::planning::mv::{
     SqlMvRelationOccurrenceId, first_refresh::SqlMvPartitionSourceBinding,
 };
-use novarocks_types::naming::TableIdentity;
 
 use super::query_local_bindings::target_partition_replacement_selection;
 use super::refresh_preparation::async_facts::PreparationError;
@@ -138,7 +138,7 @@ pub(crate) async fn prepare_aggregate_partition_replace(
                     && proof.field.field_name() == field.name
                     && matches!(
                         proof.value_type.value_type().kind(),
-                        novarocks_type_contract::ValueKind::String
+                        novarocks_scalar_types::ValueKind::String
                     )
             })?;
             ordinals.push(proof.group_ordinal as usize);

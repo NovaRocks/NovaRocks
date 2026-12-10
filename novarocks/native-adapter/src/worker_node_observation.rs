@@ -78,7 +78,7 @@ pub(crate) fn subscribe_task_status(
     let stream = control
         .begin_status_subscription(
             participation,
-            novarocks_execution_contract::TaskOperationId::new_v7(),
+            novarocks_execution_types::TaskOperationId::new_v7(),
             control.now().saturating_add(remaining),
             generation,
             resume_revision,
@@ -123,7 +123,7 @@ struct NodeObservationStream {
     catch_up_complete: bool,
     ended: bool,
     diagnostic: ObservationDiagnostic,
-    participation: novarocks_execution_contract::ParticipationRef,
+    participation: novarocks_execution_types::ParticipationRef,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -149,8 +149,8 @@ struct FrameDiagnostic {
     phase: &'static str,
     fact: &'static str,
     revision: Option<u64>,
-    task: Option<novarocks_execution_contract::TaskIdentity>,
-    status: Option<(u64, novarocks_execution_contract::TaskState, bool)>,
+    task: Option<novarocks_execution_types::TaskIdentity>,
+    status: Option<(u64, novarocks_execution_types::TaskState, bool)>,
     convergence: Option<u64>,
     quiesce: Option<(u64, u64)>,
     initial_cut: Option<u64>,
@@ -488,7 +488,7 @@ fn observation_status(error: WorkerObservationError) -> Status {
 #[cfg(novarocks_dev_controls)]
 fn frame_task(
     frame: &NodeCoveredObservationFrame,
-) -> Option<novarocks_execution_contract::TaskIdentity> {
+) -> Option<novarocks_execution_types::TaskIdentity> {
     use novarocks_worker::NodeCoveredObservationFact as Fact;
     let fact = match frame {
         NodeCoveredObservationFrame::CatchUp(fact)

@@ -34,8 +34,8 @@ use arrow::{
     array::{ArrayRef, Int32Array, StringArray},
     datatypes::DataType,
 };
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::ScanOutputPolicy;
-use novarocks_type_contract::FunctionValueType;
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::{
     collections::{BTreeMap, BTreeSet},

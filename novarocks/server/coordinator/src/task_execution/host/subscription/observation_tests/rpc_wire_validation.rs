@@ -39,7 +39,7 @@ use novarocks_attempt::{
     },
 };
 use novarocks_control_runtime::history::HistoryCapture;
-use novarocks_execution_contract::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
+use novarocks_execution_types::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
 use novarocks_failure_types::FailureProjection;
 use novarocks_proto_codec::FieldPath;
 use novarocks_query::execution_error::ExecutionFailureSite;
@@ -150,7 +150,7 @@ async fn original_wire_failure(case: ForeignSource) {
     assert_eq!(physical.resume_revision, 0);
     let (fact, expected) = match case {
         ForeignSource::Process | ForeignSource::Core => {
-            let foreign = novarocks_execution_contract::TaskIdentity::new(
+            let foreign = novarocks_execution_types::TaskIdentity::new(
                 task.query_execution_id(),
                 task.stage_id(),
                 task.task_id(),
@@ -176,7 +176,7 @@ async fn original_wire_failure(case: ForeignSource) {
                 AttemptId::new(2).unwrap(),
             )
             .unwrap();
-            let foreign = novarocks_execution_contract::TaskIdentity::new(
+            let foreign = novarocks_execution_types::TaskIdentity::new(
                 foreign_execution,
                 task.stage_id(),
                 task.task_id(),
@@ -392,7 +392,7 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
     let mut start = crate::task_execution::host::adapter::tests::start();
     let old_root = start.plan.graph.root;
     let mut task = start.plan.graph.tasks.remove(&old_root.task_id()).unwrap();
-    let identity = novarocks_execution_contract::TaskIdentity::new(
+    let identity = novarocks_execution_types::TaskIdentity::new(
         original.participation.query_execution_id(),
         old_root.stage_id(),
         old_root.task_id(),

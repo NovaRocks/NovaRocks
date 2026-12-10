@@ -20,7 +20,7 @@
 use crate::api::{AttemptTopologyRequirement, BoundedRootReadPort, QueryExecutionError};
 use crate::execution_error::ExecutionFailurePresentation;
 use novarocks_coordination_types::AttemptFailureClass;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_workload_control::WorkError;
 use std::sync::Arc;
 

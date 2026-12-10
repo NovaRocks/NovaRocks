@@ -23,7 +23,7 @@ use crate::status::{
     encode_resource_facts,
 };
 use crate::{invalid, missing};
-use novarocks_execution_contract::root_result::{
+use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadOutcome, RootReadRefusal, RootReadResponse,
     RootResultData, RootResultEnd, RootResultRead, RootResultReply,
 };
@@ -336,9 +336,10 @@ mod tests {
         }
     }
     use bytes::Bytes;
-    use novarocks_execution_contract::identity::TaskIdentity;
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{RootOutputKind, RootProfileId};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     fn read(wanted: Option<u64>, consumed: u64) -> RootResultRead {
         let execution =
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
@@ -558,7 +559,7 @@ mod tests {
     }
     #[test]
     fn non_receipt_root_results_preserve_request_and_producer_facts_without_ack() {
-        use novarocks_execution_contract::{SafeDetail, failure::*};
+        use novarocks_execution_types::{SafeDetail, failure::*};
         use prost::Message;
         use std::num::NonZeroU16;
         let request = read(Some(3), 2);

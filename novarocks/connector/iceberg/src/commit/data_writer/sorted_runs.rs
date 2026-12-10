@@ -26,11 +26,11 @@ use novarocks_functions::arrow_sort_construction::preflight_lexsort_structure_co
 use novarocks_functions::selected_copy::{
     CopyConstructionError, CopyIndexView, preflight_take_construction_observed,
 };
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorExecutionResources, ConnectorResourceClass,
     ConnectorResourceReservation,
 };
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
 
 use crate::iceberg::spec::{PrimitiveType, Schema, Type};
 

@@ -670,11 +670,11 @@ fn local_render_error(
         )
         .into();
     }
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_execution_types::failure::FailureProjection;
     let execution = novarocks_query::api::QueryExecutionError::from_execution(
         novarocks_query::execution_error::ExecutionFailureInput::new(
             error.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating(&error.to_string()),
+            novarocks_execution_types::SafeDetail::truncating(&error.to_string()),
             novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
         ),
     );

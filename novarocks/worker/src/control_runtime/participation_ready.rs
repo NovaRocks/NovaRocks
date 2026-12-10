@@ -25,7 +25,7 @@ use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorRuntime, ActorTurnError},
     transaction::ScopeHandle,
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},

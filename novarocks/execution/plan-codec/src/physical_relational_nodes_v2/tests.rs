@@ -37,10 +37,10 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, PureCompileControl, SemanticParameters,
 };
 use std::sync::{Arc, Mutex};
@@ -200,7 +200,7 @@ fn unit_from_sources(
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
-    use novarocks_type_contract::{CompileCheckpoints, EvaluationDemand};
+    use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
     });
@@ -347,7 +347,7 @@ impl Fixture {
                     .map(|argument| {
                         assert!(matches!(
                             argument,
-                            novarocks_type_contract::FunctionArgumentType::Value(_)
+                            novarocks_scalar_types::FunctionArgumentType::Value(_)
                         ));
                         crate::physical_binding_v2::ArgumentTypeIds::Value(0)
                     })
@@ -502,7 +502,7 @@ fn order() -> Box<[p::SortExpr]> {
     ])
 }
 fn window_call(root: u32, output: u32) -> p::WindowCallSpec {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionArgumentType, FunctionId, FunctionKind, FunctionOverloadId, TypedFactSlice,
     };
     let ty = FunctionValueType::new(DataType::Int64, true);
@@ -552,13 +552,13 @@ fn source(at: usize) -> p::PhysicalNode {
                         left: RootOrdinal::new(2),
                         right: RootOrdinal::new(1),
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     },
                     p::JoinKey {
                         left: RootOrdinal::new(0),
                         right: RootOrdinal::new(1),
                         null_safe: true,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     },
                 ]),
                 residual: Some(RootOrdinal::new(0)),
@@ -1976,7 +1976,7 @@ fn float_join_match_declaration_roundtrips_and_unknown_wire_values_are_rejected(
             else {
                 unreachable!()
             };
-            keys[0].match_relation = novarocks_type_contract::JoinKeyMatch::IeeeFloat;
+            keys[0].match_relation = novarocks_scalar_types::JoinKeyMatch::IeeeFloat;
             let (mut encoded, _) =
                 encode_relational_node(&original, values, expressions, SOURCE, limits()).unwrap();
             let decode = |node: &wire::PhysicalNode| {
@@ -2022,7 +2022,7 @@ fn json_join_match_declaration_roundtrips_with_ordinary_null_behavior() {
     let keys = decode_join_keys(std::slice::from_ref(&original), &mut work).unwrap();
     assert_eq!(
         keys[0].match_relation,
-        novarocks_type_contract::JoinKeyMatch::JsonCanonical
+        novarocks_scalar_types::JoinKeyMatch::JsonCanonical
     );
     assert_eq!(encode_join_keys(&keys, &mut work).unwrap(), [original]);
     original.null_safe = true;
@@ -2354,7 +2354,7 @@ fn nested_loop_left_mark_roundtrips_the_complete_predicate() {
 
 #[test]
 fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggregate() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         AggregateStateArgumentContract, AggregateStateFormatId, FunctionArgumentType, FunctionKind,
         TypedFactSlice,
     };

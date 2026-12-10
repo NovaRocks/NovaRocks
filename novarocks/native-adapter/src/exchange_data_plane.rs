@@ -17,7 +17,7 @@
 //! RPC Exchange Unit wire projection and Worker-owned route settlement.
 
 use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
-use novarocks_execution_contract::ExchangeStreamIdentity;
+use novarocks_execution_types::ExchangeStreamIdentity;
 use novarocks_proto as proto;
 use novarocks_worker::{InboundFrameClaim, NormalClosedInbound, TaskInboundCapabilities};
 use std::sync::{Arc, OnceLock};
@@ -36,13 +36,13 @@ pub(crate) struct ExchangeRouteQuery {
 pub struct RpcExchangeDataPlane {
     receiver_port: Arc<dyn ExchangeReceiverPort>,
     unit_capabilities: Arc<TaskInboundCapabilities>,
-    unit_backend: novarocks_types::WorkerProcessId,
+    unit_backend: novarocks_cluster_types::WorkerProcessId,
     transport_observation: Option<novarocks_memory::lane::LaneShards>,
     unit_publisher: Arc<
         OnceLock<
             Result<
                 Arc<crate::exchange_grant_subscription::ExchangeGrantPublisher>,
-                novarocks_execution_contract::failure::FailureFact,
+                novarocks_execution_types::failure::FailureFact,
             >,
         >,
     >,
@@ -52,7 +52,7 @@ impl RpcExchangeDataPlane {
     pub fn new(
         receiver_port: Arc<dyn ExchangeReceiverPort>,
         capabilities: Arc<TaskInboundCapabilities>,
-        backend: novarocks_types::WorkerProcessId,
+        backend: novarocks_cluster_types::WorkerProcessId,
     ) -> Self {
         Self::new_with_observation(receiver_port, capabilities, backend, None)
     }
@@ -60,7 +60,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn new_with_observation(
         receiver_port: Arc<dyn ExchangeReceiverPort>,
         capabilities: Arc<TaskInboundCapabilities>,
-        backend: novarocks_types::WorkerProcessId,
+        backend: novarocks_cluster_types::WorkerProcessId,
         transport_observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Self {
         Self {
@@ -78,7 +78,7 @@ impl RpcExchangeDataPlane {
         &self,
     ) -> Result<
         Arc<crate::exchange_grant_subscription::ExchangeGrantPublisher>,
-        novarocks_execution_contract::failure::FailureFact,
+        novarocks_execution_types::failure::FailureFact,
     > {
         self.unit_publisher
             .get_or_init(|| {
@@ -93,7 +93,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn deliver_unit(
         &self,
         raw: proto::novarocks::DeliverExchangeUnitRequest,
-        caller: novarocks_types::WorkerProcessId,
+        caller: novarocks_cluster_types::WorkerProcessId,
     ) -> Result<proto::novarocks::DeliverExchangeUnitResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeUnitPayload, ExchangeUnitReceiverFrame,
@@ -149,7 +149,7 @@ impl RpcExchangeDataPlane {
                 Err(InboundFrameClaim::NormallyClosed(proof)) => {
                     match unit_normal_close_facts(proof, stream, Some(sender_count)) {
                             Ok(facts) => codec::DecodedExchangeDeliveryOutcome::Observed {
-                                verdict: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent,
+                                verdict: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent,
                                 facts,
                             },
                             Err(fact) => codec::DecodedExchangeDeliveryOutcome::Refused(fact),
@@ -177,7 +177,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn register_unit_demands(
         &self,
         raw: proto::novarocks::RegisterExchangeDemandRequest,
-        caller: novarocks_types::WorkerProcessId,
+        caller: novarocks_cluster_types::WorkerProcessId,
     ) -> Result<proto::novarocks::RegisterExchangeDemandResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeDemandOperation,
@@ -232,7 +232,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn subscribe_unit_grants(
         &self,
         raw: proto::novarocks::SubscribeExchangeGrantsRequest,
-        caller: novarocks_types::WorkerProcessId,
+        caller: novarocks_cluster_types::WorkerProcessId,
     ) -> Result<crate::exchange_grant_subscription::ExchangeGrantStream, tonic::Status> {
         use novarocks_task_codec::exchange_unit_codec as codec;
         let subscription = codec::decode_grant_subscription(
@@ -250,7 +250,7 @@ impl RpcExchangeDataPlane {
     fn check_unit_pair(
         &self,
         pair: novarocks_task_codec::exchange_unit_codec::ExchangeProcessPair,
-        caller: novarocks_types::WorkerProcessId,
+        caller: novarocks_cluster_types::WorkerProcessId,
     ) -> Result<(), tonic::Status> {
         if caller != pair.sender {
             return Err(tonic::Status::permission_denied(
@@ -269,7 +269,7 @@ impl RpcExchangeDataPlane {
 
 pub(crate) fn authenticated_unit_sender<T>(
     request: &tonic::Request<T>,
-) -> Result<novarocks_types::WorkerProcessId, tonic::Status> {
+) -> Result<novarocks_cluster_types::WorkerProcessId, tonic::Status> {
     match request
         .extensions()
         .get::<novarocks_rpc_trust::AuthenticatedRpcCaller>()
@@ -282,9 +282,9 @@ pub(crate) fn authenticated_unit_sender<T>(
     }
 }
 
-fn unit_route_failure(code: u16) -> novarocks_execution_contract::failure::FailureFact {
+fn unit_route_failure(code: u16) -> novarocks_execution_types::failure::FailureFact {
     crate::exchange_grant_subscription::exchange_failure(
-        novarocks_execution_contract::failure::FailureClass::Invariant,
+        novarocks_execution_types::failure::FailureClass::Invariant,
         code,
     )
 }
@@ -296,10 +296,10 @@ fn unit_normal_close_facts(
     stream: ExchangeStreamIdentity,
     sender_count: Option<u32>,
 ) -> Result<
-    novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts,
-    novarocks_execution_contract::failure::FailureFact,
+    novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
+    novarocks_execution_types::failure::FailureFact,
 > {
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
+    use novarocks_execution_types::ordered_retained_stream::exchange::{
         ExchangeStreamFacts, ExchangeUnitCloseDisposition,
     };
     let close = proof.close();
@@ -322,9 +322,7 @@ fn unit_normal_close_facts(
     Ok(facts)
 }
 
-fn unit_claim_failure(
-    claim: InboundFrameClaim,
-) -> novarocks_execution_contract::failure::FailureFact {
+fn unit_claim_failure(claim: InboundFrameClaim) -> novarocks_execution_types::failure::FailureFact {
     match claim {
         InboundFrameClaim::NormallyClosed(_)
         | InboundFrameClaim::FailureStopped { .. }
@@ -336,8 +334,8 @@ fn unit_claim_failure(
 
 fn validate_unit_facts(
     stream: ExchangeStreamIdentity,
-    facts: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts,
-) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+    facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
+) -> Result<(), novarocks_execution_types::failure::FailureFact> {
     use novarocks_task_codec::exchange_unit_codec as codec;
     codec::decode_stream_state(
         &codec::encode_stream_state(codec::DecodedExchangeStreamState { stream, facts }),
@@ -506,7 +504,10 @@ mod tests {
         let raw = codec::encode_delivery_request(frame.clone());
         assert_eq!(
             plane(&frame)
-                .deliver_unit(raw.clone(), novarocks_types::WorkerProcessId::new_v7())
+                .deliver_unit(
+                    raw.clone(),
+                    novarocks_cluster_types::WorkerProcessId::new_v7()
+                )
                 .unwrap_err()
                 .code(),
             tonic::Code::PermissionDenied
@@ -514,7 +515,7 @@ mod tests {
         let wrong = RpcExchangeDataPlane::new(
             Arc::new(UnavailableExchangeReceiverPort),
             TaskInboundCapabilities::new(),
-            novarocks_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::WorkerProcessId::new_v7(),
         );
         assert_eq!(
             wrong

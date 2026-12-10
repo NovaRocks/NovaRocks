@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::{TaskIdentity, TerminationDetail};
+use novarocks_execution_types::{TaskIdentity, TerminationDetail};
 
 /// The original Task identity and its selected cause move together. This is
 /// the serialized query owner's projection, not a new Task acceptance point.

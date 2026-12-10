@@ -19,7 +19,7 @@
 //! result relations. Runtime Arrow arrays and provider capabilities stay out.
 use crate::{ConnectorError, ConnectorErrorKind};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeProfile, MAX_VALUE_TYPE_DEPTH, ValueTypeError, ValueTypeVisit,
     visit_arrow_layout_events_observed,
 };
@@ -27,9 +27,7 @@ use novarocks_type_contract::{
 pub const WRITE_FIELD_ALLOCATION_CHARGE: usize = 128;
 const TYPE_ALLOCATION_CHARGE: usize = 64;
 
-pub use novarocks_type_contract::{
-    arrow_data_types_exact, arrow_fields_exact, arrow_schemas_exact,
-};
+pub use novarocks_scalar_types::{arrow_data_types_exact, arrow_fields_exact, arrow_schemas_exact};
 
 fn resource_exhausted(message: &'static str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::ResourceExhausted, message)
@@ -186,7 +184,7 @@ fn observe_field<E: From<ConnectorError>>(
 ) -> Result<(), E> {
     observe(WriteSchemaVisit::BeforeField(field))?;
     if validate_annotations {
-        novarocks_type_contract::field_logical_type(field).map_err(invalid_type)?;
+        novarocks_scalar_types::field_logical_type(field).map_err(invalid_type)?;
     }
     charge_write_field_header(field.name(), decoded_bytes)?;
     observe(WriteSchemaVisit::Completed)?;

@@ -255,7 +255,7 @@ impl PlanUnpivotNode {
         max_output_rows: usize,
         max_output_bytes: usize,
         constant_policy: novarocks_functions::ConstantValidation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, crate::compiler::SqlCompileError> {
         let node = Self {
             passthrough_columns,
@@ -274,10 +274,10 @@ impl PlanUnpivotNode {
         &self,
         input_columns: &[OutputColumn],
         constant_policy: novarocks_functions::ConstantValidation,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), crate::compiler::SqlCompileError> {
         use crate::compiler::SqlCompileError;
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
         let result = self.validate_unpivot_core(input_columns, constant_policy, &mut work);
         if matches!(
@@ -296,7 +296,7 @@ impl PlanUnpivotNode {
         &self,
         input_columns: &[OutputColumn],
         constant_policy: novarocks_functions::ConstantValidation,
-        work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<(), crate::compiler::SqlCompileError> {
         use std::collections::{HashMap, HashSet};
 
@@ -587,7 +587,7 @@ impl PlanUnpivotNode {
 fn scalar_constant_bytes_observed(
     expression: &TypedExpr,
     policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<usize, crate::compiler::SqlCompileError> {
     if !matches!(
         expression.kind,
@@ -610,7 +610,7 @@ fn scalar_constant_bytes_observed(
     match &expression.kind {
         crate::analysis::ExprKind::Constant(_) => {
             let bytes = value.selected_payload_bytes_observed(
-                novarocks_type_contract::CompilePhase::Validate,
+                novarocks_scalar_types::CompilePhase::Validate,
                 control,
             )?;
             usize::try_from(bytes).map_err(|_| crate::compiler::SqlCompileError::ResourceExhausted)
@@ -636,9 +636,9 @@ fn scalar_literal_retained_bytes(expression: &TypedExpr) -> usize {
 }
 
 fn same_unpivot_value_domain_observed(
-    input: &novarocks_type_contract::FunctionValueType,
-    output: &novarocks_type_contract::FunctionValueType,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    input: &novarocks_scalar_types::FunctionValueType,
+    output: &novarocks_scalar_types::FunctionValueType,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
     input.same_physical_binding_ignoring_root_nullability_observed(output, || {
         work.step().map_err(crate::compiler::SqlCompileError::from)
@@ -649,7 +649,7 @@ fn require_exact_column_shape(
     role: &str,
     input: &OutputColumn,
     output: &OutputColumn,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::compiler::SqlCompileError> {
     if !input
         .value_type
@@ -681,7 +681,7 @@ mod unpivot_tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
             is_internal: false,
         }
@@ -690,7 +690,7 @@ mod unpivot_tests {
     fn string_literal(value: &str) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         }
     }
 
@@ -1030,7 +1030,7 @@ pub(crate) struct WindowExpr {
 pub(crate) struct AggregateCall {
     pub name: String,
     pub distinct: bool,
-    pub result_type: novarocks_type_contract::FunctionValueType,
+    pub result_type: novarocks_scalar_types::FunctionValueType,
     pub source: crate::binding::AggregateArgumentSource<TypedExpr, SortItem>,
     /// G1: id of THIS aggregate's output column. Planner-created calls are
     /// minted by `collect_aggregates`; rewrite paths should preserve existing

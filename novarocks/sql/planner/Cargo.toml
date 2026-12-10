@@ -30,6 +30,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-catalog-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 arrow = { workspace = true, features = ["prettyprint", "ipc", "ipc_compression"] }
@@ -46,9 +47,8 @@ novarocks-function-types.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-spi.workspace = true
-novarocks-type-contract.workspace = true
-novarocks-constant-contract.workspace = true
-novarocks-types.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-constant-types.workspace = true
 novarocks-user-error.workspace = true
 recursive.workspace = true
 serde = { workspace = true, features = ["derive"] }

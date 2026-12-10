@@ -30,7 +30,7 @@ use novarocks_connector_contract::{
     ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureProviderManifestEntry,
     PureProviderProgramCatalog, PureProviderProgramDefinition,
 };
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use parquet::{arrow::PARQUET_FIELD_ID_META_KEY, basic::Compression};
 use prost::Message;
 use std::{collections::HashMap, sync::Mutex};
@@ -293,7 +293,7 @@ fn data_private_recipe_keeps_all_actual_public_flavors_and_exact_fields() {
 
 #[test]
 fn data_identity_rejects_public_storage_permission_forgery_before_sdk_adaptation() {
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     let input = |width: Option<i32>, nullable| {
         let value = FunctionValueType::new(DataType::Binary, nullable);
         let binding = ConnectorWriteFieldBinding::try_new_typed(

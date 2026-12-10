@@ -32,6 +32,7 @@ use crate::task_execution::host::{
     transport::{self, ReturnedQuota, SourceLayouts},
 };
 use crate::task_execution::intent::OperationIntent;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     completion::ReportSlot,
     exit_custody::{ExitCustody, ExitObligation},
@@ -47,9 +48,9 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{CancelReason, CancelTask, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{CancelReason, CancelTask, TaskIdentity, TaskOperationId};
 use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use novarocks_workload_control::{
     ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
     WorkloadConfig, WorkloadControl,
@@ -95,9 +96,7 @@ impl Governed {
         Self::for_rpc_origin(None)
     }
 
-    fn for_rpc_origin(
-        peer_endpoint: Option<&novarocks_execution_contract::RuntimeEndpoint>,
-    ) -> Self {
+    fn for_rpc_origin(peer_endpoint: Option<&novarocks_execution_types::RuntimeEndpoint>) -> Self {
         // Use the existing Original author's actual proposal-observer geometry;
         // this fixture creates no alternate WC grant or process quota wallet.
         let source =
@@ -137,7 +136,7 @@ impl Governed {
         // Use the same Original origin author as governed_wire; the listener
         // retains this exact fixture endpoint through its real cleanup.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = novarocks_execution_contract::RuntimeEndpoint::from_socket_addr(
+        let endpoint = novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
             listener.local_addr().unwrap(),
         );
         let origin = novarocks_native_adapter::CoordinatorRpcTransport::plaintext()
@@ -490,11 +489,11 @@ fn source_layouts() -> Vec<Layout> {
         apply_layouts.physical_value,
         apply_layouts.action_value,
         apply_layouts.reply_value,
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
             Mutex<Option<EncodingChild>>,
         >())
         .unwrap(),
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<DropGate>())
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<DropGate>())
             .unwrap(),
         Layout::new::<AfterOriginalDrop>(),
         Layout::new::<Row>(),
@@ -649,7 +648,7 @@ fn pending_row(
         .attach_shared(slot, vec![input], encoding)
         .unwrap_or_else(|_| panic!("same original Shared preparation"));
     let endpoint =
-        novarocks_types::RpcEndpoint::from_socket_addr(wc.listener.local_addr().unwrap());
+        novarocks_cluster_types::RpcEndpoint::from_socket_addr(wc.listener.local_addr().unwrap());
     let client = Client::for_endpoint(
         endpoint,
         RpcEndpointDomain::WorkerControl,
@@ -1707,7 +1706,7 @@ async fn actor_send_wakes_when_its_first_warm_sdk_wait_is_retired() {
 async fn actor_send_failure_tracks_live_rpc_row_until_original_exit() {
     run_actor_send(
         ActorSendMode::Send,
-        Some(novarocks_execution_contract::OperationOutcome::Accepted),
+        Some(novarocks_execution_types::OperationOutcome::Accepted),
     )
     .await;
 }
@@ -1716,7 +1715,7 @@ async fn actor_send_failure_tracks_live_rpc_row_until_original_exit() {
 async fn actor_send_failure_retains_worker_owner_failure_and_unknown_residual() {
     run_actor_send(
         ActorSendMode::Send,
-        Some(novarocks_execution_contract::OperationOutcome::OwnerFailed),
+        Some(novarocks_execution_types::OperationOutcome::OwnerFailed),
     )
     .await;
 }
@@ -1767,7 +1766,7 @@ enum ActorSendMode {
 
 async fn run_actor_send(
     mode: ActorSendMode,
-    failure_verdict: Option<novarocks_execution_contract::OperationOutcome>,
+    failure_verdict: Option<novarocks_execution_types::OperationOutcome>,
 ) {
     use crate::control_runtime::{
         actor::{CoordinatorActor, CoordinatorActorKind, CoordinatorEffect, CoordinatorInput},
@@ -1810,6 +1809,7 @@ async fn run_actor_send(
         input::{ExecutorFact, QueuedInputGrantRef, SendGeneration, WithdrawalOutcome},
         start::PayloadRef,
     };
+    use novarocks_cluster_types::CoordinatorProcessId;
     use novarocks_control_runtime::{
         actor::ActorConfig,
         actor_turn::{ActorHostTurn, ActorRuntime, EffectTicket, ProcessClock},
@@ -1821,11 +1821,10 @@ async fn run_actor_send(
     use novarocks_coordination_types::{
         AttemptActionId, AttemptActivationIdentity, MonotonicInstant,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, AbortParticipation, OperationEnvelope, OperationKind, OperationOutcome,
         ParticipationRef, RuntimeEndpoint,
     };
-    use novarocks_types::CoordinatorProcessId;
 
     let late_verdict = match mode {
         ActorSendMode::LateOwnerFailed => Some(OperationOutcome::OwnerFailed),
@@ -1910,7 +1909,7 @@ async fn run_actor_send(
             runtime.clone(),
         );
         let (_, original) = client.grpc_with_channel_identity(method).await.unwrap();
-        let configured = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let configured = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
         let sdk_positions =
             usize::try_from(configured.transport_tonic_pending_per_connection).unwrap();
         assert!(sdk_positions < original.channel().stream_limit());
@@ -3605,7 +3604,7 @@ async fn run_actor_send(
             assert_eq!(
                 receipt.participation_state,
                 (failure_verdict == Some(OperationOutcome::Accepted))
-                    .then_some(novarocks_execution_contract::ParticipationState::Aborting)
+                    .then_some(novarocks_execution_types::ParticipationState::Aborting)
             );
             assert_eq!(peer.as_ref().unwrap().control_requests(), 2);
         }

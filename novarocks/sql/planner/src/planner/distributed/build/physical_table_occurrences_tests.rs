@@ -35,7 +35,7 @@ use novarocks_functions::{
     ConstantPool, ConstantValidation, EngineFunctionCatalog, FunctionArgument, FunctionResultType,
     PreparedPureKernel, ScopedExpressionEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, EvaluationDemand, ExpressionEffectContext, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType, PureCompileControl,
     RelationEffectContext, SemanticParameterId, SemanticParameterKey, SemanticParameterValue,
@@ -88,8 +88,8 @@ fn ty(data_type: DataType, nullable: bool) -> FunctionValueType {
     FunctionValueType::new(data_type, nullable)
 }
 fn policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 8,
             max_array_nodes: 32,
             max_logical_elements: 4096,
@@ -211,7 +211,7 @@ impl Fixture {
                     let add = novarocks_expression::testkit::add_catalogue_predicate(
                         builder.unit(owner).unwrap(),
                         &mut pools,
-                        novarocks_type_contract::OperatorFunction::Add,
+                        novarocks_scalar_types::OperatorFunction::Add,
                         vec![a, b],
                     )
                     .unwrap();
@@ -271,9 +271,8 @@ impl Fixture {
         if bad_result {
             let mut changed = result_types.to_vec();
             changed[0] = ty(DataType::Int32, true);
-            result_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-                changed.into_boxed_slice(),
-            );
+            result_types =
+                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(changed.into_boxed_slice());
         }
         let function = BoundTableFunction {
             function_id: resolved.function_id,
@@ -744,11 +743,11 @@ fn table_occurrences_repeated_definition_keeps_independent_roots_and_operator_co
     let ctx = context(&occ, f.owner);
     assert!(ctx.is_call());
     assert_eq!(
-        novarocks_type_contract::CallEffectContext::from(ctx),
-        novarocks_type_contract::CallEffectContext::Relation(ctx)
+        novarocks_scalar_types::CallEffectContext::from(ctx),
+        novarocks_scalar_types::CallEffectContext::Relation(ctx)
     );
     assert_ne!(
-        novarocks_type_contract::CallEffectContext::from(ctx),
+        novarocks_scalar_types::CallEffectContext::from(ctx),
         flow.uses()[&a].context.into()
     );
     let req = request(f.source(), &f, &Control::default()).unwrap();
@@ -861,7 +860,7 @@ fn table_occurrences_missing_or_foreign_child_scope_environment_and_proof_refuse
     let env_params = SemanticParameters::try_new([(
         bad_ref.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -921,7 +920,7 @@ fn table_occurrences_genuine_case_arithmetic_child_error_is_not_erased_by_called
     let params = SemanticParameters::try_new([(
         allow_ref().id,
         SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+            novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap(),
         ),
     )])
     .unwrap();
@@ -1179,7 +1178,7 @@ fn table_fragment_composer_keeps_real_child_error_and_publishes_exact_complete_c
     let parameters = SemanticParameters::try_new([(
         allow_ref().id,
         SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+            novarocks_scalar_types::StatementStartUtc::try_new(0, 0).unwrap(),
         ),
     )])
     .unwrap();

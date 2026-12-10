@@ -255,7 +255,7 @@ mod tests {
                     .expect("table handle"),
             },
             schema,
-            vec![novarocks_type_contract::FunctionValueType::new(
+            vec![novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 nullable,
             )],

@@ -30,10 +30,10 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::{ExecutionFailureCause, ExecutionResult},
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::attribution::AttributingAllocator;
 use novarocks_memory::{CapacityError, ExternalRef, NodeQueryMemoryLimit, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::num::NonZeroU64;
 use std::sync::{

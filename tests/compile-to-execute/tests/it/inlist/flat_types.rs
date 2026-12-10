@@ -36,13 +36,13 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_physical_plan::ConstantPools;
-use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source_with_declared_fields};
-use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
-use novarocks_test_compile_to_execute::programs::compiled_roots;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand, FunctionArgumentType,
     FunctionValueType, OperatorFunction, SemanticParameters, ValueLogicalType,
 };
+use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source_with_declared_fields};
+use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
+use novarocks_test_compile_to_execute::programs::compiled_roots;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 struct Control;

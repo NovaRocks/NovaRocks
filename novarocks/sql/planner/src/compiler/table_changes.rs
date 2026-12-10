@@ -19,14 +19,15 @@
 
 use std::sync::Arc;
 
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_functions::{ConstantValidation, ConstantValue, PureEngineFunctionCatalog};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
 use novarocks_sql_parser::{
     Span,
     ast::{self, Visit},
 };
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
-use novarocks_types::{naming::TableIdentity, schema::ColumnDef};
 
 use super::{
     CatalogQualification, CatalogQualifications, CompileNeedId, PreparedRequiredConstant,

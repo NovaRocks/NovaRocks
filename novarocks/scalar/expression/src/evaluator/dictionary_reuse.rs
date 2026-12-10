@@ -22,7 +22,7 @@ use super::{Work, internal, mapped::StringDictionary, scalar_invocation::Prepare
 use crate::{CompiledExprSet, ScopeLayout, StaticExprKind};
 use novarocks_expression_types::{ExprId, RootScope};
 use novarocks_functions::{KernelFailure, PreparedPureKernel};
-use novarocks_type_contract::{ControlShape, ExpressionUseId};
+use novarocks_scalar_types::{ControlShape, ExpressionUseId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

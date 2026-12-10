@@ -17,8 +17,8 @@
 
 //! Iceberg materialized-view metadata statement dispatch.
 
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_sql_parser::ast::Visit;
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 /// Analyze the output column types of a MV SELECT SQL without executing it.
 ///
@@ -32,7 +32,7 @@ use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
     reason = "Retained for staged materialized-view integration and recovery wiring."
 )]
 fn normalize_incremental_mv_base_ref(
-    base_ref: &novarocks_types::naming::TableIdentity,
+    base_ref: &novarocks_catalog_types::naming::TableIdentity,
 ) -> Result<(String, String, String), String> {
     Ok((
         normalize_catalog_name(&base_ref.catalog)?,
@@ -47,7 +47,7 @@ fn normalize_incremental_mv_base_ref(
 )]
 pub(crate) fn validate_incremental_mv_base_ref(
     query: &novarocks_sql_parser::ast::Query,
-    base_ref: &novarocks_types::naming::TableIdentity,
+    base_ref: &novarocks_catalog_types::naming::TableIdentity,
 ) -> Result<(String, String, String), String> {
     let refs = query_three_part_table_refs(query);
     if refs.len() != 1 {
@@ -176,8 +176,8 @@ mod tests {
         novarocks_sql_parser::parser::parse_query(sql).expect("parse query")
     }
 
-    fn base_ref() -> novarocks_types::naming::TableIdentity {
-        novarocks_types::naming::TableIdentity {
+    fn base_ref() -> novarocks_catalog_types::naming::TableIdentity {
+        novarocks_catalog_types::naming::TableIdentity {
             catalog: "ice".to_string(),
             namespace: "db".to_string(),
             table: "t".to_string(),

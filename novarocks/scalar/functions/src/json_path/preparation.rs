@@ -28,9 +28,9 @@ use crate::json_value::JsonWork;
 use crate::temporal_cast::Facts;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_schema::DataType;
-use novarocks_constant_contract::ConstantValue;
+use novarocks_constant_types::ConstantValue;
 use novarocks_function_types::json_path::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileCheckpoints, FunctionValueType, StatementStartUtc,
     TimeZoneKey, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };

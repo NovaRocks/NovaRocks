@@ -20,7 +20,7 @@
 use std::path::{Component as PathComponent, Path, PathBuf};
 
 use anyhow::Result;
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
 use serde::Serialize;
 use serde_json::{Value, json};
 

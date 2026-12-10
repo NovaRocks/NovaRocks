@@ -19,7 +19,7 @@
 //! This is a material/quote component; it grants no Backend work or exit proof.
 
 use super::*;
-use novarocks_execution_contract::{AdmissionTicketId, LeaseValidFor};
+use novarocks_execution_types::{AdmissionTicketId, LeaseValidFor};
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
 use novarocks_task_codec::domain::stored_message;
 use std::time::Duration;

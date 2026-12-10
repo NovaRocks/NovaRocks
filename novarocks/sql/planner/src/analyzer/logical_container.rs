@@ -69,7 +69,7 @@ impl AnalyzerContext<'_> {
         _scope: &AnalyzerScope,
         span: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
         let mut work = CompileCheckpoints::try_new(self.control, CompilePhase::Validate)
             .map_err(AnalyzeError::control)?;
         let mut original = &expression;
@@ -164,7 +164,7 @@ impl AnalyzerContext<'_> {
 // function owner before a carrier Cast. NULL has its own checked value author.
 fn validate_transparent_output_source(
     expression: &TypedExpr,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     context: &AnalyzerContext<'_>,
     span: Span,
 ) -> Result<(), AnalyzeError> {
@@ -183,7 +183,7 @@ fn validate_transparent_output_source(
     )? {
         return Ok(());
     }
-    if !novarocks_type_contract::preserves_value_domains_observed(
+    if !novarocks_scalar_types::preserves_value_domains_observed(
         inner.value_type.value_type(),
         expression.value_type.value_type(),
         |units| {

@@ -19,7 +19,7 @@
 //! domain admission refuses execution. Both retain actual paid raw disposal.
 
 use super::*;
-use novarocks_execution_contract::{ParticipationState, QuiesceParticipation};
+use novarocks_execution_types::{ParticipationState, QuiesceParticipation};
 
 fn quiesce_original_context(
     scene: &Scenario<TaskResources>,
@@ -204,10 +204,10 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
             let control = quiesce_original_context(scene, participation, resources)?;
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let operation = operation_number(60);
-            let request = novarocks_execution_contract::AdvanceParticipationDomain::new(
+            let request = novarocks_execution_types::AdvanceParticipationDomain::new(
                 operation,
                 participation,
-                novarocks_execution_contract::ParticipationDomainUpdate::SharedDynamicFilter {
+                novarocks_execution_types::ParticipationDomainUpdate::SharedDynamicFilter {
                     version: DomainVersion::FIRST,
                     payload: Arc::new(OriginalDomainContent {
                         bytes: Some(vec![91; 64]),

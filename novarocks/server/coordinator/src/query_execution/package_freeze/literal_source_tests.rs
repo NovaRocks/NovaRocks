@@ -17,10 +17,10 @@
 use super::extract_checked_packages;
 use crate::query_execution::tests::complete_dependency_fixture;
 use novarocks_expression_types::ExprKind;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::compiler::{
     SessionOptimizerSettings, SqlAuthoredPhysicalPlan, SqlCompileControl,
 };
-use novarocks_type_contract::FunctionValueType;
 use std::sync::Arc;
 
 #[test]
@@ -66,7 +66,7 @@ fn decimal_array_and_temporal_literal_compile_sources_remain_valid() {
         assert_eq!(result.fields[0].ty.data_type(), &expected, "{sql}");
         assert_eq!(
             result.fields[0].ty.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Physical,
             "{sql}",
         );
         assert_checked_packages_for_source(sql, owner);
@@ -93,14 +93,14 @@ fn assert_checked_packages_for_source(sql: &str, owner: SqlAuthoredPhysicalPlan)
 
 fn assert_real_null_list_cast(
     sql: &str,
-    columns: &[(&str, novarocks_type_contract::ValueLogicalType, usize)],
+    columns: &[(&str, novarocks_scalar_types::ValueLogicalType, usize)],
 ) {
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let expected = columns
         .iter()
         .map(|(name, domain, len)| {
-            let carrier = if *domain == novarocks_type_contract::ValueLogicalType::Json {
+            let carrier = if *domain == novarocks_scalar_types::ValueLogicalType::Json {
                 DataType::LargeBinary
             } else {
                 DataType::Utf8View
@@ -214,7 +214,7 @@ fn real_fe_empty_array_cast_preserves_complete_json_list_output() {
         "SELECT CAST([] AS ARRAY<JSON>) AS json_values",
         &[(
             "json_values",
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
             0,
         )],
     );
@@ -226,7 +226,7 @@ fn real_fe_null_child_array_cast_preserves_complete_json_list_output() {
         "SELECT CAST([NULL,NULL] AS ARRAY<JSON>) AS json_values",
         &[(
             "json_values",
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
             2,
         )],
     );
@@ -238,7 +238,7 @@ fn real_fe_empty_array_cast_preserves_complete_varchar_list_output() {
         "SELECT CAST([] AS ARRAY<VARCHAR>) AS string_values",
         &[(
             "string_values",
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Physical,
             0,
         )],
     );
@@ -250,7 +250,7 @@ fn real_fe_null_child_array_cast_preserves_complete_varchar_list_output() {
         "SELECT CAST([NULL,NULL] AS ARRAY<VARCHAR>) AS string_values",
         &[(
             "string_values",
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Physical,
             2,
         )],
     );
@@ -263,12 +263,12 @@ fn real_fe_joint_empty_json_and_varchar_casts_keep_distinct_complete_outputs() {
         &[
             (
                 "json_values",
-                novarocks_type_contract::ValueLogicalType::Json,
+                novarocks_scalar_types::ValueLogicalType::Json,
                 0,
             ),
             (
                 "string_values",
-                novarocks_type_contract::ValueLogicalType::Physical,
+                novarocks_scalar_types::ValueLogicalType::Physical,
                 0,
             ),
         ],

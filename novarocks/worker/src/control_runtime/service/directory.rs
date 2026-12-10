@@ -21,7 +21,7 @@ use super::{ParticipationHostError, ParticipationHostRecord, WorkerAction, Worke
 use crate::control_runtime::participation_host::OwnerFenceDelivery;
 use novarocks_control_runtime::actor_turn::{ActorHostTurn, ActorRegistration, EffectTicket};
 use novarocks_control_runtime_core::identity::ActorId;
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::control::ControlEffect;
 use std::{
     collections::BTreeMap,
@@ -110,7 +110,7 @@ impl ParticipationHostAddress {
 pub(super) struct DirectoryState {
     pub participations: BTreeMap<ParticipationRef, ParticipationHostAddress>,
     pub actors: BTreeMap<ActorId, ParticipationRef>,
-    pub executions: BTreeMap<novarocks_types::QueryExecutionId, ParticipationRef>,
+    pub executions: BTreeMap<novarocks_execution_types::QueryExecutionId, ParticipationRef>,
 }
 /// Clone this handle before a host turn; lookup releases the short directory
 /// lock before any caller locks the addressed Participation's original inventory.
@@ -148,7 +148,7 @@ impl ParticipationDirectory {
     /// by inventing a Coordinator identity from the Task.
     pub(crate) fn task_participation(
         &self,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<ParticipationRef> {
         let state = self.state();
         let participation = *state.executions.get(&task.query_execution_id())?;

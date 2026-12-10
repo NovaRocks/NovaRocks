@@ -30,7 +30,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use crate::query_execution::artifact::FragmentId;
-use novarocks_execution_contract::failure::SharedFailureCause;
+use novarocks_execution_types::failure::SharedFailureCause;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
 use novarocks_spi::connector::read_stack::ConnectorReadBinding;
 use novarocks_spi::connector::{
@@ -1652,6 +1652,7 @@ mod tests {
     use std::future::Future;
     use std::sync::mpsc;
 
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_secret::SecretValue;
     use novarocks_spi::connector::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
@@ -1660,7 +1661,6 @@ mod tests {
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageCredentialScopePrefix,
         VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
     };
-    use novarocks_types::{AttemptId, QueryId};
 
     use super::*;
     use novarocks_workload_control::{
@@ -1669,7 +1669,7 @@ mod tests {
 
     #[test]
     fn split_open_unavailable_retains_original_source_and_only_renders_owner_safe_detail() {
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         use novarocks_spi::connector::ConnectorErrorKind;
         use std::error::Error;
 
@@ -1716,9 +1716,9 @@ mod tests {
 
     #[test]
     fn split_open_source_keeps_domain_control_fact_and_original_shared_identity() {
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
+        use novarocks_scalar_types::CompileControlError;
         use novarocks_spi::connector::ConnectorErrorKind;
-        use novarocks_type_contract::CompileControlError;
         use std::error::Error;
 
         for control in [

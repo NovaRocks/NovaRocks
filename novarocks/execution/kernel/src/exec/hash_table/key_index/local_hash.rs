@@ -32,7 +32,7 @@ use arrow::{
     array::*,
     datatypes::{DataType, TimeUnit},
 };
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::{
     ValueViolation,
     batch::{

@@ -21,9 +21,7 @@ use arrow_schema::DataType;
 use novarocks_failure_types::{
     RepresentationBoundary, RepresentationFacts, RepresentationLayout, domain,
 };
-use novarocks_type_contract::{
-    ArrowTypeProfile, ValueTypeError, visit_arrow_layout_nodes_observed,
-};
+use novarocks_scalar_types::{ArrowTypeProfile, ValueTypeError, visit_arrow_layout_nodes_observed};
 use std::num::NonZeroU16;
 
 /// Stable identifiers; extents use payload bytes (offsets) or one value's bytes
@@ -84,7 +82,7 @@ impl ByteLayout {
         }
     }
     pub fn dictionary_value_layout(self) -> Option<DataType> {
-        novarocks_type_contract::dictionary_value_layout(&self.data_type())
+        novarocks_scalar_types::dictionary_value_layout(&self.data_type())
     }
 }
 

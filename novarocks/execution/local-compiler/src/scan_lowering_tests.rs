@@ -34,7 +34,7 @@ use novarocks_local_program::{
     ProgramNodeKind, ScanSourceKind, StaticSinkProgram,
 };
 use novarocks_physical_plan::*;
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 use std::{
     collections::{BTreeSet, HashMap},
     num::NonZeroUsize,
@@ -195,7 +195,7 @@ pub(super) fn typed_public_schema_with_types(
         ConnectorReadExecutionSchema, ConnectorSourceFieldFacts, ConnectorSourceSchemaFacts,
         ConnectorSourceSchemaShape,
     };
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let storage = ValueTypeStorageLifetime::pure();
     let width = schema.fields().len();
     let schema = Arc::new(schema);
@@ -220,7 +220,7 @@ pub(super) fn typed_public_schema_with_types(
     // no removals or mutable escape. Its original geometry covers opaque source
     // iteration work only; it is no FE allocation quota or charged-bytes floor.
     let table =
-        novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<String, String>(1)
+        novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<String, String>(1)
             .unwrap();
     let mut attributes = HashMap::with_capacity(1);
     let key = "provider.schema";
@@ -298,7 +298,7 @@ fn fixture(spec: Spec) -> Fixture {
             novarocks_expression::testkit::add_catalogue_predicate(
                 builder.unit(SCAN).unwrap(),
                 &mut constants,
-                novarocks_type_contract::OperatorFunction::GreaterThan,
+                novarocks_scalar_types::OperatorFunction::GreaterThan,
                 vec![column, literal],
             )
             .unwrap(),
@@ -406,7 +406,7 @@ fn fixture(spec: Spec) -> Fixture {
         let predicate = novarocks_expression::testkit::add_catalogue_predicate(
             builder.unit(FILTER).unwrap(),
             &mut constants,
-            novarocks_type_contract::OperatorFunction::GreaterThan,
+            novarocks_scalar_types::OperatorFunction::GreaterThan,
             vec![column, literal],
         )
         .unwrap();
@@ -485,7 +485,7 @@ fn fixture(spec: Spec) -> Fixture {
             )
             .unwrap();
         let key = JoinKey {
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left: {
                 let definition = builder
                     .fixture_definition(JOIN, int64(), ExprKind::input(provider[0]))
@@ -930,7 +930,7 @@ pub(super) fn seal_fixture_node(
         draft,
         ports,
         constants,
-        &novarocks_type_contract::SemanticParameters::default(),
+        &novarocks_scalar_types::SemanticParameters::default(),
         control,
     );
     builder
@@ -1119,7 +1119,7 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
     };
     assert_eq!(
         kernel.contract().call().function_id(),
-        &novarocks_type_contract::OperatorFunction::GreaterThan.function_id()
+        &novarocks_scalar_types::OperatorFunction::GreaterThan.function_id()
     );
 }
 

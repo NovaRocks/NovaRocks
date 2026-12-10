@@ -35,7 +35,7 @@ use novarocks_physical_plan::{
 };
 use novarocks_proto::call_request::JsonPathCall as WireJsonPathCall;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::{alloc::Layout, mem::size_of};
@@ -74,7 +74,7 @@ trait ReadFailure:
     + From<TypeCodecError>
     + From<CompileControlError>
     + From<novarocks_physical_plan::ConstantReferenceError>
-    + From<novarocks_constant_contract::ConstantTableError>
+    + From<novarocks_constant_types::ConstantTableError>
 {
     fn is_primary_refusal(&self) -> bool;
 }
@@ -99,7 +99,7 @@ pub struct PreparedCallRequestsDecode<'loan, W: RequestWire = wire::OriginalCall
     control: &'loan dyn PureCompileControl,
     facts: Facts,
     _keys: Vec<W::Key>,
-    creation_storage: Option<novarocks_type_contract::ValueTypeStorageLifetime>,
+    creation_storage: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
 }
 impl<W: RequestWire> PreparedCallRequestsDecode<'_, W> {
     pub fn facts(&self) -> &Facts {
@@ -500,7 +500,7 @@ fn preflight_value_argument<F: ReadFailure>(
         w.step()?;
         if !matches {
             return Err(novarocks_physical_plan::ConstantReferenceError::Table(
-                novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(address),
+                novarocks_constant_types::ConstantTableError::SourceTypeMismatch(address),
             )
             .into());
         }
@@ -674,7 +674,7 @@ fn preflight<F: ReadFailure, W: RequestWire>(
                     )?;
                     model.request::<FunctionValueType>(input.parameter_value_type_ids.len(), 2)?;
                     if !input.parameter_value_type_ids.is_empty() {
-                        let layout=novarocks_type_contract::FunctionParameterTypes::storage_allocation_layout().map_err(|_|resource())?;
+                        let layout=novarocks_scalar_types::FunctionParameterTypes::storage_allocation_layout().map_err(|_|resource())?;
                         model.facts.allocation_requests_upper_bound =
                             add(model.facts.allocation_requests_upper_bound, 1)?;
                         model.facts.request_bytes_upper_bound =
@@ -898,7 +898,7 @@ pub fn prepare_call_requests_decode_with_creator_in<'loan, 'control: 'loan, H>(
     pools: &'loan ConstantPools,
     original_source_bytes: usize,
     limits: impl Into<Option<Limits>>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'control>,
 ) -> Result<PreparedCallRequestsDecode<'loan>, crate::host_projection_v2::ProjectionFailure<E, H>> {
     prepare_with_creator_core(
@@ -918,7 +918,7 @@ fn prepare_with_creator_core<'loan, 'control: 'loan, H>(
     pools: &'loan ConstantPools,
     original_source_bytes: usize,
     limits: Profile,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'control>,
 ) -> Result<PreparedCallRequestsDecode<'loan>, crate::host_projection_v2::ProjectionFailure<E, H>> {
     let mut previous = 0usize;
@@ -977,7 +977,7 @@ fn decode_value_argument(
 fn decode_core<W: RequestWire>(
     token: PreparedCallRequestsDecode<'_, W>,
     work: &mut CompileCheckpoints<'_>,
-    storage: Option<&novarocks_type_contract::ValueTypeStorageLifetime>,
+    storage: Option<&novarocks_scalar_types::ValueTypeStorageLifetime>,
 ) -> Result<Vec<(W::Key, PhysicalCallRequest)>, E> {
     let mut output = reserve(token.source.len(), work)?;
     for entry in token.source {
@@ -1032,13 +1032,13 @@ fn decode_core<W: RequestWire>(
                             let boxed = boxed(parameters, work)?;
                             match storage {
                                 Some(storage) => {
-                                    novarocks_type_contract::FunctionParameterTypes::from_boxed_in(
+                                    novarocks_scalar_types::FunctionParameterTypes::from_boxed_in(
                                         boxed,
                                         storage.clone(),
                                     )
                                 }
                                 None => {
-                                    novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                                    novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                                         boxed,
                                     )
                                 }
@@ -1123,7 +1123,7 @@ pub(crate) fn decode_call_requests_in(
 }
 pub struct DecodedCallRequests {
     entries: Vec<(PhysicalCallSite, PhysicalCallRequest)>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl DecodedCallRequests {
     pub fn entries(&self) -> &[(PhysicalCallSite, PhysicalCallRequest)] {
@@ -1133,7 +1133,7 @@ impl DecodedCallRequests {
         self,
     ) -> (
         Vec<(PhysicalCallSite, PhysicalCallRequest)>,
-        novarocks_type_contract::ValueTypeStorageLifetime,
+        novarocks_scalar_types::ValueTypeStorageLifetime,
     ) {
         (self.entries, self.storage)
     }
@@ -1215,7 +1215,7 @@ impl RequestWire for wire::UnitCallRequest {
 }
 type DecodedUnitRequests = (
     std::collections::BTreeMap<novarocks_expression_types::ExprId, PhysicalCallRequest>,
-    novarocks_type_contract::ValueTypeStorageLifetime,
+    novarocks_scalar_types::ValueTypeStorageLifetime,
     Facts,
 );
 pub(crate) fn decode_unit_requests_in<H>(
@@ -1225,12 +1225,12 @@ pub(crate) fn decode_unit_requests_in<H>(
     invoice: usize,
     limits: impl Into<Option<Limits>>,
     observe: &mut CallRequestAdmit<'_>,
-    mut creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+    mut creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedUnitRequests, crate::host_projection_v2::ProjectionFailure<E, H>> {
     use crate::host_projection_v2::ProjectionFailure as Failure;
     let storage = creation.as_ref().map_or_else(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure,
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure,
         |creation| creation.storage_lifetime(),
     );
     let mut previous = 0usize;

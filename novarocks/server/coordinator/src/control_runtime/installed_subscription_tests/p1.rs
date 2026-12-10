@@ -30,7 +30,7 @@ use crate::query_execution::internal_consumer::attempt_handoff::{
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use novarocks_coordination_types::ExecutionFailureSite;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     SafeDetail,
     failure::{FailureClass, FailureFact, FailureReason},
 };
@@ -363,7 +363,7 @@ async fn run(domain_error: bool) {
             .peer
             .as_ref()
             .unwrap()
-            .bounded_root_descriptor(novarocks_types::WorkerProcessId::new_v7());
+            .bounded_root_descriptor(novarocks_cluster_types::WorkerProcessId::new_v7());
         let mut result = ResultCapacityConfig::V1;
         result.positions[2] = 1;
         result.all_objects_bytes[2] = u64::try_from(BYTES).unwrap();

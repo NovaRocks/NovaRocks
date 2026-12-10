@@ -179,6 +179,7 @@ fn original_dispatch_batch_drives_the_input_gate_before_dto_construction() {
 
 use std::collections::VecDeque;
 
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution::task_execution::{
     AbortCause, AbortParticipation, AdmissionTicketId, CancelReason, CancelTask, CreateTaskReceipt,
     CredentialDomainId, CredentialEpoch, CredentialUpdate, DomainVersion, EstablishParticipation,
@@ -188,6 +189,8 @@ use novarocks_execution::task_execution::{
     TaskConvergenceReceipt, TaskConvergenceVersion, TaskDomainUpdate, TaskOutputFacts, TaskState,
     TaskStatus, TaskStatusVersion, UpdateTask,
 };
+use novarocks_execution_types::{AttemptId, QueryId};
+use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 use novarocks_proto::{catalog, filter};
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::domain::{WireContent, WireCredential};
@@ -198,8 +201,6 @@ use novarocks_task_codec::operation::{
 use novarocks_task_codec::operation::{
     ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
-use novarocks_types::identity::{CoordinatorProcessId, QueryExecutionId, StageId, TaskId};
-use novarocks_types::{AttemptId, QueryId};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
@@ -569,17 +570,17 @@ impl Drop for SingleRootReleaseGuard {
 enum SingleRootResult {
     EndOnly,
     EncodedData {
-        data: novarocks_execution_contract::root_result::RootResultData,
+        data: novarocks_execution_types::root_result::RootResultData,
         output_rows: u64,
     },
 }
 
 enum SingleRootTerminal {
     Finished,
-    Failed(Box<novarocks_execution_contract::TaskFailure>),
+    Failed(Box<novarocks_execution_types::TaskFailure>),
 }
 struct SingleRootFinalInfo {
-    operators: Vec<novarocks_execution_contract::OperatorStatistics>,
+    operators: Vec<novarocks_execution_types::OperatorStatistics>,
     truncated: bool,
     requested: bool,
 }
@@ -689,7 +690,7 @@ impl SingleRootLifecycle {
                 self.root,
                 TaskStatusVersion::new(4).unwrap(),
                 TaskState::Failed,
-                Some(novarocks_execution_contract::TerminationDetail::Failed(
+                Some(novarocks_execution_types::TerminationDetail::Failed(
                     original.as_ref().clone(),
                 )),
                 TaskOutputFacts::default(),
@@ -714,7 +715,7 @@ impl SingleRootLifecycle {
                 self.root,
                 TaskStatusVersion::new(3).unwrap(),
                 TaskState::Failing,
-                Some(novarocks_execution_contract::TerminationDetail::Failed(
+                Some(novarocks_execution_types::TerminationDetail::Failed(
                     original.as_ref().clone(),
                 )),
                 TaskOutputFacts::default(),
@@ -733,7 +734,7 @@ impl SingleRootLifecycle {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 self.root,
                 TaskConvergenceVersion::FIRST,
-                novarocks_execution_contract::TaskExecutionCounters::default(),
+                novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             self.task_revision,
         ));
@@ -926,7 +927,7 @@ impl TaskWirePeer {
         &self,
         request: proto::ApplyTaskOperationsRequest,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             LeaseReceipt, ParticipationAdmissionTicketReceipt, ReleaseOutcome,
         };
         use novarocks_task_codec::operation::{
@@ -1373,7 +1374,7 @@ impl TaskWirePeer {
                 CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                     script.root,
                     TaskConvergenceVersion::FIRST,
-                    novarocks_execution_contract::TaskExecutionCounters::default(),
+                    novarocks_execution_types::TaskExecutionCounters::default(),
                 ));
             sender
                 .try_send(Ok(script.frame(task, None)))
@@ -1719,9 +1720,9 @@ impl NovaRocksGrpc for TaskWirePeer {
         script.static_status(task).ok_or_else(|| {
             Status::failed_precondition("final info requires the original created Task")
         })?;
-        let key = novarocks_execution_contract::FinalTaskInfoKey::new(
+        let key = novarocks_execution_types::FinalTaskInfoKey::new(
             task,
-            novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            novarocks_execution_types::TaskConvergenceVersion::FIRST,
         );
         if request.key() != key {
             return Err(Status::failed_precondition(
@@ -1736,7 +1737,7 @@ impl NovaRocksGrpc for TaskWirePeer {
                 "the original final-info read was already consumed",
             ));
         }
-        let info = novarocks_execution_contract::FinalTaskInfo::try_new(
+        let info = novarocks_execution_types::FinalTaskInfo::try_new(
             key,
             original.operators.clone(),
             original.truncated,
@@ -1761,7 +1762,7 @@ impl NovaRocksGrpc for TaskWirePeer {
         &self,
         request: Request<proto::FetchRootResultRequest>,
     ) -> Result<Response<proto::FetchRootResultResponse>, Status> {
-        use novarocks_execution_contract::root_result::{
+        use novarocks_execution_types::root_result::{
             RootReadDeferral, RootReadDeferred, RootReadOutcome, RootReadResponse, RootResultEnd,
             RootResultReply,
         };
@@ -1983,10 +1984,8 @@ impl NovaRocksGrpc for TaskWirePeer {
             reported_state: proto::WorkerReportedState::Running as i32,
             admission_epoch_capability: Some(
                 novarocks_task_codec::identity::encode_admission_epoch_capability(
-                    novarocks_execution_contract::AdmissionEpochCapability::try_from_bytes(
-                        [0x61; 16],
-                    )
-                    .unwrap(),
+                    novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x61; 16])
+                        .unwrap(),
                 ),
             ),
         }))
@@ -2149,8 +2148,8 @@ impl Loopback {
         kind: novarocks_result_types::RootOutputKind,
         canonical_body: bytes::Bytes,
         output_rows: u64,
-    ) -> Result<(), novarocks_execution_contract::root_result::RootResultError> {
-        let data = novarocks_execution_contract::root_result::RootResultData::try_new(
+    ) -> Result<(), novarocks_execution_types::root_result::RootResultError> {
+        let data = novarocks_execution_types::root_result::RootResultData::try_new(
             kind,
             std::num::NonZeroU64::MIN,
             canonical_body,
@@ -2222,10 +2221,10 @@ impl Loopback {
     pub(crate) fn enable_original_final_task_info(
         &self,
         task: TaskIdentity,
-        operators: Vec<novarocks_execution_contract::OperatorStatistics>,
+        operators: Vec<novarocks_execution_types::OperatorStatistics>,
         truncated: bool,
     ) -> Result<(), Status> {
-        if operators.len() > novarocks_execution_contract::status::FINAL_TASK_INFO_MAX_OPERATORS {
+        if operators.len() > novarocks_execution_types::status::FINAL_TASK_INFO_MAX_OPERATORS {
             return Err(Status::resource_exhausted(
                 "original final-info payload exceeds its bound",
             ));
@@ -2346,7 +2345,7 @@ impl Loopback {
     /// Failure has the legal Running2 -> Failing3 -> Failed4 prefix.
     pub(crate) fn publish_single_root_terminal(
         &self,
-        original: Option<novarocks_execution_contract::TaskFailure>,
+        original: Option<novarocks_execution_types::TaskFailure>,
     ) -> Result<(), Status> {
         let mut state = self.peer.state.lock().expect("peer state");
         let PeerState {
@@ -2508,7 +2507,7 @@ impl Loopback {
     ) -> WorkerProcessDescriptor {
         self.descriptor(process)
             .with_bounded_root_support(
-                novarocks_execution_contract::result_support::BoundedRootSupport::new(
+                novarocks_execution_types::result_support::BoundedRootSupport::new(
                     self.control_endpoint.clone(),
                     novarocks_result_types::RootProfileId::V1,
                 ),
@@ -2580,7 +2579,7 @@ impl Loopback {
     pub(crate) fn expect_admission_ticket(
         &self,
         outcome: OperationOutcome,
-        receipt: novarocks_execution_contract::ParticipationAdmissionTicketReceipt,
+        receipt: novarocks_execution_types::ParticipationAdmissionTicketReceipt,
     ) {
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             outcome,
@@ -2683,9 +2682,9 @@ fn test_descriptor(
         control,
         "task-wire-test",
         "task-wire-test",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .expect("independent fixture endpoints")
 }
@@ -3036,7 +3035,7 @@ fn install_heartbeat_fixture(
     let trust = Arc::clone(runtime.native_trust());
     trust
         .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
         ))
         .unwrap();
     loopback.peer.state.lock().unwrap().heartbeat = Some(HeartbeatFixture { trust, descriptor });
@@ -3054,9 +3053,9 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         loopback.control_endpoint.clone(),
         runtime.native_trust().deployment_id().as_str(),
         "task-wire-test",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     install_heartbeat_fixture(
@@ -3129,8 +3128,9 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
 
 #[tokio::test(flavor = "multi_thread")]
 async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_rejection() {
-    use novarocks_execution_contract::{
-        CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, NodeVersion,
+    use novarocks_cluster_types::NodeVersion;
+    use novarocks_execution_types::{
+        CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
     use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
     use novarocks_proto_codec::membership::WorkerProcessDescriptor as WireDescriptor;
@@ -3149,7 +3149,7 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         "worker-test-build",
         local_version.clone(),
         4096,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("Worker-west_4").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("Worker-west_4").unwrap()),
     )
     .unwrap()
     .with_catalog_manifest(CatalogManifestCommitment::new(
@@ -4544,7 +4544,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 foreign_task,
                 TaskConvergenceVersion::FIRST,
-                novarocks_execution_contract::TaskExecutionCounters::default(),
+                novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
                 foreign_participation,
@@ -4647,7 +4647,7 @@ fn covered_generation_violations_are_protocol_rejections() {
 #[tokio::test]
 async fn constructor_refusals_keep_their_actual_producer_facts() {
     use novarocks_coordination_types::AttemptFailureClass;
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_query::coordination::ReplacementQualificationFailure;
     use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     let fixture = RpcRoleFixture::new();
@@ -4806,8 +4806,8 @@ fn an_admission_request_and_receipt_keep_the_exact_participation_validity_and_ep
 /// codec.
 #[test]
 fn rpc_domain_failure_reaches_the_original_ack_without_proving_task_acceptance() {
-    use novarocks_execution_contract::failure::*;
-    use novarocks_execution_contract::operation::{
+    use novarocks_execution_types::failure::*;
+    use novarocks_execution_types::operation::{
         DomainFailureOutcome, OperationDomainFailure, OperationResult,
     };
     let fact = FailureFact::new(
@@ -4823,7 +4823,7 @@ fn rpc_domain_failure_reaches_the_original_ack_without_proving_task_acceptance()
     });
     let failure = OperationDomainFailure::new(
         fact,
-        novarocks_execution_contract::SafeDetail::new("producer representation boundary").unwrap(),
+        novarocks_execution_types::SafeDetail::new("producer representation boundary").unwrap(),
     );
     let operation_id = TaskOperationId::new_v7();
     let wire = codec::encode_receipt(

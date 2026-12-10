@@ -50,7 +50,7 @@ use novarocks_physical_plan::{
     ConstantPools, FragmentBuilder, FragmentId, NodeId, ResultField, ResultPort, ResultValueDomain,
     ValueDef, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, ControlShape, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{

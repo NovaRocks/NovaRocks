@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 
 use crate::query_execution::artifact::FragmentId;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
+use novarocks_cluster_types::UniqueId;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
-use novarocks_types::UniqueId;
 
 use novarocks_spi::connector::{
     ConnectorReadWireEncoder,
@@ -160,15 +160,15 @@ pub(crate) enum SplitAssignmentDriverError {
     /// its raw error/panic payload on the original protected job.
     SourceClose {
         scan: ScanNodeKey,
-        fact: novarocks_execution_contract::failure::FailureFact,
-        detail: novarocks_execution_contract::SafeDetail,
+        fact: novarocks_execution_types::failure::FailureFact,
+        detail: novarocks_execution_types::SafeDetail,
     },
     /// Neutral facts projected before the original enumeration job retires
     /// its raw Provider error or panic payload.
     SourceEnumeration {
         scan: ScanNodeKey,
-        fact: novarocks_execution_contract::failure::FailureFact,
-        detail: novarocks_execution_contract::SafeDetail,
+        fact: novarocks_execution_types::failure::FailureFact,
+        detail: novarocks_execution_types::SafeDetail,
     },
     /// No admitted task exists for this plan node, so a split has nowhere to
     /// go. Failing closed is required: silently dropping it would produce a
@@ -1171,7 +1171,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use novarocks_types::{AttemptId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     use crate::query_execution::connector_domain::TaskUpdateRequest;
 

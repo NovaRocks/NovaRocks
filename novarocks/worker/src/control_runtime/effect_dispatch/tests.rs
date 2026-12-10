@@ -135,7 +135,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     use crate::control_runtime::actors::tests::task;
     use novarocks_control_runtime::publication::PublishedSnapshot;
     use novarocks_control_runtime_core::effect::EffectState;
-    use novarocks_execution_contract::TaskStatus;
+    use novarocks_execution_types::TaskStatus;
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
         participation::ParticipationCommand,
@@ -278,7 +278,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
                 if matches!(reply.body.as_ref(),
                     novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
                         novarocks_worker_decisions::participation::RequestResult::Outcome(
-                            novarocks_execution_contract::OperationOutcome::Idempotent)))
+                            novarocks_execution_types::OperationOutcome::Idempotent)))
         )
     });
     let reply_requests: Vec<_> = held_replies
@@ -354,7 +354,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
 fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     use crate::control_runtime::actors::tests::task;
     use novarocks_control_runtime::publication::PublishedSnapshot;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         CancelReason, DomainVersion, OperationOutcome, TaskConclusion, TaskStatus,
     };
     use novarocks_worker_decisions::{

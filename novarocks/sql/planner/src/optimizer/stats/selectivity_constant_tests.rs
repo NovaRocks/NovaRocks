@@ -28,7 +28,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::{ConstantPool, ConstantValue};
-use novarocks_type_contract::{CompileControlError, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -117,7 +117,7 @@ fn binary(
         op,
         left,
         right,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -219,7 +219,7 @@ fn selected_cv_filter_keeps_discrete_range_ndv_and_null_fallback_formulas() {
 #[test]
 fn selected_cv_scan_and_join_consume_bound_source_statistics() {
     use crate::planner::table::{SqlScanKind, TableDef};
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     let mut memo = Memo::new();
     let output = column(1, FunctionValueType::new(DataType::Int64, true));

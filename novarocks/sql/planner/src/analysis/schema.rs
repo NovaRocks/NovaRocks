@@ -20,7 +20,7 @@
 use super::{ProjectItem, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::common::OutputColumn;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 #[derive(Clone, Debug)]
 pub(crate) struct AnalyzedOutputField {

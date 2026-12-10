@@ -49,7 +49,7 @@ fn compile(score_type: DataType, predicate: &str) -> SqlOptimizedOutput {
                     name: name.into(),
                     columns: ["k", "score", "payload"]
                         .into_iter()
-                        .map(|name| novarocks_types::schema::ColumnDef {
+                        .map(|name| novarocks_catalog_types::schema::ColumnDef {
                             name: name.into(),
                             data_type: if name == "score" {
                                 score_type.clone()

@@ -183,7 +183,7 @@ fn conditional_program(rows: &[(Option<i64>, i64, Option<bool>)], dop: usize) ->
         &[
             int64(true),
             int64(false),
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Boolean,
                 true,
             ),

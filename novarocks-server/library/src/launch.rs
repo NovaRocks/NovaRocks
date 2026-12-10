@@ -24,7 +24,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
 
 use crate::{
     app_config::{NovaRocksConfig, role_settings::apply_runtime_and_state},
@@ -511,7 +511,7 @@ fn prepare_role_config(
     // The frozen RPC transport geometry is refused before any startup
     // side effect if its counts and sizes are inconsistent or overflow.
     crate::app_config::validate_rpc_transport_geometry(
-        &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
+        &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
     )
     .with_context(|| {
         format!(

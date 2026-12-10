@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::effect::{EffectBody, QueuedInputPayload};
-use novarocks_execution_contract::{SplitOffer, SplitSequence};
+use novarocks_execution_types::{SplitOffer, SplitSequence};
 
 #[test]
 fn original_preparing_split_observes_canceling_two_then_canceled_three_without_new_admission() {

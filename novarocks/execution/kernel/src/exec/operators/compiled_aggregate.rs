@@ -125,7 +125,7 @@ fn aggregate_vector<T>(
 ) -> ExecutionResult<Vec<T>> {
     let layout = Layout::array::<T>(count).map_err(|_| {
         ConstructionFailure::Resource(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )
     })?;
     if layout.size() != 0 {
@@ -461,7 +461,7 @@ impl CompiledAggregateProcessorFactory {
                         && let Some(unit) = program.unit(reference.unit)
                         && let Some(root) = unit.root(reference.root)
                         && root.scope == novarocks_expression_types::RootScope::Port(0)
-                        && root.demand == novarocks_type_contract::EvaluationDemand::TruthOnly
+                        && root.demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
                         && let Some(input) = unit.input(root.use_id)
                     {
                         return Ok(input.ordinal as usize);
@@ -623,7 +623,7 @@ impl CompiledAggregateProcessorFactory {
         Ok((partial, final_stage))
     }
     /// The actual output key slots also prefix the prepared partial schema.
-    pub(crate) fn local_group_partition_slots(&self) -> Vec<novarocks_types::SlotId> {
+    pub(crate) fn local_group_partition_slots(&self) -> Vec<novarocks_local_program::SlotId> {
         self.output_layout.slots()[..self.groups].to_vec()
     }
     /// Whether every group of this aggregate must be owned by one driver.
@@ -1101,7 +1101,7 @@ impl CompiledAggregateProcessor {
         let owner = self.control.construction_owner(output_schema.as_ref())?;
         let columns_layout = Layout::array::<ArrayRef>(fields.fields().len()).map_err(|_| {
             crate::exec::pipeline::operator::ConstructionFailure::Resource(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             )
         })?;
         if columns_layout.size() != 0 {
@@ -1150,12 +1150,12 @@ impl CompiledAggregateProcessor {
         })?;
         for group in 0..groups {
             indices.push(group);
-            if (group + 1) % novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK as usize == 0 {
+            if (group + 1) % novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize == 0 {
                 owner.observe(
                     0,
                     &[],
                     crate::exec::chunk::ArrayNormalizationStep::InspectConstructionWork {
-                        units: novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK as usize,
+                        units: novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize,
                     },
                 )?;
             }
@@ -1164,7 +1164,7 @@ impl CompiledAggregateProcessor {
             0,
             &[],
             crate::exec::chunk::ArrayNormalizationStep::InspectConstructionWork {
-                units: groups % novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK as usize,
+                units: groups % novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize,
             },
         )?;
         let states = self.states.as_ref().expect("states were created");
@@ -1416,7 +1416,7 @@ mod schema_prepare_tests {
     fn program(name: &str, argument: FunctionValueType) -> Arc<LocalProgram> {
         let fixture_sources =
             crate::exec::operators::family_fixture::constant_sources::Sources::new();
-        let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+        let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
         let catalogue = if name == "count" {
             aggregate_fixture::extrema_catalog()
@@ -1428,9 +1428,9 @@ mod schema_prepare_tests {
         // interpretation is published with the call and merely forwarded by
         // freezing/preparation; consumers never manufacture missing facts.
         bound.state_interpretation = Some(Arc::new(
-            novarocks_type_contract::AggregateStateInterpretation {
+            novarocks_scalar_types::AggregateStateInterpretation {
                 distinct: false,
-                order_keys: novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(
+                order_keys: novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(
                     Box::new([]),
                 ),
             },
@@ -1608,7 +1608,7 @@ mod schema_prepare_tests {
         let json = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap();
         let program = program("array_agg", json);
@@ -1646,7 +1646,7 @@ mod schema_prepare_tests {
         let nested = actual.borrowed().child_at(0).unwrap();
         assert_eq!(
             nested.value_type().domain(),
-            Some(novarocks_type_contract::ValueLogicalType::Json)
+            Some(novarocks_scalar_types::ValueLogicalType::Json)
         );
         let mut final_operator = final_stage.create(1, 0);
         final_operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(

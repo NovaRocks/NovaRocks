@@ -221,16 +221,16 @@ pub struct QueryControlSessionGeometry {
 #[cfg(any(test, novarocks_dev_controls))]
 impl Default for QueryApplicationControl {
     fn default() -> Self {
-        Self::new(novarocks_types::CoordinatorProcessId::new_v7())
+        Self::new(novarocks_cluster_types::CoordinatorProcessId::new_v7())
     }
 }
 impl QueryApplicationControl {
-    pub fn new(process: novarocks_types::CoordinatorProcessId) -> Self {
+    pub fn new(process: novarocks_cluster_types::CoordinatorProcessId) -> Self {
         Self::create(process, None)
     }
 
     pub fn with_client_query_history(
-        process: novarocks_types::CoordinatorProcessId,
+        process: novarocks_cluster_types::CoordinatorProcessId,
         config: ClientQueryHistoryConfig,
         account: Option<novarocks_memory::Account>,
     ) -> Self {
@@ -238,7 +238,7 @@ impl QueryApplicationControl {
     }
 
     fn create(
-        process: novarocks_types::CoordinatorProcessId,
+        process: novarocks_cluster_types::CoordinatorProcessId,
         config: Option<(ClientQueryHistoryConfig, Option<novarocks_memory::Account>)>,
     ) -> Self {
         Self {

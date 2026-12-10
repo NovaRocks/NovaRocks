@@ -19,7 +19,7 @@
 //! completes. Successful rows continue according to the consumer's demand.
 use super::*;
 use arrow::array::{Array, BooleanArray};
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 pub(super) struct BooleanRows {
     decided: Vec<Option<bool>>,

@@ -16,16 +16,15 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     AttemptFailureClass, IdSeed, LogicalExecutionActorId, OperationIds,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, ParticipationAdmissionTicketReceipt,
 };
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
 fn now(seconds: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_secs(seconds))
@@ -148,7 +147,7 @@ fn qualification_outcome_cannot_claim_backend_loss_or_accepted_cancellation() {
             .unwrap()
             .fact()
             .evidence(),
-        novarocks_execution_contract::failure::FailureEvidence::StopObservation
+        novarocks_execution_types::failure::FailureEvidence::StopObservation
     );
     assert_eq!(
         source.error().execution_failure().unwrap().attempt_class(),

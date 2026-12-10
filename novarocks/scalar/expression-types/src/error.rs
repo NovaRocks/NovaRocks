@@ -20,7 +20,7 @@ use crate::{ExprId, RootOrdinal};
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, domain,
 };
-use novarocks_type_contract::{CompileControlError, ExpressionControlFlowError};
+use novarocks_scalar_types::{CompileControlError, ExpressionControlFlowError};
 use std::{error::Error, fmt, num::NonZeroU16};
 
 #[derive(Debug)]
@@ -28,8 +28,8 @@ pub enum UnitError {
     Control(CompileControlError),
     Flow(ExpressionControlFlowError),
     Binding(novarocks_function_types::FunctionBindingError),
-    Effects(novarocks_type_contract::EffectContractError),
-    Type(novarocks_type_contract::ValueTypeError),
+    Effects(novarocks_scalar_types::EffectContractError),
+    Type(novarocks_scalar_types::ValueTypeError),
     Source(crate::TemporalSourceProjectionError),
     Invalid {
         definition: Option<ExprId>,
@@ -83,13 +83,13 @@ impl From<novarocks_function_types::FunctionBindingError> for UnitError {
         }
     }
 }
-impl From<novarocks_type_contract::EffectContractError> for UnitError {
-    fn from(error: novarocks_type_contract::EffectContractError) -> Self {
+impl From<novarocks_scalar_types::EffectContractError> for UnitError {
+    fn from(error: novarocks_scalar_types::EffectContractError) -> Self {
         Self::Effects(error)
     }
 }
-impl From<novarocks_type_contract::ValueTypeError> for UnitError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for UnitError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Type(error)
     }
 }

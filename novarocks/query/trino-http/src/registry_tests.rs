@@ -27,8 +27,8 @@ use crate::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use futures::future::poll_fn;
 use hyper::body::Body as HttpBody;
-use novarocks_execution_contract::SafeDetail;
-use novarocks_execution_contract::failure::FailureProjection;
+use novarocks_execution_types::SafeDetail;
+use novarocks_execution_types::failure::FailureProjection;
 use novarocks_query::{
     api::{StatementExternalEffectDisposition, build_string_query_result},
     cancellation::{QueryCancellationReason, QueryCancellationView},
@@ -242,7 +242,7 @@ impl Fixture {
             .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
-                novarocks_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::CoordinatorProcessId::new_v7(),
                 history,
                 Some(account),
             ),
@@ -1553,7 +1553,7 @@ async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows()
         .unwrap();
     host.mark_ready().unwrap();
     let control = QueryControlService::new(Arc::new(QueryApplicationControl::new(
-        novarocks_types::CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::CoordinatorProcessId::new_v7(),
     )));
     let lease = control
         .register_session(SessionIdentity::client_statement(

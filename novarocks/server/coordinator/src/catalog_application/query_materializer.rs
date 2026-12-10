@@ -22,6 +22,7 @@
 //! preparation.  SQL sees the resulting neutral table facts solely through
 //! `PlannerTableProvider`.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -1101,7 +1102,7 @@ fn resolve_local_catalog_table_typed(
             format!("unknown database: {database}"),
         ));
     }
-    let normalized_table = novarocks_types::naming::normalize_identifier(table)
+    let normalized_table = novarocks_catalog_types::naming::normalize_identifier(table)
         .map_err(CatalogResolutionError::failed)?;
     if !local
         .table_names_in_database(database)
@@ -1441,7 +1442,7 @@ fn metadata_query_binding_from_materialization(
 /// `None` selects the declaration from the exact Provider observation.
 fn frozen_metadata_columns(
     kind: novarocks_sql::planning::catalog::MetadataTableKind,
-) -> CatalogResolutionResult<Option<Vec<novarocks_types::schema::ColumnDef>>> {
+) -> CatalogResolutionResult<Option<Vec<novarocks_catalog_types::schema::ColumnDef>>> {
     use novarocks_sql::planning::catalog::MetadataTableKind;
 
     Ok(match kind {
@@ -1457,7 +1458,7 @@ fn frozen_metadata_columns(
             Some(
                 novarocks_sql::planning::catalog::metadata_table_schema(kind)
                     .into_iter()
-                    .map(|column| novarocks_types::schema::ColumnDef {
+                    .map(|column| novarocks_catalog_types::schema::ColumnDef {
                         name: column.name,
                         data_type: column.data_type,
                         nullable: column.nullable,
@@ -1559,7 +1560,7 @@ mod tests {
                 self.tokens.lock().unwrap().push(token);
                 let mut columns = novarocks_sql::planning::catalog::metadata_table_schema(kind)
                     .into_iter()
-                    .map(|column| novarocks_types::schema::ColumnDef {
+                    .map(|column| novarocks_catalog_types::schema::ColumnDef {
                         name: column.name,
                         data_type: column.data_type,
                         nullable: column.nullable,
@@ -1569,7 +1570,7 @@ mod tests {
                     .collect::<Vec<_>>();
                 let mut view_columns = Vec::new();
                 if self.partitioned {
-                    let partition = novarocks_types::schema::ColumnDef {
+                    let partition = novarocks_catalog_types::schema::ColumnDef {
                         name: "partition".into(),
                         data_type: arrow::datatypes::DataType::Struct(
                             vec![arrow::datatypes::Field::new(
@@ -1598,7 +1599,7 @@ mod tests {
                     .map(|(name, nullable)| {
                         novarocks_spi::connector::ConnectorViewColumn {
                             name: name.into(),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 arrow::datatypes::DataType::Int64,
                                 nullable,
                             ),

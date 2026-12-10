@@ -6,12 +6,12 @@ use arrow::{
     array::{Array, StringArray},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql_parser::{
     ast::{LiteralKind, TrinoStatement, TrinoTableExecute},
     parser::parse_statement,
 };
-use novarocks_type_contract::FunctionValueType;
 use std::sync::Arc;
 
 struct StringConstant;

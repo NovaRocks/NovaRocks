@@ -270,7 +270,7 @@ impl Chunk {
             );
         }
         for slot in self.chunk_schema().slots() {
-            let ty = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let ty = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 slot.typed_binding().clone(),
             )
             .map_err(|_| invalid("ordered scan slice has an invalid complete payload type"))?;
@@ -360,7 +360,7 @@ impl Chunk {
             .into());
         }
         for slot in self.chunk_schema().slots() {
-            let ty = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+            let ty = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
                 slot.typed_binding().clone(),
             )
             .map_err(|_| invalid("ordered scan filter has an invalid complete payload type"))?;

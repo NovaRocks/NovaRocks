@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_catalog::drop_local_table_registration_if_exists;
 use bytes::Bytes;
+use novarocks_catalog_types::naming::resolve_local_table_name;
+use novarocks_catalog_types::schema::SqlType;
 use novarocks_query::{
     api::CommandError, protocol_delivery::QuerySessionOutput as StatementResult,
 };
@@ -41,8 +43,6 @@ use novarocks_sql::semantic::command::{
     ColumnPositionSql, CommandLiteral, IcebergColumnSqlAction, IcebergSchemaSqlChange,
 };
 use novarocks_sql::semantic::{DefaultLiteral, ObjectName, TableColumnDef};
-use novarocks_types::naming::resolve_local_table_name;
-use novarocks_types::schema::SqlType;
 
 /// Exact dependencies needed by catalog-drop statements.
 ///
@@ -1064,7 +1064,7 @@ fn lower_typed_string_default(value: &str, data_type: &SqlType) -> Result<Defaul
             use novarocks_functions::temporal_value::{
                 parse_time_literal, parse_timestamp_literal,
             };
-            use novarocks_type_contract::TemporalType;
+            use novarocks_scalar_types::TemporalType;
             let parsed = match ty {
                 TemporalType::Time(_) | TemporalType::TimeWithTimeZone(_) => {
                     parse_time_literal(value)
@@ -1694,7 +1694,7 @@ mod drop_table_if_exists_tests {
 mod tests {
     #[test]
     fn m07_internal_opaque_domains_are_refused_before_connector_schema_admission() {
-        use novarocks_types::schema::SqlType as T;
+        use novarocks_catalog_types::schema::SqlType as T;
         for domain in [T::Object, T::Percentile] {
             for ty in [
                 domain.clone(),

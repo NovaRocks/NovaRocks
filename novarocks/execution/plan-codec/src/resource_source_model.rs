@@ -198,7 +198,7 @@ pub(crate) const LOCKED_FAMILY: bool = locked_family(LOCK)
         arrow::ARROW_VERSION.as_bytes(),
         LOCKED_ARROW_VERSION.as_bytes(),
     );
-pub(crate) use novarocks_type_contract::owned_resources::profile::LOCKED_TOOLCHAIN;
+pub(crate) use novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN;
 
 #[cfg(test)]
 mod tests {

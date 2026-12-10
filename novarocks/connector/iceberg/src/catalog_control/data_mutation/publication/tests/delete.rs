@@ -33,7 +33,7 @@ fn load_delete_target(
                 context,
             },
             &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut |_| Ok(()),
                 &mut |_| Ok(()),
             ),

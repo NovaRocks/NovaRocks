@@ -16,7 +16,7 @@
 use super::*;
 use crate::compiler::{SqlCompileControl, build_builtin_engine_function_catalog};
 use novarocks_functions::{ConstantValidation, ConstantValue};
-use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 use std::sync::Arc;
 
 fn query(sql: &str) -> ast::Query {
@@ -108,7 +108,7 @@ fn actual_analyzer_preserves_encoded_json_null_and_original_sql_null() {
     let policy = crate::constant::test_constant_policy();
     use arrow::array::{Array, LargeBinaryArray};
     use arrow::datatypes::{DataType, Field};
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let value = ConstantValue::from_scalar_array(
         Arc::new(Field::new("json", DataType::LargeBinary, false)),
@@ -167,7 +167,7 @@ fn actual_analyzer_preserves_encoded_json_null_and_original_sql_null() {
     ));
     assert!(matches!(
         crate::common::binary_operator::typed_operands(&values.rows[0][0]),
-        Some((novarocks_type_contract::OperatorFunction::Add, _))
+        Some((novarocks_scalar_types::OperatorFunction::Add, _))
     ));
 }
 
@@ -904,7 +904,7 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
         )
         .unwrap();
         let mut work =
-            novarocks_type_contract::CompileCheckpoints::try_new(&control, CompilePhase::Validate)
+            novarocks_scalar_types::CompileCheckpoints::try_new(&control, CompilePhase::Validate)
                 .unwrap();
         let key = resolve_expression_site(&query, &[], site, &path, false, &mut work).unwrap();
         work.finish().unwrap();

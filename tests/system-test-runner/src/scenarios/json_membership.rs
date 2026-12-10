@@ -266,7 +266,7 @@ impl Scenario for JsonMembership {
                         matches!(
                             snapshot.failure_site,
                             Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
-                                phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                                phase: novarocks_execution_types::TaskFailurePhase::Execution,
                                 ..
                             })
                         ),
@@ -364,7 +364,7 @@ fn field<'a>(line: &'a str, name: &str) -> Result<&'a str> {
 }
 fn assert_retained_query_work(
     context: &mut ScenarioContext,
-    execution: novarocks_types::identity::QueryExecutionId,
+    execution: novarocks_execution_types::QueryExecutionId,
 ) -> Result<()> {
     // Each BE has its own Work account. A producer can reach its limit while
     // a participant on another BE retains the mark build.
@@ -433,10 +433,10 @@ fn await_held_probe(
             else {
                 continue;
             };
-            let identity = novarocks_execution_contract::TaskIdentity::new(
+            let identity = novarocks_execution_types::TaskIdentity::new(
                 task.statement.execution()?,
-                novarocks_types::StageId::new(task.stage_id)?,
-                novarocks_types::TaskId::new(task.task_id)?,
+                novarocks_execution_types::StageId::new(task.stage_id)?,
+                novarocks_execution_types::TaskId::new(task.task_id)?,
                 task.statement.process()?,
             );
             let task_field = format!("task={identity}");

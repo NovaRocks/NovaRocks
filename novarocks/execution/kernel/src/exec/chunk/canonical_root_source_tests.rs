@@ -24,7 +24,7 @@ use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
 use arrow::array::{ArrayRef, Int32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
 use std::sync::Arc;
@@ -38,7 +38,7 @@ fn canonical_typed_actual_schema_requires_the_original_arc_not_equal_foreign_sch
     )
     .unwrap();
     let slot = ChunkSlotSchema::try_new_typed(
-        novarocks_types::SlotId::new(1),
+        novarocks_local_program::SlotId::new(1),
         Arc::new(Field::new("value", DataType::Int32, false)),
         binding,
         None,

@@ -34,8 +34,8 @@ use novarocks_cluster_harness::{
     preconfigured_catalog::PreparedRoleCatalogDirectory,
     rpc_fault_proxy::{ProxyDirection, ProxyMode},
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_failpoint::target_binding::StatementExecutionBinding;
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -1604,7 +1604,7 @@ mod binding_tests {
             target_session_id: "original-session".into(),
             statement_run_token: "fired".into(),
             backend_index: 1,
-            worker_process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
+            worker_process_id: novarocks_cluster_types::WorkerProcessId::new_v7().to_string(),
             query_id_hi: -11,
             query_id_lo: 12,
             attempt_id: 1,

@@ -20,7 +20,7 @@ use super::*;
 use crate::aggregate_scalar::AggScalarValue as V;
 use arrow_array::StringArray;
 use arrow_schema::Field;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -144,8 +144,8 @@ fn kernel(
         .resolve_bound_user(name, FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(431),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(431),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(434),
@@ -206,7 +206,7 @@ fn kernel(
     };
     let mut work = CompileCheckpoints::try_new(
         &Compile,
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )
     .unwrap();
     MapKernel::prepare(handle.contract().clone(), &mut work).unwrap()
@@ -1115,7 +1115,7 @@ fn map_owner_nominal_largeint_four_phases_keep_exact_child_metadata() {
         let source_type = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             nullable,
-            novarocks_type_contract::ValueLogicalType::LargeInt,
+            novarocks_scalar_types::ValueLogicalType::LargeInt,
         )
         .unwrap();
         let input: ArrayRef = crate::largeint::array_from_i128(&[
@@ -1175,7 +1175,7 @@ fn map_owner_nominal_largeint_four_phases_keep_exact_child_metadata() {
             assert!(field.metadata().is_empty());
             assert_eq!(
                 result_binding.child_at(index).unwrap().logical_type(),
-                novarocks_type_contract::ValueLogicalType::LargeInt
+                novarocks_scalar_types::ValueLogicalType::LargeInt
             );
         }
         for phase in [

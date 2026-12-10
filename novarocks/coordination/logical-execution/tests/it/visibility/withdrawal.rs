@@ -22,7 +22,7 @@ use novarocks_coordination_types::{
     ResultParticipationWithdrawal,
     logical_port::{AttemptAuthorization, AttemptAuthorizationFailure},
 };
-use novarocks_execution_contract::{OperationOutcome, ParticipationRef};
+use novarocks_execution_types::{OperationOutcome, ParticipationRef};
 use novarocks_logical_execution::{CoreFault, facts::ParticipationClosureState};
 use std::{num::NonZeroU64, sync::Arc};
 
@@ -626,7 +626,7 @@ fn current_establish_refusal_waits_for_original_authoritative_task_terminal() {
     use novarocks_coordination_types::{
         ExecutionFailureInput, QueryFailureReason, SelectedTaskTermination,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
     };
     let mut r = stream();

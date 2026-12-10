@@ -223,7 +223,7 @@ mod tests {
     use super::*;
     use arrow::datatypes::DataType;
     use novarocks_functions::{FunctionArgument, FunctionBindingRequest};
-    use novarocks_type_contract::{DecimalOverflowPolicy, FunctionKind, FunctionValueType};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionKind, FunctionValueType};
     use std::sync::Arc;
 
     struct Control;

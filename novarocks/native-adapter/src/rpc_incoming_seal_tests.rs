@@ -26,12 +26,12 @@
 use super::*;
 use bytes::Bytes;
 use hyper::http::{HeaderValue, Request, header::AUTHORIZATION};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_rpc_trust::{
     DeploymentId, ManualClock, RpcCallerSubject, RpcProcessIdentity, RpcTransportMode,
     ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use std::sync::atomic::AtomicUsize;
 
 const WATCHDOG: Duration = Duration::from_secs(5);

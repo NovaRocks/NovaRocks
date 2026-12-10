@@ -269,7 +269,7 @@ fn operational_lambda_source_loans_original_parameters_and_actual_body_scope() {
         assert_eq!(
             result_type,
             &nullable_bounded_character(
-                novarocks_type_contract::CharacterKind::Varchar,
+                novarocks_scalar_types::CharacterKind::Varchar,
                 2,
                 DataType::Utf8View
             )
@@ -391,7 +391,7 @@ fn operational_lambda_typed_emitter_preserves_nested_parameter_metadata() {
         assert!(fields[0].metadata().is_empty());
         assert_eq!(
             parameter_types[0].child_at(0).unwrap().logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         );
         assert!(!fields[0].is_nullable());
         assert_eq!(

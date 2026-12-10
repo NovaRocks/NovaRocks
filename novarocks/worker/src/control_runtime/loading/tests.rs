@@ -17,6 +17,7 @@
 
 use super::*;
 use bytes::Bytes;
+use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
 use novarocks_control_runtime::{
     obligation::{ReservationObligation, WorkObligation},
     transaction::{RuntimeLedger, ScopeHandle},
@@ -27,13 +28,10 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, DimensionId, Generation},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     CreationContent, ExchangeTopology, FrozenBytes, ParticipationRef, TaskDescriptor, TaskIdentity,
     TaskOperationId,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
-    WorkerProcessId,
 };
 use std::{
     num::NonZeroUsize,
@@ -175,7 +173,7 @@ impl Fixture {
         panic_getter: bool,
         panic_drop: bool,
         gate: Option<Arc<Barrier>>,
-        domains: Vec<novarocks_execution_contract::TaskDomainUpdate>,
+        domains: Vec<novarocks_execution_types::TaskDomainUpdate>,
     ) -> Self {
         let ledger = RuntimeLedger::new(ResourceVector::new([(dimension(), 1)]).unwrap());
         let scope = ledger.open_scope_next(None, generation()).unwrap();
@@ -473,9 +471,9 @@ struct RequestDropProbe {
     drops: Arc<AtomicUsize>,
     panic_drops: Arc<AtomicUsize>,
 }
-impl novarocks_execution_contract::CodecOwnedContent for RequestDropProbe {
-    fn fingerprint(&self) -> novarocks_execution_contract::ContentFingerprint {
-        novarocks_execution_contract::ContentFingerprint::from_bytes([4; 16])
+impl novarocks_execution_types::CodecOwnedContent for RequestDropProbe {
+    fn fingerprint(&self) -> novarocks_execution_types::ContentFingerprint {
+        novarocks_execution_types::ContentFingerprint::from_bytes([4; 16])
     }
     fn encoded_len(&self) -> usize {
         1
@@ -492,8 +490,8 @@ fn request_and_input_destructor_panics_have_independent_original_custody() {
     let request_drops = Arc::new(AtomicUsize::new(0));
     let request_panic_drops = Arc::new(AtomicUsize::new(0));
     let domains = vec![
-        novarocks_execution_contract::TaskDomainUpdate::TaskDynamicFilter {
-            version: novarocks_execution_contract::DomainVersion::new(1).unwrap(),
+        novarocks_execution_types::TaskDomainUpdate::TaskDynamicFilter {
+            version: novarocks_execution_types::DomainVersion::new(1).unwrap(),
             payload: Arc::new(RequestDropProbe {
                 drops: request_drops.clone(),
                 panic_drops: request_panic_drops.clone(),

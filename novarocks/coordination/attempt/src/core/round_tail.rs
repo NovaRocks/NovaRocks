@@ -31,7 +31,7 @@ use crate::{
     publication::protocol_cursor::PublicationProgress,
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_types::TaskOperationId;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Phase {

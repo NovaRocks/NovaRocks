@@ -526,13 +526,13 @@ mod tests {
     use crate::planner::table::{
         SqlMvTargetStatePartitionConstraint, SqlMvTargetStateRowFilter, SqlTableIdentity, TableDef,
     };
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn output_column(id: u32, name: &str, data_type: DataType, is_internal: bool) -> OutputColumn {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, false),
 
             is_internal,
         }
@@ -604,7 +604,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum_state_signed".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Binary,
                         true,
                     ),
@@ -612,7 +612,7 @@ mod tests {
                     source: crate::binding::AggregateArgumentSource::uncertified(
                         vec![TypedExpr {
                             kind: ExprKind::Literal(LiteralValue::Int(1)),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 false,
                             ),
@@ -693,7 +693,7 @@ mod tests {
             LogicalPlanKind::Filter(PlanFilterNode {
                 predicate: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Bool(true)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -791,7 +791,7 @@ mod tests {
                         args: (Vec::new()).into(),
                         distinct: false,
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -805,7 +805,7 @@ mod tests {
                 items: vec![ProjectItem {
                     expr: TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int8,
                             false,
                         ),

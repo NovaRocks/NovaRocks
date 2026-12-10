@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_functions::temporal_zone_rules::*;
-use novarocks_type_contract::{TemporalMicros, TimeZoneKey};
+use novarocks_scalar_types::{TemporalMicros, TimeZoneKey};
 
 #[test]
 fn temporal_zone_rules_distinguish_jdk_joda_and_future_cycles() {

@@ -28,7 +28,7 @@ use novarocks_functions::{
     CastPrepareError, DataFailureReason, PreparedCastRecipe, ScalarInvocationActivation,
     ScalarInvocationScope, SelectedValues,
 };
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 const MICROS: DataType = DataType::Timestamp(TimeUnit::Microsecond, None);
 const NANOS: DataType = DataType::Timestamp(TimeUnit::Nanosecond, None);

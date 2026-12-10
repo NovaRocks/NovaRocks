@@ -18,7 +18,7 @@ use super::{JsonRegexCompileError, PreparedJsonRegex};
 use crate::json_value::JsonWork;
 use crate::{AggregateStateAllocator, KernelFailure, UnaccountedAggregateStateAllocator};
 use novarocks_function_types::json_path::JsonPathRegexFlags;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{

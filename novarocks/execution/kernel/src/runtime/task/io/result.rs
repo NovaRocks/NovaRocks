@@ -2,8 +2,11 @@ use std::sync::Arc;
 
 use crate::exec::chunk::Chunk;
 use crate::runtime::observable::{BoundedNotification, Observable};
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_types::{FieldRenderSchema, PrimitiveType, QueryExecutionId, SlotId, UniqueId};
+use crate::{FieldRenderSchema, PrimitiveType};
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_local_program::SlotId;
 
 use super::TaskIoError;
 
@@ -336,11 +339,11 @@ pub struct RootInputAuthority {
 type RootCreditRelease = Box<dyn Fn(usize) + Send + Sync + 'static>;
 type RootInputPanic = Box<dyn std::any::Any + Send + 'static>;
 const ROOT_EXIT_RECORDS: usize =
-    novarocks_execution_contract::result_support::ResultSupportGeometry::V1
-        .root_shared_input_positions as usize;
+    novarocks_execution_types::result_support::ResultSupportGeometry::V1.root_shared_input_positions
+        as usize;
 const ROOT_READINESS_CAPACITY: usize =
-    novarocks_execution_contract::result_support::ResultSupportGeometry::V1
-        .root_maximum_root_drivers as usize
+    novarocks_execution_types::result_support::ResultSupportGeometry::V1.root_maximum_root_drivers
+        as usize
         * 2
         + 1;
 
@@ -569,7 +572,7 @@ impl RootInputAuthorityInner {
         self.health.report_unresolved(
             ExecutionExitOrigin::Task {
                 identity: self.task,
-                phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
             FailureFact::new(
                 FailureClass::Unexpected,
@@ -702,7 +705,7 @@ impl RootInputAuthorityInner {
         self.health.report_unresolved(
             ExecutionExitOrigin::Task {
                 identity: self.task,
-                phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
             FailureFact::new(
                 if invariant {
@@ -834,7 +837,7 @@ impl RootInputAuthorityInner {
         self.health.report_unresolved(
             ExecutionExitOrigin::Task {
                 identity: self.task,
-                phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
             FailureFact::new(
                 if changed {
@@ -1040,7 +1043,7 @@ impl RootInputAuthority {
         health: Arc<crate::runtime::execution_health::ExecutionHealth>,
         owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
     ) -> Result<Self, TaskIoError> {
-        let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
         let original_backing_bytes = geometry.root_original_input_backing_capacity_bytes as usize;
         let required_bytes = original_backing_bytes
             + if spec.contract.kind() == novarocks_result_types::RootOutputKind::CountOnly {
@@ -1337,31 +1340,31 @@ pub enum RootInputAdmission {
 /// source-retention capability and cannot manufacture an originating failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RootFailureObservation {
-    fact: novarocks_execution_contract::failure::FailureFact,
-    detail: novarocks_execution_contract::status::SafeDetail,
+    fact: novarocks_execution_types::failure::FailureFact,
+    detail: novarocks_execution_types::status::SafeDetail,
 }
 impl RootFailureObservation {
     pub fn new(
-        fact: novarocks_execution_contract::failure::FailureFact,
-        detail: novarocks_execution_contract::status::SafeDetail,
+        fact: novarocks_execution_types::failure::FailureFact,
+        detail: novarocks_execution_types::status::SafeDetail,
     ) -> Self {
         // SafeDetail bounds text length, but a caller-supplied String may
         // retain a much larger backing. A retained root record owns only its
         // bounded text, independently of that caller's original allocation.
-        let detail = novarocks_execution_contract::status::SafeDetail::truncating(detail.as_str());
+        let detail = novarocks_execution_types::status::SafeDetail::truncating(detail.as_str());
         Self { fact, detail }
     }
     /// Freeze outside host/ingress locks: projecting a domain source is the
     /// originating owner's operation, never a retained metadata getter's job.
     pub fn from_failure(cause: &crate::runtime::task::ExecutionFailure) -> Self {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         let fact = cause.failure_fact();
         Self::new(fact, cause.safe_detail_for_fact(fact))
     }
-    pub const fn fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+    pub const fn fact(&self) -> novarocks_execution_types::failure::FailureFact {
         self.fact
     }
-    pub fn detail(&self) -> &novarocks_execution_contract::status::SafeDetail {
+    pub fn detail(&self) -> &novarocks_execution_types::status::SafeDetail {
         &self.detail
     }
 }
@@ -1522,10 +1525,9 @@ mod root_input_tests {
 
     #[test]
     fn credit_exit_panic_returns_position_but_keeps_unknown_issuer_closed() {
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         use std::sync::atomic::{AtomicBool, Ordering};
         let spec = RootResultWriteSpec {
             task: TaskIdentity::new(
@@ -1580,10 +1582,9 @@ mod root_input_tests {
     }
     #[test]
     fn retained_readiness_backing_follows_observable_and_late_subscription() {
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         use std::sync::atomic::{AtomicBool, Ordering};
         struct Owner(Arc<AtomicBool>);
         impl Drop for Owner {
@@ -1621,10 +1622,9 @@ mod root_input_tests {
 
     #[test]
     fn root_input_is_issuer_bound_single_position_and_retained_until_actual_drop() {
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         let task = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
@@ -1673,10 +1673,9 @@ mod root_input_tests {
         Arc::new(crate::runtime::execution_health::ExecutionHealth::new())
     }
     fn test_spec() -> RootResultWriteSpec {
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         RootResultWriteSpec {
             task: TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
@@ -1874,7 +1873,7 @@ mod root_input_tests {
             first_health.origin(),
             crate::runtime::execution_health::ExecutionExitOrigin::Task {
                 identity: spec.task,
-                phase: novarocks_execution_contract::TaskFailurePhase::Execution
+                phase: novarocks_execution_types::TaskFailurePhase::Execution
             }
         );
         assert_eq!(
@@ -2877,7 +2876,7 @@ mod root_input_tests {
                 fault.origin(),
                 crate::runtime::execution_health::ExecutionExitOrigin::Task {
                     identity: spec.task,
-                    phase: novarocks_execution_contract::TaskFailurePhase::Execution
+                    phase: novarocks_execution_types::TaskFailurePhase::Execution
                 }
             );
             // Global health is diagnostic: a separately owned original issuer
@@ -2915,12 +2914,12 @@ mod root_input_tests {
 #[cfg(test)]
 mod root_failure_observation_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+    use novarocks_execution_types::failure::{FailureClass, FailureFact};
 
     #[test]
     fn root_failure_observation_does_not_retain_a_callers_oversized_text_backing() {
         let mut original =
-            String::with_capacity(8 * novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES);
+            String::with_capacity(8 * novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES);
         original.push_str("root failure");
         let original_pointer = original.as_ptr();
         let fact = FailureFact::new(
@@ -2929,7 +2928,7 @@ mod root_failure_observation_tests {
         );
         let observation = RootFailureObservation::new(
             fact,
-            novarocks_execution_contract::status::SafeDetail::new(original).unwrap(),
+            novarocks_execution_types::status::SafeDetail::new(original).unwrap(),
         );
         assert_eq!(observation.fact(), fact);
         assert_eq!(observation.detail().as_str(), "root failure");

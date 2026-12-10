@@ -29,8 +29,8 @@ use crate::{
 };
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::ConstantPool;
-use novarocks_type_contract::{PureCompileControl, WindowFrameExclusion, WindowFrameUnits};
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::{PureCompileControl, WindowFrameExclusion, WindowFrameUnits};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -132,7 +132,7 @@ fn all_prefixes(entry: &CheckedWindowLogicalSourceEntry<'_>, pools: &ConstantPoo
         }
     }
 }
-fn constant(argument: &FunctionArgument) -> Option<&novarocks_constant_contract::ConstantValue> {
+fn constant(argument: &FunctionArgument) -> Option<&novarocks_constant_types::ConstantValue> {
     match argument {
         FunctionArgument::Value { constant, .. } => constant.as_ref(),
         _ => panic!("Value source"),
@@ -257,10 +257,10 @@ fn window_journal_nonzero_cv_and_order_share_original_pool_and_frame_author() {
         );
         assert_eq!(
             authored.window.frame(),
-            Some(&novarocks_type_contract::WindowFrame {
+            Some(&novarocks_scalar_types::WindowFrame {
                 units: WindowFrameUnits::Rows,
-                start: novarocks_type_contract::WindowBound::Preceding(2),
-                end: novarocks_type_contract::WindowBound::CurrentRow,
+                start: novarocks_scalar_types::WindowBound::Preceding(2),
+                end: novarocks_scalar_types::WindowBound::CurrentRow,
                 exclusion: WindowFrameExclusion::NoOthers
             })
         );

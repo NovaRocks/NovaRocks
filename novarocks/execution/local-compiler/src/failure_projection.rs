@@ -133,7 +133,7 @@ impl FailureProjection for crate::unpivot::UnpivotLoweringError {
 mod tests {
     use super::*;
     use novarocks_failure_types::SharedFailureCause;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, owned_resources::layout::LayoutResourceError,
     };
     #[test]
@@ -242,7 +242,7 @@ mod constant_publication_source_tests {
     use std::{convert::Infallible, error::Error};
     #[test]
     fn values_parameter_and_constant_refusals_keep_the_actual_author_source() {
-        let parameters = novarocks_type_contract::validate_arrow_carrier_parameters_observed::<
+        let parameters = novarocks_scalar_types::validate_arrow_carrier_parameters_observed::<
             ConstantError,
         >(&arrow_schema::DataType::FixedSizeBinary(-1), || Ok(()))
         .unwrap_err();

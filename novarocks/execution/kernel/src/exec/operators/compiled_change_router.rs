@@ -41,9 +41,9 @@ use arrow::{
     array::{Array, Int8Array},
     datatypes::DataType,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{LogicalChangeCounts, StaticRouterRoute};
 use novarocks_spi::connector::ConnectorRowMutationEffect as Effect;
-use novarocks_types::SlotId;
 use std::sync::Arc;
 
 pub(crate) struct CompiledChangeRouterFactory {
@@ -241,7 +241,7 @@ impl FanoutRouter for ChangeRouter {
             .downcast_ref::<Int8Array>()
             .expect("whole block validated before branch work");
         let owner = factory.begin_input_construction(&cursor.input)?;
-        owner.request(std::alloc::Layout::array::<u32>(effects.len()).map_err(|_|crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+        owner.request(std::alloc::Layout::array::<u32>(effects.len()).map_err(|_|crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         let mut rows = Vec::with_capacity(effects.len());
         for row in 0..effects.len() {
             if row % 256 == 0 {

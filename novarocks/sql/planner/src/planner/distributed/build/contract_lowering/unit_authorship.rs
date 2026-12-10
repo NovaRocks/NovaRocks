@@ -32,7 +32,7 @@ pub(super) struct FragmentUnitAuthorship {
 pub(super) struct AuthoredScalarUnit {
     pub(super) unit: Arc<novarocks_expression_types::BoundExprSet>,
     pub(super) summaries: BTreeMap<
-        novarocks_type_contract::ExpressionUseId,
+        novarocks_scalar_types::ExpressionUseId,
         novarocks_functions::ScopedExpressionEffects,
     >,
 }
@@ -566,7 +566,7 @@ impl ContractLoweringVisitor<'_> {
                         source: node,
                         decimal_overflow_policy: decimal,
                         environment: &[],
-                        proof_scope: novarocks_type_contract::CallProofScope::Relation(
+                        proof_scope: novarocks_scalar_types::CallProofScope::Relation(
                             context.identity,
                         ),
                     },

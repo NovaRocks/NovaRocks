@@ -28,8 +28,8 @@ use novarocks_functions::arrow_ipc_construction::{
     observe_stream_writer_batch_construction, observe_stream_writer_schema_construction,
 };
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
-use novarocks_type_contract::owned_resources::hashmap::HashMapResourceError;
-use novarocks_type_contract::{ValueSchemaCreation, ValueTypeError};
+use novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError;
+use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeError};
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator::input_construction::{

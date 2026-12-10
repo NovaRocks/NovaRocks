@@ -31,7 +31,7 @@ use novarocks_functions::{
     array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND,
     selected_copy::{self, CopyConstructionError, CopyIndexView},
 };
-use novarocks_type_contract::{ValueSchemaCreation, owned_resources::layout::LayoutResourceError};
+use novarocks_scalar_types::{ValueSchemaCreation, owned_resources::layout::LayoutResourceError};
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure,
     access::ByteSource,
@@ -90,8 +90,7 @@ impl SelectedWindow<'_> {
         source: &ArrayRef,
         target: &DataType,
     ) -> Result<ArrayRef, ExecutionFailure> {
-        let mut path =
-            [ArrayPathStep::ListItem; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+        let mut path = [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
         self.project(source, target, Rows::Whole(source.len()), &mut path, 0)
     }
 
@@ -103,8 +102,7 @@ impl SelectedWindow<'_> {
             self.work(1)?;
             rows.push(Some(row));
         }
-        let mut path =
-            [ArrayPathStep::ListItem; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+        let mut path = [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
         self.project(
             source,
             source.data_type(),

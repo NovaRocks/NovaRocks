@@ -205,7 +205,7 @@ mod tests {
     use crate::optimizer::rewrite::tree_binder::bind_tree;
     use crate::optimizer::scalar::ScalarArena;
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     use crate::planner::optimizer_bridge::scalar::intern_typed;
     use arrow::datatypes::DataType;
@@ -228,7 +228,7 @@ mod tests {
 
     fn col_typed(name: &str) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             kind: ExprKind::ColumnRef {
                 column_id: test_col_id(name),
@@ -240,7 +240,7 @@ mod tests {
 
     fn col_with_id_typed(qualifier: &str, name: &str, id: u32) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             kind: ExprKind::ColumnRef {
                 column_id: ColumnId::new_for_test(id),
@@ -252,7 +252,7 @@ mod tests {
 
     fn int_lit_typed(v: i64) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             kind: ExprKind::Literal(LiteralValue::Int(v)),
         }
@@ -263,7 +263,7 @@ mod tests {
             BinOp::Eq,
             a,
             b,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -272,13 +272,13 @@ mod tests {
             BinOp::Gt,
             a,
             b,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
     fn and_typed(a: TypedExpr, b: TypedExpr) -> TypedExpr {
         TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
 
             kind: ExprKind::BooleanConnective {
                 left: novarocks_sql_parser::ast::AstBox::new(a),
@@ -316,7 +316,7 @@ mod tests {
                 .map(|n| OutputColumn {
                     column_id: test_col_id(n),
                     name: (*n).into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -336,7 +336,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId::new_for_test(id),
                 name: name.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
@@ -410,7 +410,7 @@ mod tests {
                     expr: intern_typed(
                         &mut arena,
                         &TypedExpr {
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Int64,
                                 true,
                             ),
@@ -513,7 +513,7 @@ mod tests {
                             &mut arena,
                             &TypedExpr {
                                 kind: ExprKind::Literal(literal),
-                                value_type: novarocks_type_contract::FunctionValueType::new(
+                                value_type: novarocks_scalar_types::FunctionValueType::new(
                                     DataType::Int64,
                                     true,
                                 ),

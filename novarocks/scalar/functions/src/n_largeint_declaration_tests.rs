@@ -18,12 +18,12 @@
 //! Expected bytes are the frozen preinstallation declaration golden authored at
 //! 9b13107a266db258cb2807bae22ea188e46ccd2b; this test never executes an evaluator.
 struct DeclarationControl;
-impl novarocks_type_contract::PureCompileControl for DeclarationControl {
+impl novarocks_scalar_types::PureCompileControl for DeclarationControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -33,7 +33,7 @@ use crate::{
     FunctionKind, FunctionResultType,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

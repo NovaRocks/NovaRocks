@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_types::identity::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
 
 /// Immutable identity of one actor-owned attempt activation generation.
 ///

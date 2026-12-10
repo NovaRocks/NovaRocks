@@ -23,12 +23,12 @@ use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, Publi
 use novarocks_mv::readiness::MvListedManageability;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query::view::LocalViewSnapshot;
+use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use novarocks_spi::connector::{
     ConnectorOperationControl, ConnectorRequestContext, DiscoveredRelation, DiscoveryProjection,
     DiscoveryRelationKind,
 };
 use novarocks_sql::system_table::{SystemTableDeclaration, SystemTableKeyConstraint};
-use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError};
 use std::sync::Arc;
 

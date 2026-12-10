@@ -30,7 +30,7 @@ use crate::physical_type_v2::{
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_connector_contract as c;
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{collections::HashMap, sync::Mutex};
 
 // Conservative union invoice for these bounded fresh owners, not a private
@@ -136,7 +136,7 @@ fn field(token: u8, name: &str) -> c::ConnectorWriteFieldBinding {
     c::ConnectorWriteFieldBinding::try_new_typed(
         c::ConnectorWriteFieldToken::from_bytes([token; 32]),
         Field::new(name, DataType::Int64, false),
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
     )
     .unwrap()
 }
@@ -146,7 +146,7 @@ fn data(field: Field) -> c::ConnectorWriteRecipeDraft {
             c::ConnectorWriteFieldBinding::try_new_typed(
                 c::ConnectorWriteFieldToken::from_bytes([0; 32]),
                 field.clone(),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     field.data_type().clone(),
                     field.is_nullable(),
                 ),
@@ -189,7 +189,7 @@ fn with_encoded_storage_roots<T>(
     recipes: &[c::ConnectorWriteRecipeDraft],
     ids: &[Vec<u32>],
     control: &dyn PureCompileControl,
-    foreign_storage: Option<&novarocks_type_contract::FunctionValueType>,
+    foreign_storage: Option<&novarocks_scalar_types::FunctionValueType>,
     duplicate_storage: bool,
     run: impl FnOnce(WriterRecipeEncodeContext<'_, '_, '_>) -> T,
 ) -> T {
@@ -972,10 +972,10 @@ fn standalone_writer_source_law_preserves_wide_carrier_but_does_not_author_execu
     assert_eq!(clock.timezone.as_ref().unwrap().len(), 2000);
     for field in &fields {
         assert!(
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 field.data_type().clone(),
                 field.is_nullable(),
-                novarocks_type_contract::ValueLogicalType::Physical
+                novarocks_scalar_types::ValueLogicalType::Physical
             )
             .is_ok(),
             "wide legal types must also be representable as values"
@@ -1090,7 +1090,7 @@ fn production_writer_policy_round_trips_wide_and_cumulative_field_tokens() {
                         c::ConnectorWriteFieldBinding::try_new_typed(
                             c::ConnectorWriteFieldToken::from_bytes(token),
                             Field::new(format!("v{id}"), DataType::Int64, false),
-                            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                         )
                         .unwrap()
                     })
@@ -1159,10 +1159,10 @@ fn fixed_storage_field(token: u8, nested: bool) -> c::ConnectorWriteFieldBinding
             "source-only".to_string(),
             "untrusted-nominal-tag".to_string(),
         )])),
-        novarocks_type_contract::FunctionValueType::new(input, false),
+        novarocks_scalar_types::FunctionValueType::new(input, false),
     )
     .unwrap()
-    .with_storage_type(novarocks_type_contract::FunctionValueType::new(
+    .with_storage_type(novarocks_scalar_types::FunctionValueType::new(
         storage, false,
     ))
     .unwrap()
@@ -1371,7 +1371,7 @@ fn shared_original_storage_loan_can_have_multiple_stable_root_ids() {
 
 #[test]
 fn explicit_storage_root_retains_nominal_identity_without_reading_field_tags() {
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     let nominal = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),
         false,

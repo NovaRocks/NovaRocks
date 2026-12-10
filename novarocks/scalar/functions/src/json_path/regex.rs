@@ -22,7 +22,7 @@ use crate::json_value::JsonWork;
 use crate::{AggregateStateAllocator, KernelFailure};
 use allocator_api2::vec::Vec as HostVec;
 use novarocks_function_types::json_path::JsonPathRegexFlags;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::sync::Arc;
 
 mod class;

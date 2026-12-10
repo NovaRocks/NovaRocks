@@ -17,20 +17,19 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
+use novarocks_cluster_types::UniqueId;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_execution_contract::task_execution::descriptor::{
+use novarocks_execution_types::task_execution::descriptor::{
     DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource,
     ExchangeTopology, RuntimeEndpoint, TaskDescriptor,
 };
-use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-use novarocks_execution_contract::{FragmentNodeId, FragmentSinkKind};
+use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::novarocks;
 use novarocks_proto_codec::ProtocolErrorKind;
-use novarocks_types::UniqueId;
-use novarocks_types::identity::{
-    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
 
 use super::project_task_instance;
 
@@ -58,7 +57,7 @@ fn descriptor() -> TaskDescriptor {
                     )
                 })
                 .collect(),
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
         )
         .expect("legal inbound")
     };

@@ -230,7 +230,7 @@ mod tests {
     use arrow::array::{Array, ArrayRef, Int32Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
     use std::sync::Arc;
 
     fn make_chunk(start: i32, rows: usize) -> Chunk {
@@ -252,25 +252,25 @@ mod tests {
             ],
         )
         .expect("build record batch");
-        let pure = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+        let pure = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
         let slots = batch
             .schema_ref()
             .fields()
             .iter()
             .enumerate()
             .map(|(index, field)| {
-                let binding = novarocks_type_contract::TypedValueBinding::try_new(
-                    novarocks_type_contract::ValueTypeRef::try_new(
+                let binding = novarocks_scalar_types::TypedValueBinding::try_new(
+                    novarocks_scalar_types::ValueTypeRef::try_new(
                         match index {
-                            0 => novarocks_type_contract::ValueKind::Scalar(DataType::Int32),
-                            1 => novarocks_type_contract::ValueKind::String,
+                            0 => novarocks_scalar_types::ValueKind::Scalar(DataType::Int32),
+                            1 => novarocks_scalar_types::ValueKind::String,
                             _ => unreachable!("fixture has two declared columns"),
                         },
                         field.is_nullable(),
                         pure.clone(),
                     )
                     .unwrap(),
-                    novarocks_type_contract::ValueLayout::try_new(field.data_type(), pure.clone())
+                    novarocks_scalar_types::ValueLayout::try_new(field.data_type(), pure.clone())
                         .unwrap(),
                 )
                 .unwrap();
@@ -437,7 +437,7 @@ mod tests {
     }
 
     fn typed_text(input: ArrayRef, layout: &DataType) -> Chunk {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let pure = ValueTypeStorageLifetime::pure();

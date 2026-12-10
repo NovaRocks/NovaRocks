@@ -35,7 +35,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionArgumentType, FunctionResultType, PreparedPureKernel,
     WindowCallContract,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, ArgumentControl, CompilePhase, EvaluationDemand, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType, PureCompileControl,
     SemanticParameterId, SemanticParameterKey, SemanticParameterValue,
@@ -88,8 +88,8 @@ fn ty(carrier: DataType, nullable: bool) -> FunctionValueType {
 }
 
 fn policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 8,
             max_array_nodes: 32,
             max_logical_elements: 4096,
@@ -631,9 +631,9 @@ fn window_occurrences_real_rank_row_number_keep_zero_channels_optional_frame_ign
                     assert_eq!(frame.units, WindowFrameUnits::Rows);
                     assert_eq!(
                         frame.start,
-                        novarocks_type_contract::WindowBound::UnboundedPreceding
+                        novarocks_scalar_types::WindowBound::UnboundedPreceding
                     );
-                    assert_eq!(frame.end, novarocks_type_contract::WindowBound::CurrentRow);
+                    assert_eq!(frame.end, novarocks_scalar_types::WindowBound::CurrentRow);
                 }
                 assert!(contract.aggregate().is_none());
                 assert_eq!(
@@ -1074,12 +1074,9 @@ fn window_occurrences_frame_pool_offsets_are_ordered_children_not_function_chann
             let frame = window_contract(&prepared).options().frame().unwrap();
             assert_eq!(
                 frame.start,
-                novarocks_type_contract::WindowBound::Preceding(2)
+                novarocks_scalar_types::WindowBound::Preceding(2)
             );
-            assert_eq!(
-                frame.end,
-                novarocks_type_contract::WindowBound::Preceding(1)
-            );
+            assert_eq!(frame.end, novarocks_scalar_types::WindowBound::Preceding(1));
             // The original checked references, rather than a scalar flow,
             // preserve static start/end order. A different actual call source
             // cannot supply the original occurrence's preparation facts.
@@ -1293,7 +1290,7 @@ fn window_occurrences_foreign_source_missing_ordered_effects_environment_and_pro
     let mut forged_summaries = forged[&owner].summaries().clone();
     forged_summaries.insert(
         child,
-        ScopedExpressionEffects::pure_value(novarocks_type_contract::ExpressionEffectContext {
+        ScopedExpressionEffects::pure_value(novarocks_scalar_types::ExpressionEffectContext {
             demand: EvaluationDemand::TruthOnly,
             ..context
         }),
@@ -1328,7 +1325,7 @@ fn window_occurrences_foreign_source_missing_ordered_effects_environment_and_pro
     let params = SemanticParameters::try_new([(
         refs[0].id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();

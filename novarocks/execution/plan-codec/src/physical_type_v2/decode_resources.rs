@@ -28,7 +28,7 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_proto::{physical_type_v2 as wire, plan};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, NR_LOGICAL_TYPE_KEY,
     owned_resources::{hashmap, layout},
 };
@@ -269,7 +269,7 @@ impl TypeDecodeModel {
         // Same original package Field namespace's weak origin records. These
         // are pre-admitted before their Vec and final Arc slice publication.
         type Loan =
-            novarocks_type_contract::owned_resources::metadata_materialization::MetadataFieldLoan;
+            novarocks_scalar_types::owned_resources::metadata_materialization::MetadataFieldLoan;
         model.request(array::<Loan>(table.fields.len())?, 2)?;
         model.request(arc(array::<Loan>(table.fields.len())?)?, 1)?;
         // One terminal ConnectorError contains fixed writer-law text or a
@@ -568,7 +568,7 @@ impl TypeDecodeModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
     use std::sync::{Mutex, atomic::AtomicUsize};
 
     fn unlimited() -> PackageTypeProjectionLimits {
@@ -717,7 +717,7 @@ mod tests {
         // The materialized Field namespace also owns one Vec, its copy,
         // and the final Arc slice of the real metadata origin loans.
         type Loan =
-            novarocks_type_contract::owned_resources::metadata_materialization::MetadataFieldLoan;
+            novarocks_scalar_types::owned_resources::metadata_materialization::MetadataFieldLoan;
         assert_eq!(actual.allocation_requests_upper_bound, 8 + 1 + 1 + 3 + 128);
         let trees = btree::insertion_only::<u32, super::super::Materialized<DataType>>(1)
             .unwrap()

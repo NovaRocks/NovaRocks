@@ -38,6 +38,7 @@ use novarocks_physical_plan::{
     StagePlacementPolicy, ValueOrigin, ValueType,
 };
 use novarocks_query::api::RuntimeSplitPlacement;
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_spi::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
 use novarocks_spi::connector::read_stack::{
     Assignment, ColumnHandle, ConnectorReadConstraint, ConnectorReadPublicSchema, ConnectorSplit,
@@ -45,7 +46,6 @@ use novarocks_spi::connector::read_stack::{
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
 
 use super::author_frozen_reads;
 use crate::query_execution::package_freeze::PackageFreezeError;
@@ -259,7 +259,7 @@ fn frozen_exact_filter_restores_only_representable_temporal_bounds() {
     use novarocks_connector_contract::{
         ScanColumnId, StaticConnectorScanError, StaticScanAssignment, ValueSet,
     };
-    use novarocks_type_contract::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
+    use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
 
     let (plan, encodings) = fixture();
     let authored = author_frozen_reads(&plan, &encodings, &SqlCompileControl::unbounded()).unwrap();

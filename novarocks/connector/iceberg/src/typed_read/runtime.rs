@@ -89,10 +89,10 @@ impl IcebergReadProjection {
     pub(crate) fn byte_carrier(
         self,
         data_type: &arrow::datatypes::DataType,
-        domain: novarocks_type_contract::ValueLogicalType,
+        domain: novarocks_scalar_types::ValueLogicalType,
     ) -> arrow::datatypes::DataType {
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
         let kind = match (self, domain, data_type) {
             (Self::Sql | Self::AggregateState, ValueLogicalType::Physical, DataType::Utf8) => {
                 ValueKind::String

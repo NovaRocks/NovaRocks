@@ -19,7 +19,7 @@ use std::error::Error;
 
 use arrow_array::Array;
 use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
-use novarocks_type_contract::{FunctionValueType, arrow_data_types_exact};
+use novarocks_scalar_types::{FunctionValueType, arrow_data_types_exact};
 
 use super::{
     CheckContext, CheckFailure, CheckIssue, ExpectedRow, RowErrorReport, RowLocation, RunReport,

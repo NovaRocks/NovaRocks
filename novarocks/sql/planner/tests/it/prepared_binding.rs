@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::ConstantValue;
+use novarocks_scalar_types::{CompilePhase, FunctionValueType};
 use novarocks_sql::compiler::{
     PreparedParameterError, SqlCompileControl, SqlCompileError, SqlPreparedParameters,
 };
@@ -26,7 +27,6 @@ use novarocks_sql_parser::{
     parser::{parse_expression, parse_statement},
 };
 use novarocks_sql_testkit::sql_fixture_constant_policy;
-use novarocks_type_contract::{CompilePhase, FunctionValueType};
 
 fn statement_query(statement: &TrinoStatement) -> &novarocks_sql_parser::ast::Query {
     let TrinoStatement::Query(query) = statement else {

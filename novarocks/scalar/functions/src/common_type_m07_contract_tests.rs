@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{NR_LOGICAL_TYPE_KEY, wider_type};
+use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, wider_type};
 use std::sync::Arc;
 
 #[test]

@@ -28,7 +28,7 @@ use novarocks_connector_contract::{
     FrozenConnectorScan, StaticScanAssignment,
 };
 use novarocks_expression_types::{RootOrdinal, RootScope};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, SemanticParameters,
 };
 use std::sync::{Arc, Mutex};
@@ -42,7 +42,7 @@ struct Control {
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert_eq!(phase, CompilePhase::Validate);
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         self.work.lock().unwrap().push(units);
         if (!self.positive_only || units > 0)
             && let Some(failure) = self.failure.clone()

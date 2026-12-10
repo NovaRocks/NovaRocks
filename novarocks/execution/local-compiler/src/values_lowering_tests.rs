@@ -24,13 +24,13 @@ use crate::{
 };
 use arrow_array::{Float32Array, LargeBinaryArray, StringArray};
 use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     KernelAbiVersion, LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,
     ProgramNodeKind,
 };
 use novarocks_physical_plan::FragmentPackage;
-use novarocks_type_contract::{FunctionArgumentType, ValueLogicalType};
-use novarocks_types::SlotId;
+use novarocks_scalar_types::{FunctionArgumentType, ValueLogicalType};
 use std::num::NonZeroUsize;
 
 pub(crate) fn checked_pool(
@@ -234,7 +234,7 @@ fn build_with_tail(
         project
     } else if let FixtureTail::PersistentGroupingHash(keys) = tail {
         use novarocks_physical_plan::NodeKind;
-        use novarocks_type_contract::PartitionHashAlgorithm;
+        use novarocks_scalar_types::PartitionHashAlgorithm;
         let root = NodeId::new(7);
         let output_key = builder
             .add_value(
@@ -339,7 +339,7 @@ fn build_with_tail(
 }
 #[test]
 fn persistent_grouping_hash_binds_ordered_child_channels_without_a_summary() {
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
 
     let column_types = [
         FunctionValueType::new(DataType::Int64, false),
@@ -500,7 +500,7 @@ fn values_materialize_real_rows_columns_selected_ordinals_float_bits_and_json() 
             .value_type()
             .kind()
         {
-            novarocks_type_contract::ValueKind::Nominal(logical) => *logical,
+            novarocks_scalar_types::ValueKind::Nominal(logical) => *logical,
             _ => panic!("JSON binding is explicit"),
         },
         ValueLogicalType::Json
@@ -938,7 +938,7 @@ mod values_cell_lowering_tests;
 
 #[test]
 fn actual_empty_values_keep_nested_nominal_binding_after_source_and_program_drop() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageHold,
         ValueTypeStorageLifetime,
     };

@@ -31,7 +31,7 @@ use novarocks_functions::{
     },
     opaque_memory::{OpaqueReservation, OpaqueRetainedCharge},
 };
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_value_arrays::ValueViolation;
 use std::sync::Arc;
 

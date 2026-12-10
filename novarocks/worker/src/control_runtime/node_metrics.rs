@@ -33,7 +33,7 @@ pub use novarocks_control_runtime_core::mailbox::InputClass as WorkerRuntimeInpu
 /// epoch field carries its existing protocol meaning; the count grants nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ControlAdmissionProjection {
-    pub epoch: novarocks_execution_contract::AdmissionEpochCapability,
+    pub epoch: novarocks_execution_types::AdmissionEpochCapability,
     pub logical_live_grants: usize,
     pub admission_retention: novarocks_worker_decisions::admission::AdmissionRetentionInventory,
     pub control_retention: novarocks_worker_decisions::control::ControlRetentionInventory,

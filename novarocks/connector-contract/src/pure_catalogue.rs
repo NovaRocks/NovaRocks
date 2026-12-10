@@ -24,7 +24,7 @@ use crate::{
     ConnectorWriteRecipeCompileError, ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft,
     FrozenConnectorRead,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{collections::BTreeMap, error::Error, fmt, sync::Arc};

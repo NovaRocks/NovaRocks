@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow_array::StringArray;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionInstanceState, FunctionNullBehavior,
     PureCompileControl,
 };
@@ -332,7 +332,7 @@ fn exact_overload_identity_kind_result_and_domain_failures_remain_explicit() {
         value_type: FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
-            novarocks_type_contract::ValueLogicalType::Json,
+            novarocks_scalar_types::ValueLogicalType::Json,
         )
         .unwrap(),
         constant: None,
@@ -569,7 +569,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
     );
     assert_eq!(
         declaration.effects().argument_control,
-        novarocks_type_contract::ArgumentControl::Coalesce
+        novarocks_scalar_types::ArgumentControl::Coalesce
     );
     assert_eq!(
         declaration.effects().null_behavior,
@@ -647,7 +647,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
 
 #[test]
 fn aggregate_state_argument_contract_is_authored_and_revalidated_by_exact_owner() {
-    use novarocks_type_contract::AggregateStateArgumentContract::{
+    use novarocks_scalar_types::AggregateStateArgumentContract::{
         ExactSignature, ValueRootNullabilityIndependent,
     };
     let catalog = catalog();

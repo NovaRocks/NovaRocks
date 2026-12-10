@@ -28,7 +28,7 @@ use crate::{
 use novarocks_control_runtime::actor_turn::{FailureSourceState, InputPhase};
 use novarocks_control_runtime_core::{effect::EffectState, identity::ActionId};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskConclusionProposal, TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -227,12 +227,12 @@ struct RawDomainDropProbe {
     drops: Arc<AtomicUsize>,
     getters: Arc<AtomicUsize>,
 }
-impl novarocks_execution_contract::ConfidentialContent for RawDomainDropProbe {
+impl novarocks_execution_types::ConfidentialContent for RawDomainDropProbe {
     fn encoded_len(&self) -> usize {
         self.getters.fetch_add(1, Ordering::SeqCst);
         1
     }
-    fn matches(&self, _other: &dyn novarocks_execution_contract::ConfidentialContent) -> bool {
+    fn matches(&self, _other: &dyn novarocks_execution_types::ConfidentialContent) -> bool {
         self.getters.fetch_add(1, Ordering::SeqCst);
         false
     }
@@ -421,13 +421,13 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
     });
     let release = ReleaseRawDomainDrop(gate.clone());
     let (entered, physical_drop) = sync_channel(1);
-    let raw = novarocks_execution_contract::AdvanceParticipationDomain::new(
+    let raw = novarocks_execution_types::AdvanceParticipationDomain::new(
         operation(132),
         f.identity,
-        novarocks_execution_contract::ParticipationDomainUpdate::Credential(
-            novarocks_execution_contract::CredentialUpdate::new(
-                novarocks_execution_contract::CredentialDomainId::new(1),
-                novarocks_execution_contract::CredentialEpoch::new(2).unwrap(),
+        novarocks_execution_types::ParticipationDomainUpdate::Credential(
+            novarocks_execution_types::CredentialUpdate::new(
+                novarocks_execution_types::CredentialDomainId::new(1),
+                novarocks_execution_types::CredentialEpoch::new(2).unwrap(),
                 Arc::new(RawDomainDropProbe {
                     entered: Some(entered),
                     gate,

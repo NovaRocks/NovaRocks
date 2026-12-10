@@ -20,7 +20,7 @@ use crate::creation::{ProgramCreation, ProgramCreationFailure};
 use crate::{ExprCompileError, ExprCompileFailure};
 use arrow::datatypes::SchemaRef;
 use novarocks_expression_types::{RootScope, ValueId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, FunctionValueType, ValueSchemaCreationScope, ValueTypeStorageLifetime,
 };
 use std::sync::Arc;
@@ -104,12 +104,12 @@ impl ScopeLayout {
         for (field, ty) in schema.fields().iter().zip(ordinal_types.iter()) {
             work.step()?;
             if field.is_nullable() != ty.nullable()
-                || !novarocks_type_contract::arrow_data_types_exact_with_profile_observed::<
+                || !novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<
                     ExprCompileError,
                 >(
                     field.data_type(),
                     ty.data_type(),
-                    novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+                    novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
                     || work.step().map_err(Into::into),
                 )?
             {

@@ -26,7 +26,7 @@ use novarocks_physical_plan::{
     PruningDomainWitness, PruningInputEdge, PruningSourceWitness, ValueId,
 };
 use novarocks_proto::physical_semantics_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, ExpressionUseId, MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES,
     PureCompileControl,
 };
@@ -35,7 +35,7 @@ use super::calls::{decode_context, encode_context};
 use super::owned_resources::Projection;
 use super::{SemanticsCodecError, required_id};
 use crate::physical_node_v2::{NodeProjectionFacts, NodeProjectionLimits};
-use novarocks_type_contract::{CompileControlError, ControlOwnedResourceFacts};
+use novarocks_scalar_types::{CompileControlError, ControlOwnedResourceFacts};
 
 type Error = SemanticsCodecError;
 

@@ -447,7 +447,7 @@ impl FailureProjection for ValidationErrors {
 mod tests {
     use super::*;
     use novarocks_failure_types::FailureEvidence;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, SemanticParameterError, owned_resources::btree::BTreeResourceError,
     };
     use std::error::Error;

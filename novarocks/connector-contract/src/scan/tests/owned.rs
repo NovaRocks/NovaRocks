@@ -24,8 +24,8 @@ use crate::{
     ConnectorValue, Domain,
 };
 use bytes::Bytes;
-use novarocks_type_contract::owned_resources::layout;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::owned_resources::layout;
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{alloc::Layout, sync::Mutex};
 const SOURCE: usize = 64 * 1024 * 1024;
 const CAUSES: [CompileControlError; 3] = [

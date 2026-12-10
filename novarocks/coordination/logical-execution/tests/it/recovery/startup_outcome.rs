@@ -20,7 +20,7 @@
 use super::super::support::*;
 use super::contract::{RecoveryFixture, at, backend_failure, roster};
 use novarocks_coordination_types::AttemptIssueSettlement;
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 use novarocks_logical_execution::start::LogicalConclusion;
 use std::time::Duration;
 

@@ -19,7 +19,7 @@ use std::fmt;
 
 use super::limits::PlanLimits;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
     ControlResourceError, control_resource_add, control_resource_mul,
     owned_resources::vec::{VecPushGrowthFacts, boxed_slice_in, push_growth, reserve_for_push_in},
@@ -492,7 +492,7 @@ impl ValidationContext {
             if reserved.is_ok() {
                 work.step()?;
             }
-            novarocks_type_contract::owned_resources::copy::reserve_exit::<ControlResourceError>(
+            novarocks_scalar_types::owned_resources::copy::reserve_exit::<ControlResourceError>(
                 reserved, work,
             )?;
         }

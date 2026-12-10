@@ -18,7 +18,7 @@
 use std::fmt;
 
 use crate::AttemptActivationIdentity;
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 
 /// Exact result-demand withdrawal from the serialized frozen Task graph.
 /// This is a result prerequisite fact, not a Worker verdict or exit/grant proof.

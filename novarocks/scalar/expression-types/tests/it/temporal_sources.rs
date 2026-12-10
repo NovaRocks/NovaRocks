@@ -20,11 +20,11 @@ use novarocks_expression_types::{BoundFunction, ExprId, ExprKind, ExprNode, Valu
 use novarocks_expression_types::{
     TemporalSourceProjectionError as SourceError, temporal_source_definitions_observed as author,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, TemporalCastKind,
     TemporalSourceDefinitions, TemporalSourceFacts, TemporalSourceKind as Kind,
 };
-use novarocks_type_contract::{FunctionId, FunctionKind, FunctionOverloadId};
+use novarocks_scalar_types::{FunctionId, FunctionKind, FunctionOverloadId};
 use std::sync::Mutex;
 #[derive(Default)]
 struct Control {
@@ -66,7 +66,7 @@ fn cast(id: u32, child: u32, target: DataType) -> ExprNode {
         id,
         target.clone(),
         ExprKind::Cast {
-            cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+            cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
             expr: ExprId::new(child - 1),
             target,
         },
@@ -81,11 +81,11 @@ fn call(id: u32, identity: &str, child: u32, ty: DataType) -> ExprNode {
                 function_id: FunctionId::try_new(identity).unwrap(),
                 overload: FunctionOverloadId::try_new("fixture/exact-v1").unwrap(),
                 kind: FunctionKind::Scalar,
-                argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
-                    Box::from([novarocks_type_contract::FunctionArgumentType::Value(
+                argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from(
+                    [novarocks_scalar_types::FunctionArgumentType::Value(
                         ValueType::new(DataType::Int64, true),
-                    )]),
-                ),
+                    )],
+                )),
                 result_type: ValueType::new(ty, true),
                 legacy_metadata: None,
             },
@@ -158,7 +158,7 @@ fn physical_seconds_source_prunes_actual_unreachable_fallback_definitions() {
     let direct = run(&a, Kind::TimeToSec, &[3], &Control::default()).unwrap();
     assert_eq!(
         direct.facts.shape(),
-        novarocks_type_contract::TemporalSourceShape::SecondsDirect
+        novarocks_scalar_types::TemporalSourceShape::SecondsDirect
     );
     assert_eq!(direct.definitions.as_ref(), [ExprId::new(2)]);
     assert_eq!(
@@ -273,7 +273,7 @@ fn original_unsealed_unit_loans_temporal_sources_before_control_construction() {
         cast(3, 2, ts()),
     ]);
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     for node in &source {
         let id = draft

@@ -45,7 +45,7 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use arrow::array::ArrayRef;
-use novarocks_type_contract::{FunctionValueType, ValueTypeError, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeError, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{ops::Range, sync::Arc};
 

@@ -19,13 +19,13 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::ConstantValue;
+use novarocks_scalar_types::CompilePhase;
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
     SqlCompilation, SqlCompileControl, SqlCompileError, SqlCompileProgress,
     SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlNeedBatch, TableSequenceArgumentFact,
     TableSequenceArgumentNeed,
 };
-use novarocks_type_contract::CompilePhase;
 
 use crate::fixtures::{session, table_free_request};
 

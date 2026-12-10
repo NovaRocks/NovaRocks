@@ -17,7 +17,7 @@
 //! Immutable static order keys retain their actual construction lifetime.
 
 use super::FilterOrderKey;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };
@@ -118,7 +118,7 @@ impl From<Vec<FilterOrderKey>> for FilterOrderKeys {
 mod tests {
     use super::*;
     use crate::{FilterNullOrder, FilterSortDirection};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, FunctionValueType, ValueLogicalType, ValueSchemaCreationScope,
         ValueTypeStorageHold,
     };

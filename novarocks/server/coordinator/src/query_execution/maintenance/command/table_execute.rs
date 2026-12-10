@@ -43,6 +43,7 @@ use novarocks_query::{
     },
 };
 use novarocks_result_types::ClientPresentationFamily;
+use novarocks_scalar_types::PureCompileControl;
 use novarocks_spi::connector::{
     ConnectorColumnPosition, ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
     ConnectorExpireSnapshotsExecute, ConnectorInstanceId, ConnectorMaintenanceDuration,
@@ -51,7 +52,6 @@ use novarocks_spi::connector::{
 };
 use novarocks_sql_parser::{Span, ast::TrinoTableExecute};
 use novarocks_table_maintenance::MaintenanceTarget;
-use novarocks_type_contract::PureCompileControl;
 
 pub(crate) enum PreparedTableExecute {
     Action(Box<dyn GovernedStatementAction>),
@@ -467,7 +467,7 @@ fn project_property_unsets(
     let mut non_null_keys = Vec::with_capacity(keys.len());
     for key in keys {
         control
-            .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
+            .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
             .map_err(QueryServiceError::from_compile_control)?;
         non_null_keys.push(key.ok_or_else(|| {
             invalid_procedure_argument(source, key_span, "Keys must not contain NULL")

@@ -19,13 +19,14 @@ mod source_storage;
 
 use super::*;
 use bytes::Bytes;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::transaction::RuntimeLedger;
 use novarocks_control_runtime_core::{
     completion::ConsumerKind,
     identity::{ConsumerId, Generation},
 };
-use novarocks_execution_contract::{CreationContent, FrozenBytes};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{CreationContent, FrozenBytes};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn generation() -> Generation {

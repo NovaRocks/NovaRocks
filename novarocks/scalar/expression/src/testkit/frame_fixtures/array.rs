@@ -27,13 +27,13 @@ use arrow::{
     datatypes::{DataType, Field},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{ExprKind, ValueId};
 use novarocks_functions::{
     ConstantValue, EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
     PureEngineFunctionCatalog,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, ControlShape, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -156,7 +156,7 @@ fn invocation_program_with(
                 None,
                 source_type.clone(),
                 ExprKind::Cast {
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                     expr: data,
                     target: source_type.data_type().clone(),
                 },
@@ -180,7 +180,7 @@ fn invocation_program_with(
         let remainder = crate::testkit::claim_author::add_catalogue_predicate(
             &mut builder,
             &mut source_pools,
-            novarocks_type_contract::OperatorFunction::Modulo,
+            novarocks_scalar_types::OperatorFunction::Modulo,
             vec![one, tail],
         )
         .unwrap();
@@ -190,7 +190,7 @@ fn invocation_program_with(
                 None,
                 bool_ty.clone(),
                 ExprKind::Cast {
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                     expr: remainder,
                     target: DataType::Boolean,
                 },
@@ -238,7 +238,7 @@ fn invocation_program_with(
                     None,
                     flag_type.clone(),
                     ExprKind::Cast {
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
                         expr: tail,
                         target: DataType::Boolean,
                     },
@@ -319,7 +319,7 @@ fn invocation_program_with(
         let divided = crate::testkit::claim_author::add_catalogue_predicate(
             &mut builder,
             &mut source_pools,
-            novarocks_type_contract::OperatorFunction::Divide,
+            novarocks_scalar_types::OperatorFunction::Divide,
             vec![tail, zero],
         )
         .unwrap();

@@ -54,7 +54,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::ScopeError,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CredentialUpdate, ParticipationRef, operation::DomainFailureOutcome,
 };
 use novarocks_worker_decisions::{
@@ -1812,7 +1812,7 @@ impl ParticipationDomainInstance {
     }
     pub(crate) fn advance_on_host(
         &self,
-        update: &novarocks_execution_contract::operation::ParticipationDomainUpdate,
+        update: &novarocks_execution_types::operation::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection> {
         self.instance
             .as_ref()

@@ -17,7 +17,7 @@
 
 //! Public trait calls on the original NDV authors, not a replacement refiner.
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, EvaluationRegionId, ExpressionUseId,
     SemanticParameterId, SemanticParameterKey, SemanticParameterRef, SemanticParameters,
 };
@@ -87,8 +87,8 @@ impl Fixture {
         }
     }
     fn input(&self) -> CallEffectInput<'_> {
-        let context = novarocks_type_contract::RelationEffectContext::call(
-            novarocks_type_contract::RelationCallId::new(0),
+        let context = novarocks_scalar_types::RelationEffectContext::call(
+            novarocks_scalar_types::RelationCallId::new(0),
         );
         CallEffectInput {
             function_id: self.owner.binding_declaration().function_id(),
@@ -133,7 +133,7 @@ fn original_causes() -> [CompileControlError; 4] {
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
         CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         ),
     ]
 }
@@ -144,7 +144,7 @@ fn assert_original_control(actual: CompileControlError, original: &CompileContro
     if let (CompileControlError::Source(actual), CompileControlError::Source(original)) =
         (&actual, original)
     {
-        type Source = novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        type Source = novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         assert!(std::ptr::eq(
             actual.downcast_ref::<Source>().unwrap(),
             original.downcast_ref::<Source>().unwrap()

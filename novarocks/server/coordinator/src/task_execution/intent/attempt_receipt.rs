@@ -28,7 +28,7 @@ use novarocks_attempt::{
     operation::IngressRejection as PassiveIngress,
     start::PayloadRef,
 };
-use novarocks_execution_contract::{TaskOperationId, operation::OperationResult};
+use novarocks_execution_types::{TaskOperationId, operation::OperationResult};
 use novarocks_query::execution_error::ExecutionFailureSite;
 use std::sync::Arc;
 
@@ -204,7 +204,7 @@ mod tests {
     use super::*;
     use crate::task_execution::error::local_protocol_refusal;
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         OperationKind, OperationOutcome, SafeDetail,
         operation::{DomainFailureOutcome, OperationDomainFailure},
     };

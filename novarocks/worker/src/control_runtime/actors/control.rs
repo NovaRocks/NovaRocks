@@ -29,7 +29,7 @@ use novarocks_control_runtime_core::{
     identity::{ActionId, Generation, InputId, ScopeId, ScopedWorkRef, Tick},
     mailbox::InputEnvelope,
 };
-use novarocks_execution_contract::TaskOperationId;
+use novarocks_execution_types::TaskOperationId;
 use novarocks_worker_decisions::{
     control::{ControlCore, ControlEffect, ControlInput},
     creation::RequestReplyTag,
@@ -42,8 +42,8 @@ pub(crate) enum ControlMessage {
     ObserveTicket {
         work: ScopedWorkRef,
         request: RequestMetadata,
-        ticket: novarocks_execution_contract::AdmissionTicketId,
-        participation: novarocks_execution_contract::ParticipationRef,
+        ticket: novarocks_execution_types::AdmissionTicketId,
+        participation: novarocks_execution_types::ParticipationRef,
         preflight: bool,
     },
     Command {
@@ -138,13 +138,13 @@ impl Actor for ControlActor {
                 };
                 let (result, body) = if now.has_reached(request.deadline) {
                     let result = RequestResult::Outcome(
-                        novarocks_execution_contract::OperationOutcome::OperationTimedOut,
+                        novarocks_execution_types::OperationOutcome::OperationTimedOut,
                     );
                     (result, ControlReplyBody::Verdict(result))
                 } else {
                     (
                         RequestResult::Outcome(
-                            novarocks_execution_contract::OperationOutcome::Accepted,
+                            novarocks_execution_types::OperationOutcome::Accepted,
                         ),
                         if preflight {
                             ControlReplyBody::PreflightExpired(

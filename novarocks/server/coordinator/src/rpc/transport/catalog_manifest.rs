@@ -19,7 +19,7 @@
 
 use std::time::Instant;
 
-use novarocks_execution_contract::RuntimeEndpoint;
+use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
@@ -98,8 +98,8 @@ fn check_deadline(deadline: Instant) -> Result<std::time::Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::CatalogManifestRoot;
-    use novarocks_types::WorkerProcessId;
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::CatalogManifestRoot;
     use std::num::NonZeroUsize;
 
     #[test]

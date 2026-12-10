@@ -39,7 +39,7 @@ use novarocks_physical_plan::{
     PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
     PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
     SemanticParameters,
 };
@@ -304,7 +304,7 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
                     )
                     .unwrap(),
                 null_safe,
-                match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             })
         }
         Family::NestLoop { .. } => None,
@@ -325,7 +325,7 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
             let definition = novarocks_expression::testkit::add_catalogue_predicate(
                 builder.unit(JOIN).unwrap(),
                 &mut constants,
-                novarocks_type_contract::OperatorFunction::LessThan,
+                novarocks_scalar_types::OperatorFunction::LessThan,
                 vec![lhs, rhs],
             )
             .unwrap();
@@ -587,7 +587,7 @@ fn reference(program: &LocalProgram, (node, field): (ProgramNodeId, JoinField)) 
 fn slot_sources(
     program: &LocalProgram,
     selector: (ProgramNodeId, JoinField),
-) -> Vec<(novarocks_types::SlotId, ProgramChannelSite)> {
+) -> Vec<(novarocks_local_program::SlotId, ProgramChannelSite)> {
     let (node, field) = selector;
     let root_ref = reference(program, selector);
     let unit = program.unit(root_ref.unit).unwrap();
@@ -1042,9 +1042,9 @@ fn nested_loop_kinds_lower_with_scope_predicates_and_singleton_mirroring() {
             assert_eq!(
                 root.demand,
                 if matches!(physical, JoinKind::NullAwareLeftAnti | JoinKind::LeftMark) {
-                    novarocks_type_contract::EvaluationDemand::Value
+                    novarocks_scalar_types::EvaluationDemand::Value
                 } else {
-                    novarocks_type_contract::EvaluationDemand::TruthOnly
+                    novarocks_scalar_types::EvaluationDemand::TruthOnly
                 }
             );
             let reads = slot_sources(&program, site(join, JoinField::Predicate));
@@ -1255,7 +1255,7 @@ fn hash_left_mark_lowers_canonical_keys_and_nullable_mark_without_build_output()
                     .unwrap()
                     .demand
             },
-            novarocks_type_contract::EvaluationDemand::Value
+            novarocks_scalar_types::EvaluationDemand::Value
         );
     }
 }

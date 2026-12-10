@@ -20,7 +20,7 @@ use arrow::{
     array::{Array, ArrayRef, StringArray},
     datatypes::DataType,
 };
-use novarocks_constant_contract::ConstantPoolId;
+use novarocks_constant_types::ConstantPoolId;
 use novarocks_expression::{
     EvaluationInput, ExprEvaluationFailure,
     testkit::{
@@ -33,7 +33,7 @@ use novarocks_functions::{
     ConstantValue, FunctionArgument, KernelEvaluationControl, KernelFailure,
     ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::{CompilePhase, ControlShape, FunctionValueType};
+use novarocks_scalar_types::{CompilePhase, ControlShape, FunctionValueType};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

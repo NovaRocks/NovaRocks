@@ -214,7 +214,7 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::sync::Arc;
 
-    use novarocks_types::ClusterRole;
+    use novarocks_cluster_types::ClusterRole;
 
     use super::{RouteAdmission, RouteTarget, preflight_route, route_for_lease};
     use crate::catalog_config::{

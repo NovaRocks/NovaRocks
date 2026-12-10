@@ -23,7 +23,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef, Decimal128Array, Float64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, EvaluationDemand, EvaluationRegionId, ExpressionUseId, SemanticParameters,
     ValueLogicalType,
 };
@@ -76,8 +76,8 @@ fn owner() -> ValueConversionOwner {
     let (declaration, resolver) = value_conversion::definition_parts().unwrap();
     ValueConversionOwner::new(declaration, resolver).unwrap()
 }
-fn context() -> novarocks_type_contract::ExpressionEffectContext {
-    novarocks_type_contract::ExpressionEffectContext {
+fn context() -> novarocks_scalar_types::ExpressionEffectContext {
+    novarocks_scalar_types::ExpressionEffectContext {
         use_id: ExpressionUseId::new(811),
         region: EvaluationRegionId::new(812),
         demand: EvaluationDemand::Value,
@@ -233,7 +233,7 @@ fn common_family_effects_are_real_may_raise_under_every_frozen_decimal_policy() 
         );
         assert_eq!(
             prepared.contract().effects().null_behavior,
-            novarocks_type_contract::FunctionNullBehavior::Strict
+            novarocks_scalar_types::FunctionNullBehavior::Strict
         );
         let source: ArrayRef = Arc::new(
             Decimal128Array::from(vec![10_i128.pow(37), 1])
@@ -490,7 +490,7 @@ fn common_list_type(leaf: DataType, leaf_nullable: bool, root_nullable: bool) ->
 fn common_varchar_view_width_widening_prepares_replays_and_preserves_rows() {
     use arrow_array::{ListArray, StringViewArray};
     use arrow_buffer::{NullBuffer, OffsetBuffer};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime, list_value_type_with_construction,
     };
@@ -668,7 +668,7 @@ fn common_recursive_lists_keep_required_roots_parent_null_empty_and_null_child()
 fn common_nested_timestamp_precision_widening_keeps_values_and_nulls() {
     use arrow_array::{ListArray, TimestampMicrosecondArray};
     use arrow_buffer::{NullBuffer, OffsetBuffer};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalPrecision, TemporalType, TemporalValue, ValueKind, ValueLayout, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -916,7 +916,7 @@ fn common_unknown_lift_and_list_unknown_identity_do_not_grant_scalar_unknown_ide
 }
 
 fn common_materialized_layout(ty: &FunctionValueType) -> FunctionValueType {
-    use novarocks_type_contract::{ExecutionValueTypeError, ValueLayout, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ExecutionValueTypeError, ValueLayout, ValueTypeStorageLifetime};
     fn build(data: &DataType) -> ValueLayout {
         let storage = ValueTypeStorageLifetime::pure();
         if let DataType::List(field) = data {
@@ -930,7 +930,7 @@ fn common_materialized_layout(ty: &FunctionValueType) -> FunctionValueType {
 
 #[test]
 fn common_retained_projection_requests_match_actual_creator_in_both_cache_shapes() {
-    use novarocks_type_contract::{ValueConstructionRequest, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueConstructionRequest, ValueTypeStorageLifetime};
     use std::{alloc::Layout, convert::Infallible};
     // Raw provider annotations are not part of canonical FVT. Keep this
     // source declaration independent instead of asserting raw tags on FVT.

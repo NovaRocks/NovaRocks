@@ -20,7 +20,7 @@ use novarocks_json_value_format::{
     ARRAY, INDEX_ARRAY, INDEX_OBJECT, NULL, OBJECT, PRESENTED_NUMBER, SCALAR,
     container_is_object as container_kind, exact_item, read_length, root_item, split_item,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     PICOS_PER_SECOND, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey,
 };
 

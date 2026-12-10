@@ -61,7 +61,7 @@ use novarocks_control_runtime_core::{
     scope::{ScopeError, WorkKind},
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use novarocks_resource_contract::{ExistingOwnerRetentionPin, RetentionPinError};
 use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
@@ -936,7 +936,7 @@ impl AdmissionSource {
 mod tests {
     use super::*;
     use crate::task_execution::error::CapacityBound;
-    use novarocks_execution_contract::{OperationEnvelope, OperationKind, TaskOperationId};
+    use novarocks_execution_types::{OperationEnvelope, OperationKind, TaskOperationId};
     use novarocks_task_codec::{TransportBudget, TransportMessageLimits};
 
     fn operation(queued_bytes: usize) -> OperationIntent {

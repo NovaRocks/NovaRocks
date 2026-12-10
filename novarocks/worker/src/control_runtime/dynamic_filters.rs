@@ -38,8 +38,8 @@ use novarocks_control_runtime_core::{
     completion::Consumption,
     identity::{ActorId, ConsumerId, Generation, InputId, ScopeId, SlotId, WorkId},
 };
-use novarocks_execution_contract::task_execution::domain::CodecOwnedContent;
-use novarocks_execution_contract::{DomainVersion, TaskIdentity};
+use novarocks_execution_types::task_execution::domain::CodecOwnedContent;
+use novarocks_execution_types::{DomainVersion, TaskIdentity};
 use novarocks_worker_decisions::creation::PayloadId;
 use novarocks_worker_decisions::participation::ParticipationInput;
 use std::{

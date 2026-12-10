@@ -18,10 +18,10 @@
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::ExprKind;
 use novarocks_physical_plan::{HashJoinCondition, NodeKind};
+use novarocks_scalar_types::{JoinKeyMatch, OperatorFunction, TrinoCastMode};
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
 use novarocks_sql_testkit::{sql_source, try_sql_source_with_declared_fields};
-use novarocks_type_contract::{JoinKeyMatch, OperatorFunction, TrinoCastMode};
 
 use super::fixtures::expression_sources;
 

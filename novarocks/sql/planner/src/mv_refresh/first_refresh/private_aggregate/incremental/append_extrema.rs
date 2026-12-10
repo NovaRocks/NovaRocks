@@ -87,9 +87,9 @@ pub(super) fn bind_exact_source(
     occurrence: SqlMvRelationOccurrenceId,
     control: &dyn PureCompileControl,
 ) -> Result<(), SqlCompileError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     loop {
         work.step()?;

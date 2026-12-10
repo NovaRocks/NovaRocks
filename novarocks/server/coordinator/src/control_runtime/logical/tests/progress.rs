@@ -27,7 +27,7 @@ use novarocks_coordination_types::{
     ExecutionFailureSite, QueryFailureReason,
     logical_port::{AttemptTerminal, AttemptToLogicalBody, LogicalToAttemptBody},
 };
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_logical_execution::effect::{ConsumerEffect, LogicalEffectBody};
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 

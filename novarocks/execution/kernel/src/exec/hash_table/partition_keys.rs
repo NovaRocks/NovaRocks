@@ -30,7 +30,7 @@ use arrow::array::{
     TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, KeyRelation, PartitionHashAlgorithm, ValueLogicalType,
     ValueTypeStorageLifetime,
 };
@@ -200,7 +200,7 @@ fn original_failure(error: ValueFailure<ExecutionFailure>) -> ExecutionFailure {
 fn request<T>(owner: &dyn InputConstructionOwner, count: usize) -> ExecutionResult<()> {
     owner.request(Layout::array::<T>(count).map_err(|_| {
         ConstructionFailure::from(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )
     })?)?;
     Ok(())
@@ -628,7 +628,7 @@ fn normalize_nested_selected(
             .observe_opaque_upper_bound(bytes)
             .map_err(ExecutionFailure::from)
     };
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
         owner.storage_lifetime(),
         &mut request,
         &mut opaque,
@@ -1418,7 +1418,7 @@ pub(crate) fn require_non_null_keys(
 #[cfg(test)]
 pub(crate) fn typed_encoded_tuple_fixture(
     names: &[&str],
-    slots: &[novarocks_types::SlotId],
+    slots: &[novarocks_local_program::SlotId],
     types: &[FunctionValueType],
     columns: Vec<ArrayRef>,
     rows: usize,
@@ -1480,7 +1480,7 @@ pub(crate) fn typed_encoded_tuple_fixture(
 #[cfg(test)]
 pub(crate) fn variant_partition_fixture() -> (ArrayRef, FunctionValueType) {
     use arrow::array::LargeBinaryArray;
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
 
     fn serialized(value: &[u8]) -> Vec<u8> {
         let mut framed = ((3 + value.len()) as u32).to_le_bytes().to_vec();
@@ -1542,7 +1542,7 @@ mod tests {
     }
     #[test]
     fn both_variant_placement_levels_share_exact_typed_keys() {
-        use novarocks_type_contract::PartitionHashDomain;
+        use novarocks_scalar_types::PartitionHashDomain;
 
         let (array, ty) = variant_partition_fixture();
         let owner = owner();
@@ -2031,7 +2031,7 @@ mod tests {
     #[test]
     fn hash_preparation_keeps_original_source_funding_until_operation_ends() {
         use arrow::{datatypes::Schema, record_batch::RecordBatch};
-        use novarocks_types::SlotId;
+        use novarocks_local_program::SlotId;
         let schema = Arc::new(Schema::new(vec![Field::new("key", DataType::Utf8, false)]));
         let mut source = crate::exec::chunk::typed_fixture::chunk(
             RecordBatch::try_new(

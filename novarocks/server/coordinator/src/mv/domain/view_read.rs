@@ -50,7 +50,7 @@ use super::rewrite_prep::{bind_publication_snapshot, is_statement_control_failur
 /// One physical child read recorded by a parent's publication.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct MvHistoricalRead {
-    pub(crate) identity: novarocks_types::naming::TableIdentity,
+    pub(crate) identity: novarocks_catalog_types::naming::TableIdentity,
     pub(crate) view_uuid: [u8; 16],
     pub(crate) view_version_id: i32,
     pub(crate) storage_object: ConnectorTableObjectId,
@@ -76,7 +76,7 @@ pub(crate) struct MvReadSource {
     pub(crate) binding: novarocks_sql::binding::SqlTableBindingId,
     pub(crate) from: ConnectorExactSemanticRevision,
     pub(crate) current: ConnectorExactSemanticRevision,
-    pub(crate) public_alias: Option<novarocks_types::naming::TableIdentity>,
+    pub(crate) public_alias: Option<novarocks_catalog_types::naming::TableIdentity>,
     pub(crate) same_content: bool,
 }
 
@@ -88,7 +88,7 @@ pub(crate) struct QualifiedMvStorageRead {
     pub(crate) revision: ConnectorExactSemanticRevision,
     pub(crate) sources: BTreeMap<u32, MvReadSource>,
     pub(crate) freshness: MvReadFreshness,
-    pub(crate) definition_relations: Vec<novarocks_types::naming::TableIdentity>,
+    pub(crate) definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
     original: ConnectorTableMetadata,
     view: ConnectorQueryViewMaterialization,
 }
@@ -389,7 +389,7 @@ impl MvStorageReadCandidate {
     pub(crate) fn historical_children(
         &self,
     ) -> Result<
-        std::collections::HashMap<novarocks_types::naming::TableIdentity, MvHistoricalRead>,
+        std::collections::HashMap<novarocks_catalog_types::naming::TableIdentity, MvHistoricalRead>,
         SqlCompileError,
     > {
         let Some(publication) = self.current.servable_publication() else {
@@ -434,7 +434,7 @@ impl MvStorageReadCandidate {
                     "Nested MV publication has no supported public namespace".into(),
                 ));
             };
-            let identity = novarocks_types::naming::TableIdentity::new(
+            let identity = novarocks_catalog_types::naming::TableIdentity::new(
                 &source.catalog,
                 namespace,
                 &source.name,
@@ -609,7 +609,7 @@ impl MvStorageReadCandidate {
         bindings: &QueryTableBindingStore,
         captured: Option<SqlTableBindingId>,
         sources: BTreeMap<u32, MvReadSource>,
-        definition_relations: Vec<novarocks_types::naming::TableIdentity>,
+        definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
         context: ConnectorRequestContext,
     ) -> Result<QualifiedMvStorageRead, SqlCompileError> {
         let planning = self.planning_pin();

@@ -28,14 +28,14 @@ use novarocks_query::{
     sql::trino_admission::{TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource},
 };
 use novarocks_result_types::{ClientPresentationFamily, RenderType, TrinoJsonFacts};
+use novarocks_scalar_types::{
+    CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
+    ValueTypeStorageLifetime,
+};
 use novarocks_spi::connector::ConnectorIoAdmissionPort;
 use novarocks_sql::compiler::{
     ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
     SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
-};
-use novarocks_type_contract::{
-    CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
-    ValueTypeStorageLifetime,
 };
 use std::{
     alloc::Layout,
@@ -49,7 +49,7 @@ impl CoordinatorQuerySession {
         description: TrinoDescriptionAction,
         parameters: Option<Arc<SqlPreparedParameters>>,
         statement_started_at: std::time::SystemTime,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<QuerySessionStatement, QueryServiceError> {
         let parameters =
             parameters.ok_or_else(|| internal_error("Description has no parameter declaration"))?;
@@ -1029,7 +1029,7 @@ mod tests {
         let number = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
-            novarocks_type_contract::ValueLogicalType::Number,
+            novarocks_scalar_types::ValueLogicalType::Number,
         )
         .unwrap();
         let storage = ValueTypeStorageLifetime::pure();

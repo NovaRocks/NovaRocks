@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow_schema::DataType;
 use novarocks_expression_types::{BoundExprSet, RootScope};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, ControlShape, EvaluationDemand,
     FunctionArgumentType, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionKind, FunctionNullBehavior, FunctionVolatility,
@@ -70,7 +70,7 @@ pub(super) fn validate_guarantees_observed(
     limits: PlanLimits,
     ceilings: Option<PropertyProofProjectionLimits>,
     caller: Option<(
-        &mut novarocks_type_contract::ControlResourceCounter,
+        &mut novarocks_scalar_types::ControlResourceCounter,
         &mut super::properties::PropertyResourceAdmission<'_>,
     )>,
     work: &mut CompileCheckpoints<'_>,

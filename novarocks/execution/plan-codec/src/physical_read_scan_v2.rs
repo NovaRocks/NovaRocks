@@ -38,8 +38,8 @@ use novarocks_connector_contract as c;
 use novarocks_physical_plan::NodeId;
 use novarocks_proto::{connector_read as cv, physical_package_v2 as w};
 use novarocks_proto_codec::{FieldPath, ProtocolError, connector_read as codec};
-use novarocks_type_contract::ValueSchemaCreation;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::ValueSchemaCreation;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, collections::BTreeMap, convert::Infallible, fmt, sync::Arc};
 
 type E = ReadScanCodecError;
@@ -59,7 +59,7 @@ pub enum ReadScanCodecError {
     Node(NodeCodecError),
     SourceModel(&'static str),
     InvalidShape(&'static str),
-    ConstructionResource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    ConstructionResource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     InvalidSourceSchema(crate::physical_public_source_schema_v2::PublicSourceSchemaCodecError),
 }
 impl fmt::Display for E {
@@ -114,8 +114,8 @@ impl From<crate::physical_public_source_schema_v2::PublicSourceSchemaCodecError>
         }
     }
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError> for E {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError> for E {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::ConstructionResource(error)
     }
 }
@@ -187,7 +187,7 @@ fn layout<T>(n: usize) -> Result<Layout, E> {
     Layout::array::<T>(n).map_err(|_| E::Control(CompileControlError::ResourceExhausted))
 }
 fn arc_layout(payload: Layout) -> Result<Layout, E> {
-    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
     arc_layout(payload).map_err(|e| match e {
         LayoutResourceError::SourceModel => {
             E::SourceModel("read Arc source profile is unsupported")
@@ -1443,7 +1443,7 @@ fn decode_public_source(
     Ok((source, metadata_kind))
 }
 fn same_control(
-    actual: &dyn novarocks_type_contract::PureCompileControl,
+    actual: &dyn novarocks_scalar_types::PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
     observed(
@@ -2137,7 +2137,7 @@ fn decode_read_scans_core<H>(
                 .into());
             }
             let count = schema.fields().len();
-            let bindings_layout = layout::<novarocks_type_contract::FunctionValueType>(count)?;
+            let bindings_layout = layout::<novarocks_scalar_types::FunctionValueType>(count)?;
             request_read_layout(&mut creation, bindings_layout)?;
             let mut bindings = reserve(count, work)?;
             for ordinal in 0..count {
@@ -2160,7 +2160,7 @@ fn decode_read_scans_core<H>(
             }
             request_read_layout(
                 &mut creation,
-                novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+                novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
                     arrow::datatypes::Schema,
                 >())
                 .map_err(|_| E::Control(CompileControlError::ResourceExhausted))?,
@@ -2190,7 +2190,7 @@ fn decode_read_scans_core<H>(
                     while remaining != 0 {
                         let quantum = remaining.min(256) as u32;
                         work.control().checkpoint(
-                            novarocks_type_contract::CompilePhase::ProviderValidation,
+                            novarocks_scalar_types::CompilePhase::ProviderValidation,
                             quantum,
                         )?;
                         remaining -= quantum as usize;
@@ -2264,7 +2264,7 @@ read_projection_error!(
     ProviderBindingCodecError,
     ConnectorPayloadCodecError,
     codec::DomainCodecError,
-    novarocks_type_contract::owned_resources::layout::LayoutResourceError
+    novarocks_scalar_types::owned_resources::layout::LayoutResourceError
 );
 
 /// None is the explicit pure reconstruction API, not an allocation grant.

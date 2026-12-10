@@ -24,7 +24,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionBindingSelection,
     FunctionResultType,
 };
-use novarocks_type_contract::{FunctionArgumentType, FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{FunctionArgumentType, FunctionValueType, PureCompileControl};
 use std::sync::Arc;
 
 pub(crate) fn canonical_scalar_request_observed(
@@ -54,10 +54,10 @@ pub(crate) fn canonical_scalar_request_observed(
 #[derive(Clone, Debug)]
 pub(crate) struct CarrierStep {
     target: FunctionValueType,
-    cast_mode: novarocks_type_contract::TrinoCastMode,
+    cast_mode: novarocks_scalar_types::TrinoCastMode,
 }
 impl CarrierStep {
-    pub(crate) fn cast_mode(&self) -> novarocks_type_contract::TrinoCastMode {
+    pub(crate) fn cast_mode(&self) -> novarocks_scalar_types::TrinoCastMode {
         self.cast_mode
     }
     pub(crate) fn target(&self) -> &FunctionValueType {
@@ -81,11 +81,11 @@ pub(crate) fn plan_conversion(
     functions: Option<&dyn SqlFunctionCatalog>,
     source: &FunctionValueType,
     target: &FunctionValueType,
-    cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+    cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
     control: &dyn PureCompileControl,
 ) -> Result<PlannedConversion, FunctionBindingError> {
     if let Some(cast_mode) = cast_mode {
-        control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+        control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
         return Ok(PlannedConversion::Carrier(CarrierStep {
             target: target.clone(),
             cast_mode,
@@ -94,8 +94,8 @@ pub(crate) fn plan_conversion(
     if source == target {
         return Ok(PlannedConversion::Identity);
     }
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
-    let intermediate = if novarocks_type_contract::is_null_list_to_json_cast(source, target) {
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
+    let intermediate = if novarocks_scalar_types::is_null_list_to_json_cast(source, target) {
         None
     } else {
         novarocks_functions::builtin::value_conversion::conversion_intermediate_type(source, target)
@@ -103,9 +103,9 @@ pub(crate) fn plan_conversion(
                 FunctionBindingError::InvalidBinding("invalid value conversion domain".into())
             })?
     };
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let step = || CarrierStep {
-        cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
         target: target.clone(),
     };
     let Some(intermediate) = intermediate else {
@@ -117,7 +117,7 @@ pub(crate) fn plan_conversion(
     };
     let functions = functions.ok_or(FunctionBindingError::MissingBindingDeclaration)?;
     let binding = functions.resolve_value_conversion_binding(&argument, &intermediate, control)?;
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
         return Err(FunctionBindingError::InvalidBinding(
             "value conversion owner selected a relation result".into(),
@@ -141,8 +141,8 @@ pub(crate) fn plan_conversion(
 pub(crate) fn comparison_type(
     left: &FunctionValueType,
     right: &FunctionValueType,
-) -> Result<FunctionValueType, novarocks_type_contract::ComparisonCoercionFailure> {
-    novarocks_type_contract::wider_comparison_value_type(left, right)
+) -> Result<FunctionValueType, novarocks_scalar_types::ComparisonCoercionFailure> {
+    novarocks_scalar_types::wider_comparison_value_type(left, right)
 }
 pub(crate) fn comparison_target(
     common: &FunctionValueType,

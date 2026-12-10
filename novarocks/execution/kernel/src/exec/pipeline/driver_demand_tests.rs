@@ -36,10 +36,10 @@ use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 use arrow::array::{Array, ArrayRef, DictionaryArray, Int32Array};
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_type_contract::{
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::{
     TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
-use novarocks_types::SlotId;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};

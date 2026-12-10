@@ -1,11 +1,11 @@
 //! Actual admitted context ownership probes; no FE factory or resource grant is fabricated.
+use novarocks_cluster_types::ClusterRole;
 use novarocks_query::{
     admitted_query_context::{RequestAdmission, RequestContext, StatementAdmissionContext},
     api::WorkerTopologySnapshot,
     cancellation::QueryCancellationSource,
 };
 use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
-use novarocks_types::ClusterRole;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

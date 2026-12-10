@@ -22,15 +22,15 @@ use arrow::datatypes::DataType;
 use novarocks_expression_types::{ExprKind, ExprNode};
 use novarocks_functions::FunctionResultType;
 use novarocks_physical_plan::{Fragment, PhysicalNode};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
+};
 use novarocks_sql::binding::SqlResultConstraintOrigin;
 use novarocks_sql::compiler::{
     SqlAuthoredPhysicalPlan, SqlCallDependencyProvenance, SqlCallDependencySite, SqlCompileControl,
     SqlExpressionCallKind, SqlSourceJournalError,
 };
 use novarocks_sql_testkit::sql_fixture_constant_policy;
-use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
-};
 use std::sync::{Arc, Mutex};
 
 fn exact(sql: &str) -> SqlAuthoredPhysicalPlan {
@@ -209,7 +209,7 @@ fn sql_call_dependency_loan_empty_array_keeps_unknown_source_and_outer_json_targ
         else {
             unreachable!()
         };
-        assert_eq!(*cast_mode, novarocks_type_contract::TrinoCastMode::Explicit);
+        assert_eq!(*cast_mode, novarocks_scalar_types::TrinoCastMode::Explicit);
         assert_eq!(target, cast.ty.data_type());
         let DataType::List(item) = cast.ty.data_type() else {
             panic!("outer complete JSON target")
@@ -221,7 +221,7 @@ fn sql_call_dependency_loan_empty_array_keeps_unknown_source_and_outer_json_targ
         assert_eq!(child.logical_type(), ValueLogicalType::Json);
         assert!(matches!(
             child.value_type().kind(),
-            novarocks_type_contract::ValueKind::Nominal(ValueLogicalType::Json)
+            novarocks_scalar_types::ValueKind::Nominal(ValueLogicalType::Json)
         ));
         assert_eq!(child.data_type(), item.data_type());
         assert_eq!(child.nullable(), item.is_nullable());

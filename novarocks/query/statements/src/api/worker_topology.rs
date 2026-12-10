@@ -22,11 +22,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use novarocks_execution_contract::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{
     AdmissionEpochCapability, CatalogManagementMode, RuntimeEndpoint, VerifiedCatalogManifest,
     WorkerProcessDescriptor, WorkerReportedState,
 };
-use novarocks_types::WorkerProcessId;
 
 /// Coordinator-owned topology and backend-management boundary consumed by core.
 ///
@@ -507,13 +507,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::{LiveWorkerTarget, WorkerTopologyError, WorkerTopologySnapshot};
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_connector_contract::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionEpochCapability, CatalogManagementMode, CatalogManifest,
         CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader,
         CatalogManifestRoot, RuntimeEndpoint, VerifiedCatalogManifest, WorkerProcessDescriptor,
     };
-    use novarocks_types::WorkerProcessId;
 
     fn admission_epoch() -> AdmissionEpochCapability {
         AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("nonzero epoch")
@@ -529,10 +529,9 @@ mod tests {
                 .expect("valid control endpoint"),
             "test-deployment",
             "test-build",
-            novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
-                .unwrap(),
+            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             4096,
-            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("valid descriptor")
     }

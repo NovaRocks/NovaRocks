@@ -32,7 +32,7 @@ use novarocks_functions::{
         CopyConstructionError, copy_nested_values_construction, preflight_empty_construction,
     },
 };
-use novarocks_type_contract::{FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ByteLayout, ValueViolation,
     build::{ValueBuilder, WriteFailure},

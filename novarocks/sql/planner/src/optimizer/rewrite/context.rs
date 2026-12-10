@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 use crate::column_id::ColumnRefFactory;
 use crate::compiler::SqlCompileError;
@@ -68,7 +68,7 @@ pub(crate) struct RewriteContext<'a> {
     consumer: RewriteConsumer,
     disabled_rules: HashSet<String>,
     session_settings: SessionOptimizerSettings,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     policy: RewritePolicy,
     trace: RewriteTrace,
     extension: Option<Arc<dyn Any + Send + Sync>>,
@@ -91,7 +91,7 @@ impl<'a> RewriteContext<'a> {
     pub(crate) fn new(
         consumer: RewriteConsumer,
         session_settings: SessionOptimizerSettings,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
         control: &'a dyn PureCompileControl,
     ) -> Self {
         Self {
@@ -118,7 +118,7 @@ impl<'a> RewriteContext<'a> {
 
     pub(crate) fn for_query_with_settings(
         session_settings: SessionOptimizerSettings,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
         control: &'a dyn PureCompileControl,
     ) -> Self {
         Self::new(
@@ -131,7 +131,7 @@ impl<'a> RewriteContext<'a> {
 
     pub(crate) fn for_mv_refresh_with_settings(
         session_settings: SessionOptimizerSettings,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
         control: &'a dyn PureCompileControl,
     ) -> Self {
         let mut ctx = Self::new(
@@ -151,7 +151,7 @@ impl<'a> RewriteContext<'a> {
                 disabled_rules: disabled_rules.into_iter().collect(),
                 ..Default::default()
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             unbounded_rewrite_test_control(),
         )
     }
@@ -163,7 +163,7 @@ impl<'a> RewriteContext<'a> {
                 disabled_rules: disabled_rules.into_iter().collect(),
                 ..Default::default()
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             unbounded_rewrite_test_control(),
         )
     }
@@ -192,7 +192,7 @@ impl<'a> RewriteContext<'a> {
         &self.session_settings
     }
 
-    pub(crate) fn decimal_overflow_policy(&self) -> novarocks_type_contract::DecimalOverflowPolicy {
+    pub(crate) fn decimal_overflow_policy(&self) -> novarocks_scalar_types::DecimalOverflowPolicy {
         self.decimal_overflow_policy
     }
 
@@ -448,7 +448,7 @@ mod tests {
         let control = crate::compiler::SqlCompileControl::unbounded();
         let mut ctx = RewriteContext::for_query_with_settings(
             Default::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             &control,
         );
         ctx.set_deadline(Instant::now() - std::time::Duration::from_millis(1));

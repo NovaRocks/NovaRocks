@@ -39,7 +39,7 @@ use novarocks_control_runtime::{
     transaction::{RuntimeError, ScopeHandle},
 };
 use novarocks_control_runtime_core::identity::{Generation, InputId, ScopeId, ScopedWorkRef};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdvanceParticipationDomain, DomainProgression, ParticipationDomainUpdate, ParticipationRef,
     TaskConclusionProposal, TaskDescriptor, TaskDomainUpdate, TaskFailurePhase, TaskIdentity,
     TaskOperationId, UpdateTask,
@@ -1119,12 +1119,12 @@ impl DomainHostJob {
                     // Host application or queued depth is fabricated here.
                     return Ok(Some(ParticipationInput::TaskUpdateApplied { request: *request, task: *task,
                         result: Err(DomainRefusal {
-                            outcome: novarocks_execution_contract::operation::DomainFailureOutcome::InvalidStateOrRequest,
-                            failure: novarocks_execution_contract::operation::OperationDomainFailure::new(
-                                novarocks_execution_contract::failure::FailureFact::new(
-                                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                            outcome: novarocks_execution_types::operation::DomainFailureOutcome::InvalidStateOrRequest,
+                            failure: novarocks_execution_types::operation::OperationDomainFailure::new(
+                                novarocks_execution_types::failure::FailureFact::new(
+                                    novarocks_execution_types::failure::FailureClass::Invariant,
                                     crate::failure_reason::WorkerFailureReason::DomainAfterSeal.reason()),
-                                novarocks_execution_contract::SafeDetail::truncating("the original Task ended before domain installation")),
+                                novarocks_execution_types::SafeDetail::truncating("the original Task ended before domain installation")),
                         }) }));
                 };
                 let result = match apply_planned_task_domain_updates(
@@ -1204,7 +1204,7 @@ impl DomainHostJob {
                             Ok(())
                         }
                         Err(rejection) => {
-                            let refusal = DomainRefusal { outcome: novarocks_execution_contract::operation::DomainFailureOutcome::InvalidStateOrRequest,
+                            let refusal = DomainRefusal { outcome: novarocks_execution_types::operation::DomainFailureOutcome::InvalidStateOrRequest,
                                 failure: rejection.operation_failure() };
                             // Foreign refusal/source destruction is this
                             // actual host body's responsibility.

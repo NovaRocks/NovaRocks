@@ -503,7 +503,7 @@ impl<R: Send + 'static> BoundedWorkerOwner<R> {
                 // process sizes its runtime workers deliberately, and one
                 // spawned outside that runtime has to be sized the same way or
                 // it aborts where the others would not.
-                .stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
+                .stack_size(super::WORKER_STACK_SIZE_BYTES)
                 .spawn(move || run_worker(worker_shared))
             {
                 Ok(worker) => {

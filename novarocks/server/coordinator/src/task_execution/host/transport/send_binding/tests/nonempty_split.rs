@@ -36,18 +36,19 @@ use novarocks_attempt::{
     split_delivery::{self, SplitDeliverySettlement},
     start::{FrozenCreation, FrozenTask, FrozenTaskGraph},
 };
+use novarocks_cluster_types::UniqueId;
 use novarocks_control_runtime::transaction::RuntimeLedger;
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
     identity::{ConsumerId, Generation},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DomainProgression, PlanNodeId, PlanNodeSplitReceipt, SplitSequence, SplitWatermark,
     TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
 };
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_spi::connector::{self as spi, read_stack as read};
-use novarocks_types::{StageId, TaskId, UniqueId};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Column;
@@ -417,7 +418,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             assert_eq!(same.envelope().operation_id(), operation);
             let accepted = split_delivery::settle(&reply(OperationReplyResult::Worker(
                 OperationResult::Verdict {
-                    outcome: novarocks_execution_contract::OperationOutcome::Accepted,
+                    outcome: novarocks_execution_types::OperationOutcome::Accepted,
                     detail: None,
                     acknowledgement: Some(novarocks_attempt::input::AckPayload::Update(
                         UpdateTaskReceipt::new(

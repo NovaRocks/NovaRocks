@@ -21,7 +21,7 @@
 use crate::builtin::catalogue::builtin_engine_function_catalog;
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters, ValueLogicalType,
@@ -60,8 +60,8 @@ fn prepare(
         .resolve_bound_trusted(name, FunctionKind::Aggregate, request, &Control)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     );
     let parameters = SemanticParameters::default();
     let uses = [

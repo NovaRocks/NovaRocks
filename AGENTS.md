@@ -193,9 +193,9 @@ SQL client
   Keep generated DTO decode at the adapter boundary; do not move it into
   Worker or recreate a Backend facade.
 
-- `novarocks/execution/kernel/src/**` and `novarocks/execution-contract/src/**`
+- `novarocks/execution/kernel/src/**` and `novarocks/execution/types/src/**`
   Carrier-neutral execution, query lifecycle contracts, and runtime
-  kernels shared by FE and BE application owners. `execution-contract` owns the
+  kernels shared by FE and BE application owners. `execution-types` owns the
   identities and contracts both roles must agree on; `execution` owns the
   runtime that runs under them.
 
@@ -297,7 +297,7 @@ SQL client
   `novarocks/maintenance/mv/src/process_runtime.rs` 管理本进程的目标就绪与发布归属。
   已验证范围、既有失败、能力限制与正式准入资格分别核对。
 
-- `novarocks/type-contract/src/canonical_fact.rs` 提供版本化事实的规范编码；
+- `novarocks/scalar/types/src/canonical_fact.rs` 提供版本化事实的规范编码；
   `novarocks/spi/src/connector/source_type.rs` 保留 Provider 的结构化源类型。
   `novarocks/server/coordinator/src/mv/domain/persistence/source_bindings.rs` 汇合原语句的
   SQL occurrence、视图依赖和 Provider 观察；Iceberg 在 `storage_inspector/storage_mapping.rs`
@@ -397,7 +397,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0245](docs/adr/ADR-0245-scalar-typing-finalizes-the-original-overload.md)。
   CAST/TRY_CAST 的转换语境和 TRY 的错误作用域见 [ADR-0252](docs/adr/ADR-0252-trino-casts-and-row-error-scopes.md)。
 
-- `novarocks/type-contract/src/operator_function.rs` 冻结已迁入运算符的函数身份，Functions 保管隐藏定义、
+- `novarocks/scalar/types/src/operator_function.rs` 冻结已迁入运算符的函数身份，Functions 保管隐藏定义、
   准确重载效应与整批 kernel。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
   取负沿普通调用参与折叠，错误行保留原式。迁移规则见 [ADR-0244](docs/adr/ADR-0244-operators-are-identified-catalogue-functions.md)，
   遗留面见 [表达式层遗留面](docs/guides/development/expression-layer-legacy.md)。
@@ -633,7 +633,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `GET /novarocks/v1/workers` 提供；旧 SHOW 与作业列表已退出语句集合，见 ADR-0232。
   元数据列举与任务传输的固定额度退役范围见 ADR-0227；Joint 只记责，不提供回复总字节容量。
 
-- `novarocks/types/src/{naming,schema}.rs`
+- `novarocks/catalog/types/src/{naming,schema}.rs`
   Neutral catalog naming and schema vocabulary. It contains no catalog runtime
   or provider authority.
 
@@ -822,8 +822,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `BoundExprSet` / `ExprPort` / `ExprRoot` / `RootOrdinal`：
   `novarocks/scalar/expression-types/src/unit.rs`；端口声明精确输入，根声明定义、需求与作用域，
-  定义身份局限于单元。常量池在 `novarocks/constant-contract/src/pool_table.rs`，参数与求值区域
-  在 type-contract；它们是显式环境与结构事实，不授予运行能力。
+  定义身份局限于单元。常量池在 `novarocks/scalar/constant-types/src/pool_table.rs`，参数与求值区域
+  在 scalar-types；它们是显式环境与结构事实，不授予运行能力。
 
 - `CompiledExprSet`：`novarocks/scalar/expression/src/compiled.rs`。
   输入绑定使用作用域内的实际物理序号，作用域携带所有物理位置的完整类型。
@@ -841,11 +841,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `QueryResult`: `novarocks/query/statements/src/api/result.rs`
   Query-application result type consumed by the Trino adapter's result projection.
 
-- `QueryExecutionId`: `novarocks/types/src/identity.rs`
+- `QueryExecutionId`: `novarocks/execution/types/src/query_identity.rs`
   Immutable query-attempt identity, shared across the process boundary.
 
 - `TaskIdentity` / `ParticipationRef`:
-  `novarocks/execution-contract/src/identity.rs`
+  `novarocks/execution/types/src/identity.rs`
   The indivisible {QueryExecutionId, StageId, TaskId, BackendProcessId} a task
   is addressed by, and the {QueryExecutionId, FrontendProcessId,
   BackendProcessId} a backend holds on an attempt's behalf. Any component
@@ -1299,7 +1299,7 @@ unless you edited them.
 | `novarocks/worker/**`, `novarocks/native-adapter/**` | `-p novarocks-worker -p novarocks-native-adapter` |
 | `novarocks/connector/<name>/**` | that connector crate, plus `-p novarocks-fs` when authorized object-store access changes |
 | `novarocks/state-store/**` | the touched backend crate plus `-p novarocks-state-store` |
-| `novarocks/types/**`, `novarocks/spi/**`, `novarocks/execution-contract/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
+| `novarocks/cluster/types/**`, `novarocks/catalog/types/**`, `novarocks/scalar/types/**`, `novarocks/scalar/constant-types/**`, `novarocks/spi/**`, `novarocks/execution/types/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
 
 **SQL/System 成员与容器。** 原生 `--list-declarations` 列出成员、功能和自有输入。专有测试文件变化触发所属存活成员，
 包括删除用例仍依赖的预期 golden。对每个改动的容器写一条说明和理由，成员取 `"all"`、完整 ID 数组或 `[]`。

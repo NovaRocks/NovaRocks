@@ -613,12 +613,12 @@ mod fold_frontiers {
 #[test]
 fn aggregate_windows_use_exact_owner_and_original_modifiers() {
     use novarocks_physical_plan::{AggregatePhase, NodeKind};
+    use novarocks_scalar_types::ValueLogicalType;
     use novarocks_sql::{
         analyze_error::AnalyzeErrorKind,
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
     use novarocks_sql_testkit::try_sql_source_with_declared_fields;
-    use novarocks_type_contract::ValueLogicalType;
 
     let fields = [
         Field::new("k", DataType::Int64, false),

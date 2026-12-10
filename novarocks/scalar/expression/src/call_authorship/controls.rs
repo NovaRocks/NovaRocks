@@ -23,7 +23,7 @@ use novarocks_expression_types::{
     BoundExprSetBuilder, DefinitionControl, ExprId, ExprKind, TemporalSourceProjectionError,
 };
 use novarocks_functions::PureKernelAbi;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, ControlShape,
 };
 

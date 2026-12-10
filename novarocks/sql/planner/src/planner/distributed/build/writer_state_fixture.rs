@@ -37,11 +37,11 @@ use crate::planner::physical::{
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_physical_plan::{NodeKind, PhysicalCallSite, PipelineDopDomain, PlanVersionId};
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
-use novarocks_spi::connector::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
 };
+use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
+use novarocks_spi::connector::*;
 use std::{collections::HashMap, sync::Arc};
 fn version() -> PlanVersionId {
     PlanVersionId::try_new([41; 16]).unwrap()
@@ -57,7 +57,7 @@ fn column(id: u32, name: &str, data_type: DataType, nullable: bool) -> OutputCol
     OutputColumn {
         column_id: ColumnId(id),
         name: name.to_string(),
-        value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+        value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
 
         is_internal: false,
     }
@@ -66,7 +66,7 @@ fn column(id: u32, name: &str, data_type: DataType, nullable: bool) -> OutputCol
 fn literal_int(value: i64) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Int(value)),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
     }
 }
 

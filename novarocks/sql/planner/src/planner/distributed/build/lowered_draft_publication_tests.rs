@@ -18,7 +18,7 @@
 //! Actual lowering publication, constant reuse and original control tails.
 
 use super::*;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -44,7 +44,7 @@ fn values_draft() -> LoweredSqlPhysicalDraft {
     use crate::column_id::ColumnId;
     use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode, PhysicalPlanStats};
     let ty =
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, false);
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, false);
     let node = PhysicalPlanNode {
         kind: PhysicalPlanKind::Values(crate::planner::payload::PlanValuesNode {
             rows: vec![vec![TypedExpr {

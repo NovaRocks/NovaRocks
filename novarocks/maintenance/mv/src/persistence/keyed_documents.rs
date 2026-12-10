@@ -1616,14 +1616,14 @@ pub(crate) fn snapshot_publication_revision(
         return DocumentRevision::from_canonical_bytes(&frame);
     };
     let mut fact =
-        novarocks_type_contract::CanonicalFactWriter::new("novarocks.mv.publication-pair", 1);
+        novarocks_scalar_types::CanonicalFactWriter::new("novarocks.mv.publication-pair", 1);
     fact.bytes(&frame);
     fact.i32(state.view_version_id);
     fact.u64(state.refresh_start_timestamp_ms);
     let mut sources = state.source_states.iter().collect::<Vec<_>>();
     sources.sort_unstable();
     fact.sequence(sources.len());
-    let source_name = |fact: &mut novarocks_type_contract::CanonicalFactWriter,
+    let source_name = |fact: &mut novarocks_scalar_types::CanonicalFactWriter,
                        source: &ConnectorMvSourceName| {
         fact.text(&source.catalog);
         fact.sequence(source.namespace.len());
@@ -2644,7 +2644,7 @@ mod view_document_tests {
                     default_namespace: "sales".into(),
                     columns: vec![ConnectorViewColumn {
                         name: "average_amount".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             arrow_schema::DataType::Decimal128(18, 2),
                             true,
                         ),

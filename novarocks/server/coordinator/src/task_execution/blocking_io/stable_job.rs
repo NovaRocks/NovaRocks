@@ -301,10 +301,11 @@ impl ConnectorBlockingIoSupervisor {
             .map_err(|_| WorkError::ArithmeticOverflow)?;
         let worker = quote_for_header(make_work::<T>);
         let original_call = std::alloc::Layout::new::<OriginalInput<I, T>>();
-        let header = novarocks_type_contract::owned_resources::layout::arc_layout(
-            std::alloc::Layout::new::<Header<T>>(),
-        )
-        .map_err(|_| WorkError::ArithmeticOverflow)?;
+        let header =
+            novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+                Header<T>,
+            >())
+            .map_err(|_| WorkError::ArithmeticOverflow)?;
         let metadata = [
             header.size(),
             std::mem::size_of::<ConnectorOperationJob<T>>(),

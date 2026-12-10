@@ -40,7 +40,7 @@ use novarocks_functions::{
     selected_copy::{self, CopyConstructionError},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticValuesBacking};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArrowTypeProfile, ValueSchemaCreation, arrow_data_types_exact_with_profile_observed,
 };
 
@@ -258,7 +258,7 @@ fn materialize(
             |layout| owner.request(layout),
         )?;
     if let Some(projection) = values.batch_projection() {
-        owner.request(std::alloc::Layout::array::<ArrayRef>(projection.record_batch().num_columns()).map_err(|_|crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
+        owner.request(std::alloc::Layout::array::<ArrayRef>(projection.record_batch().num_columns()).map_err(|_|crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         let columns = projection.record_batch().columns().to_vec();
         return Ok(Chunk::try_new_typed_with_columns_owned_observed::<
             crate::exec::pipeline::operator::ConstructionFailure,
@@ -283,7 +283,7 @@ fn materialize(
     let mut work = Work::new(control);
     work.flush()?;
     owner.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             Schema,
         >())
         .map_err(ConstructionFailure::Resource)?,

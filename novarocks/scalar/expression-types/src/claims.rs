@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::{CallEffects, DecimalOverflowPolicy, ExpressionEffectContext};
+use novarocks_scalar_types::{CallEffects, DecimalOverflowPolicy, ExpressionEffectContext};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpressionCallClaim {
@@ -26,5 +26,5 @@ pub struct ExpressionCallClaim {
     pub decimal_overflow_policy: DecimalOverflowPolicy,
     /// Exact original emitted source roles and independent use occurrences.
     /// Required only by nominal TemporalSource controls; absence is no fact.
-    pub temporal_source: Option<novarocks_type_contract::TemporalSourcePlan<crate::ExprId>>,
+    pub temporal_source: Option<novarocks_scalar_types::TemporalSourcePlan<crate::ExprId>>,
 }

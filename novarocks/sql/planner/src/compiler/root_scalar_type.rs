@@ -24,7 +24,7 @@ use novarocks_result_types::{
     NamedScalarField, RootProfileV1 as P, ScalarField, ScalarOpaqueType as O, ScalarSchema,
     ScalarTimestampUnit as U, ScalarValueType as S,
 };
-use novarocks_type_contract::{FunctionValueType, ValueKind, ValueLogicalType as V, ValueTypeRef};
+use novarocks_scalar_types::{FunctionValueType, ValueKind, ValueLogicalType as V, ValueTypeRef};
 
 pub(super) fn scalar_field(value: &FunctionValueType) -> Result<ScalarField, String> {
     let mut bounds = Bounds {
@@ -269,7 +269,7 @@ fn build(value: &ValueTypeRef, layout: &D) -> Result<ScalarField, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{ValueField, ValueLayout, ValueTypeStorageLifetime as Hold};
+    use novarocks_scalar_types::{ValueField, ValueLayout, ValueTypeStorageLifetime as Hold};
     use std::sync::Arc;
 
     fn physical(layout: D, nullable: bool) -> FunctionValueType {
@@ -299,13 +299,13 @@ mod tests {
     fn project(value: &FunctionValueType) -> ScalarField {
         let field = scalar_field(value).unwrap();
         assert!(
-            novarocks_type_contract::result_scalar_type::scalar_field_matches_binding(
+            novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
                 &field,
                 value.typed_binding()
             )
         );
         assert!(
-            novarocks_type_contract::result_scalar_type::scalar_field_matches_storage(
+            novarocks_scalar_types::result_scalar_type::scalar_field_matches_storage(
                 &field,
                 value.data_type(),
                 value.nullable()
@@ -470,7 +470,7 @@ mod tests {
         let wrong = physical(value.data_type().clone(), true);
         let projected = project(&value);
         assert!(
-            !novarocks_type_contract::result_scalar_type::scalar_field_matches_binding(
+            !novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
                 &projected,
                 wrong.typed_binding()
             )
@@ -486,7 +486,7 @@ mod tests {
                     String,
                 >::from([
                     (
-                        novarocks_type_contract::NR_LOGICAL_TYPE_KEY.to_string(),
+                        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
                         annotation.to_string(),
                     ),
                     ("PARQUET:field_id".to_string(), "17".to_string()),
@@ -518,7 +518,7 @@ mod tests {
             let field = scalar_field(&source).unwrap();
             assert_eq!(field.value_type, expected);
             assert!(
-                novarocks_type_contract::result_scalar_type::scalar_field_matches_binding(
+                novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
                     &field,
                     source.typed_binding(),
                 )

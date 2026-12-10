@@ -2,13 +2,13 @@ use std::net::TcpListener;
 use std::sync::Arc;
 
 use super::{WorkerApplicationHost, WorkerServerConfig};
+use novarocks_cluster_types::AdvertiseEndpoint;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_native_adapter::{WorkerDataRuntime, WorkerRpcTransport};
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_types::AdvertiseEndpoint;
 use novarocks_worker::WorkerResultRetainedLimits;
 
 fn test_rpc_trust() -> Arc<RpcTrust> {
@@ -62,7 +62,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             novarocks_http_access::ForwardedPolicy::Reject,
             true,
         ),
-        installation_id: novarocks_execution_contract::InstallationNodeId::try_new("backend_test")
+        installation_id: novarocks_cluster_types::InstallationNodeId::try_new("backend_test")
             .unwrap(),
         environment: "test".into(),
         rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
@@ -75,17 +75,14 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             port: control_grpc_port,
         },
         native_trust: test_rpc_trust(),
-        node_version: novarocks_execution_contract::membership::NodeVersion::try_new(
-            "novarocks-test",
-        )
-        .unwrap(),
+        node_version: novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         function_set: test_execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: crate::worker_announce::WorkerAnnounceConfig::prepare(&[])
             .expect("no announcement destinations"),
         result_retained_limits: WorkerResultRetainedLimits::try_new(
             16 * 1024 * 1024,
-            novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+            novarocks_execution_types::result_support::ResultSupportGeometry::V1
                 .root_joint_retained_bytes_per_process as usize,
         )
         .expect("valid test result retained-byte limits"),

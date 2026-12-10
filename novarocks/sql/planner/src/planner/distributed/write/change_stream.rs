@@ -427,14 +427,14 @@ mod tests {
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(1),
                 name: "before_value".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: true,
             },
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(2),
                 name: "effect".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
                 is_internal: true,
             },
@@ -501,20 +501,20 @@ mod tests {
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(1),
                 name: crate::common::ICEBERG_ROW_ID_COL.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: true,
             },
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(2),
                 name: "effect".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
                 is_internal: true,
             },
         ];
         let mut route = route(1, vec![ConnectorRowMutationEffect::Delete]);
-        route.sink.contract.input_columns = vec![novarocks_types::schema::ColumnDef {
+        route.sink.contract.input_columns = vec![novarocks_catalog_types::schema::ColumnDef {
             name: crate::common::ICEBERG_FILE_PATH_COL.to_string(),
             data_type: DataType::Utf8,
             nullable: false,
@@ -541,14 +541,14 @@ mod tests {
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(1),
                 name: "sum_over_window".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(2),
                 name: "effect".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
                 is_internal: true,
             },
@@ -642,28 +642,28 @@ mod tests {
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(1),
                 name: "OrderKey".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(2),
                 name: "orderkey".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(3),
                 name: "OrderKey".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             },
             OutputColumn {
                 column_id: crate::column_id::ColumnId::new_for_test(4),
                 name: "effect".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
                 is_internal: true,
             },

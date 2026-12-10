@@ -136,17 +136,17 @@ pub(crate) fn rewrite_compile_terminal(
     match error {
         novarocks_sql::compiler::SqlCompileError::Cancelled => {
             OptimizeTerminalError::from_compile_control(
-                novarocks_type_contract::CompileControlError::Cancelled,
+                novarocks_scalar_types::CompileControlError::Cancelled,
             )
         }
         novarocks_sql::compiler::SqlCompileError::DeadlineExceeded => {
             OptimizeTerminalError::from_compile_control(
-                novarocks_type_contract::CompileControlError::DeadlineExceeded,
+                novarocks_scalar_types::CompileControlError::DeadlineExceeded,
             )
         }
         novarocks_sql::compiler::SqlCompileError::ResourceExhausted => {
             OptimizeTerminalError::from_compile_control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         }
         novarocks_sql::compiler::SqlCompileError::Analyze(error) => match error.control_error() {
@@ -155,7 +155,7 @@ pub(crate) fn rewrite_compile_terminal(
         },
         novarocks_sql::compiler::SqlCompileError::CompilationSource(source) => {
             OptimizeTerminalError::from_compile_control(
-                novarocks_type_contract::CompileControlError::Source(source),
+                novarocks_scalar_types::CompileControlError::Source(source),
             )
         }
         error => OptimizeTerminalError::pre_dispatch_failed(error.to_string()),

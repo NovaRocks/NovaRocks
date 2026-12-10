@@ -18,7 +18,7 @@
 use super::*;
 use arrow::array::new_empty_array;
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_type_contract::owned_resources::metadata_materialization::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::{
     MaterializedMetadataMap, MetadataMaterializationError, SchemaMetadataMaterializations,
 };
 use std::sync::Arc;
@@ -32,12 +32,12 @@ fn limits() -> RootArrayStorageLimits {
 }
 
 struct MaterializedLayoutControl;
-impl novarocks_type_contract::PureCompileControl for MaterializedLayoutControl {
+impl novarocks_scalar_types::PureCompileControl for MaterializedLayoutControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -45,7 +45,7 @@ impl novarocks_type_contract::PureCompileControl for MaterializedLayoutControl {
 #[test]
 fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized_layout() {
     use crate::exec::expr::fixtures::{RandArgument, program};
-    use novarocks_type_contract::owned_resources::metadata_materialization::{
+    use novarocks_scalar_types::owned_resources::metadata_materialization::{
         MaterializedFieldNamespace, TypedSchemaMaterializations, materialize_value_field,
     };
     let program = program(RandArgument::Unbounded, false);
@@ -91,7 +91,7 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
         .fields()
         .iter()
         .map(|field| {
-            let ty = novarocks_type_contract::FunctionValueType::try_from_field(field).unwrap();
+            let ty = novarocks_scalar_types::FunctionValueType::try_from_field(field).unwrap();
             assert!(matches!(
                 ty.data_type(),
                 DataType::Int64 | DataType::Float64

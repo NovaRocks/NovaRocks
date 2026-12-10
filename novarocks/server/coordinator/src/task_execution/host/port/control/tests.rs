@@ -18,6 +18,7 @@
 //! Real LP/AP registrations, original published cell, paid roles and full exit.
 use super::*;
 use crate::control_runtime::{actor::TestActor, logical::adapter::LogicalEffectEnvelope};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
     obligation::{ReservationObligation, WorkObligation},
@@ -37,13 +38,13 @@ use novarocks_coordination_types::{
     AttemptActionId, IdSeed, OperationIds,
     logical_port::{AttemptToLogical, AttemptToLogicalBody},
 };
-use novarocks_execution_contract::failure::FailureProjection;
-use novarocks_execution_contract::{SafeDetail, TaskIdentity};
+use novarocks_execution_types::failure::FailureProjection;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{SafeDetail, TaskIdentity};
 use novarocks_logical_execution::{
     LogicalActionId,
     effect::{LogicalEffect, LogicalEffectBody},
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use std::{num::NonZeroU64, time::Duration};
 
 struct Emitter {
@@ -791,7 +792,7 @@ fn original_failed_owner_session_stops_once_and_preserves_an_existing_stop() {
             cut: at(10),
             diagnostic_deadline: at(50),
             convergence_deadline: at(70),
-            end: novarocks_execution_contract::root_result::RootResultEnd {
+            end: novarocks_execution_types::root_result::RootResultEnd {
                 sequence: NonZeroU64::MIN,
                 output_rows: 9,
             },

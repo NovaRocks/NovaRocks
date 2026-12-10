@@ -33,7 +33,7 @@ use crate::common::OutputColumn;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{ScalarArena, ScalarNode, SortKey};
 use crate::optimizer::statistics::Statistics;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 /// Extract the best optimizer physical operator tree from the Memo.
 ///
@@ -229,7 +229,7 @@ fn output_columns_for_physical_expr(
                 .keys()
                 .iter()
                 .filter(|key| {
-                    key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+                    key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
                 })
                 .flat_map(|key| [key.left, key.right])
                 .filter_map(|operand| match scalars.node(operand) {
@@ -489,7 +489,7 @@ mod tests {
                 qualifier: None,
                 column: format!("c{id}"),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -569,14 +569,14 @@ mod tests {
         let source_id = ColumnId(2);
         let expr = scalars.intern(
             ScalarNode::ColumnRef(source_id),
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
         );
         let columns: Vec<_> = ["name", "path"]
             .into_iter()
             .map(|name| OutputColumn {
                 column_id: source_id,
                 name: name.to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
 
                 is_internal: true,
             })
@@ -632,7 +632,7 @@ mod tests {
                 }
                 _ => {
                     conflicting[1].value_type =
-                        novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                        novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                             DataType::Int64,
                             conflicting[1].value_type.nullable(),
                             conflicting[1].value_type.logical_type(),
@@ -653,7 +653,7 @@ mod tests {
         let source_col = OutputColumn {
             column_id: ColumnId(1),
             name: "__change_op_source".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
             is_internal: true,
         };
@@ -674,7 +674,7 @@ mod tests {
         let stale_id = ColumnId(13);
         let project_expr = memo.scalars.intern(
             ScalarNode::ColumnRef(source_col.column_id),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         );
         let root = memo.new_group(MExpr {
             id: memo.next_expr_id(),
@@ -693,7 +693,7 @@ mod tests {
             vec![OutputColumn {
                 column_id: stale_id,
                 name: "__change_op".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
                 is_internal: true,
             }],
@@ -755,21 +755,21 @@ mod tests {
         let left_key_col = OutputColumn {
             column_id: ColumnId(1),
             name: "id".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         };
         let action_col = OutputColumn {
             column_id: ColumnId(14),
             name: "__change_op".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
 
             is_internal: true,
         };
         let right_key_col = OutputColumn {
             column_id: ColumnId(2),
             name: "id".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         };
@@ -823,7 +823,7 @@ mod tests {
                         left: left_key,
                         right: right_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }],
                     residual: None,
                 },
@@ -837,7 +837,7 @@ mod tests {
                 OutputColumn {
                     column_id: ColumnId(15),
                     name: "__change_op".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int8,
                         false,
                     ),
@@ -975,7 +975,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, nullable),
 
             is_internal: false,
         }
@@ -1025,7 +1025,7 @@ mod tests {
             left: left_key,
             right: right_key,
             null_safe: false,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         };
         let left = memo.new_group(MExpr {
             id: memo.next_expr_id(),
@@ -1207,7 +1207,7 @@ mod tests {
             left: left_key,
             right: right_key,
             null_safe: false,
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
         };
         let left = memo.new_group(MExpr {
             id: memo.next_expr_id(),
@@ -1375,24 +1375,24 @@ mod tests {
             let left_column = OutputColumn {
                 column_id: ColumnId(10),
                 name: "left_key".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             };
             let right_column = OutputColumn {
                 column_id: ColumnId(20),
                 name: "right_key".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
                 is_internal: false,
             };
             let left_key = memo.scalars.intern(
                 ScalarNode::ColumnRef(left_column.column_id),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             );
             let right_input = memo.scalars.intern(
                 ScalarNode::ColumnRef(right_column.column_id),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             );
             let right_key = memo.scalars.intern(
                 ScalarNode::Cast {
@@ -1400,9 +1400,9 @@ mod tests {
                     child: right_input,
                     target: DataType::Int64,
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 },
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             );
             let left = memo.new_group(MExpr {
                 id: memo.next_expr_id(),
@@ -1431,7 +1431,7 @@ mod tests {
                             left: left_key,
                             right: right_key,
                             null_safe: false,
-                            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         }],
                         residual: None,
                     },
@@ -1744,7 +1744,7 @@ mod tests {
         let column = OutputColumn {
             column_id: ColumnId(42),
             name: "nullable_decimal".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 DataType::Decimal128(18, 4),
                 true,
             ),
@@ -1797,7 +1797,7 @@ mod tests {
 
     #[test]
     fn sort_enforcer_actual_insertion_retains_full_source_and_typed_control_failure() {
-        use novarocks_type_contract::{CompileControlError, FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{CompileControlError, FunctionValueType, ValueLogicalType};
         struct RefusePositive(CompileControlError, std::sync::Mutex<Vec<u32>>);
         impl PureCompileControl for RefusePositive {
             fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {

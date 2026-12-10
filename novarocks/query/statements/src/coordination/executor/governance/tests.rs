@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_types::identity::{AttemptId, QueryExecutionId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId};
 use novarocks_workload_control::{
     ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };

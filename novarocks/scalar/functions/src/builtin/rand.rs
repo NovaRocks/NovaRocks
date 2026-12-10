@@ -22,7 +22,7 @@ use arrow_array::{
 };
 use arrow_schema::DataType;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use rand::{
     Rng, SeedableRng,
     rngs::{OsRng, StdRng},

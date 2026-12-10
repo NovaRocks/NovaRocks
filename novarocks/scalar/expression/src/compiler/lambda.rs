@@ -24,7 +24,7 @@ use novarocks_expression_types::{ExprId, ExprKind, ExprNode, ValueId};
 use novarocks_functions::{
     HigherOrderPreparationOptions, LambdaBodyContract, ScopedExpressionEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlShape, ExpressionControlFlow,
     ExpressionInvocation, ExpressionUseId, FunctionValueType,
 };

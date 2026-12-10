@@ -5,12 +5,12 @@
 //! runtime-filter test support.
 
 use arrow::datatypes::DataType;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContribution,
     RuntimeFilterContributionKind, RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema,
     RuntimeFilterNullSemantics, RuntimeFilterProducerContract, contribution,
 };
-use novarocks_types::UniqueId;
 
 use crate::runtime_filter::domain::{
     BackendCoverage, BackendCoverageWitnessId, BackendParticipantIdentity,

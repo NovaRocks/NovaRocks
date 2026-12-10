@@ -535,12 +535,12 @@ mod tests {
 
     #[tokio::test]
     async fn announcement_uses_the_bare_bound_token_and_never_follows_redirects() {
+        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_rpc_trust::{
             DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcTransportMode,
             ValidatedSharedSecret,
         };
         use novarocks_secret::SecretValue;
-        use novarocks_types::WorkerProcessId;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -586,9 +586,10 @@ mod tests {
             String::from_utf8(raw).unwrap()
         });
         let destination = AnnounceDestination::new(target.parse().unwrap(), None).unwrap();
-        let authority = novarocks_types::RpcEndpoint::from_host_port("0:0:0:0:0:0:0:1", 19081)
-            .unwrap()
-            .to_string();
+        let authority =
+            novarocks_cluster_types::RpcEndpoint::from_host_port("0:0:0:0:0:0:0:1", 19081)
+                .unwrap()
+                .to_string();
         let status = tokio::time::timeout(DEADLINE, destination.send(&trust, &authority))
             .await
             .unwrap()

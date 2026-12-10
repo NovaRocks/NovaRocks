@@ -102,7 +102,7 @@ impl<'source> OriginalWindowEmission<'source> {
         &self,
         id: ExprId,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<novarocks_constant_contract::ConstantValue, ContractLoweringError> {
+    ) -> Result<novarocks_constant_types::ConstantValue, ContractLoweringError> {
         let definition = self
             .definitions()
             .definition(id)
@@ -114,9 +114,9 @@ impl<'source> OriginalWindowEmission<'source> {
     }
     pub(in crate::planner::distributed::build) fn reference_constant(
         &self,
-        reference: novarocks_constant_contract::ConstantReference,
+        reference: novarocks_constant_types::ConstantReference,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<novarocks_constant_contract::ConstantValue, ContractLoweringError> {
+    ) -> Result<novarocks_constant_types::ConstantValue, ContractLoweringError> {
         Ok(self.constants.resolve_source_observed(reference, work)?)
     }
 }
@@ -274,7 +274,7 @@ pub(in crate::planner::distributed::build) fn lower_read_with_original_emission_
     dop_domain: PipelineDopDomain,
     reads: Option<FinalizedProviderReadSet>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &'control dyn PureCompileControl,
     observer: &'control mut dyn OriginalEmissionObserver,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
@@ -300,7 +300,7 @@ pub(in crate::planner::distributed::build) fn lower_write_with_original_emission
     dop_domain: PipelineDopDomain,
     input: FinalWriteLowering<'_>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
-    constant_policy: novarocks_constant_contract::ConstantValidation,
+    constant_policy: novarocks_constant_types::ConstantValidation,
     control: &'control dyn PureCompileControl,
     observer: &'control mut dyn OriginalEmissionObserver,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {

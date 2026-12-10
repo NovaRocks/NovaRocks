@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     PartitionId, RuntimeFilterBindingId, RuntimeFilterChannelId,
 };
-use novarocks_types::UniqueId;
 
 /// Backend authority for exactly one query attempt. The epoch is deliberately
 /// local to the participant domain; Execution owns fragment semantics, not

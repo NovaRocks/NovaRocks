@@ -26,8 +26,8 @@ use novarocks_functions::{
     FunctionResultType, FunctionValueType, FunctionVolatility, ResolvedAggregateSignature,
     ResolvedFunctionBinding, ResolvedFunctionSignature,
 };
+use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 use novarocks_sql_parser::ast;
-use novarocks_type_contract::{CompileControlError, PureCompileControl};
 
 use crate::analysis::{ExprKind, QueryBody, ResolvedQuery};
 use crate::catalog::PlannerTableProvider;
@@ -266,7 +266,7 @@ fn element_at_type_probe_keeps_real_zero_row_constant_policy_author() {
         assert!(matches!(
             source.downcast_ref::<FunctionBindingError>(),
             Some(FunctionBindingError::Constant(
-                novarocks_constant_contract::ConstantError::Limit(
+                novarocks_constant_types::ConstantError::Limit(
                     "constant factory row limit exceeded"
                 )
             ))
@@ -312,7 +312,7 @@ fn element_at_type_probe_keeps_original_constant_source_before_later_cancellatio
     .unwrap_err();
     assert!(matches!(
         constant,
-        novarocks_constant_contract::ConstantError::Limit("constant factory row limit exceeded")
+        novarocks_constant_types::ConstantError::Limit("constant factory row limit exceeded")
     ));
     let original = FunctionBindingError::Constant(constant);
     let functions = OneShotArrayControl::binding_failure(original.clone());
@@ -435,7 +435,7 @@ fn element_at_type_probe_routes_actual_array_and_map_sources_without_overload_gu
             };
             assert_eq!(
                 *cast_mode,
-                Some(novarocks_type_contract::TrinoCastMode::Implicit)
+                Some(novarocks_scalar_types::TrinoCastMode::Implicit)
             );
             expr.as_ref()
         } else {

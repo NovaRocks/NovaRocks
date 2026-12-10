@@ -17,6 +17,7 @@
 
 //! Lower typed table statements to the existing command and binding owners.
 
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_spi::connector::{
     ConnectorProviderId, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
 };
@@ -29,7 +30,6 @@ use novarocks_sql::semantic::{
     },
 };
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
 
 use super::property_admit::DdlPropertyScope;
 use super::property_evaluation::{

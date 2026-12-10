@@ -35,7 +35,7 @@ use arrow_array::{
 };
 use arrow_cast::cast::{cast_num_to_bool, num_cast};
 use arrow_schema::{DataType, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     ExpressionEffectContext, ExpressionEffects, FunctionValueType, PureCompileControl,
     TrinoCastMode, ValueLogicalType,
@@ -66,10 +66,10 @@ pub(crate) fn json_path_fixed_cast(
 ) -> Result<Option<CastRowResult>, KernelFailure> {
     use json_mode::Target;
     let target = match target.value_type().kind() {
-        novarocks_type_contract::ValueKind::Scalar(DataType::Boolean) => Target::Boolean,
-        novarocks_type_contract::ValueKind::Scalar(DataType::Date32) => Target::Date,
-        novarocks_type_contract::ValueKind::Temporal(
-            novarocks_type_contract::TemporalType::Time(precision),
+        novarocks_scalar_types::ValueKind::Scalar(DataType::Boolean) => Target::Boolean,
+        novarocks_scalar_types::ValueKind::Scalar(DataType::Date32) => Target::Date,
+        novarocks_scalar_types::ValueKind::Temporal(
+            novarocks_scalar_types::TemporalType::Time(precision),
         ) => Target::Time(*precision),
         kind => match trino::Numeric::from_kind(kind) {
             Some(number) => Target::Numeric(number),
@@ -543,7 +543,7 @@ enum CastBody {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedCastRecipe {
     operation: CastOperation,
-    array_failure_mode: Option<novarocks_type_contract::ArrayCastFailureMode>,
+    array_failure_mode: Option<novarocks_scalar_types::ArrayCastFailureMode>,
     source: FunctionValueType,
     result: FunctionValueType,
     body: CastBody,
@@ -618,7 +618,7 @@ impl PreparedCastRecipe {
                     .materialized_child_at(index)
                     .is_none()
                 {
-                    let layout = novarocks_type_contract::ValueLayout::storage_allocation_layout()
+                    let layout = novarocks_scalar_types::ValueLayout::storage_allocation_layout()
                         .map_err(|_| KernelFailure::ResourceExhausted)?;
                     bytes = bytes
                         .checked_add(layout.size())
@@ -678,7 +678,7 @@ impl PreparedCastRecipe {
         result: &FunctionValueType,
         policy: DecimalOverflowPolicy,
         allow_throw_exception: bool,
-        array_failure_mode: Option<novarocks_type_contract::ArrayCastFailureMode>,
+        array_failure_mode: Option<novarocks_scalar_types::ArrayCastFailureMode>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, CastPrepareError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
@@ -688,7 +688,7 @@ impl PreparedCastRecipe {
             }
             if let Some(mode) = array_failure_mode {
                 if operation != CastOperation::Carrier
-                    || !novarocks_type_contract::array_cast_mode_types_valid(source, result, mode)
+                    || !novarocks_scalar_types::array_cast_mode_types_valid(source, result, mode)
                 {
                     return Err(CastPrepareError::TypeMismatch);
                 }
@@ -1228,7 +1228,7 @@ impl PreparedCastRecipe {
         work.finish()?;
         outcome
     }
-    pub fn array_failure_mode(&self) -> Option<novarocks_type_contract::ArrayCastFailureMode> {
+    pub fn array_failure_mode(&self) -> Option<novarocks_scalar_types::ArrayCastFailureMode> {
         self.array_failure_mode
     }
     pub fn operation(&self) -> CastOperation {
@@ -1415,7 +1415,7 @@ impl PreparedCastRecipe {
             CastBody::ExplicitArray => {
                 (self.trino_mode.is_some()
                     || self.array_failure_mode
-                        == Some(novarocks_type_contract::ArrayCastFailureMode::ReportError))
+                        == Some(novarocks_scalar_types::ArrayCastFailureMode::ReportError))
                     && matches!(&self.children, CastChildren::Array(child) if child.conversion_may_raise())
             }
             CastBody::ExplicitMap => true,

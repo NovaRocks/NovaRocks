@@ -30,14 +30,14 @@ use novarocks_coordination_types::{
         AttemptAuthorization, AttemptTerminal, AttemptToLogicalBody, LogicalToAttemptBody,
     },
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId};
+use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,
     ParticipationRef, SafeDetail, TaskOperationId, failure::FailureProjection,
 };
 use novarocks_logical_execution::effect::{BackendEffect, ConsumerEffect, LogicalEffectBody};
 use novarocks_query::coordination::executor::GovernanceObligationState;
-use novarocks_types::{AttemptId, QueryExecutionId};
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 fn original_failure(participation: ParticipationRef, detail: &'static str) -> ExecutionFailure {

@@ -17,7 +17,7 @@
 
 // Mechanical, local test inputs use the original checked constant factories.
 use novarocks_functions::{ConstantPolicy, ConstantValue};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::sync::Arc;
@@ -118,11 +118,11 @@ pub(crate) fn read_unit(
     layout: &crate::StaticLayout,
     ordinal_types: &[FunctionValueType],
     values: &[(novarocks_expression_types::ValueId, FunctionValueType)],
-    roots: &[(usize, novarocks_type_contract::EvaluationDemand)],
+    roots: &[(usize, novarocks_scalar_types::EvaluationDemand)],
 ) -> Arc<novarocks_expression::CompiledExprSet> {
     use novarocks_expression::*;
     use novarocks_expression_types::*;
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: MAX_CONTROL_DEPTH,
@@ -163,7 +163,7 @@ pub(crate) fn read_unit(
         &mut work,
     )
     .unwrap();
-    let pools = novarocks_constant_contract::ConstantPools::empty();
+    let pools = novarocks_constant_types::ConstantPools::empty();
     let parameters = SemanticParameters::try_new([]).unwrap();
     let catalog = actual_rng_catalogue();
     compile_expr_set_pure(
@@ -184,12 +184,12 @@ pub(crate) fn read_unit(
 }
 pub(crate) fn constant_unit(
     values: &[ConstantValue],
-    roots: &[(usize, novarocks_type_contract::EvaluationDemand)],
+    roots: &[(usize, novarocks_scalar_types::EvaluationDemand)],
 ) -> Arc<novarocks_expression::CompiledExprSet> {
-    use novarocks_constant_contract::*;
+    use novarocks_constant_types::*;
     use novarocks_expression::*;
     use novarocks_expression_types::*;
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: MAX_CONTROL_DEPTH,
@@ -312,7 +312,7 @@ pub(crate) fn argument_unit(
         types
             .iter()
             .enumerate()
-            .map(|(ordinal, _)| novarocks_types::SlotId::new(ordinal as u32))
+            .map(|(ordinal, _)| crate::SlotId::new(ordinal as u32))
             .collect::<Vec<_>>()
             .into(),
     )
@@ -320,7 +320,7 @@ pub(crate) fn argument_unit(
     let roots: Vec<_> = types
         .iter()
         .enumerate()
-        .map(|(ordinal, _)| (ordinal, novarocks_type_contract::EvaluationDemand::Value))
+        .map(|(ordinal, _)| (ordinal, novarocks_scalar_types::EvaluationDemand::Value))
         .collect();
     read_unit(&layout, types, &values, &roots)
 }
@@ -329,11 +329,11 @@ pub(crate) fn argument_unit(
 /// This isolates the original fragment definition sum from the use-reference sum.
 pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::CompiledExprSet> {
     use arrow_schema::{DataType, Field};
-    use novarocks_constant_contract::*;
+    use novarocks_constant_types::*;
     use novarocks_expression::*;
     use novarocks_expression_types::*;
     use novarocks_functions::*;
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     use std::collections::BTreeMap;
     assert!(count >= 6);
     use novarocks_functions::{

@@ -27,11 +27,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, TimeUnit};
+use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
 use novarocks_spi::connector::read_stack::{
     Bound, ConnectorValue, ConnectorValueType, Constraint, Domain, MAX_CONNECTOR_VALUE_BYTES,
     Range, TupleDomain, ValueSet,
 };
-use novarocks_type_contract::{CompileCheckpoints, TemporalPrecision, TemporalType};
 
 use super::completion::{ProviderPredicateOccurrenceId, ProviderReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;
@@ -177,7 +177,7 @@ fn lower_provider_atom(
                     .map_err(novarocks_functions::ConstantError::from)
                     .and_then(|()| {
                         value.temporal_observed(
-                            novarocks_type_contract::CompilePhase::Validate,
+                            novarocks_scalar_types::CompilePhase::Validate,
                             work.control(),
                         )
                     });
@@ -495,12 +495,12 @@ fn lower_row_mutation_literal(
 
 fn lower_signed_constant(
     value: &novarocks_functions::ConstantValue,
-    declared: &novarocks_type_contract::FunctionValueType,
+    declared: &novarocks_scalar_types::FunctionValueType,
     expected: ConnectorValueType,
 ) -> Option<ConnectorValue> {
     // Folded values carry their original exact SQL declaration. Read only the
     // selected physical signed value, preserving NULL and carrier checks.
-    if declared.logical_type() != novarocks_type_contract::ValueLogicalType::Physical
+    if declared.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         || value.value_type() != declared
         || exact_predicate_value_type(declared.data_type())? != expected
     {
@@ -524,7 +524,7 @@ pub(super) fn lower_literal(
     expression: &TypedExpr,
     expected: ConnectorValueType,
 ) -> Option<ConnectorValue> {
-    use novarocks_type_contract::{CharacterKind, ValueKind, trino_can_coerce_scalar};
+    use novarocks_scalar_types::{CharacterKind, ValueKind, trino_can_coerce_scalar};
 
     let varchar = |kind: &ValueKind| match kind {
         ValueKind::String => true,
@@ -583,7 +583,7 @@ pub(super) fn lower_literal(
         }
         if constant.value_type() != &source.value_type
             || source.value_type.logical_type()
-                != novarocks_type_contract::ValueLogicalType::Physical
+                != novarocks_scalar_types::ValueLogicalType::Physical
         {
             return None;
         }
@@ -706,9 +706,9 @@ mod tests {
         columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
     ) -> Box<[ProviderReadPredicateNeed]> {
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &control,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
         )
         .unwrap();
         let effects = ScalarEffectQuery {
@@ -756,7 +756,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(1),
             name: "k".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }
@@ -769,14 +769,14 @@ mod tests {
                 qualifier: None,
                 column: "k".to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
     fn integer(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
@@ -785,7 +785,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -798,7 +798,7 @@ mod tests {
             database: "db".to_string(),
             table: TableDef {
                 name: "t".to_string(),
-                columns: vec![novarocks_types::schema::ColumnDef {
+                columns: vec![novarocks_catalog_types::schema::ColumnDef {
                     name: "k".to_string(),
                     data_type: DataType::Int32,
                     nullable: false,
@@ -839,7 +839,7 @@ mod tests {
     #[test]
     fn provider_offers_exact_text_and_binary_from_canonical_views() {
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{CompilePhase, FunctionValueType};
+        use novarocks_scalar_types::{CompilePhase, FunctionValueType};
 
         let control = crate::compiler::SqlCompileControl::unbounded();
         for (data_type, bound, expected) in [
@@ -941,7 +941,7 @@ mod tests {
     fn exact_occurrences_keep_original_predicate_ordinals() {
         let unsupported = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Bool(true)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         let scan = scan(vec![
             comparison(BinOp::Ge, column_ref(), integer(7)),
@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn provider_offers_keep_the_original_scan_predicate_prefix() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
 
         let cast = |expr: TypedExpr, target: DataType| TypedExpr {
             kind: ExprKind::Cast {
@@ -1002,7 +1002,7 @@ mod tests {
             assert_eq!(range.high(), &Bound::Unbounded);
         }
         let membership = crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::InList,
+            novarocks_scalar_types::OperatorFunction::InList,
             vec![column_ref(), integer(1), integer(2)],
         );
         assert!(offered(&scan(vec![checked.clone(), membership.clone()]), &columns()).is_empty());
@@ -1025,7 +1025,7 @@ mod tests {
     #[test]
     fn datetime_predicate_need_proves_plain_micro_and_nanosecond_comparisons() {
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompilePhase, FunctionValueType, TemporalMicros, TemporalValue, ValueKind, ValueLayout,
             ValueTypeRef, ValueTypeStorageLifetime,
         };
@@ -1089,7 +1089,7 @@ mod tests {
 
     #[test]
     fn datetime_comparison_offers_of_mixed_precisions_intersect_exactly() {
-        use novarocks_type_contract::{CompilePhase, TemporalMicros, TemporalValue};
+        use novarocks_scalar_types::{CompilePhase, TemporalMicros, TemporalValue};
 
         let control = crate::compiler::SqlCompileControl::unbounded();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
@@ -1146,7 +1146,7 @@ mod tests {
                 qualifier: None,
                 column: "k".to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         };
         let scan = scan(vec![comparison(BinOp::Eq, expression, integer(1))]);
 
@@ -1179,7 +1179,7 @@ mod tests {
             for negated in [false, true] {
                 let mut expression = column_ref();
                 expression.value_type =
-                    novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                    novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         data_type.clone(),
                         expression.value_type.nullable(),
                         expression.value_type.logical_type(),
@@ -1191,14 +1191,14 @@ mod tests {
                         expr: novarocks_sql_parser::ast::AstBox::new(expression),
                         negated,
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
                 };
                 let mut scan = scan(vec![predicate]);
                 scan.columns[0].value_type =
-                    novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                    novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                         data_type.clone(),
                         scan.columns[0].value_type.nullable(),
                         scan.columns[0].value_type.logical_type(),
@@ -1222,9 +1222,9 @@ mod tests {
     #[test]
     fn negated_in_list_remains_an_engine_residual() {
         let predicate = crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::BooleanNot,
+            novarocks_scalar_types::OperatorFunction::BooleanNot,
             vec![crate::common::binary_operator::test_predicate(
-                novarocks_type_contract::OperatorFunction::InList,
+                novarocks_scalar_types::OperatorFunction::InList,
                 std::iter::once(column_ref())
                     .chain(vec![integer(1), integer(2)])
                     .collect(),

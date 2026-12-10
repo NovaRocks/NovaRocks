@@ -22,8 +22,8 @@
 //! compiler input for one request, but those derived values are not durable
 //! facts.
 
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_spi::connector::ConnectorInstanceId;
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 use serde::{Deserialize, Serialize};
 
 pub const PERSISTED_QUERY_DEFINITION_FORMAT_VERSION: u16 = 1;

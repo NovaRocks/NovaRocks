@@ -24,7 +24,7 @@ use crate::physical_package_v2::{
 };
 use crate::resource_preflight_v2::FragmentDecodeResourceModel;
 use arrow::array::*;
-use novarocks_type_contract::{CompilePhase, PureCompileControl, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl, ValueTypeStorageLifetime};
 use prost::Message;
 struct Control;
 impl PureCompileControl for Control {
@@ -84,7 +84,7 @@ fn package_data(fields: Arc<[FieldRef]>, data: p::SystemRelationData) -> p::Frag
             constants: p::ConstantPools::empty(),
             cuts: p::FragmentCuts::default(),
             result: None,
-            parameters: novarocks_type_contract::SemanticParameters::try_new([]).unwrap(),
+            parameters: novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
             annotations: Box::default(),

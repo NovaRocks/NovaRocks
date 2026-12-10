@@ -20,8 +20,8 @@
 use std::io;
 use std::net::IpAddr;
 
+use novarocks_cluster_types::{ReferenceHost, RpcEndpoint, WorkerProcessId};
 use novarocks_proto_codec::rpc::{RpcMethod, RpcTrafficClass};
-use novarocks_types::{ReferenceHost, RpcEndpoint, WorkerProcessId};
 
 const MAX_HOST_BYTES: usize = 253;
 
@@ -132,8 +132,8 @@ impl InlineRpcChannelIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_cluster_types::CanonicalDnsName;
     use novarocks_proto_codec::rpc::RPC_METHODS;
-    use novarocks_types::CanonicalDnsName;
 
     fn peer(suffix: u8) -> WorkerProcessId {
         let mut bytes = [0; 16];

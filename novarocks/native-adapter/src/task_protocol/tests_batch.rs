@@ -25,12 +25,14 @@ use super::{
     TaskIngressTiming, TaskOperationBatchApplier, TaskOperationReceiptAck as Ack, TransportBudget,
     apply_task_control_operations_at, apply_task_operations_at,
 };
-use novarocks_execution_contract::operation::OperationResult;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::operation::OperationResult;
+use novarocks_execution_types::{
     AdmissionEpochCapability, AdmissionTicketId, LeaseReceipt, LeaseSequence, LeaseValidFor,
     OperationOutcome, ParticipationReceipt, ParticipationRef, ParticipationState,
     QuiesceParticipationReceipt, ReleaseOutcome, SafeDetail, TaskIdentity, TaskOperationId,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_proto::novarocks as proto;
 use novarocks_task_codec::identity::{
     encode_participation_ref, encode_task_identity, encode_task_operation_id,
@@ -38,9 +40,6 @@ use novarocks_task_codec::identity::{
 use novarocks_task_codec::operation::{
     DecodedOperation, DecodedUpdateParticipation, encode_participation_ack, encode_receipt,
     encode_release_ack, encode_revision_quiesce_ack,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker::NodeAdmissionTicketObservation;
 use std::collections::VecDeque;
@@ -374,7 +373,7 @@ fn envelope(operation: TaskOperationId) -> proto::TaskOperationEnvelope {
 fn acquire_ticket(
     participation: ParticipationRef,
     operation: TaskOperationId,
-    admission_epoch_capability: novarocks_execution_contract::AdmissionEpochCapability,
+    admission_epoch_capability: novarocks_execution_types::AdmissionEpochCapability,
 ) -> proto::TaskOperation {
     proto::TaskOperation {
         envelope: Some(envelope(operation)),
@@ -678,7 +677,7 @@ async fn operation_waits_are_measured_from_tower_arrival_per_item() {
     second.envelope.as_mut().unwrap().max_wait_millis = 30000;
     let grant = Ack::ParticipationAdmissionTicket(
         novarocks_task_codec::operation::encode_participation_admission_ticket_ack(
-            novarocks_execution_contract::ParticipationAdmissionTicketReceipt::new(
+            novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
                 ticket(8),
                 c,
                 LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
@@ -775,7 +774,7 @@ async fn expired_establish_in_mixed_batch_keeps_other_item_and_receipt_order() {
         OperationOutcome::Accepted,
         Some(Ack::ParticipationAdmissionTicket(
             novarocks_task_codec::operation::encode_participation_admission_ticket_ack(
-                novarocks_execution_contract::ParticipationAdmissionTicketReceipt::new(
+                novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
                     ticket(9),
                     other,
                     LeaseValidFor::new(Duration::from_secs(10)).unwrap(),

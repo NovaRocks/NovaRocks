@@ -20,11 +20,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
-use novarocks_execution_contract::{
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
     ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeSource, ExchangeStreamClose,
     ExchangeStreamIdentity, FragmentNodeId, ParticipationRef, TaskDescriptor, TaskIdentity,
 };
-use novarocks_types::{QueryExecutionId, UniqueId};
 
 use crate::{HostRejection, IngressRejection, authorize_inbound_frame};
 
@@ -85,10 +86,10 @@ impl std::fmt::Display for InboundCapabilityFailure {
     }
 }
 impl std::error::Error for InboundCapabilityFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for InboundCapabilityFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for InboundCapabilityFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         match self {
             Self::InvalidCloseFacts { .. } | Self::ConflictingCloseFacts { .. } => {
                 FailureFact::new(FailureClass::Invariant, R::InboundCloseContract.reason())
@@ -110,9 +111,9 @@ impl novarocks_execution_contract::failure::FailureProjection for InboundCapabil
     }
 }
 fn capability_rejection(source: InboundCapabilityFailure) -> HostRejection {
-    let detail = novarocks_execution_contract::SafeDetail::truncating_display(&source);
+    let detail = novarocks_execution_types::SafeDetail::truncating_display(&source);
     HostRejection::from_domain_with_detail(
-        novarocks_execution_contract::TaskFailureCategory::Protocol,
+        novarocks_execution_types::TaskFailureCategory::Protocol,
         source,
         detail,
     )
@@ -1019,16 +1020,11 @@ mod tests {
         time::Duration,
     };
 
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         ExchangeInbound, ExchangeSource, ExchangeTopology, FragmentNodeId, ParticipationRef,
         TaskDescriptor, TaskIdentity,
-    };
-    use novarocks_types::{
-        UniqueId,
-        identity::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-            WorkerProcessId,
-        },
     };
 
     use super::{InboundFrameClaim, InboundRetentionSnapshot, TaskInboundCapabilities};
@@ -1056,7 +1052,7 @@ mod tests {
                 ExchangeInbound::try_new(
                     FragmentNodeId::new(7),
                     vec![ExchangeSource::new(source, source_kernel, 0)],
-                    novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 )
                 .unwrap(),
             ],
@@ -1087,7 +1083,7 @@ mod tests {
 
     #[test]
     fn retained_normal_close_does_not_block_new_destination_installation() {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         let capabilities = TaskInboundCapabilities::new();
         let (first, source) = descriptor(101, UniqueId::new(1, 2));
         let (second, second_source) = descriptor(201, UniqueId::new(3, 4));
@@ -1100,7 +1096,7 @@ mod tests {
         let closed = capabilities.install(Arc::new(first.clone())).unwrap_err();
         assert_eq!(
             closed.failure_fact().evidence(),
-            novarocks_execution_contract::failure::FailureEvidence::StopObservation
+            novarocks_execution_types::failure::FailureEvidence::StopObservation
         );
         capabilities.install(Arc::new(second.clone())).unwrap();
         assert_eq!(capabilities.inbound_retention(), retained);
@@ -1132,7 +1128,7 @@ mod tests {
 
     #[test]
     fn retained_normal_close_keeps_original_facts_across_replay_and_late_removal() {
-        use novarocks_execution_contract::{ExchangeCloseDisposition, ExchangeFrameSequence};
+        use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeFrameSequence};
         use std::cell::Cell;
         let owner = TaskInboundCapabilities::new();
         let (first, source) = descriptor(111, UniqueId::new(11, 12));
@@ -1356,7 +1352,7 @@ mod tests {
             assert_eq!(claim(&owner, key, source, 0, 1), InboundFrameClaim::NotHeld);
             owner.install(Arc::new(descriptor.clone())).unwrap();
             let input = &descriptor.topology().inbound()[0];
-            let stream = novarocks_execution_contract::ExchangeStreamIdentity::try_new(
+            let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
                 input.sources()[0],
                 task,
                 key,
@@ -1393,7 +1389,7 @@ mod tests {
                 source,
                 input_source.sender_ordinal(),
             );
-            let wrong_stream = novarocks_execution_contract::ExchangeStreamIdentity::try_new(
+            let wrong_stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
                 wrong_source,
                 task,
                 key,
@@ -1477,7 +1473,7 @@ mod tests {
     }
     #[test]
     fn exact_stream_claim_uses_frozen_tasks_and_count() {
-        use novarocks_execution_contract::{ExchangeSource, ExchangeStreamIdentity};
+        use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
         let capabilities = TaskInboundCapabilities::new();
         let (descriptor, _) = descriptor(501, UniqueId::new(51, 52));
         capabilities.install(Arc::new(descriptor.clone())).unwrap();
@@ -1516,7 +1512,7 @@ mod tests {
     #[test]
     fn wide_inbound_uses_the_same_index_and_exact_routes_after_normal_close() {
         use super::STREAM_LOOKUPS;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeFrameSequence,
             ExchangeStreamClose, ExchangeStreamIdentity,
         };
@@ -1691,7 +1687,7 @@ mod tests {
 
     #[test]
     fn strict_normal_retirement_requires_exact_receiver_consumption_facts() {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeFrameSequence,
             ExchangeStreamClose, ExchangeStreamIdentity,
         };
@@ -1760,7 +1756,7 @@ mod tests {
     }
     #[test]
     fn checked_close_rejects_missing_duplicate_foreign_and_strict_withdrawn_facts() {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeFrameSequence,
             ExchangeStreamClose, ExchangeStreamIdentity,
         };
@@ -1859,7 +1855,7 @@ mod tests {
 
     #[test]
     fn legacy_void_retirement_records_withdrawal_and_never_forges_consumption() {
-        use novarocks_execution_contract::{ExchangeCloseDisposition, ExchangeStreamIdentity};
+        use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeStreamIdentity};
         let (descriptor, _) = descriptor(801, UniqueId::new(81, 82));
         let input = &descriptor.topology().inbound()[0];
         let stream = ExchangeStreamIdentity::try_new(
@@ -1962,7 +1958,7 @@ mod tests {
 
     #[test]
     fn exact_stream_delivery_releases_process_lock_and_retirement_waits_for_callback() {
-        use novarocks_execution_contract::ExchangeStreamIdentity;
+        use novarocks_execution_types::ExchangeStreamIdentity;
         let (descriptor, _) = descriptor(901, UniqueId::new(91, 92));
         let node = &descriptor.topology().inbound()[0];
         let stream = ExchangeStreamIdentity::try_new(

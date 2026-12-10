@@ -25,8 +25,8 @@ use crate::view::{
     CreateViewCommand, ViewCommand, ViewEngine, ViewRequestContext, ViewService,
     ViewStatementResult,
 };
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_sql_parser::ast::TrinoDropView;
-use novarocks_types::naming::normalize_identifier;
 
 pub(crate) const DEFAULT_CATALOG: &str = "default_catalog";
 
@@ -63,7 +63,7 @@ impl LocalViewSnapshot {
 
     pub fn get(
         &self,
-        identity: &novarocks_types::naming::TableIdentity,
+        identity: &novarocks_catalog_types::naming::TableIdentity,
     ) -> Option<&Arc<novarocks_sql::planning::catalog::SqlViewDefinition>> {
         self.entries
             .get(&SessionViewKey {
@@ -177,8 +177,11 @@ impl QueryViewService {
             database: key.database.clone(),
             view: key.view.clone(),
         };
-        let identity =
-            novarocks_types::naming::TableIdentity::new(&key.catalog, &key.database, &key.view);
+        let identity = novarocks_catalog_types::naming::TableIdentity::new(
+            &key.catalog,
+            &key.database,
+            &key.view,
+        );
         if local_views.get(&identity).is_some() && !create_view.or_replace {
             return Err(format!("view already exists: {}.{}", key.database, key.view).into());
         }

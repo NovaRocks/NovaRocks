@@ -164,7 +164,7 @@ impl Drop for RequestObservationJob {
 }
 
 pub(super) fn establish_event(
-    operation: novarocks_execution_contract::TaskOperationId,
+    operation: novarocks_execution_types::TaskOperationId,
     body: &novarocks_worker_decisions::control::ControlReplyBody,
 ) -> Option<TaskProtocolEvent> {
     let novarocks_worker_decisions::control::ControlReplyBody::Participation(ack) = body else {
@@ -179,7 +179,7 @@ pub(super) fn establish_event(
 }
 
 pub(super) fn participation_event(
-    operation: novarocks_execution_contract::TaskOperationId,
+    operation: novarocks_execution_types::TaskOperationId,
     kind: ParticipationObservationKind,
     body: &novarocks_worker_decisions::participation::ParticipationReplyBody,
     result: novarocks_worker_decisions::participation::RequestResult,

@@ -18,8 +18,8 @@
 //! The sole local invocation/region expansion from authenticated definition facts.
 use crate::unit_creation::{UnitValidationCreation, ValidationFailure};
 use crate::{ControlExpansions, DefinitionControl, ExprId, ExprKind, ExprNode, ExprRoot};
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+use novarocks_scalar_types::{
     CompileCheckpoints, ControlShape, EvaluationDemand, EvaluationRegionId, ExpressionControlFlow,
     ExpressionControlFlowError, ExpressionDefinitionMembership, ExpressionEffectContext,
     ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, MAX_CONTROL_DEFINITIONS,
@@ -95,7 +95,7 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
         physical_depth: usize,
     ) -> Result<ExpressionUseId, ValidationFailure<'s, H>> {
         if depth > MAX_CONTROL_DEPTH
-            || physical_depth > novarocks_type_contract::MAX_EXPANDED_CONTROL_DEPTH
+            || physical_depth > novarocks_scalar_types::MAX_EXPANDED_CONTROL_DEPTH
         {
             return Err(ExpressionControlFlowError::TooDeep.into());
         }
@@ -238,7 +238,7 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
             // This exact owned clone belongs to the retained source plan;
             // the independent authentication copy above remains scratch.
             self.creation.request_retained(
-                Layout::array::<novarocks_type_contract::TemporalCastKind>(
+                Layout::array::<novarocks_scalar_types::TemporalCastKind>(
                     sources.facts.cast_chain().len(),
                 )
                 .map_err(|_| LayoutResourceError::Arithmetic)?,

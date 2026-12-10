@@ -21,7 +21,7 @@
 use crate::physical_node_v2::{self as node, NodeCodecError};
 use novarocks_physical_plan as p;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 pub(crate) fn encode_kind(kind: p::SummaryKind) -> i32 {
     match kind {
@@ -226,12 +226,12 @@ mod tests {
     #[test]
     fn outputs_round_trip_both_kinds_and_uncertified_node_author_identity() {
         struct Control;
-        impl novarocks_type_contract::PureCompileControl for Control {
+        impl novarocks_scalar_types::PureCompileControl for Control {
             fn checkpoint(
                 &self,
-                _: novarocks_type_contract::CompilePhase,
+                _: novarocks_scalar_types::CompilePhase,
                 _: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 Ok(())
             }
         }
@@ -256,11 +256,9 @@ mod tests {
                 author: p::SummaryAuthor::Node(p::NodeId::new(u32::MAX)),
             },
         ] {
-            let mut work = CompileCheckpoints::try_new(
-                &Control,
-                novarocks_type_contract::CompilePhase::Encode,
-            )
-            .unwrap();
+            let mut work =
+                CompileCheckpoints::try_new(&Control, novarocks_scalar_types::CompilePhase::Encode)
+                    .unwrap();
             let wire = encode_output(output, &mut work).unwrap();
             work.finish().unwrap();
             assert_eq!(wire.columns.as_ref().unwrap().value_ids[0], 0);
@@ -275,11 +273,9 @@ mod tests {
                     Some(wire::summary_author::Kind::NodeId(u32::MAX))
                 );
             }
-            let mut work = CompileCheckpoints::try_new(
-                &Control,
-                novarocks_type_contract::CompilePhase::Decode,
-            )
-            .unwrap();
+            let mut work =
+                CompileCheckpoints::try_new(&Control, novarocks_scalar_types::CompilePhase::Decode)
+                    .unwrap();
             assert_eq!(decode_output(&wire, &mut work).unwrap(), output);
             work.finish().unwrap();
         }

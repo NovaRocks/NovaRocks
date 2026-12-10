@@ -33,7 +33,7 @@ use novarocks_plan_codec::{
         prepare_constant_record_write_in, prepare_constant_record_write_with_host_in,
     },
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, NR_LOGICAL_TYPE_KEY,
     PureCompileControl, ValueLogicalType,
 };

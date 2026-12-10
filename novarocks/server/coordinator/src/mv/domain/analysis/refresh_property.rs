@@ -30,7 +30,7 @@ use novarocks_sql::planning::mv::{SqlImvRefreshContractFacts, SqlImvRefreshShape
 
 pub fn derive_fragment_property(
     analysis: &crate::mv::domain::analysis::MvAnalysis,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<RefreshFragmentProperty, novarocks_sql::compiler::SqlCompileError> {
     analysis.refresh_input.refresh_property(control)
 }

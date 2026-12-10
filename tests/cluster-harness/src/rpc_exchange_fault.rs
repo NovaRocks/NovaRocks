@@ -21,17 +21,18 @@
 //! Authenticated BE message faults on the original bounded H2 actor.
 
 use super::*;
-use novarocks_execution_contract::exchange_flow::ExchangeStreamIdentity;
-use novarocks_execution_contract::ordered_retained_stream::exchange::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::StageId;
+use novarocks_execution_types::exchange_flow::ExchangeStreamIdentity;
+use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeEnd, ExchangeUnitSequence,
 };
-use novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
+use novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 use novarocks_task_codec::exchange_unit_codec::{
     self as codec, DecodedExchangeDeliveryOutcome, DecodedExchangeGrantSubscription,
     ExchangeProcessPair,
 };
-use novarocks_types::identity::QueryExecutionId;
-use novarocks_types::{StageId, WorkerProcessId};
 use std::num::NonZeroU64;
 
 const DELIVER: &str = "/novarocks.NovaRocksGrpc/DeliverExchangeUnit";
@@ -212,11 +213,11 @@ pub struct ExchangeSubscriptionStreamState {
     pub observed_end_sequence: Option<u64>,
 }
 
-impl From<novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts>
+impl From<novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts>
     for ExchangeSubscriptionStreamState
 {
     fn from(
-        facts: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts,
+        facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
     ) -> Self {
         Self {
             credit_end_offset: facts.credit_end_offset,
@@ -2529,10 +2530,11 @@ async fn forward_grants(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::{ExchangeSource, FragmentNodeId};
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::{AttemptId, QueryId, TaskId};
+    use novarocks_execution_types::{ExchangeSource, FragmentNodeId};
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
     use novarocks_secret::SecretValue;
-    use novarocks_types::{AttemptId, QueryId, TaskId, UniqueId};
     use std::collections::BTreeSet;
     use std::sync::atomic::AtomicBool;
 
@@ -2609,7 +2611,7 @@ mod tests {
             sender_id: 0,
             backend_number: 0,
             units: vec![codec::DecodedExchangeUnit {
-                range: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitRange {
+                range: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange {
                     sequence: ExchangeUnitSequence::FIRST,
                     start_offset: 0,
                     wire_bytes: 4,
@@ -2977,7 +2979,7 @@ mod tests {
                                 if state.pause_unit_reply.load(Ordering::Acquire) {state.unit_reply_release.notified().await;}
                                 reply_message(reply,encoded(codec::encode_delivery_response(stream,range,DecodedExchangeDeliveryOutcome::Observed {
                                     verdict:if applied {ExchangeAdmissionVerdict::Applied}else{ExchangeAdmissionVerdict::Idempotent},
-                                    facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:sequence.get(),..Default::default()}}))).await?;
+                                    facts:novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:sequence.get(),..Default::default()}}))).await?;
                             },
                             GRANTS=>{
                                 let expected=codec::decode_grant_subscription(&wire::SubscribeExchangeGrantsRequest::decode(single_message(&body)?)?,FieldPath::root("real_h2_subscription"))?;
@@ -2987,13 +2989,13 @@ mod tests {
                                 let custody=state.seen.lock().unwrap().last().copied().unwrap_or_default();
                                 let credit_end_offset = if action == ExchangeFaultAction::DropAcceptedReply { 8 } else { 4 };
                                 let batch=codec::DecodedExchangeGrantBatch{generation:expected.generation,snapshot:true,snapshot_complete:!state.partial_snapshot.load(Ordering::Acquire),states:vec![codec::DecodedExchangeStreamState{stream,
-                                    facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:custody,credit_end_offset,..Default::default()}}]};
+                                    facts:novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:custody,credit_end_offset,..Default::default()}}]};
                                 reply_message(reply,encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("real_h2_grant_batch"))?)).await?;
                             },
                             ROOT_PATH=>{
                                 let request=decode_read(&wire::FetchRootResultRequest::decode(single_message(&body)?)?,FieldPath::root("real_h2_root_read"))?;
                                 state.root_requests.fetch_add(1,Ordering::AcqRel);state.root_arrived.notify_waiters();state.root_release.notified().await;
-                                let reply_body=novarocks_task_codec::root_result::encode_reply(&novarocks_execution_contract::root_result::RootResultReply {
+                                let reply_body=novarocks_task_codec::root_result::encode_reply(&novarocks_execution_types::root_result::RootResultReply {
                                     root_task:request.root_task(),profile:RootProfileId::V1,kind:RootOutputKind::ClientRows,accepted_consumed:0,outcome:RootReadOutcome::NotReady})?;
                                 reply_message(reply,encoded(reply_body)).await?;
                             },
@@ -3088,7 +3090,7 @@ mod tests {
         let mut unit_frame = data_frame(stream);
         if action == ExchangeFaultAction::DropAcceptedReply {
             unit_frame.units.push(codec::DecodedExchangeUnit {
-                range: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitRange {
+                range: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange {
                     sequence: ExchangeUnitSequence::FIRST.checked_next()?,
                     start_offset: 4,
                     wire_bytes: 4,
@@ -3435,7 +3437,7 @@ mod tests {
                     let decoded=codec::decode_grant_subscription(&wire::SubscribeExchangeGrantsRequest::decode(single_message(&body)?)?,FieldPath::root("ordinary_unarmed_subscription"))?;
                     assert_eq!(decoded,expected);drop(body);
                     let batch=codec::DecodedExchangeGrantBatch {generation:expected.generation,snapshot:true,snapshot_complete:true,
-                        states:vec![codec::DecodedExchangeStreamState {stream,facts:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts {credit_end_offset:4,..Default::default()}}]};
+                        states:vec![codec::DecodedExchangeStreamState {stream,facts:novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts {credit_end_offset:4,..Default::default()}}]};
                     let body=encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("ordinary_unarmed_snapshot"))?);
                     let mut output=response.send_response(Response::new(()),false)?;output.send_data(body,false)?;
                     let reset=poll_fn(|cx|output.poll_reset(cx)).await?;let _=up_reset_tx.send(reset);
@@ -4221,7 +4223,7 @@ mod tests {
                                     let batch = codec::DecodedExchangeGrantBatch {
                                         generation: expected.generation, snapshot: true, snapshot_complete: true,
                                         states: vec![codec::DecodedExchangeStreamState { stream,
-                                            facts: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts {
+                                            facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts {
                                                 credit_end_offset: 4, ..Default::default()
                                             },
                                         }],
@@ -4964,7 +4966,7 @@ mod tests {
                                 GrantBodyPart::Message => GrantOutput::Message(encoded(codec::encode_delivery_response(
                                     frame.stream, frame.request_range(), DecodedExchangeDeliveryOutcome::Observed {
                                         verdict: ExchangeAdmissionVerdict::Applied,
-                                        facts: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts {
+                                        facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts {
                                             custody_through: frame.request_range().last.get(), ..Default::default() },
                                     }))),
                                 GrantBodyPart::Trailers => {

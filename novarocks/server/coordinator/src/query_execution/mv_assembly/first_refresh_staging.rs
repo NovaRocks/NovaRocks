@@ -132,7 +132,7 @@ fn sql_snapshot_pin(
                 }
                 SqlMvSnapshotPinOccurrence::try_new(
                     occurrence_id,
-                    novarocks_types::naming::TableIdentity {
+                    novarocks_catalog_types::naming::TableIdentity {
                         catalog: occurrence.catalog_at_binding.clone(),
                         namespace: occurrence.namespace_at_binding.clone(),
                         table: occurrence.relation_at_binding.clone(),
@@ -171,9 +171,9 @@ pub(crate) fn validate_frozen_mv_rewrite_identity(
     target_namespace: &str,
     target_name: &str,
     facts: &MvFirstRefreshLogicalContext,
-) -> Result<novarocks_types::naming::TableIdentity, String> {
+) -> Result<novarocks_catalog_types::naming::TableIdentity, String> {
     let persisted_target = facts.mv_definition.facts.target();
-    let target_identity = novarocks_types::naming::TableIdentity {
+    let target_identity = novarocks_catalog_types::naming::TableIdentity {
         catalog: persisted_target
             .catalog()
             .ok_or_else(|| {

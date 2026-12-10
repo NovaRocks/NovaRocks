@@ -30,9 +30,9 @@ use crate::catalog::{
 use crate::planner::table::{
     ScanSource, SqlMetadataTableKind as MetadataTableKind, SqlScanKind, SqlTableVersionSelector,
 };
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, ValueKind as K, ValueTypeRef};
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, ValueKind as K, ValueTypeRef};
-use novarocks_types::naming::TableIdentity;
 use std::cell::Cell;
 
 #[derive(Clone, Default)]
@@ -40,7 +40,10 @@ pub(super) struct ViewAnalysisStack(std::rc::Rc<std::cell::RefCell<ActiveViews>>
 
 #[derive(Default)]
 struct ActiveViews {
-    stack: Vec<(novarocks_types::naming::TableIdentity, std::sync::Arc<str>)>,
+    stack: Vec<(
+        novarocks_catalog_types::naming::TableIdentity,
+        std::sync::Arc<str>,
+    )>,
     dependencies: Option<Vec<SqlMvViewDependency>>,
 }
 
@@ -170,7 +173,7 @@ impl AnalyzerContext<'_> {
                     .map_err(AnalyzeError::function_binding)?;
             if !same_public_name(field.field_name.as_deref(), &declared.name, &mut work)?
                 || (!fits
-                    && !novarocks_type_contract::trino_can_store_assign(
+                    && !novarocks_scalar_types::trino_can_store_assign(
                         field.value_type.value_type(),
                         declared.value_type.value_type(),
                         &mut work,
@@ -250,7 +253,7 @@ impl AnalyzerContext<'_> {
                     self.cast_with_trino_mode(
                         expression,
                         target,
-                        novarocks_type_contract::TrinoCastMode::StoreAssignment,
+                        novarocks_scalar_types::TrinoCastMode::StoreAssignment,
                         span,
                     )?
                 };
@@ -587,14 +590,14 @@ fn unsupported_assignment(message: &str, span: Span) -> AnalyzeError {
 struct SavedViewCatalog<'a> {
     inner: &'a dyn PlannerTableProvider,
     catalog: &'a str,
-    identity: &'a novarocks_types::naming::TableIdentity,
+    identity: &'a novarocks_catalog_types::naming::TableIdentity,
 }
 impl PlannerTableProvider for SavedViewCatalog<'_> {
     fn resolve_table_changes(
         &self,
         invocation: &novarocks_sql_parser::ast::TableFunctionInvocation,
         catalog: Option<&str>,
-        stored_view: Option<&novarocks_types::naming::TableIdentity>,
+        stored_view: Option<&novarocks_catalog_types::naming::TableIdentity>,
     ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
         self.inner.resolve_table_changes(
             invocation,
@@ -657,7 +660,7 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
         )
     }
 
-    fn view_definition_target(&self) -> Option<&novarocks_types::naming::TableIdentity> {
+    fn view_definition_target(&self) -> Option<&novarocks_catalog_types::naming::TableIdentity> {
         self.inner.view_definition_target()
     }
     fn resolve_quoted_iceberg_metadata(
@@ -747,8 +750,9 @@ mod tests {
         SqlTableVersionSelector, TableDef,
     };
     use arrow::datatypes::DataType as D;
-    use novarocks_type_contract::{FunctionValueType, PureCompileControl};
-    use novarocks_types::{naming::TableIdentity, schema::ColumnDef};
+    use novarocks_catalog_types::naming::TableIdentity;
+    use novarocks_catalog_types::schema::ColumnDef;
+    use novarocks_scalar_types::{FunctionValueType, PureCompileControl};
     use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
     #[derive(Default)]
@@ -1330,16 +1334,16 @@ mod tests {
         );
         catalog.views.get_mut("caller.db.v").unwrap().raw_sql = "SELECT x FROM stop".into();
         for cause in [
-            novarocks_type_contract::CompileControlError::Cancelled,
-            novarocks_type_contract::CompileControlError::DeadlineExceeded,
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::DeadlineExceeded,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ] {
             catalog.lookup_error = Some(AnalyzeError::control(cause.clone()));
             let error = analyze("SELECT x FROM v", &catalog).unwrap_err();
             assert_eq!(error.control_error(), Some(cause));
             assert_eq!(error.span(), None);
         }
-        let original = AnalyzeError::control(novarocks_type_contract::CompileControlError::Source(
+        let original = AnalyzeError::control(novarocks_scalar_types::CompileControlError::Source(
             novarocks_failure_types::SharedFailureCause::new(
                 novarocks_functions::CastPrepareError::Unsupported,
             ),
@@ -1464,7 +1468,7 @@ mod tests {
         }
         assert_eq!(
             factory.logical_type(wrapper.output_columns[2].column_id),
-            Some(novarocks_types::schema::SqlType::BigInt)
+            Some(novarocks_catalog_types::schema::SqlType::BigInt)
         );
         assert!(!factory.same_value_origin(
             wrapper.output_columns[2].column_id,
@@ -1500,7 +1504,7 @@ mod tests {
 
     #[test]
     fn nullable_only_map_and_nominal_columns_keep_actual_bindings_with_or_without_a_numeric_cast() {
-        use novarocks_types::schema::SqlType;
+        use novarocks_catalog_types::schema::SqlType;
         let body = "SELECT m, u, v, n FROM ice.saved.t";
         for convert_numeric in [false, true] {
             let mut catalog = Catalog::default();
@@ -1657,7 +1661,7 @@ mod tests {
             };
             assert_eq!(
                 *cast_mode,
-                Some(novarocks_type_contract::TrinoCastMode::StoreAssignment)
+                Some(novarocks_scalar_types::TrinoCastMode::StoreAssignment)
             );
             assert_eq!(expr.value_type.data_type(), &D::Int64);
             assert_eq!(
@@ -1769,7 +1773,7 @@ mod tests {
         );
         let target = crate::analyzer::view_value_type(&target, &control).unwrap();
         assert!(
-            novarocks_type_contract::trino_can_store_assign(
+            novarocks_scalar_types::trino_can_store_assign(
                 source.value_type(),
                 target.value_type(),
                 &mut work
@@ -1797,7 +1801,7 @@ mod tests {
             false,
         );
         assert!(
-            novarocks_type_contract::trino_can_store_assign(
+            novarocks_scalar_types::trino_can_store_assign(
                 source.value_type(),
                 target.value_type(),
                 &mut work
@@ -2026,12 +2030,12 @@ mod tests {
                 &self,
                 _: CompilePhase,
                 units: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 self.observed.fetch_add(units, Ordering::SeqCst);
                 if units == 0 {
                     Ok(())
                 } else {
-                    Err(novarocks_type_contract::CompileControlError::Cancelled)
+                    Err(novarocks_scalar_types::CompileControlError::Cancelled)
                 }
             }
         }
@@ -2048,7 +2052,7 @@ mod tests {
             observed: AtomicU32::new(0),
         };
         let mut work = CompileCheckpoints::try_new(&stop, CompilePhase::Validate).unwrap();
-        let error = novarocks_type_contract::trino_can_store_assign(
+        let error = novarocks_scalar_types::trino_can_store_assign(
             source.value_type(),
             target.value_type(),
             &mut work,
@@ -2056,7 +2060,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error,
-            novarocks_type_contract::CompileControlError::Cancelled
+            novarocks_scalar_types::CompileControlError::Cancelled
         );
         assert!(stop.observed.load(Ordering::SeqCst) > 0);
     }

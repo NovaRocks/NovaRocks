@@ -25,7 +25,7 @@ use crate::runtime::{
 };
 use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension};
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl, KernelFailure};
-use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 fn failure<T>(result: ExecutionResult<T>) -> ExecutionFailure {
@@ -216,7 +216,7 @@ fn sizing_domain_checks_original_policy_before_funding_and_preserves_arc_request
     let (spec, policy, hashes) = fixture(vec![Some(2)], NullPolicy::Equal, owner.as_ref());
     let (_, foreign, _) = fixture(vec![Some(2)], NullPolicy::Equal, owner.as_ref());
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());

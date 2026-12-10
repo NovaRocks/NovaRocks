@@ -24,7 +24,7 @@ use crate::{
     AggregateOrderKey, AggregateStateFormatIdentity, EvaluatedArgument, FunctionArgumentType,
     FunctionCallContract, FunctionResultType, KernelEvaluationControl, KernelFailure, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, FunctionKind, FunctionValueType,
     PureCompileControl,
 };
@@ -118,7 +118,7 @@ pub struct AggregateCallContract {
     distinct: bool,
     order_keys: Arc<[AggregateOrderKey]>,
     state_input_type: Option<FunctionValueType>,
-    state_interpretation: Option<Arc<novarocks_type_contract::AggregateStateInterpretation>>,
+    state_interpretation: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
 }
 impl AggregateCallContract {
     /// Preserve the same logical binding in every phase. Merge input layout
@@ -152,7 +152,7 @@ impl AggregateCallContract {
         phase: AggregateKernelPhase,
         distinct: bool,
         order_keys: Arc<[AggregateOrderKey]>,
-        state_interpretation: Option<Arc<novarocks_type_contract::AggregateStateInterpretation>>,
+        state_interpretation: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
         state: Option<AlignedAggregateMergeState<'_>>,
         proof: Option<ValidatedAggregateMergeState<'_>>,
         control: &dyn PureCompileControl,
@@ -353,7 +353,7 @@ impl AggregateCallContract {
     }
     pub fn state_interpretation(
         &self,
-    ) -> Option<&novarocks_type_contract::AggregateStateInterpretation> {
+    ) -> Option<&novarocks_scalar_types::AggregateStateInterpretation> {
         self.state_interpretation.as_deref()
     }
     pub fn call(&self) -> &Arc<FunctionCallContract> {

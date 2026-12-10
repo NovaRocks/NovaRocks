@@ -20,7 +20,7 @@
 //! interpretation and entry/tail publication checks belong to the parent.
 
 use super::ResourceModelError;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 use prost::encoding::{WireType, decode_key, decode_varint};
 
 type E = ResourceModelError;
@@ -206,7 +206,7 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use prost::Message;
     use std::sync::Mutex;
 

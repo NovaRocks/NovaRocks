@@ -29,7 +29,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef, BinaryViewArray, StringViewArray};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
-use novarocks_type_contract::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use std::alloc::Layout;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

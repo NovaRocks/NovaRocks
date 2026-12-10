@@ -5,6 +5,7 @@ use super::*;
 use crate::query::compiler::CoordinatorQueryCompilerError;
 use crate::system_tables::SystemValueRef;
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_query::{
     sql::{
         catalog::SessionCatalogService,
@@ -16,13 +17,12 @@ use novarocks_query::{
     },
     system_tables::SystemTableLookup,
 };
+use novarocks_scalar_types::{CharacterKind, CharacterType, FunctionKind, FunctionValueType};
 use novarocks_spi::connector::{ConnectorOperationControl, DiscoveryColumnProjection};
 use novarocks_sql::system_table::{
     StatementSystemRelation, SystemTableBinding, SystemTableColumn, SystemTableDeclaration,
 };
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{CharacterKind, CharacterType, FunctionKind, FunctionValueType};
-use novarocks_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 
 pub(crate) struct ShowInput {
@@ -767,7 +767,7 @@ impl ShowRowsBuilder {
 }
 
 fn bounded_text(width: usize) -> Result<FunctionValueType, CoordinatorQueryCompilerError> {
-    use novarocks_type_contract::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let character = u32::try_from(width)
         .ok()
         .and_then(|width| CharacterType::new(CharacterKind::Varchar, width))
@@ -940,7 +940,7 @@ impl QueryShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
 
     #[test]
     fn show_metadata_widths_count_unicode_and_keep_declaration_for_filtered_rows() {

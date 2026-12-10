@@ -42,7 +42,7 @@ use crate::{
 };
 use novarocks_functions::KernelFailure;
 use novarocks_memory::Account;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex},

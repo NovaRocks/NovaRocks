@@ -20,10 +20,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use arrow::datatypes::{DataType, Field, Fields, TimeUnit};
-use novarocks_type_contract::{
+use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
-use novarocks_types::schema::{ColumnDef, SqlType};
 
 use super::{helpers, scope::AnalyzerScope};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};

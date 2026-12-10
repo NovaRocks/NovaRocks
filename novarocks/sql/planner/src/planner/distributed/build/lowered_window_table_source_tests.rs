@@ -34,9 +34,9 @@ use crate::planner::distributed::build::lowered_draft::{
 use crate::planner::payload::{PlanTableFunctionNode, PlanWindowNode, WindowExpr};
 use arrow::array::{Array, Int64Array, ListArray};
 use arrow::buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 use novarocks_functions::{FunctionArgument, FunctionKind, FunctionResultType};
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::{collections::HashMap, sync::Mutex};
 
 #[derive(Default)]
@@ -279,7 +279,7 @@ fn emitted(
 }
 fn reference_constant(
     owner: &SqlAuthoredPhysicalPlan,
-    reference: novarocks_constant_contract::ConstantReference,
+    reference: novarocks_constant_types::ConstantReference,
 ) -> novarocks_functions::ConstantValue {
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
@@ -398,7 +398,7 @@ pub(in crate::planner::distributed::build) fn window_fixture(
     let result = result.clone();
     let order_keys = function_order_by
         .iter()
-        .map(|order| novarocks_type_contract::AggregateStateOrderKey {
+        .map(|order| novarocks_scalar_types::AggregateStateOrderKey {
             ascending: order.asc,
             nulls_first: order.nulls_first,
         })
@@ -408,9 +408,9 @@ pub(in crate::planner::distributed::build) fn window_fixture(
         resolved,
         DecimalOverflowPolicy::ReportError,
     )
-    .with_aggregate_state_source(novarocks_type_contract::AggregateStateInterpretation {
+    .with_aggregate_state_source(novarocks_scalar_types::AggregateStateInterpretation {
         distinct: false,
-        order_keys: novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(order_keys),
+        order_keys: novarocks_scalar_types::AggregateStateOrderKeys::from_pure_boxed(order_keys),
     });
     let input = column(1, "k", DataType::Int64, false);
     let mut output = column(
@@ -1024,7 +1024,7 @@ fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
     };
     let (mut source, original) = window_fixture(vec![integer(7)], vec![key.clone()]);
     let mut resolved = original.resolved().clone();
-    resolved.selected.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+    resolved.selected.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
         vec![
             FunctionArgumentType::Value(ValueType::new(DataType::Int64, false));
             novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS + 1

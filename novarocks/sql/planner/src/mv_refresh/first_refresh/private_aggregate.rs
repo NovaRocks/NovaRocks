@@ -28,6 +28,7 @@ use super::{
     MvFirstRefreshPhysicalQuery, SqlMvFirstRefreshArtifact, SqlMvSnapshotPin,
     aggregate_projection_item, pin_state_sql,
 };
+use crate::column_value_type::ColumnValueType;
 use crate::{
     analysis::{ExprKind, LiteralValue, TypedExpr},
     binding::{AggregateArgumentSource, PlanBindingAuthority, SqlFunctionBinding},
@@ -47,17 +48,17 @@ use crate::{
     planning::mv_aggregate_layout::{SqlMvAggregateStateCall, SqlMvAggregateStateTableLayout},
 };
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_functions::{
     AggregateMaintenanceAdmission, AggregateMaintenanceKind, AggregateMaintenanceRole,
     FunctionArgument, FunctionBindingRequest, FunctionId, FunctionKind, FunctionResultType,
     MvExtremumKernel, MvNumericKernel, PureEngineFunctionCatalog,
 };
-use novarocks_sql_parser::{ast, build};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     DecimalOverflowPolicy, FunctionValueType, PureCompileControl, TemporalType, ValueKind,
     ValueTypeRef,
 };
-use novarocks_types::naming::TableIdentity;
+use novarocks_sql_parser::{ast, build};
 use std::collections::{HashMap, HashSet};
 
 #[path = "private_aggregate/sketch.rs"]

@@ -20,7 +20,7 @@
 use novarocks_function_types::json_path::{
     JsonPathBinary, JsonPathComparison, JsonPathDispatch, JsonPathUnary,
 };
-use novarocks_type_contract::{CompileControlError, FunctionValueType};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 
 pub mod regex;
 
@@ -50,8 +50,8 @@ pub enum PathAuthorError {
     Host(KernelFailure),
 }
 
-impl From<novarocks_type_contract::ValueTypeError> for PathAuthorError {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ValueTypeError> for PathAuthorError {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Host(error.into())
     }
 }
@@ -61,9 +61,9 @@ use crate::json_value::{JsonWork, Node, Scalar};
 use novarocks_function_types::json_path::{JsonPathMethod, JsonPathNodeId};
 
 /// The common scalar domain of unformatted PASSING and JSON_VALUE results.
-pub fn supports_path_scalar_type(ty: &novarocks_type_contract::FunctionValueType) -> bool {
+pub fn supports_path_scalar_type(ty: &novarocks_scalar_types::FunctionValueType) -> bool {
     use arrow_schema::DataType;
-    use novarocks_type_contract::{TemporalType, ValueKind};
+    use novarocks_scalar_types::{TemporalType, ValueKind};
 
     match ty.value_type().kind() {
         ValueKind::String
@@ -95,7 +95,7 @@ pub fn path_static_effects(
     policy: &novarocks_function_types::json_path::JsonPathPolicy,
     has_environment: bool,
 ) -> crate::StaticScalarCallEffects {
-    use novarocks_type_contract::{ArgumentControl, ExpressionEffects, FunctionVolatility};
+    use novarocks_scalar_types::{ArgumentControl, ExpressionEffects, FunctionVolatility};
     let own_effects = ExpressionEffects {
         value_stability: if has_environment {
             FunctionVolatility::Stable

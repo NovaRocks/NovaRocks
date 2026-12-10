@@ -17,7 +17,7 @@
 
 //! Pure covered observation with an immutable resume position per generation.
 
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationConvergenceReceipt, ParticipationRef, QuiesceParticipationReceipt,
     TaskConvergenceReceipt, TaskIdentity, TaskStatus,
 };

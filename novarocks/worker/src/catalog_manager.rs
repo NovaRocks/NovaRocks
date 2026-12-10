@@ -29,6 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::CatalogManagerConfig;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_spi::connector::{
     CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
 };
@@ -37,7 +38,6 @@ use novarocks_spi::connector::{
     ConnectorMaterializationError, ConnectorMaterializationErrorClass,
     ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
 };
-use novarocks_types::QueryExecutionId;
 
 mod dev_memory;
 pub use dev_memory::{DevMemoryCatalogDefinitions, DevMemoryCatalogSetError};
@@ -262,10 +262,10 @@ impl std::error::Error for CatalogManagerError {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for CatalogManagerError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for CatalogManagerError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         let reason = match self {
             Self::MaterializationFailed(source) => return source.failure_fact(),
             Self::InvalidConfiguration(_) => R::CatalogConfiguration,
@@ -1015,6 +1015,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_spi::connector::{
         CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
     };
@@ -1023,7 +1024,6 @@ mod tests {
         ConnectorMaterializationError, ConnectorMaterializationErrorClass,
         ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 
     use super::{
         CatalogManager, CatalogManagerError, CatalogPruneResult,
@@ -1156,7 +1156,7 @@ mod tests {
 
     #[test]
     fn materialization_source_survives_catalog_manager_and_host_projection() {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
         };
         use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
@@ -1185,7 +1185,7 @@ mod tests {
             ConnectorErrorKind::ResourceExhausted
         );
         let host = crate::HostRejection::from_domain(
-            novarocks_execution_contract::task_execution::status::TaskFailureCategory::ResourceExhausted,
+            novarocks_execution_types::task_execution::status::TaskFailureCategory::ResourceExhausted,
             error,
         );
         assert_eq!(host.failure_fact(), fact);

@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow::array::ArrayRef;
 
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use tracing::warn;
 
 use super::RuntimeFilterType;
@@ -400,7 +400,7 @@ mod tests {
     use arrow::datatypes::DataType;
 
     use super::*;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     #[test]
     fn add_partial_records_drop_when_in_filter_exceeds_limit() {

@@ -156,7 +156,7 @@ pub fn schema_writer_allocation_metrics<E: From<IpcGeometryError>>(
     if source.walker_node_bound == 0 {
         return Err(IpcGeometryError::SourceModel.into());
     }
-    requests.geometric::<novarocks_type_contract::TypeTraversalFrame<'_>, E>(
+    requests.geometric::<novarocks_scalar_types::TypeTraversalFrame<'_>, E>(
         source.walker_node_bound,
         1,
         4,
@@ -224,7 +224,7 @@ pub fn schema_writer_allocation_metrics<E: From<IpcGeometryError>>(
 
 /// Allocation arities of the original Arrow IPC type-emission branches. This
 /// does not author a type or widen a caller's carrier support. Both source
-/// visitors borrow the type-contract structural walker.
+/// visitors borrow the scalar-types structural walker.
 #[derive(Clone, Copy, Debug)]
 pub struct TypeHeaderGeometry {
     pub children: usize,

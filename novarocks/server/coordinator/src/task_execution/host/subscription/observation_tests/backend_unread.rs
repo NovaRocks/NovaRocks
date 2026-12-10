@@ -30,7 +30,7 @@ use crate::{
 };
 use novarocks_attempt::{input::ReceivedObservation, observation::SubscriptionRequest};
 use novarocks_control_runtime::history::HistoryCapture;
-use novarocks_execution_contract::TaskStatus;
+use novarocks_execution_types::TaskStatus;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,

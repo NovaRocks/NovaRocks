@@ -26,7 +26,7 @@ use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
 use novarocks_local_program::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
     ValueTypeStorageLifetime,
 };
@@ -40,7 +40,7 @@ fn predicate_unit(layout: &StaticLayout, ty: &FunctionValueType) -> Arc<Compiled
     let value = ValueId::new(17);
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
     });
     let definition = draft.add(None, ty.clone(), ExprKind::input(value)).unwrap();
     let root = draft
@@ -100,7 +100,7 @@ fn filter_factory_preserves_actual_roots_from_distinct_unit_table_entries() {
     let ty = FunctionValueType::new(DataType::Boolean, false);
     let layout = StaticLayout::try_new_typed_for_compile(
         Arc::new(Schema::new(vec![ty.try_to_field("predicate").unwrap()])),
-        Arc::from([novarocks_types::SlotId::new(17)]),
+        Arc::from([novarocks_local_program::SlotId::new(17)]),
         vec![(ty.typed_binding().clone(), None)],
         ValueTypeStorageLifetime::pure(),
         |_| Ok(()),

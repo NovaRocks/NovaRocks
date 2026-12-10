@@ -481,7 +481,8 @@ mod tests {
     #[cfg(novarocks_dev_controls)]
     #[test]
     fn successor_b_actual_origins_wait_for_original_positive_binding_and_exclude_eligible_c() {
-        use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         let (control, mut driver, capacity) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))

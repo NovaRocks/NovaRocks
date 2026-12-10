@@ -22,12 +22,12 @@ mod runtime_control;
 use crate::management_http::RoleMetricsRenderer;
 use crate::node_metrics::{ProcessMemoryMetrics, RpcTransportMetrics, register_node_info};
 use crate::worker_task_execution::RpcQueryExecutionResourceSnapshot;
+use novarocks_cluster_types::ClusterRole;
 use novarocks_memory::attribution::readout::{
     AttributionSnapshot, CLASS_LABELS, PRODUCTION_LABELS,
 };
 use novarocks_memory::lane::REGION_LABELS;
 use novarocks_memory::observe::PhysicalMemoryReading;
-use novarocks_types::ClusterRole;
 use once_cell::sync::Lazy;
 use prometheus::{
     CounterVec, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec,
@@ -2074,7 +2074,7 @@ mod tests {
                     8 * 1024,
                     std::time::Duration::from_millis(7),
                     std::num::NonZeroUsize::new(
-                        novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                        novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                     )
                     .expect("unit bound"),
                 )
@@ -2144,32 +2144,27 @@ mod tests {
         }
         fn release(
             &self,
-            _: novarocks_execution_contract::ParticipationRef,
+            _: novarocks_execution_types::ParticipationRef,
         ) -> novarocks_worker::ReleasedParticipationEvidence {
             panic!("metrics fixture must not release a participation")
         }
         fn advance_shared_domain(
             &self,
-            _: novarocks_execution_contract::ParticipationRef,
-            _: &novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate,
+            _: novarocks_execution_types::ParticipationRef,
+            _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
         ) -> Result<(), novarocks_worker::HostRejection> {
             panic!("metrics fixture must not advance a participation")
         }
     }
 
     impl novarocks_worker::TaskExecutionHost for UnusedPreparationHost {
-        fn close_participation_admission(&self, _: novarocks_execution_contract::ParticipationRef) {
-        }
+        fn close_participation_admission(&self, _: novarocks_execution_types::ParticipationRef) {}
 
-        fn forget_participation_admission(
-            &self,
-            _: novarocks_execution_contract::ParticipationRef,
-        ) {
-        }
+        fn forget_participation_admission(&self, _: novarocks_execution_types::ParticipationRef) {}
         fn install_receiver(
             &self,
-            _: &novarocks_execution_contract::task_execution::descriptor::TaskDescriptor,
-            _: novarocks_execution_contract::task_execution::creation::TaskCreationInput,
+            _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
+            _: novarocks_execution_types::task_execution::creation::TaskCreationInput,
             _preparation_stop: novarocks_worker::TaskPreparationContext<'_>,
         ) -> Result<novarocks_worker::PreparedTaskInstallation, novarocks_worker::HostRejection>
         {
@@ -2177,30 +2172,30 @@ mod tests {
         }
         fn remove_receiver(
             &self,
-            _: &novarocks_execution_contract::task_execution::descriptor::TaskDescriptor,
+            _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
         ) {
         }
         fn retire_receiver_checked(
             &self,
-            _: &novarocks_execution_contract::TaskDescriptor,
+            _: &novarocks_execution_types::TaskDescriptor,
             _: novarocks_worker::TaskIngressRetirement,
         ) -> Result<(), novarocks_worker::HostRejection> {
             panic!("metrics fixture must not retire a receiver")
         }
         fn install_inbound_capability(
             &self,
-            _: &novarocks_execution_contract::task_execution::descriptor::TaskDescriptor,
+            _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
         ) -> Result<(), novarocks_worker::HostRejection> {
             panic!("metrics fixture must not install an inbound capability")
         }
         fn remove_inbound_capability(
             &self,
-            _: &novarocks_execution_contract::task_execution::descriptor::TaskDescriptor,
+            _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
         ) {
         }
         fn submit_runnable(
             &self,
-            _: &novarocks_execution_contract::task_execution::descriptor::TaskDescriptor,
+            _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
             _: novarocks_worker::TaskStatusReporter,
         ) -> Result<Arc<dyn novarocks_worker::RunnableTask>, novarocks_worker::HostRejection>
         {
@@ -2208,9 +2203,9 @@ mod tests {
         }
         fn apply_task_domain(
             &self,
-            _: &novarocks_execution_contract::task_execution::descriptor::TaskDescriptor,
-            _: &novarocks_execution_contract::task_execution::operation::TaskDomainUpdate,
-            _operation: novarocks_execution_contract::TaskOperationId,
+            _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
+            _: &novarocks_execution_types::task_execution::operation::TaskDomainUpdate,
+            _operation: novarocks_execution_types::TaskOperationId,
         ) -> Result<Option<u64>, novarocks_worker::HostRejection> {
             panic!("metrics fixture must not advance a task")
         }
@@ -2221,7 +2216,7 @@ mod tests {
             RpcNodeFixture, factory_from_host,
         };
         RpcNodeFixture::start(
-            novarocks_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::WorkerProcessId::new_v7(),
             factory_from_host(Arc::new(UnusedPreparationHost)),
             Arc::new(UnusedPreparationHost),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),

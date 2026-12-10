@@ -20,6 +20,7 @@ use crate::mv::domain::dependency::scope::{
     validate_no_external_dependents_for_scope, validate_no_iceberg_mv_targets_in_scope,
 };
 use crate::mv::domain::readiness::MvReadinessPort;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::dependency::{
     MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
 };
@@ -27,7 +28,6 @@ use novarocks_mv::persistence::dependency::{
     CreateMvDependencyRequest, StoredMvDependency, stored_keyed_definition_dependency_ref,
 };
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
-use novarocks_types::naming::TableIdentity;
 
 #[derive(Debug)]
 pub(crate) struct ResolvedCreateMvDependencies {

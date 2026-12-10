@@ -19,7 +19,7 @@
 //! Returned identities grant no access or release authority outside the host.
 
 use crate::config::DispatchLane;
-use novarocks_types::WorkerProcessId;
+use novarocks_cluster_types::WorkerProcessId;
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

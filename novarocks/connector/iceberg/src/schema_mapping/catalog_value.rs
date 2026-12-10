@@ -198,7 +198,7 @@ fn table_from_document(
 pub(crate) fn metadata_column(
     column: IcebergMetadataColumn,
     creation: &mut ConnectorReadSchemaCreation<'_>,
-) -> Result<novarocks_type_contract::FunctionValueType, Failure> {
+) -> Result<novarocks_scalar_types::FunctionValueType, Failure> {
     metadata_column_with_nullability(column, column.nullable(), creation)
 }
 
@@ -206,7 +206,7 @@ fn metadata_column_with_nullability(
     column: IcebergMetadataColumn,
     nullable: bool,
     creation: &mut ConnectorReadSchemaCreation<'_>,
-) -> Result<novarocks_type_contract::FunctionValueType, Failure> {
+) -> Result<novarocks_scalar_types::FunctionValueType, Failure> {
     let ty = Type::Primitive(column.declared_type());
     Ok(super::typed_value::from_declaration(&ty, nullable, None, None, creation)?.binding)
 }

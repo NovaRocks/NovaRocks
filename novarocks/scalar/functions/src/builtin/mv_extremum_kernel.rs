@@ -25,7 +25,7 @@ use crate::kernel_control::{internal, invalid};
 use crate::*;
 use arrow_array::{Array, ArrayRef, Int64Array, StructArray, builder::Int64Builder};
 use arrow_schema::DataType;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_value_arrays::ByteLayout;
 use std::{alloc::Layout, cmp::Ordering, sync::Arc};
 

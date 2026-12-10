@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_types::{AttemptId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryId};
 use std::{future::Future, pin::Pin, task::Poll};
 
 fn activation(n: u64) -> AttemptActivationIdentity {
@@ -131,12 +131,13 @@ fn typed_fetch_failure_preserves_original_attempt_failure() {
     assert_eq!(projected.original_attempt_failure.as_deref(), Some(&input));
 }
 
-use novarocks_execution_contract::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{StageId, TaskId};
+use novarocks_execution_types::{
     TaskIdentity,
     root_result::{RootReadOutcome, RootReadResponse, RootResultData, RootResultReply},
 };
 use novarocks_result_types::{ClientRowProfile, RootOutputKind, RootProfileId, RootProfileV1};
-use novarocks_types::{StageId, TaskId, WorkerProcessId};
 use novarocks_workload_control::{
     ResourceConfig, ResultCapacityConfig, ResultWindowGrant, RootWork, WorkClass, WorkRequest,
     WorkloadConfig, WorkloadControl,
@@ -268,7 +269,7 @@ impl BoundedRootReadPort for Port {
     }
     fn seal(
         &self,
-        _: novarocks_execution_contract::root_lifetime::RootReadSealed,
+        _: novarocks_execution_types::root_lifetime::RootReadSealed,
     ) -> Result<(), QueryExecutionError> {
         Ok(())
     }
@@ -853,15 +854,15 @@ async fn accepted_failure_beats_queued_segment_and_window_exits_with_actual_payl
 #[test]
 fn failure_wrapper_preserves_unsupported_task_site_and_stop_observation() {
     use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
-    use novarocks_execution_contract::TaskFailurePhase;
-    use novarocks_execution_contract::failure::{
+    use novarocks_execution_types::TaskFailurePhase;
+    use novarocks_execution_types::failure::{
         FailureClass, FailureEvidence, FailureFact, FailureReason, domain,
     };
     use std::num::NonZeroU16;
     let reason = FailureReason::new(domain::LOCAL_COMPILER, NonZeroU16::MIN);
     let original = ExecutionFailureInput::new(
         FailureFact::new(FailureClass::Unsupported, reason),
-        novarocks_execution_contract::SafeDetail::truncating("original unsupported compiled shape"),
+        novarocks_execution_types::SafeDetail::truncating("original unsupported compiled shape"),
         ExecutionFailureSite::Task {
             identity: original_root(),
             phase: TaskFailurePhase::Preparation,
@@ -875,7 +876,7 @@ fn failure_wrapper_preserves_unsupported_task_site_and_stop_observation() {
     assert_eq!(projected.error.execution_failure(), Some(&original));
     let observed = ExecutionFailureInput::new(
         FailureFact::stop_observation(reason),
-        novarocks_execution_contract::SafeDetail::truncating("original authority stopped"),
+        novarocks_execution_types::SafeDetail::truncating("original authority stopped"),
         ExecutionFailureSite::Coordinator,
     );
     let projected = fetch_report(RootResultFetchFailure::from_input(observed.clone()));

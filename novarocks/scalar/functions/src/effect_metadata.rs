@@ -17,7 +17,7 @@
 
 //! Canonical encoding of base effect declarations for function catalogue digests.
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, EvaluationDemand, FunctionEffectDeclaration, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, ObservableEffects, SemanticParameterKey,
 };
@@ -43,8 +43,8 @@ pub(crate) fn digest_effect_declaration(hasher: &mut Sha256, effects: &FunctionE
         FunctionIntrinsicRowError::NotRowEvaluated => 3,
     }]);
     hasher.update([match failure_behavior {
-        novarocks_type_contract::FunctionFailureBehavior::Propagate => 1,
-        novarocks_type_contract::FunctionFailureBehavior::ReturnsNull => 2,
+        novarocks_scalar_types::FunctionFailureBehavior::Propagate => 1,
+        novarocks_scalar_types::FunctionFailureBehavior::ReturnsNull => 2,
     }]);
     match null_behavior {
         FunctionNullBehavior::Strict => hasher.update([1]),
@@ -89,8 +89,8 @@ pub(crate) fn digest_effect_declaration(hasher: &mut Sha256, effects: &FunctionE
         ArgumentControl::TemporalSource(kind) => hasher.update([
             11,
             match kind {
-                novarocks_type_contract::TemporalSourceKind::TimeToSec => 1,
-                novarocks_type_contract::TemporalSourceKind::TimeFormat => 2,
+                novarocks_scalar_types::TemporalSourceKind::TimeToSec => 1,
+                novarocks_scalar_types::TemporalSourceKind::TimeFormat => 2,
             },
         ]),
     }

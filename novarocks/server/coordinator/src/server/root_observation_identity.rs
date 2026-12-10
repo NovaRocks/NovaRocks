@@ -17,8 +17,8 @@
 
 //! Default-off independent original-FE observation, with no MySQL gate owner.
 use crate::application::CoordinatorApplicationError;
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
-use novarocks_types::CoordinatorProcessId;
 use std::io::{self, Write};
 
 pub(super) const DOMAIN: &str = "root-observation";

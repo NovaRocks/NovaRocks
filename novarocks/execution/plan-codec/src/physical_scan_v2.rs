@@ -34,7 +34,7 @@ use crate::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScanProjectionLimits<N = NodeProjectionLimits, R = RelationProjectionLimits> {

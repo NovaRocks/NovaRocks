@@ -20,7 +20,7 @@
 /// Typed original-control, structural and capability encoding failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PhysicalEncodeError {
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
     Binding(novarocks_functions::FunctionBindingError),
     Source(novarocks_failure_types::SharedFailureCause),
     Invalid(String),
@@ -57,8 +57,8 @@ impl From<&str> for PhysicalEncodeError {
         Self::Invalid(error.into())
     }
 }
-impl From<novarocks_type_contract::CompileControlError> for PhysicalEncodeError {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for PhysicalEncodeError {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Control(error)
     }
 }

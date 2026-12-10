@@ -2038,8 +2038,8 @@ fn drop_partition_source(warehouse: &mut Warehouse) {
 
 #[test]
 fn renamed_partition_has_one_type_across_alias_provider_frozen_split_and_be() {
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
     let (runtime, binding, context) = runtime_and_binding();
     let dir = tempfile::tempdir().unwrap();
     let mut warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
@@ -2131,7 +2131,7 @@ fn assert_metadata_columns_compile(
     columns: &[IcebergColumnHandle],
     schema: &SchemaRef,
 ) {
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     struct Active;
     impl PureCompileControl for Active {
         fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
@@ -2192,8 +2192,8 @@ fn dropped_partition_source_is_absent_from_all_metadata_authors_and_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let mut warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
     drop_partition_source(&mut warehouse);
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
     let specs = warehouse
         .metadata
         .partition_specs_iter()
@@ -2414,8 +2414,8 @@ fn dropped_promoted_partition_source_has_no_canonical_slot_or_output_column() {
         dir.path(),
         binding.clone(),
     ));
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
     let specs = warehouse
         .metadata
         .partition_specs_iter()

@@ -18,7 +18,7 @@
 use super::SystemTableError;
 use arrow::datatypes::Schema;
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::sync::Arc;
 
 /// Ordered batches retain their original backing and explicit row counts.
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn snapshot_requires_storage_and_uses_no_batches_for_zero_rows() {
         struct Hold;
-        impl novarocks_type_contract::ValueTypeStorageHold for Hold {}
+        impl novarocks_scalar_types::ValueTypeStorageHold for Hold {}
         let storage = ValueTypeStorageLifetime::held(Arc::new(Hold));
         assert!(
             SystemTableSnapshot::try_new(vec![], ValueTypeStorageLifetime::pure())

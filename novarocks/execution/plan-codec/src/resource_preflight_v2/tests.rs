@@ -19,7 +19,7 @@ use super::*;
 use prost::encoding::{WireType, encode_key, encode_varint};
 use std::sync::Mutex;
 
-const _: () = assert!(novarocks_type_contract::owned_resources::profile::LOCKED_TOOLCHAIN);
+const _: () = assert!(novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN);
 const _: () = assert!(novarocks_proto::resource_layout::RESOURCE_LAYOUT_REVISION == 1);
 const _: () = assert!(std::mem::size_of::<prost::encoding::DecodeContext>() != 0);
 

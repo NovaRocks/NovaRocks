@@ -62,7 +62,7 @@ pub(super) fn opt_output_columns(
         Operator::LogicalGenerateSeries(series) => Ok(vec![OutputColumn {
             column_id: series.output_column_id,
             name: series.column_name.clone(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }]),
@@ -148,7 +148,7 @@ fn make_nullable(mut columns: Vec<OutputColumn>) -> Vec<OutputColumn> {
 pub(super) fn column_ref(
     arena: &mut ScalarArena,
     column: &OutputColumn,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.remember_project_output_display(column.column_id, None, column.name.clone());
     arena.intern_observed(
@@ -161,7 +161,7 @@ pub(super) fn column_ref(
 pub(super) fn project_item_for_column(
     arena: &mut ScalarArena,
     column: &OutputColumn,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarProjectItem, crate::compiler::SqlCompileError> {
     Ok(ScalarProjectItem {
         expr: column_ref(arena, column, control)?,
@@ -174,11 +174,11 @@ pub(super) fn project_item_for_column(
 pub(super) fn bool_literal(
     arena: &mut ScalarArena,
     value: bool,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.intern_observed(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Bool(value))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         control,
     )
 }
@@ -186,11 +186,11 @@ pub(super) fn bool_literal(
 pub(super) fn int_literal(
     arena: &mut ScalarArena,
     value: i64,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.intern_observed(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         control,
     )
 }
@@ -198,11 +198,11 @@ pub(super) fn int_literal(
 pub(super) fn string_literal(
     arena: &mut ScalarArena,
     value: impl Into<String>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.intern_observed(
         ScalarNode::Literal(HashableLiteral(LiteralValue::String(value.into()))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8View, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8View, false),
         control,
     )
 }
@@ -210,7 +210,7 @@ pub(super) fn string_literal(
 pub(super) fn combine_and(
     arena: &mut ScalarArena,
     exprs: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     crate::optimizer::scalar_expr::combine_conjuncts(arena, exprs, control)
 }
@@ -323,7 +323,7 @@ pub(super) fn replace_column_ref(
     expr: ScalarId,
     target: ColumnId,
     replacement: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     if matches!(arena.node(expr), ScalarNode::ColumnRef(column_id) if *column_id == target) {
         return Ok(replacement);
@@ -339,7 +339,7 @@ pub(super) fn remap_column_refs<F>(
     arena: &mut ScalarArena,
     expr: ScalarId,
     remap: &mut F,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError>
 where
     F: FnMut(
@@ -366,7 +366,7 @@ fn rewrite_scalar_children<F>(
     arena: &mut ScalarArena,
     expr: ScalarId,
     rewrite: &mut F,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError>
 where
     F: FnMut(&mut ScalarArena, ScalarId) -> Result<ScalarId, crate::compiler::SqlCompileError>,
@@ -383,7 +383,7 @@ fn rewrite_scalar_children_result<F>(
     arena: &mut ScalarArena,
     expr: ScalarId,
     rewrite: &mut F,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError>
 where
     F: FnMut(
@@ -533,7 +533,7 @@ fn rewrite_vec<F>(
     arena: &mut ScalarArena,
     exprs: Vec<ScalarId>,
     rewrite: &mut F,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<ScalarId>>, crate::compiler::SqlCompileError>
 where
     F: FnMut(
@@ -541,9 +541,9 @@ where
         ScalarId,
     ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError>,
 {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     let mut out = Vec::with_capacity(exprs.len());
     for expr in exprs {
@@ -562,7 +562,7 @@ fn rewrite_sort_keys<F>(
     arena: &mut ScalarArena,
     keys: Vec<SortKey>,
     rewrite: &mut F,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<SortKey>>, crate::compiler::SqlCompileError>
 where
     F: FnMut(
@@ -570,9 +570,9 @@ where
         ScalarId,
     ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError>,
 {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     let mut out = Vec::with_capacity(keys.len());
     for key in keys {
@@ -596,8 +596,8 @@ pub(super) fn coalesce_false(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     pred: ScalarId,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     let false_lit = bool_literal(arena, false, control)?;
     let args = vec![pred, false_lit];
@@ -617,7 +617,7 @@ pub(super) fn coalesce_false(
             distinct: false,
             binding,
         },
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         control,
     )
 }
@@ -626,8 +626,8 @@ pub(super) fn coalesce_count_zero(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     value: ScalarId,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     let zero_type = arena
         .value_type(value)
@@ -673,8 +673,8 @@ pub(super) fn assert_true(
     arena: &mut ScalarArena,
     condition: ScalarId,
     message: impl Into<String>,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     let message = string_literal(arena, message, control)?;
     let args = vec![condition, message];
@@ -696,7 +696,7 @@ pub(super) fn assert_true(
             distinct: false,
             binding,
         },
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         control,
     )
 }
@@ -705,7 +705,7 @@ pub(super) fn count_one_spec(
     arena: &mut ScalarArena,
     output_column_id: ColumnId,
     resolved: crate::binding::SqlFunctionBinding,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarAggregateSpec, crate::compiler::SqlCompileError> {
     Ok(ScalarAggregateSpec {
         output_column_id,
@@ -764,7 +764,7 @@ pub(super) fn output_for_scalar(
 pub(super) fn left_project_items(
     left: &OptExpr,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarProjectItem>, crate::compiler::SqlCompileError> {
     let columns =
         opt_output_columns(left, arena).map_err(crate::compiler::SqlCompileError::Compilation)?;
@@ -836,7 +836,7 @@ mod tests {
         OutputColumn {
             column_id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -849,7 +849,7 @@ mod tests {
         let count_id = ColumnId::new_for_test(2);
         let group = arena.intern(
             ScalarNode::ColumnRef(group_id),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         );
         let aggregate = OptExpr::new(
             Operator::LogicalAggregate(LogicalAggregateOp::single(
@@ -921,15 +921,15 @@ mod tests {
         checks: std::sync::Mutex<Vec<u32>>,
         fail_check: Option<usize>,
         fail_after_work: Option<u64>,
-        reason: novarocks_type_contract::CompileControlError,
+        reason: novarocks_scalar_types::CompileControlError,
     }
-    impl novarocks_type_contract::PureCompileControl for CheckControl {
+    impl novarocks_scalar_types::PureCompileControl for CheckControl {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
-            assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+            assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
             let mut checks = self.checks.lock().unwrap();
             checks.push(units);
             let work: u64 = checks.iter().map(|units| u64::from(*units)).sum();
@@ -944,7 +944,7 @@ mod tests {
     fn checked_control(
         fail_check: Option<usize>,
         fail_after_work: Option<u64>,
-        reason: novarocks_type_contract::CompileControlError,
+        reason: novarocks_scalar_types::CompileControlError,
     ) -> CheckControl {
         CheckControl {
             checks: Default::default(),
@@ -955,20 +955,20 @@ mod tests {
     }
     fn assert_original_control(
         error: crate::compiler::SqlCompileError,
-        reason: novarocks_type_contract::CompileControlError,
+        reason: novarocks_scalar_types::CompileControlError,
     ) {
         match reason {
-            novarocks_type_contract::CompileControlError::Source(source) => {
+            novarocks_scalar_types::CompileControlError::Source(source) => {
                 assert_eq!(error.source_failure(), Some(&source));
             }
-            novarocks_type_contract::CompileControlError::Cancelled => {
+            novarocks_scalar_types::CompileControlError::Cancelled => {
                 assert!(matches!(error, crate::compiler::SqlCompileError::Cancelled))
             }
-            novarocks_type_contract::CompileControlError::DeadlineExceeded => assert!(matches!(
+            novarocks_scalar_types::CompileControlError::DeadlineExceeded => assert!(matches!(
                 error,
                 crate::compiler::SqlCompileError::DeadlineExceeded
             )),
-            novarocks_type_contract::CompileControlError::ResourceExhausted => assert!(matches!(
+            novarocks_scalar_types::CompileControlError::ResourceExhausted => assert!(matches!(
                 error,
                 crate::compiler::SqlCompileError::ResourceExhausted
             )),
@@ -976,7 +976,7 @@ mod tests {
     }
     #[test]
     fn observed_projection_interning_keeps_original_control_at_entry_interior_and_tail() {
-        use novarocks_type_contract::CompileControlError as Reason;
+        use novarocks_scalar_types::CompileControlError as Reason;
         let columns: Vec<_> = (1..=320)
             .map(|id| output_column(ColumnId::new_for_test(id), &format!("c{id}")))
             .collect();
@@ -1024,7 +1024,7 @@ mod tests {
     }
     #[test]
     fn observed_recursive_remap_preserves_full_json_domain_and_first_none_short_circuit() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         let json = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             false,
@@ -1081,9 +1081,9 @@ mod tests {
         assert!(rejected.is_none());
         assert_eq!(calls, 1);
         for reason in [
-            novarocks_type_contract::CompileControlError::Cancelled,
-            novarocks_type_contract::CompileControlError::DeadlineExceeded,
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::Cancelled,
+            novarocks_scalar_types::CompileControlError::DeadlineExceeded,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ] {
             let error = remap_column_refs(
                 &mut arena,

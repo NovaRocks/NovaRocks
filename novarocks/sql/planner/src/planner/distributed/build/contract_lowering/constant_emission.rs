@@ -22,7 +22,7 @@ use super::*;
 pub(super) struct SqlConstantEmission {
     pools: novarocks_physical_plan::ConstantPools,
     sources: BTreeMap<
-        novarocks_constant_contract::ConstantBackingIdentity,
+        novarocks_constant_types::ConstantBackingIdentity,
         novarocks_physical_plan::ConstantPoolId,
     >,
     next_pool: Option<u32>,
@@ -43,7 +43,7 @@ impl SqlConstantEmission {
     }
     pub(super) fn register(
         &mut self,
-        value: &novarocks_constant_contract::ConstantValue,
+        value: &novarocks_constant_types::ConstantValue,
         ty: &ValueType,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<novarocks_physical_plan::ConstantReference, ContractLoweringError> {

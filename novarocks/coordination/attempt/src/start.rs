@@ -21,14 +21,15 @@
 use crate::config::{CoordinationBudgets, FrozenTransportLimits, TaskUpdateRetryPolicy};
 use crate::ids::IdSeed;
 use crate::input::AttemptSourceId;
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_coordination_types::{AttemptActivation, MonotonicInstant};
-use novarocks_execution_contract::descriptor::FragmentNodeId;
-use novarocks_execution_contract::{
+use novarocks_execution_types::descriptor::FragmentNodeId;
+use novarocks_execution_types::{
     AdmissionEpochCapability, ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef,
     PlanNodeId, TaskIdentity,
 };
+use novarocks_execution_types::{StageId, TaskId};
 use novarocks_result_types::PerKind;
-use novarocks_types::{StageId, TaskId, UniqueId, WorkerProcessId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 

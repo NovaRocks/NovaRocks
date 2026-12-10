@@ -42,6 +42,7 @@ mod source_children_lifetime;
 
 use super::*;
 use novarocks_attempt::failure::AttemptFailure;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
     actor_turn::ActorRuntime,
@@ -57,9 +58,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use std::{
     future::{Future, pending, ready},
     pin::Pin,
@@ -2550,7 +2549,7 @@ impl crate::control_runtime::actor::TestActor for ProtocolOrder {
         };
         use novarocks_control_runtime_core::effect::EffectKind;
         use novarocks_coordination_types::SelectedTaskTermination;
-        use novarocks_execution_contract::TaskState;
+        use novarocks_execution_types::TaskState;
 
         // The ordered observations and Seal run through Core. The fixture has
         // already bootstrapped it and records only custody of the neutral hints.
@@ -2888,7 +2887,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         transaction::RuntimeError,
     };
     use novarocks_control_runtime_core::{capacity::CapacityWaitTarget, effect::EffectKind};
-    use novarocks_execution_contract::RuntimeEndpoint;
+    use novarocks_execution_types::RuntimeEndpoint;
     use novarocks_query::api::{
         WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
     };
@@ -3356,7 +3355,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
     if let (Some(scenario), Some((sibling, other))) = (scenario, sibling) {
         use novarocks_attempt::{error::TaskExecutionError, root_control::RootSealRefusal};
         use novarocks_coordination_types::{AttemptRootFailure, SelectedTaskTermination};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, SafeDetail, TaskFailure, TaskOutputFacts, TaskState, TaskStatus,
             TaskStatusVersion, TerminationDetail,
             failure::{FailureClass, FailureFact, FailureReason},

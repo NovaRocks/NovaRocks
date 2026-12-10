@@ -253,8 +253,8 @@ impl DriverGroupCompletion {
 
     pub(crate) fn admit_completion_work(
         &self,
-        finisher: novarocks_execution_contract::CompletionWork,
-        wall_time: novarocks_execution_contract::CompletionWork,
+        finisher: novarocks_execution_types::CompletionWork,
+        wall_time: novarocks_execution_types::CompletionWork,
     ) {
         self.resources_finisher
             .admit_work(&mut Some(finisher))
@@ -1505,10 +1505,10 @@ mod tests {
     fn m03a_driver_polls_and_destroys_each_task_under_its_own_binding() {
         use crate::runtime::execution_services::test_attributed_allocation;
         use crate::runtime::query_memory::QueryMemoryBinding;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         use novarocks_memory::{
             AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority,
         };
-        use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 
         struct ObservedSource {
             owner: LaneShards,
@@ -2167,10 +2167,10 @@ mod tests {
     fn pending_finish_parks_on_its_watch_until_notified() {
         let executor = GlobalDriverExecutor::new(1);
         let owner = crate::runtime::task_control::test_support::Owner::new_measured();
-        let view = owner.view(novarocks_execution_contract::TaskFailurePhase::Execution);
+        let view = owner.view(novarocks_execution_types::TaskFailurePhase::Execution);
         let measurements = view.execution_measurements().unwrap();
         let control = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
-            Arc::new(owner.view(novarocks_execution_contract::TaskFailurePhase::Execution)),
+            Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution)),
         ));
         let runtime = Arc::new(RuntimeState::new(
             None, None, None, None, None, None, None, control,
@@ -2359,7 +2359,7 @@ mod tests {
         use crate::runtime::runtime_state::RuntimeErrorState;
         use arrow::array::{RecordBatch, RecordBatchOptions};
         use arrow::datatypes::Schema;
-        use novarocks_execution_contract::TaskFailurePhase;
+        use novarocks_execution_types::TaskFailurePhase;
 
         let executor = GlobalDriverExecutor::new(1);
         for profile_enabled in [false, true] {
@@ -2440,7 +2440,7 @@ mod tests {
     #[test]
     fn stopped_preparation_on_closed_executor_keeps_peer_receipt_until_actual_exit() {
         use crate::runtime::runtime_state::RuntimeErrorState;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
         };
         let executor = GlobalDriverExecutor::new(1);
@@ -2564,7 +2564,7 @@ mod tests {
     fn deferred_verdict_driver_panic_retires_through_the_failure_path() {
         use crate::runtime::runtime_state::RuntimeErrorState;
         use crate::runtime::task_control::test_support::DeferredOwner;
-        use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
         struct ReleasePendingOnDrop(Arc<AtomicBool>);
         impl Drop for ReleasePendingOnDrop {
             fn drop(&mut self) {

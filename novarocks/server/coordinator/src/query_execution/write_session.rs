@@ -937,7 +937,7 @@ impl ConnectorWriteSession {
 }
 
 pub(super) fn write_query_identity(
-    execution: novarocks_types::QueryExecutionId,
+    execution: novarocks_execution_types::QueryExecutionId,
     plan: novarocks_query::api::PlanSeal,
 ) -> Result<ConnectorWriteQueryIdentity, ConnectorError> {
     let query = execution.query_id();

@@ -85,7 +85,7 @@ fn input(values: Vec<Option<i8>>) -> Chunk {
     crate::exec::chunk::typed_fixture::columns(
         &["effect"],
         &[SlotId(301)],
-        &[novarocks_type_contract::FunctionValueType::new(
+        &[novarocks_scalar_types::FunctionValueType::new(
             DataType::Int8,
             true,
         )],

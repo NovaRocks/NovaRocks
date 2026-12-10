@@ -26,7 +26,7 @@ use novarocks_execution::runtime::{
     },
     task_control::TaskExecutionControl,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -1060,8 +1060,9 @@ impl PreparedLocalTaskOffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Wake, Waker};
 
@@ -1110,7 +1111,7 @@ mod tests {
         // or physical-exit proof is created by this fixture.
         let notification = LocalTaskTerminalFact::new(
             identity.query_execution_id().query_id(),
-            novarocks_types::UniqueId::new(91_216, 4),
+            novarocks_cluster_types::UniqueId::new(91_216, 4),
             LocalTaskOutcome::Succeeded,
             None,
         );

@@ -22,17 +22,17 @@ use arrow::array::LargeBinaryArray;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     TypedValueBinding, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
     ValueTypeStorageLifetime,
 };
 struct Control;
-impl novarocks_type_contract::PureCompileControl for Control {
+impl novarocks_scalar_types::PureCompileControl for Control {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -58,7 +58,7 @@ fn values(zero_columns: bool) -> StaticValues {
         Arc::from(if zero_columns {
             Vec::new()
         } else {
-            vec![novarocks_types::SlotId::new(3)]
+            vec![novarocks_local_program::SlotId::new(3)]
         }),
         if zero_columns {
             Vec::new()

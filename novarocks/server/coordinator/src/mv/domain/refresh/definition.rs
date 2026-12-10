@@ -27,9 +27,9 @@ pub fn mv_definition_fingerprint(select_sql: &str) -> String {
 /// Project the exact catalog/namespace/table identity already retained by the lake view.
 pub(crate) fn stored_mv_identity(
     projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
-) -> novarocks_types::naming::TableIdentity {
+) -> novarocks_catalog_types::naming::TableIdentity {
     let target = &projection.facts.source_revision().target;
-    novarocks_types::naming::TableIdentity::new(
+    novarocks_catalog_types::naming::TableIdentity::new(
         target.instance_id.as_str(),
         &target.namespace,
         &target.table,
@@ -40,7 +40,7 @@ pub(crate) fn stored_mv_identity(
 /// definition context; the statement issuing a refresh supplies no defaults.
 pub fn read_stored_mv_query(
     sql: &str,
-    target: &novarocks_types::naming::TableIdentity,
+    target: &novarocks_catalog_types::naming::TableIdentity,
 ) -> Result<novarocks_sql_parser::ast::Query, novarocks_sql::analyze_error::AnalyzeError> {
     use novarocks_sql::analyze_error::{AnalyzeError, StoredDefinition};
     let query = novarocks_sql_parser::parser::parse_query(sql).map_err(|error| {
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn stored_mv_query_accepts_trino_delimited_names_without_rewriting() {
         use novarocks_sql_parser::ast::{SelectItem, SetExpr};
-        let target = novarocks_types::naming::TableIdentity::new("ice", "db", "mv");
+        let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
         let sql = "SELECT /* preserve */  1 AS \"MiXeD\"";
         let query = read_stored_mv_query(sql, &target).unwrap();
         let SetExpr::Select(select) = query.body.as_ref() else {
@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn parse_stored_select_rejects_non_query_and_legacy_sql() {
-        let target = novarocks_types::naming::TableIdentity::new("ice", "db", "mv");
+        let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
         for sql in [
             "DELETE FROM ice.db.t",
             "SELECT 1; SELECT 2",
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn stored_mv_names_the_rebuild_for_nested_retired_declarations() {
-        let target = novarocks_types::naming::TableIdentity::new("ice", "db", "mv");
+        let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
         for sql in [
             "SELECT CAST(NULL AS ARRAY(LARGEINT))",
             "SELECT CAST(NULL AS DECIMAL(39,0))",
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn stored_parser_failure_keeps_its_identity_source_and_actual_cause() {
         use novarocks_sql::analyze_error::StoredDefinitionKind;
-        let target = novarocks_types::naming::TableIdentity::new("ice", "db", "mv");
+        let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
         let sql = "SELECT\n (";
         let parser_error = novarocks_sql_parser::parser::parse_query(sql).unwrap_err();
         let parser_public = parser_error.to_user_error(sql);

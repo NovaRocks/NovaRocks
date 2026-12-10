@@ -83,7 +83,7 @@ mod tests {
         RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         )
     }
@@ -100,7 +100,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let pred_id = arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Bool(true))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
 
         let expr = OptExpr::new(

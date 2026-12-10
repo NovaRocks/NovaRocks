@@ -23,8 +23,8 @@ use arrow_schema::{
     DataType, Field, TimeUnit,
 };
 use novarocks_connector_contract::ConnectorEncodedPayload;
-use novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
-use novarocks_type_contract::{
+use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
+use novarocks_scalar_types::{
     ArrowTypeProfile, CompileCheckpoints, CompileControlError, ValueTypeError, ValueTypeVisit,
     validate_arrow_layout_structure_with_profile_observed,
 };
@@ -1246,7 +1246,7 @@ fn add_aggregate_binding_usage_core<P: TypeValidationPolicy>(
         if let Some(receipt) = &state.state_interpretation {
             usage.add_items(receipt.order_keys.len());
             usage.add_bytes(receipt.order_keys.len().saturating_mul(std::mem::size_of::<
-                novarocks_type_contract::AggregateStateOrderKey,
+                novarocks_scalar_types::AggregateStateOrderKey,
             >()));
         }
         validate_value_type_core(
@@ -1891,7 +1891,7 @@ fn distribution_items(distribution: &crate::Distribution) -> usize {
 // The same type laws have two storage/observation policies. ResourceUsage
 // remains the original semantic quota; it is not an owned-resource wallet.
 use crate::ValidationErrorCategory;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlOwnedResourceFacts, ControlResourceCounter, ControlResourceError,
 };
 
@@ -2051,11 +2051,11 @@ impl TypeValidationPolicy for CallerTypeValidation<'_, '_> {
     ) -> Result<(), Self::Error> {
         // The immutable semantic author has already validated shape and
         // domains. Observe its actual borrowed tree; metadata grants no type.
-        novarocks_type_contract::visit_value_type_observed(ty.value_type(), |visit| {
+        novarocks_scalar_types::visit_value_type_observed(ty.value_type(), |visit| {
             self.resources.work(1)?;
             self.gate()?;
             self.work.step()?;
-            if let novarocks_type_contract::ValueSemanticVisit::NamedField(field) = visit {
+            if let novarocks_scalar_types::ValueSemanticVisit::NamedField(field) = visit {
                 for _ in field.name().bytes() {
                     self.resources.work(1)?;
                     self.gate()?;
@@ -2322,17 +2322,17 @@ mod tests {
         let function = BoundFunction {
             legacy_metadata: Some(crate::LegacyBindingMetadata {
                 semantic_parameters: Box::default(),
-                volatility: novarocks_type_contract::FunctionVolatility::Immutable,
-                argument_evaluation: novarocks_type_contract::FunctionArgumentEvaluation::Eager,
-                failure_behavior: novarocks_type_contract::FunctionFailureBehavior::Propagate,
+                volatility: novarocks_scalar_types::FunctionVolatility::Immutable,
+                argument_evaluation: novarocks_scalar_types::FunctionArgumentEvaluation::Eager,
+                failure_behavior: novarocks_scalar_types::FunctionFailureBehavior::Propagate,
                 intrinsic_row_error:
-                    novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                    novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
             }),
-            function_id: novarocks_type_contract::FunctionId::try_new("f".repeat(1024)).unwrap(),
-            overload: novarocks_type_contract::FunctionOverloadId::try_new("o".repeat(1024))
+            function_id: novarocks_scalar_types::FunctionId::try_new("f".repeat(1024)).unwrap(),
+            overload: novarocks_scalar_types::FunctionOverloadId::try_new("o".repeat(1024))
                 .unwrap(),
             kind: crate::FunctionKind::Aggregate,
-            argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
             result_type: ValueType::new(DataType::Int64, false),
         };
         let binding = AggregateBinding {
@@ -2342,9 +2342,9 @@ mod tests {
             merge_state: Some(crate::AggregateMergeBinding {
                 state_interpretation: None,
                 state_argument_contract:
-                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                    novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                 intermediate_type: ValueType::new(DataType::Int64, false),
-                state_format: novarocks_type_contract::AggregateStateFormatId::try_new(
+                state_format: novarocks_scalar_types::AggregateStateFormatId::try_new(
                     "s".repeat(1024),
                 )
                 .unwrap(),
@@ -2385,8 +2385,8 @@ mod tests {
 mod constant_resource_tests {
     use super::*;
     use arrow_array::{Array, Int64Array};
-    use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
-    use novarocks_type_contract::{CompilePhase, FunctionValueType, PureCompileControl};
+    use novarocks_constant_types::{ConstantPolicy, ConstantPool};
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType, PureCompileControl};
     use std::sync::{Arc, Mutex};
 
     struct Control {
@@ -2842,7 +2842,7 @@ mod system_relation_resource_tests {
             fields,
             SystemRelationData::Batches {
                 batches,
-                storage: novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                storage: novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             },
         )
         .unwrap();

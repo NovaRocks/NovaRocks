@@ -51,3 +51,8 @@ mod test_result_domain;
     all(not(novarocks_dev_controls), debug_assertions)
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
+
+mod field_render_schema;
+mod primitive;
+pub use field_render_schema::FieldRenderSchema;
+pub use primitive::PrimitiveType;

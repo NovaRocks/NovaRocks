@@ -18,7 +18,7 @@
 //! Actual selected N refusal behavior; register as a cfg(test) aggregate_n child.
 use super::*;
 use arrow_array::{Int64Array, StringArray};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -150,8 +150,8 @@ fn kernel(
         .resolve_bound_trusted(name, FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(431),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(431),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(434),

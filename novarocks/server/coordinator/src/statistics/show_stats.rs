@@ -235,7 +235,7 @@ pub(super) fn render_local(
         .map(|(name, ty)| {
             ResultField::new(
                 name,
-                novarocks_type_contract::FunctionValueType::new(ty, true),
+                novarocks_scalar_types::FunctionValueType::new(ty, true),
             )
         })
         .collect();

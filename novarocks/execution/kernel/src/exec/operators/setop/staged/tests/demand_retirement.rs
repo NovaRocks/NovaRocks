@@ -22,7 +22,7 @@ use super::{
 use crate::exec::{pipeline::step::NextStep, shared_stage::tail_ranges::TailClaim};
 use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_local_program::SetOpKind;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
 #[test]

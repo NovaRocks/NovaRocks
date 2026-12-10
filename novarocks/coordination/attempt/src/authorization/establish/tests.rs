@@ -512,7 +512,7 @@ fn registration_preallocates_before_original_operation_exists_and_binding_moves_
 fn deferred_journal_preserves_ingress_worker_order_and_selects_guards_only_at_settlement() {
     use crate::authorization::observations::{ObserverDebt, ObserverJournal};
     use crate::input::{LocalDispatchResult, OperationReply, OperationReplyResult};
-    use novarocks_execution_contract::{OperationKind, operation::OperationResult};
+    use novarocks_execution_types::{OperationKind, operation::OperationResult};
     for worker_first in [false, true] {
         let mut g = gate(2);
         authorize(&mut g, 1, false);

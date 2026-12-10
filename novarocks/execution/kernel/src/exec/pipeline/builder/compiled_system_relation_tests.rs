@@ -23,7 +23,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
 };
 use novarocks_physical_plan::{ConstantPools, FragmentId, NodeId, SystemRelationData, ValueOrigin};
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::sync::Arc;
 #[test]
 fn system_relation_outputs_original_batches_in_order_then_finishes() {

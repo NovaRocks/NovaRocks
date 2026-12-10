@@ -317,9 +317,9 @@ impl ConnectorWriteNeededReadyReceiving {
     /// Actual SPI creator geometry, without creating a dummy receipt or Future.
     pub fn known_layouts() -> Result<
         [std::alloc::Layout; 2],
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         Ok([
             arc_layout(std::alloc::Layout::new::<Self>())?,
             arc_layout(std::alloc::Layout::new::<ConnectorWriteNeededReady>())?,
@@ -1461,7 +1461,7 @@ mod tests {
                 ConnectorWriteFieldBinding::try_new_typed(
                     ConnectorWriteFieldToken::from_bytes([1; 32]),
                     arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Int64, true),
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         true,
                     ),
@@ -1501,7 +1501,7 @@ mod tests {
     fn statistics_requirement(
         ordinal: usize,
         name: &str,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
         field_id: i32,
     ) -> StatisticsRequiredAggregation {
         StatisticsRequiredAggregation::try_new(
@@ -1529,7 +1529,7 @@ mod tests {
             ConnectorWriteFieldBinding::try_new_typed(
                 second,
                 arrow::datatypes::Field::new("alias", DataType::Int64, true),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .expect("complete alias declaration"),
         );
@@ -1588,7 +1588,7 @@ mod tests {
             vec![statistics_requirement(
                 0,
                 "v",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -1602,7 +1602,7 @@ mod tests {
             statistics_requirement(
                 0,
                 "V",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -1611,7 +1611,7 @@ mod tests {
             statistics_requirement(
                 0,
                 "v",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int32,
                     true,
                 ),
@@ -1620,7 +1620,7 @@ mod tests {
             statistics_requirement(
                 0,
                 "v",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -1629,7 +1629,7 @@ mod tests {
             statistics_requirement(
                 1,
                 "v",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -1647,7 +1647,7 @@ mod tests {
 
     fn statistics_input_shape(
         field: arrow::datatypes::Field,
-        value: novarocks_type_contract::FunctionValueType,
+        value: novarocks_scalar_types::FunctionValueType,
     ) -> ConnectorWriteInputShape {
         ConnectorWriteInputShape::Data {
             fields: vec![
@@ -1663,7 +1663,7 @@ mod tests {
 
     #[test]
     fn statistics_contract_keeps_uuid_and_variant_root_identity() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for (carrier, logical) in [
             (
@@ -1716,7 +1716,7 @@ mod tests {
 
     #[test]
     fn statistics_contract_does_not_read_source_attributes_as_value_identity() {
-        use novarocks_type_contract::{FunctionValueType, NR_LOGICAL_TYPE_KEY};
+        use novarocks_scalar_types::{FunctionValueType, NR_LOGICAL_TYPE_KEY};
         for (carrier, tag) in [
             (arrow::datatypes::DataType::FixedSizeBinary(16), "unknown"),
             (arrow::datatypes::DataType::LargeBinary, "uuid"),
@@ -1756,7 +1756,7 @@ mod tests {
             vec![statistics_requirement(
                 0,
                 "v",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),
@@ -1777,10 +1777,7 @@ mod tests {
         let requirement = statistics_requirement(
             0,
             "v",
-            novarocks_type_contract::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                true,
-            ),
+            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
             1,
         );
         assert_eq!(
@@ -1815,7 +1812,7 @@ mod tests {
             ConnectorWriteFieldBinding::try_new_typed(
                 ConnectorWriteFieldToken::from_bytes([id; 32]),
                 arrow::datatypes::Field::new(name, ty.clone(), nullable),
-                novarocks_type_contract::FunctionValueType::new(ty, nullable),
+                novarocks_scalar_types::FunctionValueType::new(ty, nullable),
             )
             .unwrap()
         };

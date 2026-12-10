@@ -18,17 +18,16 @@
 //! Pure request-token counterexamples. Explicit model host facts exercise the
 //! actual protocol core; they prove no physical holder exit or RPC routing.
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionTicketId, CancelReason, ContentFingerprint, CredentialDomainId, CredentialEpoch,
     DomainVersion, LeaseValidFor, OperationOutcome, ParticipationRef, TaskIdentity,
     TaskOperationId, TaskState,
 };
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
     creation::{
@@ -379,7 +378,7 @@ fn equal_wire_operations_for_different_observations_keep_each_complete_typed_bod
 
     let stopped = m.apply(ParticipationInput::CompletionExited {
         task: task(1),
-        counters: novarocks_execution_contract::TaskExecutionCounters::no_work(),
+        counters: novarocks_execution_types::TaskExecutionCounters::no_work(),
         operators: Some(
             novarocks_worker_decisions::participation::TerminalStatistics {
                 statistics: Vec::new(),
@@ -395,7 +394,7 @@ fn equal_wire_operations_for_different_observations_keep_each_complete_typed_bod
                 version,
                 first_actual_stop: true,
                 ..
-            } => novarocks_execution_contract::TaskConvergenceVersion::new(*version).ok(),
+            } => novarocks_execution_types::TaskConvergenceVersion::new(*version).ok(),
             _ => None,
         })
         .expect("the first actual-stop receipt");
@@ -445,7 +444,7 @@ fn equal_wire_operations_for_different_observations_keep_each_complete_typed_bod
     let original_info = info.clone();
     assert_eq!(
         info.key(),
-        novarocks_execution_contract::FinalTaskInfoKey::new(task(1), stop_version)
+        novarocks_execution_types::FinalTaskInfoKey::new(task(1), stop_version)
     );
 
     let replay = request(22, shared, 20);
@@ -890,7 +889,7 @@ fn entity_decision_at_the_exact_deadline_does_not_backdate_create_or_quiesce_rep
 
 #[test]
 fn a_new_quiesce_token_after_abort_cannot_join_the_earlier_entity_scan() {
-    use novarocks_execution_contract::AbortCause;
+    use novarocks_execution_types::AbortCause;
     let mut m = Model::new();
     let shared = operation(94);
     let original = request(66, shared, 20);

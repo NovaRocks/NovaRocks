@@ -21,9 +21,9 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::common;
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde_json::json;
 use std::{sync::Mutex, time::Instant};
 

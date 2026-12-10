@@ -316,12 +316,12 @@ impl RunnerSession {
                     match role {
                         SessionRole::Coordinator => {
                             process_id
-                                .parse::<novarocks_types::CoordinatorProcessId>()
+                                .parse::<novarocks_cluster_types::CoordinatorProcessId>()
                                 .map_err(|_| invalid("invalid coordinator process identity"))?;
                         }
                         SessionRole::Worker => {
                             process_id
-                                .parse::<novarocks_types::WorkerProcessId>()
+                                .parse::<novarocks_cluster_types::WorkerProcessId>()
                                 .map_err(|_| invalid("invalid backend process identity"))?;
                         }
                     }

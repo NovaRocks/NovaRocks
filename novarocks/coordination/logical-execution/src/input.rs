@@ -22,15 +22,16 @@ use crate::{
     cancel::LogicalCancellationReason,
     start::{LogicalPlanIdentity, RootCarrier},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailure, ExecutionFailureInput, LogicalExecutionActorId,
     PreReadyProcessReplacementWitness, QueryExecutionError, logical_port::AttemptToLogical,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, ParticipationAdmissionTicketReceipt, ParticipationRef,
     TaskIdentity, root_result::RootResultEnd,
 };
-use novarocks_types::{QueryExecutionId, WorkerProcessId};
 
 /// Logical failure and the failed attempt's accepted original cause are distinct.
 /// A successor preparation failure must not overwrite an earlier attempt cause.
@@ -76,7 +77,7 @@ pub struct QualifiedAdmission {
 #[derive(Clone, Debug)]
 pub struct QualifiedReplacementFacts {
     pub identity: QualificationIdentity,
-    pub operation_id: novarocks_execution_contract::TaskOperationId,
+    pub operation_id: novarocks_execution_types::TaskOperationId,
     pub topology_revision: u64,
     pub admissions: Box<[QualifiedAdmission]>,
 }
@@ -104,7 +105,7 @@ pub enum BackendFact {
     },
     QualificationSettled {
         identity: QualificationIdentity,
-        operation_id: novarocks_execution_contract::TaskOperationId,
+        operation_id: novarocks_execution_types::TaskOperationId,
         /// The original handoff time, reported with this action's one result.
         /// Qualified/unknown outcomes require Some; an unissued rejection does not.
         dispatched_at: Option<novarocks_coordination_types::MonotonicInstant>,
@@ -112,7 +113,7 @@ pub enum BackendFact {
     },
     ReservationActivated {
         identity: QualificationIdentity,
-        operation_id: novarocks_execution_contract::TaskOperationId,
+        operation_id: novarocks_execution_types::TaskOperationId,
     },
     Failed {
         execution: QueryExecutionId,
@@ -208,7 +209,7 @@ pub enum RelayFact {
     EndRelayed {
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
-        end: novarocks_execution_contract::root_result::RootResultEnd,
+        end: novarocks_execution_types::root_result::RootResultEnd,
     },
     Stopped {
         activation: AttemptActivationIdentity,

@@ -34,7 +34,7 @@ use novarocks_physical_plan::{
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
     ValueDef, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionControlFlow, FunctionValueType, PureCompileControl,
     SemanticParameters, ValueLogicalType,
@@ -291,7 +291,7 @@ fn seal_pure(builder: &mut FragmentBuilder, node: NodeId) -> Result<(), UnitErro
     let ports = builder.node_ports(node).unwrap();
     let draft = builder.take_unit_builder(node).unwrap();
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
     let unit = draft
         .seal(ports, &mut work)?
         .finish(BTreeMap::new(), &mut work)?;
@@ -299,7 +299,7 @@ fn seal_pure(builder: &mut FragmentBuilder, node: NodeId) -> Result<(), UnitErro
     Ok(())
 }
 struct Definitions<'a>(&'a [ExprNode]);
-impl novarocks_type_contract::ExpressionDefinitionMembership<ExprId> for Definitions<'_> {
+impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Definitions<'_> {
     fn definition_count(&self) -> usize {
         self.0.len()
     }
@@ -330,7 +330,7 @@ fn uses(fixture: &Fixture, style: Flow) -> Result<BoundExprSet, UnitError> {
         Flow::Swapped => invocation.arguments.swap(0, 1),
     }
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
     let control = ExpressionControlFlow::try_new(
         unit.control_flow().regions().values().copied().collect(),
         uses,
@@ -349,7 +349,7 @@ fn uses(fixture: &Fixture, style: Flow) -> Result<BoundExprSet, UnitError> {
             unit.requests().clone(),
         ),
         UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
         },
         &mut work,
     )
@@ -644,7 +644,7 @@ fn a_frozen_function_call_cannot_be_attached_to_a_physical_nary_intrinsic() {
         },
     );
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
+        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
             .unwrap();
     let error = BoundExprSet::try_from_parts_in(
         UnitParts::new(
@@ -657,7 +657,7 @@ fn a_frozen_function_call_cannot_be_attached_to_a_physical_nary_intrinsic() {
             unit.requests().clone(),
         ),
         UnitLimits {
-            expression_semantic_depth: novarocks_type_contract::MAX_CONTROL_DEPTH,
+            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
         },
         &mut work,
     )

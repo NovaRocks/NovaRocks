@@ -26,7 +26,7 @@ use crate::{
 use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{AggregatePhase, AggregateSequenceId};
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, CompileControlError, FunctionArgumentType, ValueLogicalType,
 };
 use std::{
@@ -482,7 +482,7 @@ fn aggregate_materialization_requests_have_independent_layout_and_retained_oracl
         // are constructed. The exact function/type signature is shared.
         let requested = 2 * Layout::array::<(u32, AggregateBinding)>(1).unwrap().size()
             + "test/aggregate/state-v1".len()
-            + novarocks_type_contract::AggregateStateFormatId::storage_allocation_layout()
+            + novarocks_scalar_types::AggregateStateFormatId::storage_allocation_layout()
                 .unwrap()
                 .size();
         assert_eq!(facts.definition_count, 1);
@@ -503,8 +503,8 @@ fn aggregate_materialization_requests_have_independent_layout_and_retained_oracl
         let mut opaque = |_| -> Result<(), std::convert::Infallible> {
             panic!("this author uses only actual known layouts")
         };
-        let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut opaque,
         );
@@ -519,7 +519,7 @@ fn aggregate_materialization_requests_have_independent_layout_and_retained_oracl
             [
                 Layout::array::<(u32, AggregateBinding)>(1).unwrap(),
                 Layout::array::<u8>("test/aggregate/state-v1".len()).unwrap(),
-                novarocks_type_contract::AggregateStateFormatId::storage_allocation_layout()
+                novarocks_scalar_types::AggregateStateFormatId::storage_allocation_layout()
                     .unwrap(),
             ]
         );
@@ -734,7 +734,7 @@ mod owner_tests {
 
 #[test]
 fn logical_aggregate_types_keep_actual_source_encoding_and_attrs_separate() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueKind, ValueLayout, ValueTypeError, ValueTypeRef, ValueTypeStorageLifetime,
         value_layout_matches_carrier_observed,
     };

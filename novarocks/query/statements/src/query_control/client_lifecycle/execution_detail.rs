@@ -19,11 +19,11 @@
 
 use super::execution_info::StatementObservationBacking;
 use super::{StatementStageState, StatementTaskAcceptance};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ExchangeEdgeId, FinalTaskInfo, PlanNodeId, TaskConvergenceReceipt, TaskExecutionCounters,
     TaskIdentity, TaskStatus,
 };
-use novarocks_types::{QueryExecutionId, StageId};
+use novarocks_execution_types::{QueryExecutionId, StageId};
 use std::sync::Arc;
 
 /// Immutable graph projection created from the original installed plan.

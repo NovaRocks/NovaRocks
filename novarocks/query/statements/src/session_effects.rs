@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn schema_only_use_keeps_the_explicit_local_catalog() {
-        use novarocks_types::naming::DEFAULT_CATALOG;
+        use novarocks_catalog_types::naming::DEFAULT_CATALOG;
 
         let mut state = SessionSqlState::default();
         assert_eq!(state.explicit_catalog(), None);

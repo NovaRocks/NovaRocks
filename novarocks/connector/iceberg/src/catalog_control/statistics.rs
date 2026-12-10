@@ -1760,7 +1760,7 @@ mod tests {
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
@@ -1867,7 +1867,7 @@ mod tests {
         let mut request = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
@@ -1914,7 +1914,7 @@ mod tests {
         );
         assert_eq!(
             requirements[0].input().value_type().logical_type(),
-            novarocks_type_contract::ValueLogicalType::Uuid
+            novarocks_scalar_types::ValueLogicalType::Uuid
         );
         assert!(requirements[0].input().value_type().nullable());
     }
@@ -1941,7 +1941,7 @@ mod tests {
         assert_eq!(input.data_type(), &DataType::BinaryView);
         assert_eq!(
             input.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         );
         assert!(!input.nullable());
     }
@@ -2014,7 +2014,7 @@ mod tests {
         let requirements =
             collection_requirements(&schema, &execution, &StatisticsColumnSelection::Default)
                 .unwrap();
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
         assert_eq!(
             requirements
                 .iter()

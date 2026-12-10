@@ -17,8 +17,8 @@
 
 use crate::runtime::endpoint::TaskDestination;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-pub use novarocks_execution_contract::DataStreamPartitionType;
-use novarocks_types::SlotId;
+pub use novarocks_execution_types::DataStreamPartitionType;
+use novarocks_local_program::SlotId;
 use std::collections::HashSet;
 
 /// Construction-time input for a distributed stream sink. The private
@@ -27,7 +27,7 @@ use std::collections::HashSet;
 #[derive(Clone)]
 pub struct DataStreamSinkFactoryInput {
     pub dest_node_id: i32,
-    pub delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    pub delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     pub output_partition_type: DataStreamPartitionType,
     pub output_columns: Vec<SlotId>,
     pub destinations: Vec<TaskDestination>,
@@ -37,7 +37,7 @@ impl DataStreamSinkFactoryInput {
     pub fn try_from_static_program(
         dest_node_id: i32,
         output_partition_type: DataStreamPartitionType,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
         output_columns: Vec<SlotId>,
         destinations: Vec<TaskDestination>,
     ) -> ExecutionResult<Self> {
@@ -62,7 +62,7 @@ impl DataStreamSinkFactoryInput {
     pub fn try_new(
         dest_node_id: i32,
         output_partition_type: DataStreamPartitionType,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
         output_columns: Vec<i32>,
         destinations: Vec<TaskDestination>,
     ) -> ExecutionResult<Self> {
@@ -138,7 +138,7 @@ mod tests {
         let failure = super::DataStreamSinkFactoryInput::try_new(
             17,
             DataStreamPartitionType::Unpartitioned,
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             vec![-1],
             vec![],
         )

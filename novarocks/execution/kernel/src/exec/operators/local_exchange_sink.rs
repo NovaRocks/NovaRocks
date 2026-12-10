@@ -264,7 +264,7 @@ mod tests {
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::runtime_state::RuntimeState;
     use novarocks_failure_types::FailureProjection;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     use crate::exec::operators::local_exchanger::LocalExchanger;
 
@@ -275,7 +275,7 @@ mod tests {
         crate::exec::chunk::typed_fixture::chunk(
             batch,
             &[SlotId::new(1)],
-            &[novarocks_type_contract::FunctionValueType::new(
+            &[novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 false,
             )],
@@ -848,7 +848,7 @@ mod tests {
             node_id: 97003,
         };
         let receiver_key = crate::runtime::task::io::ExchangeReceiverKey {
-            task_key: novarocks_types::UniqueId::new(key.task_key_hi, key.task_key_lo),
+            task_key: novarocks_cluster_types::UniqueId::new(key.task_key_hi, key.task_key_lo),
             node_id: key.node_id,
         };
         let state = fixture.state(receiver_key.task_key);
@@ -857,7 +857,7 @@ mod tests {
         let layout = crate::exec::chunk::typed_fixture::layout(
             Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)])),
             &[SlotId::new(1)],
-            &[novarocks_type_contract::FunctionValueType::new(
+            &[novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 false,
             )],
@@ -875,7 +875,10 @@ mod tests {
                 creation_factory,
             })
             .expect("register remote receiver");
-        fixture.bind(receiver_key, &[novarocks_types::UniqueId::new(97000, 1)]);
+        fixture.bind(
+            receiver_key,
+            &[novarocks_cluster_types::UniqueId::new(97000, 1)],
+        );
         let remote = ExchangeSourceFactory::new_compiled(
             key.node_id,
             ExchangeBinding {
@@ -1055,8 +1058,8 @@ mod tests {
         use crate::exec::operators::local_exchanger::LocalExchangePartitionSpec;
         use arrow::array::{ArrayRef, BooleanArray, Int32Array};
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::FunctionValueType;
-        use novarocks_types::SlotId;
+        use novarocks_local_program::SlotId;
+        use novarocks_scalar_types::FunctionValueType;
         fn bypass(values: Vec<i32>) -> Chunk {
             let count = values.len();
             crate::exec::chunk::typed_fixture::columns(
@@ -1083,7 +1086,7 @@ mod tests {
                 applies: SlotId::new(3),
                 keys: vec![(
                     SlotId::new(2),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
                 )],
             },
             1024 * 1024,

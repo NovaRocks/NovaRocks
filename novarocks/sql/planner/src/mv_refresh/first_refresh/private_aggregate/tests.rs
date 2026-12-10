@@ -35,7 +35,7 @@ use crate::{
     planner::table::{SqlScanSource, SqlTableIdentity, TableDef},
     planning::mv::SqlResolvedMvRefreshInput,
 };
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 struct Catalog {
     state: Vec<ColumnDef>,
@@ -970,7 +970,7 @@ fn explicit_trino_sketch_replays_the_exact_original_double_literal() {
     );
     assert_eq!(
         layout.state_columns[*state].ddl.data_type,
-        novarocks_types::schema::SqlType::Binary
+        novarocks_catalog_types::schema::SqlType::Binary
     );
     let other = novarocks_sql_parser::parser::parse_query(
         "SELECT k, approx_distinct(value, DOUBLE '0.024') AS n FROM ice.db.fact GROUP BY k",

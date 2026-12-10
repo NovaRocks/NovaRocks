@@ -24,7 +24,7 @@ use arrow_array::*;
 use arrow_buffer::Buffer;
 use arrow_data::ArrayData;
 use arrow_schema::{DataType, IntervalUnit, Schema, TimeUnit};
-use novarocks_type_contract::owned_resources::{
+use novarocks_scalar_types::owned_resources::{
     layout::{LayoutResourceError, arc_layout},
     profile::LOCKED_TOOLCHAIN,
     vec::original_resize_growth,
@@ -725,7 +725,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     // Optional skip-fully-null strategy creates two unique-ID
                     // HashSets. Reuse the SAME original RawTable upper model.
                     let work = &mut *self.work;
-                    let upper = novarocks_type_contract::owned_resources::hashmap::incremental_insert_allocation_upper_bound_observed::<i8, (), ReaderStructureFailure<H>>(
+                    let upper = novarocks_scalar_types::owned_resources::hashmap::incremental_insert_allocation_upper_bound_observed::<i8, (), ReaderStructureFailure<H>>(
                         fields.len(), || work().map_err(ReaderStructureFailure::Creator),
                     )?;
                     let upper = upper

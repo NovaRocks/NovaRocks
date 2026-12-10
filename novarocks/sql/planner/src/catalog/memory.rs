@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use novarocks_types::naming::{DEFAULT_DATABASE, normalize_identifier};
+use novarocks_catalog_types::naming::{DEFAULT_DATABASE, normalize_identifier};
 
 use crate::planner::table::TableDef;
 
@@ -173,7 +173,7 @@ impl crate::catalog::IcebergMetadataTableProvider for PlannerMemoryCatalog {
 #[cfg(test)]
 mod tests {
     use super::PlannerMemoryCatalog;
-    use novarocks_types::naming::DEFAULT_DATABASE;
+    use novarocks_catalog_types::naming::DEFAULT_DATABASE;
 
     fn test_table(name: &str) -> crate::planner::table::TableDef {
         crate::planner::table::TableDef {

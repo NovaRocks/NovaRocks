@@ -19,7 +19,7 @@ use super::*;
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
 use crate::*;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Mutex;
 
 const SOURCE: usize = 4 * 1024 * 1024;

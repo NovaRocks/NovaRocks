@@ -33,7 +33,7 @@ use arrow_array::builder::{
 };
 use arrow_array::{Array, ArrayRef, LargeBinaryArray, ListArray, MapArray, StructArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CompileCheckpoints, FunctionValueType, ValueKind, ValueLogicalType, ValueTypeRef,
 };
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
@@ -548,7 +548,7 @@ fn append_value(
 
 fn append_row(
     kind: Kind<'_>,
-    fields: &[novarocks_type_contract::ValueField],
+    fields: &[novarocks_scalar_types::ValueField],
     builder: &mut dyn ArrayBuilder,
     staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
@@ -592,7 +592,7 @@ fn append_row(
 
 fn append_named_row(
     members: Container<'_>,
-    fields: &[novarocks_type_contract::ValueField],
+    fields: &[novarocks_scalar_types::ValueField],
     row: &mut StructBuilder,
     staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,

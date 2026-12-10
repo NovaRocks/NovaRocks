@@ -129,7 +129,7 @@ impl BridgeCtx<'_> {
         );
         let mut raw = internal.clone();
         raw.column_id = raw_id;
-        raw.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Int32, false);
+        raw.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false);
         for column in &mut scan.columns {
             if column.column_id == internal.column_id {
                 *column = raw.clone();
@@ -207,11 +207,11 @@ impl BridgeCtx<'_> {
                     expr: if is_action {
                         TypedExpr {
                             kind: ExprKind::Cast {
-                                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                                 expr: novarocks_sql_parser::ast::AstBox::new(source),
                                 target: DataType::Int8,
                                 decimal_overflow_policy:
-                                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                             },
                             value_type: internal.value_type.clone(),
                         }
@@ -1083,13 +1083,13 @@ mod tests {
     use crate::planner::optimizer_bridge::scalar::intern_project_items;
     use crate::planner::physical::PhysicalPlanKind;
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::sync::Arc;
 
     fn int_expr(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1108,7 +1108,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn physical_output_occurrence_preserves_full_domain_and_rejects_same_carrier_drift() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         let mut source = output_column(701, "payload");
         source.value_type = FunctionValueType::try_with_logical_type(
@@ -1141,13 +1141,12 @@ mod tests {
             source.value_type
         );
         let mut wrong_domain = source.clone();
-        wrong_domain.value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
-                wrong_domain.value_type.data_type().clone(),
-                wrong_domain.value_type.nullable(),
-                ValueLogicalType::Physical,
-            )
-            .unwrap();
+        wrong_domain.value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
+            wrong_domain.value_type.data_type().clone(),
+            wrong_domain.value_type.nullable(),
+            ValueLogicalType::Physical,
+        )
+        .unwrap();
         assert!(
             project_requested_output_columns(
                 &[wrong_domain],
@@ -1171,7 +1170,7 @@ mod tests {
         );
         let mut source_attributes_changed = source.clone();
         source_attributes_changed.value_type =
-            novarocks_type_contract::FunctionValueType::try_with_logical_type(
+            novarocks_scalar_types::FunctionValueType::try_with_logical_type(
                 DataType::Struct(
                     vec![Field::new("nested", DataType::Utf8, false).with_metadata(
                         std::collections::HashMap::<String, String>::from([(
@@ -1232,7 +1231,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1304,7 +1303,7 @@ mod tests {
                 columns: vec![OutputColumn {
                     column_id: ColumnId::new_for_test(1),
                     name: "v".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int32,
                         false,
                     ),
@@ -1355,7 +1354,7 @@ mod tests {
     }
 
     fn delta_sign_scan(
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> OptimizedOperatorNode {
         let mut action = crate::planner::imv_rewrite::action_column::ImvActionColumn::output_column(
             ColumnId::new_for_test(11),
@@ -1389,7 +1388,7 @@ mod tests {
     #[test]
     fn ordinary_change_window_without_private_action_keeps_exact_provider_projection() {
         use arrow::datatypes::DataType;
-        let mut source = delta_sign_scan(novarocks_type_contract::FunctionValueType::new(
+        let mut source = delta_sign_scan(novarocks_scalar_types::FunctionValueType::new(
             DataType::Int8,
             false,
         ));
@@ -1428,7 +1427,7 @@ mod tests {
     #[test]
     fn change_window_rejects_duplicate_private_action_declarations() {
         use arrow::datatypes::DataType;
-        let mut source = delta_sign_scan(novarocks_type_contract::FunctionValueType::new(
+        let mut source = delta_sign_scan(novarocks_scalar_types::FunctionValueType::new(
             DataType::Int8,
             false,
         ));
@@ -1450,7 +1449,7 @@ mod tests {
     #[test]
     fn change_window_materializes_exact_int32_scan_and_explicit_int8_identity() {
         use arrow::datatypes::DataType;
-        let source = delta_sign_scan(novarocks_type_contract::FunctionValueType::new(
+        let source = delta_sign_scan(novarocks_scalar_types::FunctionValueType::new(
             DataType::Int8,
             false,
         ));
@@ -1474,7 +1473,7 @@ mod tests {
             ColumnId::new_for_test(11)
         );
         assert!(matches!(&project.items[1].expr.kind,
-            ExprKind::Cast { cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit), target: DataType::Int8, expr, .. }
+            ExprKind::Cast { cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit), target: DataType::Int8, expr, .. }
             if expr.value_type.data_type() == &DataType::Int32
             && matches!(expr.kind, ExprKind::ColumnRef { column_id: ColumnId(12), .. })));
     }
@@ -1482,7 +1481,7 @@ mod tests {
     #[test]
     fn change_window_keeps_a_pruned_sign_until_its_residual_predicate() {
         use arrow::datatypes::DataType;
-        let mut source = delta_sign_scan(novarocks_type_contract::FunctionValueType::new(
+        let mut source = delta_sign_scan(novarocks_scalar_types::FunctionValueType::new(
             DataType::Int8,
             false,
         ));
@@ -1494,19 +1493,19 @@ mod tests {
             .clone();
         let sign = arena.intern(
             crate::optimizer::scalar::ScalarNode::ColumnRef(ColumnId(11)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         );
         let zero = arena.intern(
             crate::optimizer::scalar::ScalarNode::Literal(
                 crate::optimizer::scalar::HashableLiteral(LiteralValue::Int(0)),
             ),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         );
         let predicate = arena.test_intern_operator(
             crate::common::BinOp::Gt,
             sign,
             zero,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let Operator::PhysicalScan(scan) = &mut source.op else {
             unreachable!()
@@ -1540,8 +1539,8 @@ mod tests {
     fn change_window_rejects_wrong_or_nullable_internal_sign_declarations() {
         use arrow::datatypes::DataType;
         for declaration in [
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int8, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true),
         ] {
             let error = super::super::to_physical_plan(&delta_sign_scan(declaration)).unwrap_err();
             assert!(error.contains("non-null Int8"), "{error}");
@@ -1575,7 +1574,7 @@ mod tests {
         let extended = OutputColumn {
             column_id: ColumnId::new_for_test(102),
             name: "_row_id".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1730,7 +1729,7 @@ mod tests {
                     qualifier: Some("a".to_string()),
                     column: "k".to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -1840,7 +1839,7 @@ mod tests {
                     qualifier: Some("a".to_string()),
                     column: "k".to_string(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     false,
                 ),
@@ -2008,7 +2007,7 @@ mod tests {
             crate::optimizer::operator::PersistentGroupingHashOp {
                 key_columns: vec![input.column_id].into_boxed_slice(),
                 output_columns: vec![input.clone(), hash.clone()],
-                algorithm: novarocks_type_contract::PartitionHashAlgorithm::ExchangeV1,
+                algorithm: novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1,
             },
         ));
         node.output_columns = vec![input, hash];
@@ -2289,7 +2288,7 @@ mod tests {
                         qualifier: None,
                         column: "missing".to_string(),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
                     ),
@@ -2303,7 +2302,7 @@ mod tests {
         let input = OutputColumn {
             column_id: input_id,
             name: "v".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -2313,7 +2312,7 @@ mod tests {
         let output = OutputColumn {
             column_id: output_id,
             name: "p".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),

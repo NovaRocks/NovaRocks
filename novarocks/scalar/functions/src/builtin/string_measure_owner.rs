@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -364,7 +364,7 @@ pub(super) fn prepared_for_test(
     prepared_for_test_with_policy(
         name,
         source,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -372,7 +372,7 @@ pub(super) fn prepared_for_test(
 pub(super) fn prepared_for_test_with_policy(
     name: &str,
     source: &crate::FunctionValueType,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<Arc<dyn PreparedScalarKernel>, crate::FunctionSpecializationFailure> {
     tests::prepared_for_test_with_policy(name, source, policy)
 }
@@ -423,7 +423,7 @@ impl StringMeasureOwner {
             || input.kind != FunctionKind::Scalar
             || contract.function_id() != input.function_id
             || !std::ptr::eq(contract.selected(), input.selected)
-            || novarocks_type_contract::CallEffectContext::from(contract.context()) != input.context
+            || novarocks_scalar_types::CallEffectContext::from(contract.context()) != input.context
             || contract.decimal_overflow_policy() != input.decimal_overflow_policy
             || contract.effects() != &self.call_effects(input.proof_scope)
             || !input.environment.is_empty()
@@ -456,7 +456,7 @@ mod tests {
         ScopedExpressionEffects, specialize_frozen_scalar, specialize_scalar,
     };
     use arrow_schema::DataType;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameterId, SemanticParameterKey,
         SemanticParameterRef, SemanticParameters, ValueLogicalType,
@@ -822,7 +822,7 @@ mod tests {
         .unwrap();
         let canonical = fresh.prepared().contract().clone();
         let mut wrong = exact;
-        wrong.context = novarocks_type_contract::ExpressionEffectContext {
+        wrong.context = novarocks_scalar_types::ExpressionEffectContext {
             use_id: ExpressionUseId::new(99),
             ..wrong.context.expression().unwrap()
         }

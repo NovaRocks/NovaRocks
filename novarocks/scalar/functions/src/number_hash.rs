@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::NumberRef;
+use novarocks_scalar_types::NumberRef;
 
 /// NUMBER's interoperable type hash for consumers such as checksum.
 pub fn number_xxhash64(value: NumberRef<'_>) -> u64 {
@@ -25,7 +25,7 @@ pub fn number_xxhash64(value: NumberRef<'_>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::Number;
+    use novarocks_scalar_types::Number;
 
     #[test]
     fn number_type_hash_matches_reference_vectors() {

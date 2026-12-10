@@ -1375,7 +1375,7 @@ impl StatementActionSource {
     }
     pub(crate) fn background_geometry() -> super::background_source::BackgroundActionSourceGeometry
     {
-        use novarocks_type_contract::owned_resources::layout::arc_layout;
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         use std::alloc::Layout;
         super::background_source::BackgroundActionSourceGeometry {
             source: arc_layout(Layout::new::<Self>()).expect("actual common action Source"),
@@ -1698,21 +1698,21 @@ impl QueryControlService {
     pub fn statement_action_geometry() -> StatementProgressGeometry {
         StatementProgressGeometry {
             registry_record: std::alloc::Layout::new::<Option<Arc<StatementActionSource>>>(),
-            source: novarocks_type_contract::owned_resources::layout::arc_layout(
+            source: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<StatementActionSource>(),
             )
             .expect("fixed source layout"),
-            wake: novarocks_type_contract::owned_resources::layout::arc_layout(
+            wake: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<StatementActionWake>(),
             )
             .expect("fixed wake layout"),
-            driver: novarocks_type_contract::owned_resources::layout::arc_layout(
+            driver: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<StatementProgressSlot>(),
             )
             .expect("fixed statement driver layout"),
             observer: std::alloc::Layout::new::<StatementActionWaiter>(),
             receipt: std::alloc::Layout::new::<StatementActionReceipt>(),
-            failure: novarocks_type_contract::owned_resources::layout::arc_layout(
+            failure: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<StatementActionFailure>(),
             )
             .expect("fixed source failure layout"),

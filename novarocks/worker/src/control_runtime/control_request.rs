@@ -62,7 +62,7 @@ use novarocks_control_runtime_core::{
     scope::WorkAdmission,
     scope::WorkKind,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     EstablishParticipation, LeaseValidFor, OperationOutcome, ParticipationRef, TaskOperationId,
 };
 use novarocks_worker_decisions::{
@@ -420,7 +420,7 @@ impl ControlRequestCustody {
     /// This read neither enters the operation replay table nor redeems a grant.
     pub(crate) fn submit_ticket_observation(
         &mut self,
-        ticket: novarocks_execution_contract::AdmissionTicketId,
+        ticket: novarocks_execution_types::AdmissionTicketId,
         participation: ParticipationRef,
         preflight: bool,
     ) -> Result<(), ControlRequestError> {
@@ -1744,6 +1744,7 @@ mod tests {
             PROCESS_CONTROL_BOOTSTRAP_STORAGE, ProcessControlBinding,
         },
     };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::{actor::ActorConfig, transaction::RuntimeLedger};
     use novarocks_control_runtime_core::{
         capacity::{ReservationResources, ResourceVector},
@@ -1751,12 +1752,10 @@ mod tests {
         identity::{Generation, Tick},
         scope::ScopeError,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_worker_decisions::{admission::AdmissionTicketConfig, control::ControlConfig};
     use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
@@ -2141,7 +2140,7 @@ mod tests {
             &mut self,
             ticket: EffectTicket<WorkerAction>,
             route: &novarocks_control_runtime::publication::PublishedSnapshot<
-                novarocks_execution_contract::ParticipationState,
+                novarocks_execution_types::ParticipationState,
             >,
         ) {
             let state = match &ticket.effect {
@@ -2478,7 +2477,7 @@ mod tests {
         use crate::control_runtime::effect_dispatch::EffectRef;
         use novarocks_control_runtime::publication::PublishedSnapshot;
         use novarocks_control_runtime_core::effect::EffectState;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             ContentFingerprint, CredentialDomainId, CredentialEpoch, ParticipationState,
         };
         use novarocks_worker_decisions::{control::EstablishSemanticFacts, creation::PayloadId};

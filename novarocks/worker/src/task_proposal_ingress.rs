@@ -42,7 +42,7 @@ use novarocks_control_runtime_core::{
     identity::{Generation, ScopedWorkRef},
 };
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     RetainedTaskSource, TaskConclusionProposal, TaskIdentity, TaskOperationId,
 };
 use novarocks_worker_decisions::{
@@ -1773,7 +1773,7 @@ mod tests {
         identity::{ConsumerId, DimensionId},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AcceptedConclusion, AcceptedTaskConclusion, TaskFailurePhase,
         failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     };
@@ -1809,9 +1809,8 @@ mod tests {
         }
     }
     fn task(n: u32) -> TaskIdentity {
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(7311, 7312), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
@@ -2212,7 +2211,7 @@ mod tests {
         let f = Fixture::new(0);
         let drops = Arc::new(AtomicUsize::new(0));
         drop_handoff(f.ingress.submit(TaskConclusionProposal::Aborted(
-            novarocks_execution_contract::AbortCause::PeerTaskFailed,
+            novarocks_execution_types::AbortCause::PeerTaskFailed,
         )));
         drop_handoff(f.ingress.submit(failure(&f, &drops)));
         for _ in 0..20 {
@@ -2285,7 +2284,7 @@ mod tests {
                 ParticipationInput::CompletionExited {
                     task: f.task,
                     operators: None,
-                    counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+                    counters: novarocks_execution_types::TaskExecutionCounters::default(),
                 },
             )
             .unwrap();

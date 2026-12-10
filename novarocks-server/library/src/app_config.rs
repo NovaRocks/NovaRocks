@@ -36,16 +36,16 @@ use crate::state_store_config::StateStoreConfig;
 #[cfg(test)]
 use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_attempt::config::{DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget};
+use novarocks_cluster_types::ClusterRole;
 use novarocks_execution::runtime::execution_runtime::{
     DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES, DEFAULT_EXCHANGE_SEND_BUFFER_BYTES, ExchangeFlowLimits,
 };
-use novarocks_execution_contract::{LeaseValidFor, MaxWait};
+use novarocks_execution_types::{LeaseValidFor, MaxWait};
 use novarocks_memory::{AuthorityConfig, ConfigError as MemoryConfigError};
 use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_rpc_trust::RpcTransportMode;
 use novarocks_secret::SecretValue;
 use novarocks_state_store_runtime::StateStoreRunPolicy;
-use novarocks_types::ClusterRole;
 use novarocks_worker::LeaseBounds;
 
 pub use crate::memory_limit::DEFAULT_MEM_LIMIT_SPEC;
@@ -710,8 +710,8 @@ fn default_standalone_mv_partition_state_max_entries() -> usize {
 impl StandaloneServerConfig {
     pub(crate) fn validated_trino_time_zone(
         &self,
-    ) -> anyhow::Result<novarocks_type_contract::TimeZoneKey> {
-        novarocks_type_contract::TimeZoneKey::parse(&self.trino_default_time_zone)
+    ) -> anyhow::Result<novarocks_scalar_types::TimeZoneKey> {
+        novarocks_scalar_types::TimeZoneKey::parse(&self.trino_default_time_zone)
             .ok_or_else(|| anyhow::anyhow!("invalid standalone_server.trino_default_time_zone"))
     }
 }
@@ -1012,7 +1012,7 @@ pub struct RuntimeConfig {
 /// returned report carries the count part of `E_rpc_transport`; its
 /// per-object coefficients are `None` until P00b freezes them.
 pub fn validate_rpc_transport_geometry(
-    geometry: &novarocks_execution_contract::result_support::ResultSupportGeometry,
+    geometry: &novarocks_execution_types::result_support::ResultSupportGeometry,
 ) -> Result<novarocks_native_adapter::rpc_transport_geometry::RpcTransportGeometryReport> {
     novarocks_native_adapter::rpc_transport_geometry::validate_rpc_transport_geometry(geometry)
         .map_err(|error| anyhow::anyhow!("{error}"))
@@ -1864,7 +1864,7 @@ fn default_result_retained_bytes_per_root() -> usize {
 
 fn default_result_retained_bytes_per_process() -> usize {
     usize::try_from(
-        novarocks_execution_contract::result_support::ResultSupportGeometry::V1
+        novarocks_execution_types::result_support::ResultSupportGeometry::V1
             .root_joint_retained_bytes_per_process,
     )
     .expect("the frozen Process capacity requires a 64-bit target")
@@ -2568,8 +2568,8 @@ mod tests {
             64 * 1024 * 1024
         );
     }
+    use novarocks_cluster_types::ClusterRole;
     use novarocks_native_adapter::CoordinatorTaskTransportBudget;
-    use novarocks_types::ClusterRole;
 
     #[test]
     fn exchange_flow_defaults_parse_and_resolve_to_the_execution_limits() {
@@ -2588,7 +2588,7 @@ mod tests {
         let envelope = novarocks_native_adapter::max_delivery_non_payload_bytes();
         assert_eq!(
             resolved.max_unit_payload_bytes(),
-            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+            novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                 - envelope
         );
         assert_ne!(
@@ -4068,7 +4068,7 @@ role = "leader"
 
     #[test]
     fn frozen_rpc_transport_geometry_is_accepted_with_its_count_envelope() {
-        let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
         let report = super::validate_rpc_transport_geometry(&geometry).unwrap();
         assert!(report.backend.structural_bytes > 0);
         assert!(report.coordinator.structural_bytes > 0);
@@ -4078,12 +4078,12 @@ role = "leader"
 
     #[test]
     fn rpc_transport_geometry_overflow_and_inconsistency_are_refused_at_startup() {
-        let mut overflow = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let mut overflow = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
         overflow.transport_maximum_live_workers = u64::MAX;
-        let mut windows = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let mut windows = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
         windows.transport_h2_stream_receive_window_bytes =
             windows.transport_h2_connection_receive_window_bytes + 1;
-        let mut carrying = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let mut carrying = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
         carrying.transport_streams_per_connection = 64;
         for geometry in [overflow, windows, carrying] {
             let error = super::validate_rpc_transport_geometry(&geometry)

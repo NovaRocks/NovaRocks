@@ -82,11 +82,12 @@ use std::{
 };
 
 use crate::test_controls::{RpcFaultClaim, RpcTestControls};
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_contract::task_execution::operation::OperationOutcome;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::operation::OperationOutcome;
 use novarocks_failpoint::QueryLifecycleFaultKind;
 use novarocks_proto::novarocks as proto;
-use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 
 /// Selects a finite direct hold only for the exact nominated admission participation.
 pub fn claim_rpc_ingress_hold(
@@ -361,7 +362,7 @@ pub fn task_execution_failure_injected(
 enum TaskExecutionFaultFailure {
     Injected,
     PreparedExitInjected,
-    Evidence(novarocks_execution_contract::failure::BoundedDetail),
+    Evidence(novarocks_execution_types::failure::BoundedDetail),
 }
 impl std::fmt::Display for TaskExecutionFaultFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -377,9 +378,9 @@ impl std::fmt::Display for TaskExecutionFaultFailure {
     }
 }
 impl std::error::Error for TaskExecutionFaultFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for TaskExecutionFaultFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for TaskExecutionFaultFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Unexpected,
             FailureReason::new(
@@ -411,7 +412,7 @@ pub fn record_task_execution_failure(
     scope.record_hit().map_err(|detail| {
         novarocks_execution::runtime::task::ExecutionFailure::from_domain(
             TaskExecutionFaultFailure::Evidence(
-                novarocks_execution_contract::failure::BoundedDetail::truncating(&detail),
+                novarocks_execution_types::failure::BoundedDetail::truncating(&detail),
             ),
         )
     })?;

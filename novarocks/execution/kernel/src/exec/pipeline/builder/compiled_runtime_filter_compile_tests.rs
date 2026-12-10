@@ -45,10 +45,10 @@ use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, KernelAbiVersion, LocalProgram, ProgramNodeKind,
 };
 use novarocks_physical_plan::*;
-use novarocks_spi::connector::ConnectorScalarValue;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
+use novarocks_spi::connector::ConnectorScalarValue;
 
 use crate::exec::node::scan::ScanOp;
 use crate::exec::operators::ResultSinkBuffer;
@@ -252,7 +252,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
         left: probe,
         right: build_key,
         null_safe: false,
-        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
     };
     builder
         .add_join(
@@ -424,7 +424,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
         vec![],
     )
     .unwrap();
-    let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+    let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
     let schema = Arc::new(Schema::new(vec![
         Field::new("v0", DataType::Int64, false),
         Field::new("v1", DataType::Int64, false),

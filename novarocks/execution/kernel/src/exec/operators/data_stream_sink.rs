@@ -209,10 +209,10 @@ use crate::runtime::task::io::{
 use crate::task_execution::domain::ExchangeEdgeId;
 use arrow::array::{Array, ArrayRef, BooleanArray};
 use arrow::datatypes::DataType;
+use novarocks_cluster_types::{UniqueId, format_uuid};
 use novarocks_expression::{CompiledExpressionInstance, InputColumnProjection};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
-use novarocks_types::SlotId;
-use novarocks_types::{UniqueId, format_uuid};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -280,7 +280,7 @@ fn is_low_cardinality_exchange_dictionary(data_type: &DataType) -> bool {
         data_type,
         DataType::Dictionary(key_type, value_type)
             if key_type.as_ref() == &DataType::Int32
-                && novarocks_type_contract::dictionary_value_layout(value_type.as_ref()).as_ref()
+                && novarocks_scalar_types::dictionary_value_layout(value_type.as_ref()).as_ref()
                     == Some(value_type.as_ref())
     )
 }
@@ -309,8 +309,8 @@ mod data_stream_sink_hash_partition {
         canonical_typed_group_key_hash_observed,
     };
     use crate::exec::hash_table::partition_keys::number_partition_leaf_hash;
-    use novarocks_type_contract::ValueLogicalType;
     use novarocks_functions::largeint;
+    use novarocks_scalar_types::ValueLogicalType;
     use novarocks_value_arrays::{ByteLayout, access::ByteSource};
 
     // FNV hash constants (from StarRocks BE)
@@ -1099,7 +1099,7 @@ mod data_stream_sink_hash_partition {
         ] {
             owner.request(layout.map_err(|_| {
                 ConstructionFailure::from(
-                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic)
+                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic)
             })?)?;
         }
         owner.observe(
@@ -1163,7 +1163,7 @@ mod data_stream_sink_hash_partition {
     pub(crate) fn partition_chunk_by_hash_arrays_created<'a>(
         chunk: &Chunk,
         keys: &[ArrayRef],
-        key_type: impl Fn(usize) -> ExecutionResult<&'a novarocks_type_contract::ValueTypeRef>,
+        key_type: impl Fn(usize) -> ExecutionResult<&'a novarocks_scalar_types::ValueTypeRef>,
         partitions: usize,
         crc: bool,
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
@@ -1183,7 +1183,7 @@ mod data_stream_sink_hash_partition {
     pub(crate) fn partition_chunk_by_hash_arrays_created_with<'a, T: Default>(
         chunk: &Chunk,
         keys: &[ArrayRef],
-        key_type: impl Fn(usize) -> ExecutionResult<&'a novarocks_type_contract::ValueTypeRef>,
+        key_type: impl Fn(usize) -> ExecutionResult<&'a novarocks_scalar_types::ValueTypeRef>,
         partitions: usize,
         crc: bool,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
@@ -1204,7 +1204,7 @@ mod data_stream_sink_hash_partition {
     }
     fn temporal_values<'a>(
         array: &'a ArrayRef,
-        ty: Option<&novarocks_type_contract::ValueTypeRef>,
+        ty: Option<&novarocks_scalar_types::ValueTypeRef>,
     ) -> ExecutionResult<Option<novarocks_value_arrays::decode::PreparedTemporalArray<'a>>> {
         let Some(ty) = ty else { return Ok(None) };
         ty.temporal()
@@ -1222,7 +1222,7 @@ mod data_stream_sink_hash_partition {
     fn partition_chunk_by_hash_arrays_with<'a, T: Default>(
         chunk: &Chunk,
         partition_arrays: &[ArrayRef],
-        key_type: impl Fn(usize) -> ExecutionResult<Option<&'a novarocks_type_contract::ValueTypeRef>>,
+        key_type: impl Fn(usize) -> ExecutionResult<Option<&'a novarocks_scalar_types::ValueTypeRef>>,
         num_partitions: usize,
         use_crc32: bool,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
@@ -1387,7 +1387,7 @@ mod data_stream_sink_hash_partition {
             buffer::{NullBuffer, OffsetBuffer},
             datatypes::Field,
         };
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 
         let text = vec![
@@ -1510,10 +1510,10 @@ mod data_stream_sink_hash_partition {
             buffer::{NullBuffer, OffsetBuffer},
             datatypes::Field,
         };
-        use novarocks_type_contract::{
+        use novarocks_local_program::SlotId;
+        use novarocks_scalar_types::{
             FunctionValueType, Number, NumberError, PartitionHashAlgorithm,
         };
-        use novarocks_types::SlotId;
         use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 
         let number = FunctionValueType::try_with_logical_type(
@@ -1618,7 +1618,7 @@ pub(crate) use data_stream_sink_hash_partition::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CompiledPartitionRoute {
     Ordinary,
-    OrdinaryHash(novarocks_type_contract::PartitionHashAlgorithm),
+    OrdinaryHash(novarocks_scalar_types::PartitionHashAlgorithm),
     HierarchicalV1,
     ConditionalKeyV1,
 }
@@ -1628,9 +1628,9 @@ impl CompiledPartitionRoute {
         matches!(
             self,
             Self::OrdinaryHash(
-                novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2
-                    | novarocks_type_contract::PartitionHashAlgorithm::VariantV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::VariantGroupingV1
+                novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV2
+                    | novarocks_scalar_types::PartitionHashAlgorithm::VariantV1
+                    | novarocks_scalar_types::PartitionHashAlgorithm::VariantGroupingV1
             ) | Self::HierarchicalV1
                 | Self::ConditionalKeyV1
         )
@@ -1639,9 +1639,9 @@ impl CompiledPartitionRoute {
     fn admits_key(
         self,
         carrier: &DataType,
-        declaration: &novarocks_type_contract::FunctionValueType,
+        declaration: &novarocks_scalar_types::FunctionValueType,
     ) -> bool {
-        use novarocks_type_contract::{PartitionHashAlgorithm, ValueLogicalType, contains_variant};
+        use novarocks_scalar_types::{PartitionHashAlgorithm, ValueLogicalType, contains_variant};
 
         let variant_route = matches!(self, Self::OrdinaryHash(algorithm) if algorithm.is_variant());
         let number_key = self == Self::OrdinaryHash(PartitionHashAlgorithm::ExchangeV1)
@@ -1673,7 +1673,7 @@ impl CompiledPartitionKeys {
     pub(crate) fn ordinary_hash(
         program: Arc<LocalProgram>,
         sites: Vec<ProgramRootRef>,
-        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+        algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
     ) -> Self {
         Self {
             program,
@@ -1721,7 +1721,7 @@ struct CompiledPartitionState {
 /// temporary vectors charged through routing and publication of the takes.
 struct CompiledPartitionBatch {
     arrays: Vec<ArrayRef>,
-    types: Vec<novarocks_type_contract::FunctionValueType>,
+    types: Vec<novarocks_scalar_types::FunctionValueType>,
     selected_rows: Option<Vec<usize>>,
     route: CompiledPartitionRoute,
     owner: Box<dyn crate::exec::pipeline::operator::InputConstructionOwner>,
@@ -1733,7 +1733,7 @@ fn request_partition_vector<T>(
 ) -> ExecutionResult<()> {
     owner.request(std::alloc::Layout::array::<T>(count).map_err(|_| {
         crate::exec::pipeline::operator::ConstructionFailure::from(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
         )
     })?)?;
     Ok(())
@@ -1801,9 +1801,9 @@ impl PartitionExpressionInput<'_> {
             conversions,
         )?;
         self.owner.request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<InputColumnProjection>(),
-            )
+            novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+                InputColumnProjection,
+            >())
             .map_err(crate::exec::pipeline::operator::ConstructionFailure::from)?,
         )?;
         let projection = Arc::new(InputColumnProjection::from_owned(
@@ -1880,7 +1880,7 @@ fn instance_partition_rows(
         exchange_v1_hashes_observed, exchange_v2_hashes_observed, require_non_null_keys,
         variant_tuple_hashes_observed,
     };
-    use novarocks_type_contract::{PartitionHashAlgorithm, PartitionHashDomain};
+    use novarocks_scalar_types::{PartitionHashAlgorithm, PartitionHashDomain};
     use novarocks_value_arrays::reachability::ReachableRows;
     ctx.checkpoint()?;
     check_partition_row_extent(input_rows)?;
@@ -2243,7 +2243,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             // Replaced at runtime binding with the host-frozen value.
             max_transmit_batched_bytes: 1,
             max_unit_payload_bytes:
-                novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             finished: AtomicBool::new(false),
             aborting: AtomicBool::new(false),
             finishing: AtomicBool::new(false),
@@ -2648,7 +2648,7 @@ impl DataStreamSinkOperator {
     fn stream_for_destination(
         &self,
         destination: &TaskDestination,
-    ) -> ExecutionResult<novarocks_execution_contract::ExchangeStreamIdentity> {
+    ) -> ExecutionResult<novarocks_execution_types::ExchangeStreamIdentity> {
         if destination.source_task_key() != self.task_key {
             return Err(stream_contract(
                 "exchange destination has another source fragment instance",
@@ -2664,15 +2664,15 @@ impl DataStreamSinkOperator {
         let target = destination.task_identity().ok_or_else(|| {
             stream_contract("exchange destination requires its frozen Task identity")
         })?;
-        novarocks_execution_contract::ExchangeStreamIdentity::try_new(
-            novarocks_execution_contract::ExchangeSource::new(
+        novarocks_execution_types::ExchangeStreamIdentity::try_new(
+            novarocks_execution_types::ExchangeSource::new(
                 source,
                 destination.source_task_key(),
                 destination.sender_ordinal(),
             ),
             target,
             *destination.task_key(),
-            novarocks_execution_contract::FragmentNodeId::new(self.input.dest_node_id),
+            novarocks_execution_types::FragmentNodeId::new(self.input.dest_node_id),
         )
         .map_err(stream_contract)
     }
@@ -2857,8 +2857,7 @@ impl DataStreamSinkOperator {
         if let Some(error) = self.send_group.failure() {
             return Some(error);
         }
-        if self.input.delivery
-            == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+        if self.input.delivery == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             && !self.aborting.load(Ordering::Acquire)
             && self.destinations().iter().enumerate().any(|(i, d)| {
                 !Self::is_pseudo_destination(d)
@@ -3044,7 +3043,7 @@ impl DataStreamSinkOperator {
         };
         let active = selected_rows.as_ref().is_none_or(|rows| !rows.is_empty());
         request_partition_vector::<ArrayRef>(owner.as_ref(), state.keys.sites.len())?;
-        request_partition_vector::<novarocks_type_contract::FunctionValueType>(
+        request_partition_vector::<novarocks_scalar_types::FunctionValueType>(
             owner.as_ref(),
             state.keys.sites.len(),
         )?;
@@ -3238,7 +3237,7 @@ impl DataStreamSinkOperator {
             }
             EdgeSendState::NormallyCanceled => {
                 if self.input.delivery
-                    == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                    == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                 {
                     return Err(stream_contract(
                         "required exchange destination withdrew before publication",
@@ -3283,7 +3282,7 @@ impl DataStreamSinkOperator {
     #[cfg(novarocks_dev_controls)]
     fn observe_first_multicast_enqueue(
         &mut self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         gate: &EdgeSendGate,
         rows: usize,
     ) {
@@ -3450,7 +3449,7 @@ impl DataStreamSinkOperator {
         let mut retained = ExchangeRetainedPayload::new(payload, accounting);
         if !retained.charge_send_buffer(&self.send_buffer) {
             return Err(crate::runtime::task::ExecutionFailure::from_domain(
-                novarocks_execution_contract::ordered_retained_stream::StreamError::MetadataArithmetic,
+                novarocks_execution_types::ordered_retained_stream::StreamError::MetadataArithmetic,
             ));
         }
         let payload = PendingPayload {
@@ -3658,7 +3657,7 @@ impl DataStreamSinkOperator {
             }
             if self.destination_state_at(index) == Some(EdgeSendState::NormallyCanceled) {
                 if self.input.delivery
-                    == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                    == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                 {
                     return Err(stream_contract(
                         "required exchange input withdrew while output was pending",
@@ -3789,7 +3788,7 @@ impl DataStreamSinkOperator {
                 // end-of-stream marker either.
                 Some(EdgeSendState::NormallyCanceled) => {
                     if self.input.delivery
-                        == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                        == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                         && !self.send_group.has_end(self.stream_for_destination(dest)?)
                     {
                         return Err(stream_contract(
@@ -4259,7 +4258,7 @@ fn empty_projection_schema(
 ) -> ExecutionResult<crate::exec::chunk::ChunkSchemaRef> {
     use crate::exec::chunk::ChunkSchema;
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
 
     let owner = factory.begin_typed_construction(source)?;
     let schema = ChunkSchema::try_new_typed_observed::<ConstructionFailure>(
@@ -4302,7 +4301,7 @@ fn project_chunk_by_slot_ids_with_creation(
 ) -> ExecutionResult<Chunk> {
     use crate::exec::chunk::{ArrayNormalizationStep, ChunkSchema, ChunkSlotSchema};
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
     if slot_ids.is_empty() {
         return Ok(chunk.clone());
     }
@@ -4388,7 +4387,7 @@ fn split_oversized_chunks(chunks: Vec<Chunk>, target_bytes: usize) -> Vec<Chunk>
 }
 struct SplitChunkHeaders {
     chunks: Vec<Chunk>,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 fn split_oversized_chunks_with_creation(
     chunks: Vec<Chunk>,
@@ -4397,8 +4396,8 @@ fn split_oversized_chunks_with_creation(
     factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
 ) -> ExecutionResult<SplitChunkHeaders> {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
-    use novarocks_type_contract::{ControlResourceError, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::{ControlResourceError, ValueTypeStorageLifetime};
     let Some(first) = chunks.first() else {
         return Ok(SplitChunkHeaders {
             chunks,
@@ -4418,7 +4417,7 @@ fn split_oversized_chunks_with_creation(
                 Ok(())
             },
             |out| {
-                let growth = novarocks_type_contract::owned_resources::vec::push_growth(out)
+                let growth = novarocks_scalar_types::owned_resources::vec::push_growth(out)
                     .map_err(|error| -> ExecutionFailure {
                         match error {
                             ControlResourceError::Control(cause) => {
@@ -4489,7 +4488,7 @@ mod created_partition_regressions {
     use super::*;
     use arrow::array::{Array, Int32Array};
     use arrow::datatypes::{Field, Schema};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     fn input() -> Chunk {
         let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, false)]));
@@ -4501,7 +4500,7 @@ mod created_partition_regressions {
         crate::exec::chunk::typed_fixture::chunk(
             batch,
             &[SlotId::new(1)],
-            &[novarocks_type_contract::FunctionValueType::new(
+            &[novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 false,
             )],

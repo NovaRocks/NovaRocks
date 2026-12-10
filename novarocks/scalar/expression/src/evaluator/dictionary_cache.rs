@@ -26,7 +26,7 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_functions::{KernelFailure, RowDataError};
-use novarocks_type_contract::ExpressionUseId;
+use novarocks_scalar_types::ExpressionUseId;
 use std::{
     alloc::Layout,
     ptr::{self, NonNull},
@@ -978,7 +978,7 @@ fn materialize_fixed_values<'a>(
         retain_source_backing,
         selected_copy::{CopyConstructionError, preflight_arrow_node_structure_construction},
     };
-    use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 
     let len = values.len();
     let boolean = carrier == &DataType::Boolean;
@@ -1329,7 +1329,7 @@ mod tests {
         use arrow::{datatypes::Schema, record_batch::RecordBatch};
         use novarocks_expression_types::{RootOrdinal, ValueId};
         use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, SemanticParameters,
         };
 

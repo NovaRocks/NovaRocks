@@ -28,15 +28,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::domain::DomainVersion;
 use novarocks_execution::task_execution::operation::FetchTaskDynamicFilters;
 use novarocks_execution::task_execution::{
     FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskIdentity, TaskOperationId,
 };
-use novarocks_execution_contract::{
-    SafeDetail, WorkerProcessDescriptor, failure::FailureProjection,
-};
+use novarocks_execution_types::{SafeDetail, WorkerProcessDescriptor, failure::FailureProjection};
 use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::rpc::RpcMethod;
 use novarocks_query::{
@@ -48,7 +47,6 @@ use novarocks_task_codec::operation::{
     decode_operation_outcome, encode_fetch_dynamic_filters, encode_get_final_task_info,
 };
 use novarocks_task_codec::status::decode_final_task_info;
-use novarocks_types::identity::WorkerProcessId;
 
 use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;
 
@@ -509,7 +507,7 @@ impl RpcBoundedRootReadPort {
 impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
     fn read(
         &self,
-        request: novarocks_execution_contract::root_result::RootResultRead,
+        request: novarocks_execution_types::root_result::RootResultRead,
         physical_guard: novarocks_workload_control::ResultWindowAlias,
     ) -> Pin<
         Box<
@@ -642,9 +640,9 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
             // logical body length supplies no physical refund or allocation
             // capacity receipt. The complete original grant stays owned below.
             let visible = match &response {
-                novarocks_execution_contract::root_result::RootReadResponse::Reply(reply) => {
+                novarocks_execution_types::root_result::RootReadResponse::Reply(reply) => {
                     match &reply.outcome {
-                        novarocks_execution_contract::root_result::RootReadOutcome::Data(data) => {
+                        novarocks_execution_types::root_result::RootReadOutcome::Data(data) => {
                             data.body().len() as u64
                         }
                         _ => 0,
@@ -673,7 +671,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
 
     fn seal(
         &self,
-        _sealed: novarocks_execution_contract::root_lifetime::RootReadSealed,
+        _sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
     ) -> Result<(), QueryExecutionError> {
         self.sealed
             .store(true, std::sync::atomic::Ordering::Release);
@@ -688,13 +686,13 @@ mod tests {
 
     fn root() -> TaskIdentity {
         TaskIdentity::new(
-            novarocks_types::QueryExecutionId::new(
-                novarocks_types::QueryId::new(61, 20),
-                novarocks_types::AttemptId::new(1).unwrap(),
+            novarocks_execution_types::QueryExecutionId::new(
+                novarocks_execution_types::QueryId::new(61, 20),
+                novarocks_execution_types::AttemptId::new(1).unwrap(),
             )
             .unwrap(),
-            novarocks_types::StageId::new(1).unwrap(),
-            novarocks_types::TaskId::new(1).unwrap(),
+            novarocks_execution_types::StageId::new(1).unwrap(),
+            novarocks_execution_types::TaskId::new(1).unwrap(),
             WorkerProcessId::new_v7(),
         )
     }

@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog_application::resolver::TargetBackend;
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 
 /// Read-only classification from the document owner's actual managed facts.
 pub(crate) fn is_materialized_view_documents(

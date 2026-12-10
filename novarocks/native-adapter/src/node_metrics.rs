@@ -23,8 +23,8 @@ mod rpc_transport;
 pub use control_runtime::ControlRuntimeMetrics;
 pub use rpc_transport::RpcTransportMetrics;
 
+use novarocks_cluster_types::ClusterRole;
 use novarocks_memory::observe::PhysicalMemoryReading;
-use novarocks_types::ClusterRole;
 use prometheus::{IntGaugeVec, Opts, Registry};
 
 pub fn register_node_info(registry: &Registry, role: ClusterRole) -> Result<(), String> {

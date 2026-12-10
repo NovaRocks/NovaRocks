@@ -329,7 +329,7 @@ impl ControlInternal {
     pub(crate) fn enqueue_host_removed(
         &mut self,
         original: &WorkObligation,
-        participation: novarocks_execution_contract::ParticipationRef,
+        participation: novarocks_execution_types::ParticipationRef,
     ) -> Result<ControlLifecycleReceipt, ControlInternalError> {
         if self.input_closed || self.body_exited {
             return Err(ControlInternalError::Closed);

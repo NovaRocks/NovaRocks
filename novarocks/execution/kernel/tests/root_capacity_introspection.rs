@@ -178,7 +178,7 @@ fn borrowed_ipc_batch_counts_shared_full_backing_without_allocating() {
         pipeline::representation_construction_profile,
     };
     use novarocks_execution::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
-    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let value_type = FunctionValueType::new(DataType::Utf8, false);
     let slots = batch
@@ -188,7 +188,7 @@ fn borrowed_ipc_batch_counts_shared_full_backing_without_allocating() {
         .enumerate()
         .map(|(ordinal, field)| {
             ChunkSlotSchema::try_new_typed(
-                novarocks_types::SlotId::new(u32::try_from(ordinal).unwrap()),
+                novarocks_local_program::SlotId::new(u32::try_from(ordinal).unwrap()),
                 Arc::clone(field),
                 value_type.typed_binding().clone(),
                 None,
@@ -762,8 +762,8 @@ fn whole_batch_storage_rejects_wide_inputs_without_scanning_columns() {
 fn owned_root_field(
     name: String,
     data_type: DataType,
-) -> novarocks_types::arrow_metadata_owner::MetadataOwnedField {
-    use novarocks_types::arrow_metadata_owner::{ArrowMetadataOwner, MetadataOwnerLimits};
+) -> novarocks_local_program::arrow_metadata_owner::MetadataOwnedField {
+    use novarocks_local_program::arrow_metadata_owner::{ArrowMetadataOwner, MetadataOwnerLimits};
     ArrowMetadataOwner::try_new(
         Vec::new(),
         MetadataOwnerLimits {
@@ -776,16 +776,16 @@ fn owned_root_field(
 }
 
 fn owned_root_schema(
-    field: novarocks_types::arrow_metadata_owner::MetadataOwnedField,
-    extras: Vec<novarocks_types::arrow_metadata_owner::MetadataOwnedField>,
+    field: novarocks_local_program::arrow_metadata_owner::MetadataOwnedField,
+    extras: Vec<novarocks_local_program::arrow_metadata_owner::MetadataOwnedField>,
 ) -> Arc<novarocks_execution::exec::chunk::ChunkSchema> {
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use novarocks_types::arrow_metadata_owner::FieldMetadataOrigins;
+    use novarocks_local_program::arrow_metadata_owner::FieldMetadataOrigins;
     let mut owners = vec![field.clone()];
     owners.extend(extras);
     let origins = FieldMetadataOrigins::try_new(owners, 65536).unwrap();
     let slot = ChunkSlotSchema::try_new_with_metadata_origins(
-        novarocks_types::SlotId::new(1),
+        novarocks_local_program::SlotId::new(1),
         Arc::clone(field.field()),
         origins,
         None,
@@ -911,7 +911,7 @@ fn whole_chunk_proof_accepts_maximum_flat_dictionary_columns_with_shared_physica
     use novarocks_execution::exec::chunk::{
         Chunk, ChunkSchema, ChunkSlotSchema, borrowed_root_chunk_storage,
     };
-    use novarocks_types::arrow_metadata_owner::FieldMetadataOrigins;
+    use novarocks_local_program::arrow_metadata_owner::FieldMetadataOrigins;
     let dictionary = Arc::new(
         DictionaryArray::<Int32Type>::try_new(
             Int32Array::from(vec![0]),
@@ -925,7 +925,7 @@ fn whole_chunk_proof_accepts_maximum_flat_dictionary_columns_with_shared_physica
         let origins = FieldMetadataOrigins::try_new(vec![field.clone()], 1).unwrap();
         slots.push(
             ChunkSlotSchema::try_new_with_metadata_origins(
-                novarocks_types::SlotId::new(index),
+                novarocks_local_program::SlotId::new(index),
                 Arc::clone(field.field()),
                 origins,
                 None,

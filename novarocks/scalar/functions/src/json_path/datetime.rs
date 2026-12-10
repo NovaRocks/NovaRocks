@@ -25,7 +25,7 @@ mod tests;
 use std::cmp::Ordering;
 
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, FunctionValueType, TemporalType, TemporalValue, ValueKind, ValueLayout,
     ValueTypeRef, ValueTypeStorageLifetime,
 };

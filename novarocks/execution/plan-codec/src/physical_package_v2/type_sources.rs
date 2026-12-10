@@ -29,7 +29,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_function_types::json_path::JsonPathSourceFact;
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -811,7 +811,7 @@ pub(crate) fn visit_package_type_sources_admitted_in<'source, E: From<CompileCon
 mod tests {
     use super::*;
     use novarocks_connector_contract as c;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use std::{collections::HashMap, sync::Mutex};
 
     const CAUSES: [CompileControlError; 3] = [
@@ -1087,7 +1087,7 @@ mod tests {
             };
             let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
             let spelling = "x".repeat(255);
-            let copied = novarocks_type_contract::owned_resources::copy::copy_string::<
+            let copied = novarocks_scalar_types::owned_resources::copy::copy_string::<
                 CompileControlError,
             >(&spelling, &mut work)
             .unwrap();
@@ -1130,10 +1130,10 @@ mod tests {
         let binding = c::ConnectorWriteFieldBinding::try_new_typed(
             field.token(),
             field.field().clone(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
         .unwrap()
-        .with_storage_type(novarocks_type_contract::FunctionValueType::new(
+        .with_storage_type(novarocks_scalar_types::FunctionValueType::new(
             DataType::Int64,
             false,
         ))

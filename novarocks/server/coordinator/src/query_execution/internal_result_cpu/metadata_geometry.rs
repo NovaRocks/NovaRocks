@@ -24,7 +24,7 @@ use super::{
     InternalResultOperation, InternalResultValue, OperationResult, QueryBlockingExecutor,
     QueryBlockingFailure, StatusIntakeWake, make_cpu_work, make_operation_forwarder, oneshot,
 };
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::{
     alloc::Layout,
     sync::{Arc, Weak},

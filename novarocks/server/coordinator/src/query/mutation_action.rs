@@ -567,7 +567,7 @@ fn project_failure(error: &DmlExecutionError, sql: &str) -> QueryServiceError {
             dml_result::<()>(Err(crate::dml::DmlError::executor(error))).unwrap_err(),
         ),
         DmlExecutionError::Compilation(source) => QueryServiceError::from_compile_control(
-            novarocks_type_contract::CompileControlError::Source(source.clone()),
+            novarocks_scalar_types::CompileControlError::Source(source.clone()),
         ),
         DmlExecutionError::Analyze(error) => match error.control_error() {
             Some(control) => QueryServiceError::from_compile_control(control),

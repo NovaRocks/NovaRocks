@@ -117,7 +117,7 @@ impl StatementOutputShape {
         (self == Self::Rows).then(|| {
             crate::api::ResultField::new(
                 "rows",
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
                     true,
                 ),

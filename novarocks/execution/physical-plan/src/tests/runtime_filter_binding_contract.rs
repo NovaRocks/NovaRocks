@@ -302,7 +302,7 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
          runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>| {
             PhysicalPlan::from(crate::PhysicalPlanParts {
                 constants: crate::ConstantPools::empty(),
-                parameters: novarocks_type_contract::SemanticParameters::default(),
+                parameters: novarocks_scalar_types::SemanticParameters::default(),
 
                 version: checked.version(),
                 fragments,

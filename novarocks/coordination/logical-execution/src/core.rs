@@ -52,8 +52,8 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptConvergenceMode,
     AttemptRequestToken, ExecutionFailure, MonotonicInstant, OperationIds, QueryExecutionError,
 };
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::QueryExecutionId;
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::QueryExecutionId;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     num::NonZeroU64,
@@ -89,7 +89,7 @@ struct Attempt {
     relay_started: bool,
     relay_issued: bool,
     read_owner: bool,
-    relay_end_handoff: Option<novarocks_execution_contract::root_result::RootResultEnd>,
+    relay_end_handoff: Option<novarocks_execution_types::root_result::RootResultEnd>,
     read_seal_issued: bool,
     read_sealed: bool,
     read_termination_authorized: bool,

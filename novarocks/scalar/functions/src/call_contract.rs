@@ -23,7 +23,7 @@ use crate::{
     CallEffectInput, FunctionArgumentType, FunctionBindingSelection, FunctionId,
     FunctionResultType, KernelFailure, RefinedCallEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffectContext, CallEffects, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy,
     FunctionKind, PureCompileControl, SemanticParameterProjectionError, SemanticParameters,
 };
@@ -93,7 +93,7 @@ impl FunctionCallContract {
                     FunctionArgumentType::Value(value) => validate_type_observed(value, &mut work)?,
                     FunctionArgumentType::CandidateGroup { element_type } => {
                         if receipt.facts().argument_control
-                            != novarocks_type_contract::ArgumentControl::CandidateGroup
+                            != novarocks_scalar_types::ArgumentControl::CandidateGroup
                         {
                             return Err(invalid("candidate group requires its exact control ABI"));
                         }

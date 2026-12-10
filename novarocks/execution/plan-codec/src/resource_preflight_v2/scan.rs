@@ -23,7 +23,7 @@
 use std::collections::btree_map;
 
 use novarocks_proto::resource_layout::WireKind;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use prost::encoding::WireType;
 
 use super::{

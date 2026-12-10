@@ -11,6 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-cluster-types.workspace = true
 novarocks-resource-contract.workspace = true
 url.workspace = true
 novarocks-transport-io.workspace = true
@@ -22,7 +23,6 @@ hmac.workspace = true
 http.workspace = true
 hyper-util = { workspace = true, features = ["tokio"] }
 novarocks-secret.workspace = true
-novarocks-types.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, features = ["ring"] }
 serde = { workspace = true, features = ["derive"] }

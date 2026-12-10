@@ -17,10 +17,11 @@
 
 use super::{omitted_insert_expr, shape_insert_source};
 use arrow::datatypes::{DataType, Field, Fields, TimeUnit};
+use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault};
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
+use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql_parser::ast::SyntaxEq;
 use novarocks_sql_parser::{SYNTHETIC, Span, ast, printer};
-use novarocks_types::schema::{ColumnDef, ColumnDefault};
 use std::sync::Arc;
 
 fn column(name: &str, data_type: DataType) -> ColumnDef {
@@ -720,10 +721,10 @@ fn supported_temporal_defaults_keep_their_original_supported_values() {
 
 #[test]
 fn omitted_zoned_default_keeps_stored_utc_and_negative_epoch_fraction() {
-    use novarocks_type_contract::{TemporalPrecision, TemporalType};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
     let ty = TemporalType::TimestampWithTimeZone(TemporalPrecision::NANOSECONDS);
     let mut temporal = column("t", ty.carrier());
-    temporal.logical_type = Some(novarocks_types::schema::SqlType::Temporal(ty));
+    temporal.logical_type = Some(novarocks_catalog_types::schema::SqlType::Temporal(ty));
     temporal.write_default = Some(ColumnDefault::TimestamptzNanos {
         nanos_since_epoch: -1,
     });
@@ -867,7 +868,7 @@ fn source_filters_aliases_distinct_and_general_query_controls_are_retained() {
 
 #[test]
 fn literal_target_casts_preserve_the_source_and_reject_retired_sql_types() {
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     for (domain, source, target_name) in [
         (ValueLogicalType::Bitmap, "CAST(NULL AS BITMAP)", "BITMAP"),
         (ValueLogicalType::Hll, "CAST(NULL AS HLL)", "HLL"),

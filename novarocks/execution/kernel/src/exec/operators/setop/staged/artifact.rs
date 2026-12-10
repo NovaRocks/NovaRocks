@@ -29,7 +29,7 @@ use crate::{
 };
 use novarocks_functions::KernelEvaluationControl;
 use novarocks_local_program::SetOpKind;
-use novarocks_type_contract::{MAX_UNOBSERVED_COMPILE_WORK, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{MAX_UNOBSERVED_COMPILE_WORK, ValueTypeStorageLifetime};
 use std::{ops::Range, sync::Arc};
 
 pub(super) struct KeySpace {

@@ -32,6 +32,7 @@ use crate::rpc::{
 use crate::task_execution::host::custody::{
     CustodyError, EncodingBinding, EncodingJob, TransportJoinRegistration,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     capacity_notification::CapacityRegistrant,
     obligation::StepRegistration,
@@ -42,7 +43,6 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_proto_codec::rpc::RpcMethod;
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{

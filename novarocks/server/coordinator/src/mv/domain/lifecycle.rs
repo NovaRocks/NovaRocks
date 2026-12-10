@@ -121,7 +121,7 @@ pub enum RefreshErrorKind {
 pub struct RefreshError {
     pub kind: RefreshErrorKind,
     pub message: String,
-    compile_control: Option<novarocks_type_contract::CompileControlError>,
+    compile_control: Option<novarocks_scalar_types::CompileControlError>,
     analyze_error: Option<novarocks_sql::analyze_error::AnalyzeError>,
 }
 
@@ -135,7 +135,7 @@ impl RefreshError {
         }
     }
 
-    pub fn compile_control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn compile_control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         self.compile_control.clone()
     }
 
@@ -150,8 +150,8 @@ impl RefreshError {
 
 impl From<novarocks_sql::compiler::SqlCompileError> for RefreshError {
     fn from(error: novarocks_sql::compiler::SqlCompileError) -> Self {
+        use novarocks_scalar_types::CompileControlError as C;
         use novarocks_sql::compiler::SqlCompileError as E;
-        use novarocks_type_contract::CompileControlError as C;
         let control = match &error {
             E::Cancelled => Some(C::Cancelled),
             E::DeadlineExceeded => Some(C::DeadlineExceeded),
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn compile_control_cause_keeps_existing_refresh_kind_and_rollback_rule() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         for control in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,

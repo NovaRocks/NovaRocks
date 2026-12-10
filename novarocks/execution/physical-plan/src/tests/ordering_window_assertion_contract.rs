@@ -139,7 +139,7 @@ fn finish_sort(
     let order_expression = builder.root_definition(
         node,
         order_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let order_by: Box<[SortExpr]> = Box::from([sort_expr(order_expression, NullOrdering::Last)]);
@@ -152,7 +152,7 @@ fn finish_sort(
             let partition_expression = builder.root_definition(
                 node,
                 partition_expression,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 crate::RootScope::Port(0),
             );
             let partition_by = Box::from([sort_expr(partition_expression, NullOrdering::First)]);
@@ -214,7 +214,7 @@ fn finish_topn(
     let order_expression = builder.root_definition(
         node,
         order_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     builder
@@ -317,7 +317,7 @@ fn finish_topn_reduction(
     let partial_order = partial_builder.root_definition(
         partial_topn,
         partial_order,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     partial_builder
@@ -402,7 +402,7 @@ fn finish_topn_reduction(
     let final_order = final_builder.root_definition(
         final_topn,
         final_order,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     final_builder
@@ -509,13 +509,12 @@ fn window_function() -> BoundFunction {
             volatility: FunctionVolatility::Immutable,
             argument_evaluation: FunctionArgumentEvaluation::Eager,
             failure_behavior: FunctionFailureBehavior::Propagate,
-            intrinsic_row_error:
-                novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+            intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
         }),
         function_id: FunctionId::try_new("builtin/row_number/v1").unwrap(),
         overload: FunctionOverloadId::try_new("row-number-empty").unwrap(),
         kind: FunctionKind::Window,
-        argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::default()),
+        argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::default()),
         result_type: ty(DataType::Int64, false),
     }
 }
@@ -554,7 +553,7 @@ fn finish_window(
     let partition_expression = builder.root_definition(
         node,
         partition_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let order_expression = (!matches!(layout, WindowFixtureLayout::StrongerOrdering)).then(|| {
@@ -564,7 +563,7 @@ fn finish_window(
         builder.root_definition(
             node,
             definition,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         )
     });
@@ -665,7 +664,7 @@ fn finish_window(
         fragment,
         &WindowConstantControl,
     );
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, FunctionInstanceState, FunctionNullBehavior,
         ObservableEffects, RelationCallId, RelationEffectContext,
     };
@@ -676,7 +675,7 @@ fn finish_window(
                 site: crate::PhysicalCallSite::Window { node, call: 0 },
                 context,
                 materialized_writer_input: None,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 effects: CallEffects {
                     value_stability: FunctionVolatility::Immutable,
                     own_row_error: FunctionIntrinsicRowError::NotRowEvaluated,
@@ -724,12 +723,12 @@ fn finish_window(
     Ok((fragment, pools))
 }
 struct WindowConstantControl;
-impl novarocks_type_contract::PureCompileControl for WindowConstantControl {
+impl novarocks_scalar_types::PureCompileControl for WindowConstantControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -1161,14 +1160,14 @@ fn finish_table_function_with_sink(
                         argument_evaluation: FunctionArgumentEvaluation::Eager,
                         failure_behavior: FunctionFailureBehavior::Propagate,
                         intrinsic_row_error:
-                            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError,
+                            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
                     }),
                     function_id: FunctionId::try_new("builtin/generate_one/v1").unwrap(),
                     overload: FunctionOverloadId::try_new("empty-to-i64").unwrap(),
-                    argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::default(),
                     ),
-                    result_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    result_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::from([ty(DataType::Int64, false)]),
                     ),
                 },
@@ -1188,7 +1187,7 @@ fn finish_table_function_with_sink(
         fragment,
         &WindowConstantControl,
     );
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, FunctionInstanceState, FunctionNullBehavior,
         ObservableEffects, RelationCallId, RelationEffectContext,
     };
@@ -1216,7 +1215,7 @@ fn finish_table_function_with_sink(
                 context,
                 materialized_writer_input: None,
                 effects,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             }],
             &WindowConstantControl,
         )
@@ -1258,7 +1257,7 @@ fn limit_pair_fixture(
         Box::from([producer.root_definition(
             values,
             expression,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::AllPorts,
         )])
     });
@@ -1319,7 +1318,7 @@ fn limit_pair_fixture(
         let predicate = consumer.root_definition(
             filter,
             expression,
-            novarocks_type_contract::EvaluationDemand::TruthOnly,
+            novarocks_scalar_types::EvaluationDemand::TruthOnly,
             crate::RootScope::Port(0),
         );
         consumer

@@ -42,7 +42,7 @@ use novarocks_control_runtime_core::{
     identity::Generation,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, OperationOutcome, ParticipationAdmissionTicketReceipt,
 };
 use novarocks_workload_control::WorkError;

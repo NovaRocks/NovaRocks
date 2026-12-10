@@ -16,8 +16,8 @@ use crate::query_execution::preparation::runtime_filter_view::{
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
     RuntimeFilterDeploymentLifecycleFacts, RuntimeFilterLateApplyGranularity,
 };
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_proto::{common, filter, plan};
-use novarocks_types::{UniqueId, WorkerProcessId};
 use sha2::{Digest, Sha256};
 
 use super::install_encoder::{

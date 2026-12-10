@@ -25,9 +25,9 @@ use arrow::array::Decimal128Array;
 use arrow::datatypes::DataType;
 use novarocks_expression_types::{ExprId, ExprKind};
 use novarocks_functions::ConstantValue;
+use novarocks_scalar_types::{ArgumentControl, CompilePhase, OperatorFunction, ValueLogicalType};
 use novarocks_sql::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl};
 use novarocks_sql::sql_mode::{SqlMode, SqlSemanticSettings};
-use novarocks_type_contract::{ArgumentControl, CompilePhase, OperatorFunction, ValueLogicalType};
 use std::sync::Arc;
 
 fn compile(sql: &str, probe: &Arc<FoldProbe>) -> SqlAuthoredPhysicalPlan {
@@ -233,10 +233,10 @@ fn folds_successful_negation_and_keeps_the_overflowing_call() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile("SELECT -(7), -(-9223372036854775807 - 1), NOT true", &probe);
     let receipts = probe.receipts.lock().unwrap();
-    let operator = novarocks_type_contract::OperatorFunction::Negation;
+    let operator = novarocks_scalar_types::OperatorFunction::Negation;
     let is_minus = |kind: &ExprKind| {
         matches!(kind, ExprKind::FunctionCall { function, .. }
-            if novarocks_type_contract::OperatorFunction::from_function_id(&function.function_id) == Some(operator))
+            if novarocks_scalar_types::OperatorFunction::from_function_id(&function.function_id) == Some(operator))
     };
     let success = receipts
         .iter()
@@ -266,7 +266,7 @@ fn folds_successful_negation_and_keeps_the_overflowing_call() {
                 &receipt.root().kind,
                 ExprKind::FunctionCall { function, .. }
                     if function.function_id.as_str()
-                        == novarocks_type_contract::OperatorFunction::BooleanNot.function_id_text()
+                        == novarocks_scalar_types::OperatorFunction::BooleanNot.function_id_text()
             )
         })
         .unwrap();
@@ -395,7 +395,7 @@ fn public_sql_map_float_probe_keeps_nullable_try_cast_before_optional_folding() 
                 ExprKind::Cast {
                     expr,
                     target: DataType::Int32,
-                    cast_mode: novarocks_type_contract::TrinoCastMode::Try,
+                    cast_mode: novarocks_scalar_types::TrinoCastMode::Try,
                 } if receipt.unit.definition(*expr).unwrap().ty.data_type()
                     == &DataType::Float64 =>
                 {
@@ -474,7 +474,7 @@ fn listagg_original_arguments_keep_child_fold() {
 
 #[test]
 fn temporal_fold_reads_the_selected_statement_time_facts() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         StatementStartUtc, StatementTimeEnvironment, TemporalMicros, TemporalValue, TimeZoneKey,
     };
     let probe = Arc::new(FoldProbe::default());
@@ -496,8 +496,8 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     assert_eq!(
         receipt.parameters.entries().values().collect::<Vec<_>>(),
         [
-            &novarocks_type_contract::SemanticParameterValue::StatementStartUtc(start),
-            &novarocks_type_contract::SemanticParameterValue::TimeZone(zone),
+            &novarocks_scalar_types::SemanticParameterValue::StatementStartUtc(start),
+            &novarocks_scalar_types::SemanticParameterValue::TimeZone(zone),
         ],
     );
     assert_eq!(
@@ -520,7 +520,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
 
 #[test]
 fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         SemanticParameterValue, StatementStartUtc, StatementTimeEnvironment, TemporalMicros,
         TemporalValue, TimeZoneKey,
     };

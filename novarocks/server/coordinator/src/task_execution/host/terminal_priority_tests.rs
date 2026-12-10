@@ -40,18 +40,19 @@ use novarocks_attempt::{
     },
     start::{AttemptSources, AttemptStart},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptFailureClass, AttemptRequestToken,
     ExecutionFailure, LogicalToAttempt, LogicalToAttemptBody, MonotonicInstant,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::TaskId;
+use novarocks_execution_types::{
     SafeDetail, TaskFailure, TaskFailurePhase, TaskIdentity, TaskOutputFacts, TaskState,
     TaskStatus, TaskStatusVersion, TerminationDetail, failure::FailureProjection,
 };
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
-use novarocks_types::{TaskId, WorkerProcessId};
 use std::num::NonZeroU64;
 
 fn id(value: u64) -> NonZeroU64 {

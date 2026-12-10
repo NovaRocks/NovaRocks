@@ -17,7 +17,7 @@
 
 //! Client-facing query identity belongs to Query Application, not a transport.
 use crate::session_control::ClientQueryId;
-use novarocks_types::CoordinatorProcessId;
+use novarocks_cluster_types::CoordinatorProcessId;
 use std::sync::Mutex;
 
 pub(crate) struct ClientQueryIdGenerator {

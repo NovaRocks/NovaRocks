@@ -43,7 +43,7 @@ use novarocks_control_runtime::actor_turn::{
 };
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use novarocks_workload_control::WorkError;
 use std::{
     alloc::Layout,
@@ -244,7 +244,7 @@ pub(crate) struct ActorSendReports {
 /// A non-actor send has one original reply cell.
 pub(super) struct SingleSendReply {
     pub(super) key: SendKey,
-    pub(super) kind: novarocks_execution_contract::OperationKind,
+    pub(super) kind: novarocks_execution_types::OperationKind,
     pub(super) value: Mutex<Option<OperationAcknowledgement>>,
     pub(super) outcome: Mutex<Option<super::source_ports::BodyOutcome>>,
 }
@@ -664,8 +664,8 @@ pub(crate) fn actor_send_report_layouts(
     items: usize,
     establishes: usize,
     aborts: usize,
-) -> Result<[Layout; 6], novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
-    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+) -> Result<[Layout; 6], novarocks_scalar_types::owned_resources::layout::LayoutResourceError> {
+    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
     let inputs = items
         .checked_add(establishes)
         .and_then(|inputs| inputs.checked_add(1))
@@ -696,16 +696,15 @@ mod tests {
     use super::*;
     use crate::task_execution::host::custody::tests::WithdrawalInbox;
     use novarocks_attempt::input::SendGeneration;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_control_runtime_core::{
         capacity::{ReservationResources, ResourceVector},
         identity::Generation,
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_execution_contract::OperationKind;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::OperationKind;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use std::{num::NonZeroU64, time::Duration};
 
     #[test]
@@ -752,7 +751,7 @@ mod tests {
         receipts_recorded: bool,
     ) {
         use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult};
-        use novarocks_execution_contract::{AbortCause, AbortParticipation};
+        use novarocks_execution_types::{AbortCause, AbortParticipation};
 
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let generation = Generation::new(1).unwrap();
@@ -896,7 +895,7 @@ mod tests {
             input::{AckPayload as PassiveAck, OperationReplyResult},
             publication::RuntimeFilterDiagnostic,
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             OperationOutcome, ParticipationReceipt, ParticipationState, ReleaseOutcome,
             operation::OperationResult,
         };
@@ -1102,7 +1101,7 @@ mod tests {
 
     #[test]
     fn abort_report_preserves_the_raw_worker_receipt_before_input_retirement() {
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             OperationOutcome, ParticipationReceipt, ParticipationState,
         };
         let ledger = RuntimeLedger::new(ResourceVector::default());

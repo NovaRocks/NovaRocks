@@ -18,7 +18,7 @@
 //! The attempt's frozen abort requests and actual Backend start evidence.
 
 use futures::task::AtomicWaker;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AbortParticipation, ParticipationRef, TaskOperationId,
 };
 use std::{
@@ -150,9 +150,8 @@ impl Drop for LifecycleStarts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     #[tokio::test]
     async fn delayed_start_and_replay_preserve_one_frozen_abort() {

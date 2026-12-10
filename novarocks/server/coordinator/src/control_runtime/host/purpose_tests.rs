@@ -1200,15 +1200,15 @@ impl EffectSource for SupervisorSource {
 struct HoldCleanup {
     reached: tokio::sync::oneshot::Sender<(
         FailureCleanupRequest,
-        Vec<novarocks_execution_contract::AbortParticipation>,
+        Vec<novarocks_execution_types::AbortParticipation>,
     )>,
     release: tokio::sync::oneshot::Receiver<()>,
-    aborts: Vec<novarocks_execution_contract::AbortParticipation>,
+    aborts: Vec<novarocks_execution_types::AbortParticipation>,
 }
 impl FailureCleanupPort for HoldCleanup {
     fn abort_once(
         &mut self,
-        request: novarocks_execution_contract::AbortParticipation,
+        request: novarocks_execution_types::AbortParticipation,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             self.aborts.push(request);
@@ -1261,17 +1261,15 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         AttemptInput, ExecutorFact, ObservationEvent, ObservationFact, ObservationFailure,
     };
     use novarocks_attempt::port_output as ap;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::obligation::OwnedPositionObligation;
     use novarocks_control_runtime_core::owned_storage::OwnedSlotKind;
     use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
     use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
-    use novarocks_execution_contract::ParticipationRef;
-    use novarocks_execution_contract::TaskIdentity;
+    use novarocks_execution_types::ParticipationRef;
+    use novarocks_execution_types::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_logical_execution::input::LogicalInput;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
     use std::{
         future::ready,
         num::NonZeroU64,
@@ -2216,9 +2214,9 @@ fn assert_withdrawal_reaches_the_original_send(executor_refuses: bool) {
         config::DispatchLane,
         effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
     };
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::exit_work::HandoffState;
     use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-    use novarocks_types::WorkerProcessId;
     use std::{num::NonZeroU64, time::Duration};
 
     let send_id = AttemptActionId::new(NonZeroU64::MIN);

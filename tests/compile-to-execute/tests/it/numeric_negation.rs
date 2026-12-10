@@ -27,11 +27,11 @@ mod scalar {
     };
     use novarocks_functions::testkit::shared_installed_builtin_owner_catalogue;
     use novarocks_functions::*;
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql_testkit::sql_source;
     use novarocks_test_compile_to_execute::programs::{
         batch, producer_root, programs_with_catalogue,
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use std::{
         sync::{Arc, Mutex},
         time::Duration,

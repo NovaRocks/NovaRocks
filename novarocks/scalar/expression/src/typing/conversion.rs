@@ -19,7 +19,7 @@ use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_functions::{
     FunctionResultType, builtin::value_conversion::conversion_intermediate_type,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType, ValueLogicalType,
     preserves_value_domains_observed,
 };
@@ -50,7 +50,7 @@ pub(super) fn coerce_argument(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Conversion, TypingError> {
     let source = &child.value_type;
-    if novarocks_type_contract::trino_can_coerce(source.value_type(), target.value_type(), work)? {
+    if novarocks_scalar_types::trino_can_coerce(source.value_type(), target.value_type(), work)? {
         if same_type(source, target, work)? {
             return Ok(Conversion::Keep);
         }
@@ -64,7 +64,7 @@ pub(super) fn coerce_argument(
             context,
             source,
             target.clone(),
-            novarocks_type_contract::TrinoCastMode::Implicit,
+            novarocks_scalar_types::TrinoCastMode::Implicit,
             work,
         )
         .map(Conversion::Cast);
@@ -131,7 +131,7 @@ pub(super) fn array_common(
     use novarocks_functions::builtin::value_conversion::{
         ARRAY_COMMON_COERCION, VALUE_CONVERSION_FUNCTION_ID,
     };
-    use novarocks_type_contract::{FunctionId, FunctionOverloadId};
+    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
 
     if same_type(&child.value_type, target, work)? {
         return Ok(Conversion::Keep);
@@ -176,7 +176,7 @@ pub fn operator_decimal_float(
     use novarocks_functions::builtin::value_conversion::{
         OPERATOR_DECIMAL_FLOAT_COERCION, VALUE_CONVERSION_FUNCTION_ID,
     };
-    use novarocks_type_contract::{FunctionId, FunctionOverloadId};
+    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
 
     let function = FunctionId::try_new(VALUE_CONVERSION_FUNCTION_ID)
         .expect("valid builtin value conversion identity");
@@ -224,7 +224,7 @@ pub(super) fn assign(
         return typed_null(context, target.clone(), work);
     }
     if preserves_domains(child, target, work)?
-        || novarocks_type_contract::is_null_list_to_json_cast(source, target)
+        || novarocks_scalar_types::is_null_list_to_json_cast(source, target)
     {
         // The old same-domain conversion was emitted by CASE lowering with
         // the existing OutputNull policy. Differing domains use the session policy.
@@ -295,7 +295,7 @@ fn preserves_domains(
             for _ in 0..units {
                 work.step()?;
             }
-            Ok::<_, novarocks_type_contract::CompileControlError>(())
+            Ok::<_, novarocks_scalar_types::CompileControlError>(())
         },
     )?)
 }

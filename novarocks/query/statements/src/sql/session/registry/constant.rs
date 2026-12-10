@@ -18,8 +18,8 @@
 //! Checked borrowing of a SQL-prepared typed constant. This performs no cast,
 //! inference, formatting/reparse, or kernel execution.
 use super::*;
-use novarocks_constant_contract::{ConstantError, ConstantValue};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantError, ConstantValue};
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, ValueKind, ValueLogicalType,
 };
 

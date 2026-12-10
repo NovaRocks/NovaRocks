@@ -59,11 +59,11 @@ use novarocks_execution::exec::node::scan::{
     BoundScanRanges, ScanOp, ScanSource, ScanStreamSource,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
+use novarocks_local_program::SlotId;
 use novarocks_spi::connector::ConnectorRequestContext;
 use novarocks_spi::connector::read_stack::{
     ConnectorReadDynamicFilter, ConnectorReadPageSourceProvider, ConnectorSession,
 };
-use novarocks_types::SlotId;
 
 mod stream;
 
@@ -552,10 +552,10 @@ impl std::fmt::Display for TypedScanBindingFailure {
     }
 }
 impl std::error::Error for TypedScanBindingFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for TypedScanBindingFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for TypedScanBindingFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         let reason = match self {
             Self::WrongRangeKind => R::ScanWrongRangeKind,
             Self::OutputSlots => R::ScanOutputSlots,

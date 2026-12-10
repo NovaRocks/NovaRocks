@@ -17,16 +17,15 @@
 
 //! Exact independent process-replacement evidence remains passive and correlated.
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite, IdSeed, OperationIds,
     PreReadyProcessReplacementWitness, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{
     OperationKind, ParticipationRef, SafeDetail, TaskOperationId,
     failure::{FailureClass, FailureFact},
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
 };
 
 fn operation(seed: u128) -> TaskOperationId {

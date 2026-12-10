@@ -35,7 +35,7 @@ use crate::{
 };
 use novarocks_physical_plan::{ConstantPoolId, ConstantPools, ConstantReference};
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
     arrow_data_types_exact_borrowed_with_profile_observed,
 };
@@ -191,11 +191,11 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
     }
     pub(crate) fn retained_floor_header_in(
         &self,
-    ) -> Result<usize, novarocks_type_contract::CompileControlError> {
+    ) -> Result<usize, novarocks_scalar_types::CompileControlError> {
         self.source_retained_bytes
             .checked_add(size_of::<Self>())
             .and_then(|n| n.checked_add(self.indices.backing_bytes().ok()?))
-            .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)
+            .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)
     }
     pub fn source_id(&self, source: &wire::ExpressionDefinition) -> Result<u32, Error> {
         let mut work = CompileCheckpoints::try_new(self.original_control(), CompilePhase::Decode)?;
@@ -805,9 +805,7 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
                 };
                 if !verified.matches() {
                     return Err(novarocks_physical_plan::ConstantReferenceError::Table(
-                        novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(
-                            reference,
-                        ),
+                        novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference),
                     )
                     .into());
                 }
@@ -899,7 +897,7 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
                 let same = arrow_data_types_exact_borrowed_with_profile_observed(
                     header.data_type(),
                     carrier,
-                    novarocks_type_contract::ArrowTypeProfile::CanonicalValue,
+                    novarocks_scalar_types::ArrowTypeProfile::CanonicalValue,
                     || work.step().map_err(TypeCodecError::from),
                 )
                 .map_err(Error::from)?;
@@ -975,7 +973,7 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
         let numeric = Arithmetic(admission.observed());
         let expected = &function.arguments;
         let grouped = function.function_id
-            == novarocks_type_contract::OperatorFunction::InList.function_id_text();
+            == novarocks_scalar_types::OperatorFunction::InList.function_id_text();
         let same_count = if grouped {
             matches!(
                 expected.as_slice(),

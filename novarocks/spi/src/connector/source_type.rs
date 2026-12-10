@@ -18,7 +18,7 @@
 //! Structural source type identity owned by the observing provider.
 
 use super::{ConnectorError, ConnectorErrorKind};
-use novarocks_type_contract::CanonicalFactWriter;
+use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::Arc;

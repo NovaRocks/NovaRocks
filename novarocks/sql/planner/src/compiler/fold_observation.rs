@@ -19,7 +19,7 @@
 //! Observation owns no binding, provenance, constant backing, or capacity grant.
 
 use novarocks_functions::ConstantValue;
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 
 /// Observation is owned by the original compile request.
 pub trait SqlFoldDependencyObserver: Send + Sync {
@@ -30,7 +30,7 @@ pub trait SqlFoldDependencyObserver: Send + Sync {
         _source: &super::SqlAuthoredScalarUnit,
         _result: Option<&ConstantValue>,
         _control: &dyn PureCompileControl,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 
@@ -42,7 +42,7 @@ pub trait SqlFoldDependencyObserver: Send + Sync {
         &self,
         _source: &super::SqlAuthoredPhysicalPlan,
         _control: &dyn PureCompileControl,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
     /// Borrow the original completed required scalar source. This is not an
@@ -52,7 +52,7 @@ pub trait SqlFoldDependencyObserver: Send + Sync {
         &self,
         _source: &super::SqlAuthoredScalarUnit,
         _control: &dyn PureCompileControl,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }

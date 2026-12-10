@@ -91,7 +91,7 @@ impl LambdaBodyBatch {
             novarocks_value_arrays::hydrate::validate_required_rows_observed(
                 source,
                 ty.typed_binding(),
-                novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+                novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
                 rows,
                 &mut |units| {
                     for _ in 0..units {

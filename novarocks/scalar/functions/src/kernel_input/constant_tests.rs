@@ -23,7 +23,7 @@ use arrow_array::{
     RunArray, StringArray, StructArray, UInt64Array,
 };
 use arrow_schema::Field;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
 };
 use std::{
@@ -304,16 +304,16 @@ fn nested_field_metadata_logical_identity_and_nullability_are_exact() {
         None,
     );
     let array: ArrayRef = Arc::new(array);
-    let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+    let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
     let nominal = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
         ValueLogicalType::Json,
     )
     .unwrap();
-    let semantic = novarocks_type_contract::ValueTypeRef::try_new(
-        novarocks_type_contract::ValueKind::Struct(
-            vec![novarocks_type_contract::ValueField::new(
+    let semantic = novarocks_scalar_types::ValueTypeRef::try_new(
+        novarocks_scalar_types::ValueKind::Struct(
+            vec![novarocks_scalar_types::ValueField::new(
                 "payload",
                 nominal.value_type().clone(),
                 storage.clone(),
@@ -326,7 +326,7 @@ fn nested_field_metadata_logical_identity_and_nullability_are_exact() {
     .unwrap();
     let binding = FunctionValueType::try_from_value(
         semantic,
-        novarocks_type_contract::ValueLayout::try_new(array.data_type(), storage).unwrap(),
+        novarocks_scalar_types::ValueLayout::try_new(array.data_type(), storage).unwrap(),
     )
     .unwrap();
     let p = pool_for_binding(array, binding);

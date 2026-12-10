@@ -625,7 +625,7 @@ fn normal_stop_ticket(
     task: TaskIdentity,
 ) -> (InputId, EffectTicket<WorkerAction>) {
     use crate::control_runtime::task_publication::commit_task_projection;
-    use novarocks_execution_contract::{AbortCause, TaskConclusionProposal};
+    use novarocks_execution_types::{AbortCause, TaskConclusionProposal};
     let port = original_port(f, task);
     let handoff = port
         .ingress()

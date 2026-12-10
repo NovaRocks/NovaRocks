@@ -20,7 +20,7 @@ use std::{str::FromStr, sync::Arc};
 use arrow_array::{ArrayRef, Decimal128Array, Decimal256Array};
 use arrow_buffer::i256;
 use novarocks_functions::{DataFailureReason, FunctionIntrinsicRowError, Selection};
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 
 use super::evaluate_to_largeint;
 

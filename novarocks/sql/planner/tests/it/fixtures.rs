@@ -31,6 +31,7 @@ pub(super) fn assert_original_same_owner(
 use novarocks_expression_types::ExprNode;
 use novarocks_functions::ConstantValue;
 use novarocks_physical_plan::{Fragment, PhysicalNode, PipelineDopDomain, PlanVersionId};
+use novarocks_scalar_types::CompilePhase;
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlAuthoredPhysicalPlan,
     SqlCompileControl, SqlCompileIntent, SqlCompileProgressError, SqlCompiler,
@@ -38,7 +39,6 @@ use novarocks_sql::compiler::{
     builtin_sql_function_catalog,
 };
 use novarocks_sql::sql_mode::SqlSemanticSettings;
-use novarocks_type_contract::CompilePhase;
 
 pub(super) fn session(semantics: SqlSemanticSettings, fold: bool) -> SqlSessionContext {
     let mut optimizer_settings = SessionOptimizerSettings {
@@ -237,11 +237,11 @@ pub(super) mod table_parent {
         EngineFunctionCatalogBuilder, FunctionBindingError, FunctionBindingSelection, FunctionKind,
         PureEngineFunctionCatalog,
     };
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::{
         binding::SqlFunctionBinding,
         compiler::{SqlCompileError, SqlFunctionCatalog, builtin_sql_function_catalog},
     };
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -278,7 +278,7 @@ pub(super) mod table_parent {
             kind: novarocks_functions::FunctionKind,
             overload: &novarocks_functions::FunctionOverloadId,
             request: novarocks_functions::FunctionBindingRequest<'_>,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             Arc<novarocks_functions::FunctionBindingSelection>,
             novarocks_functions::FunctionBindingError,
@@ -291,7 +291,7 @@ pub(super) mod table_parent {
             function_id: &novarocks_functions::FunctionId,
             kind: novarocks_functions::FunctionKind,
             overload: &novarocks_functions::FunctionOverloadId,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::PureOverloadDeclaration<'a>,
             novarocks_functions::FunctionSpecializationFailure,
@@ -305,7 +305,7 @@ pub(super) mod table_parent {
             input: novarocks_functions::CallEffectInput<'_>,
             selected: Arc<novarocks_functions::FunctionBindingSelection>,
             options: novarocks_functions::PureCallPreparation,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::PureCallSpecialization,
             novarocks_functions::FunctionSpecializationFailure,
@@ -317,7 +317,7 @@ pub(super) mod table_parent {
             &self,
             name: &str,
             arg_types: &[arrow::datatypes::DataType],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionSignature,
             novarocks_functions::FunctionResolutionError,
@@ -329,7 +329,7 @@ pub(super) mod table_parent {
             &self,
             name: &str,
             arguments: &[novarocks_functions::FunctionArgument],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -354,7 +354,7 @@ pub(super) mod table_parent {
             name: &str,
             arguments: &[novarocks_functions::FunctionArgument],
             expected: &novarocks_functions::FunctionValueType,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -366,7 +366,7 @@ pub(super) mod table_parent {
             &self,
             argument: &novarocks_functions::FunctionArgument,
             target: &novarocks_functions::FunctionValueType,
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -378,7 +378,7 @@ pub(super) mod table_parent {
             &self,
             name: &str,
             arguments: &[novarocks_functions::FunctionArgument],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -389,7 +389,7 @@ pub(super) mod table_parent {
             &self,
             name: &str,
             arguments: &[novarocks_functions::FunctionArgument],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -412,7 +412,7 @@ pub(super) mod table_parent {
             name: &str,
             logical_argument_count: usize,
             arguments: &[novarocks_functions::FunctionArgument],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -425,7 +425,7 @@ pub(super) mod table_parent {
             name: &str,
             logical_argument_count: usize,
             arguments: &[novarocks_functions::FunctionArgument],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedFunctionBinding,
             novarocks_functions::FunctionBindingError,
@@ -441,7 +441,7 @@ pub(super) mod table_parent {
             &self,
             name: &str,
             arg_types: &[arrow::datatypes::DataType],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedAggregateSignature,
             novarocks_functions::FunctionResolutionError,
@@ -454,7 +454,7 @@ pub(super) mod table_parent {
             name: &str,
             logical_arg_types: &[arrow::datatypes::DataType],
             update_arg_types: &[arrow::datatypes::DataType],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedAggregateSignature,
             novarocks_functions::FunctionResolutionError,
@@ -470,7 +470,7 @@ pub(super) mod table_parent {
             &self,
             name: &str,
             arg_types: &[arrow::datatypes::DataType],
-            control: &dyn novarocks_type_contract::PureCompileControl,
+            control: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_functions::ResolvedAggregateSignature,
             novarocks_functions::FunctionResolutionError,

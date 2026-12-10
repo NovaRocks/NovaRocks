@@ -27,9 +27,9 @@ use crate::json_value::{JsonWork, Scalar};
 use crate::kernel_control::internal;
 use crate::temporal_cast::Facts;
 use arrow_schema::DataType;
-use novarocks_constant_contract::ConstantValue;
+use novarocks_constant_types::ConstantValue;
 use novarocks_function_types::json_path::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArithmeticOperator, CompileCheckpoints, FunctionId, FunctionOverloadId, FunctionValueType,
     trino_can_coerce_scalar,
 };
@@ -586,7 +586,7 @@ pub fn resolve_path_operation(
         .keys()
         .iter()
         .map(|key| {
-            use novarocks_type_contract::{SemanticParameterKey, SemanticParameterRef};
+            use novarocks_scalar_types::{SemanticParameterKey, SemanticParameterRef};
             match key {
                 SemanticParameterKey::StatementStartUtc => SemanticParameterRef::STATEMENT_START,
                 SemanticParameterKey::TimeZone => SemanticParameterRef::STATEMENT_TIME_ZONE,
@@ -685,7 +685,7 @@ fn conversion_dependencies(
     target: &FunctionValueType,
 ) -> crate::temporal_cast::Dependencies {
     use crate::temporal_cast::{Dependencies as D, Pair, Type};
-    use novarocks_type_contract::TemporalType;
+    use novarocks_scalar_types::TemporalType;
     if let Some(source) = source {
         return Pair::bind(source, target).map_or(D::None, |cast| cast.dependencies);
     }
@@ -704,7 +704,7 @@ fn comparison_dependencies(
     right: Option<&FunctionValueType>,
 ) -> crate::temporal_cast::Dependencies {
     use crate::temporal_cast::Dependencies as D;
-    use novarocks_type_contract::TemporalType::{
+    use novarocks_scalar_types::TemporalType::{
         Time, TimeWithTimeZone, Timestamp, TimestampWithTimeZone,
     };
     let temporal = |ty: &FunctionValueType| ty.value_type().temporal();

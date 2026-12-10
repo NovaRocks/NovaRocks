@@ -1015,7 +1015,7 @@ fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
@@ -1041,7 +1041,7 @@ fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
             !binding.columns()[1]
                 .target()
                 .metadata()
-                .contains_key(novarocks_type_contract::NR_LOGICAL_TYPE_KEY)
+                .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
         );
         let batch = RecordBatch::try_new(physical, vec![input.slice(1, 2)]).unwrap();
         let values = binding
@@ -1085,7 +1085,7 @@ fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut request,
             &mut work,
         );
@@ -1099,7 +1099,7 @@ fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
         .unwrap();
         assert_eq!(
             value.binding.logical_type(),
-            novarocks_type_contract::ValueLogicalType::LargeInt
+            novarocks_scalar_types::ValueLogicalType::LargeInt
         );
         let empty = Arc::new(ArrowSchema::empty());
         let binding = bind_scan_columns(empty_binding_request(&schema, &empty, &columns)).unwrap();
@@ -1107,7 +1107,7 @@ fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
             !binding.columns()[0]
                 .target()
                 .metadata()
-                .contains_key(novarocks_type_contract::NR_LOGICAL_TYPE_KEY)
+                .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
         );
         let batch = RecordBatch::try_new_with_options(
             empty,

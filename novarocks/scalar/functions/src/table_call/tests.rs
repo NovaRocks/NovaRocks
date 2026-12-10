@@ -23,7 +23,7 @@ use crate::{
 };
 use arrow_array::{FixedSizeBinaryArray, Int32Array, Int64Array, StringArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
@@ -104,14 +104,14 @@ impl Fixture {
             id: FunctionId::try_new("fixture/table/exact-owner").unwrap(),
             selected: Arc::new(FunctionBindingSelection {
                 overload: FunctionOverloadId::try_new("fixture/table/exact-relation").unwrap(),
-                argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                     arguments
                         .iter()
                         .map(FunctionArgument::argument_type)
                         .collect::<Box<[_]>>(),
                 ),
                 result_type: FunctionResultType::Relation(
-                    novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                    novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                         results.to_vec().into_boxed_slice(),
                     ),
                 ),
@@ -136,8 +136,8 @@ impl Fixture {
     }
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
-            context: (novarocks_type_contract::RelationEffectContext::call(
-                novarocks_type_contract::RelationCallId::new(0),
+            context: (novarocks_scalar_types::RelationEffectContext::call(
+                novarocks_scalar_types::RelationCallId::new(0),
             ))
             .into(),
             argument_uses: crate::CallArgumentUses::SelectedChannels(&self.uses),

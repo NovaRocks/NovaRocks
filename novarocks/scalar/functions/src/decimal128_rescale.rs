@@ -19,7 +19,7 @@
 //! The typed observer supplies host observation only; it grants no allocation.
 use arrow_array::{Array, ArrayRef, Decimal128Array, Float32Array, Float64Array, make_array};
 use arrow_schema::DataType;
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::{convert::Infallible, sync::Arc};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecimalRescaleObservation {

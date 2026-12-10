@@ -19,7 +19,7 @@ use super::*;
 use arrow::array::{Array, Int64Array, ListArray};
 use arrow::datatypes::{DataType, Field, Int64Type};
 use novarocks_functions::ConstantPool;
-use novarocks_type_contract::{CompileControlError, DecimalOverflowPolicy, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 
 fn control() -> crate::compiler::SqlCompileControl {
@@ -210,7 +210,7 @@ fn normalization_preserves_membership_multiplicity_and_candidate_and_case_arm_or
             crate::common::BinOp::Add,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     };
     let first = add(&mut arena, one, two);
@@ -222,7 +222,7 @@ fn normalization_preserves_membership_multiplicity_and_candidate_and_case_arm_or
     let ins = |arena: &mut ScalarArena, child, list| {
         crate::common::binary_operator::intern_test_predicate(
             arena,
-            novarocks_type_contract::OperatorFunction::InList,
+            novarocks_scalar_types::OperatorFunction::InList,
             std::iter::once(child).chain(list).collect(),
         )
     };
@@ -606,7 +606,7 @@ fn typed_map64_mv_normalization_fingerprint_and_cast_keep_complete_identity() {
 
 #[test]
 fn array_cast_mode_is_part_of_mv_normalized_fingerprint_and_exact_equality() {
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
     let ty = FunctionValueType::new(
         DataType::List(Arc::new(arrow::datatypes::Field::new(
             "item",

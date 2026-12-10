@@ -18,7 +18,7 @@
 use super::*;
 use arrow::datatypes::DataType;
 use novarocks_physical_plan::{ConstantPoolId, ConstantReference, ValueType};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::sync::Mutex;

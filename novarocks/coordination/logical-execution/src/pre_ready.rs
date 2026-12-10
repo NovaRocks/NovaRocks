@@ -22,7 +22,7 @@ use crate::recovery::{RecoveryWindowInput, recovery_window_refusal};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptRequestToken, ExecutionFailureInput,
 };
-use novarocks_types::QueryExecutionId;
+use novarocks_execution_types::QueryExecutionId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Bound::{Excluded, Unbounded},

@@ -39,7 +39,7 @@ fn startup_cancellation_keeps_the_original_coordinator_drain_reason() {
 
 #[test]
 fn producer_failures_keep_their_facts_instead_of_claiming_query_cancellation_or_deadline() {
-    use novarocks_execution_contract::failure::{FailureClass, FailureEvidence};
+    use novarocks_execution_types::failure::{FailureClass, FailureEvidence};
     let source = WorkError::CapacityWaitTimeout;
     let error = super::work_error(source.clone());
     let input = error.execution_failure().unwrap();

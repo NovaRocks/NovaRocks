@@ -80,7 +80,7 @@ pub enum QueryTableBindingSelector {
     StrictBaseTable,
     TableChanges {
         occurrence: novarocks_sql_parser::Span,
-        stored_view: Option<novarocks_types::naming::TableIdentity>,
+        stored_view: Option<novarocks_catalog_types::naming::TableIdentity>,
         start_snapshot_id: i64,
         end_snapshot_id: i64,
     },
@@ -666,7 +666,7 @@ struct StoredBinding {
 /// A relation request is distinct from the canonical scan input it may select.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct QueryRelationRequestKey {
-    relation: novarocks_types::naming::TableIdentity,
+    relation: novarocks_catalog_types::naming::TableIdentity,
     selection: Option<novarocks_sql::planning::catalog::SqlTimeTravelSelection>,
 }
 impl QueryRelationRequestKey {
@@ -703,7 +703,11 @@ type MvHistoricalAccessKey = (
     crate::mv::domain::view_read::MvHistoricalRead,
     crate::query_execution::completion_facts::view_storage::authorization::MvReadAccess,
 );
-type MvStoragePinKey = (novarocks_types::naming::TableIdentity, [u8; 16], i32);
+type MvStoragePinKey = (
+    novarocks_catalog_types::naming::TableIdentity,
+    [u8; 16],
+    i32,
+);
 type MvStoragePin = Arc<
     tokio::sync::OnceCell<
         Result<
@@ -725,7 +729,7 @@ pub struct QueryTableBindingStore {
     catalog_observations_sealed: AtomicBool,
     pub(crate) mv_view_reads: tokio::sync::Mutex<
         HashMap<
-            novarocks_types::naming::TableIdentity,
+            novarocks_catalog_types::naming::TableIdentity,
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
         >,
     >,
@@ -738,13 +742,13 @@ pub struct QueryTableBindingStore {
     >,
     pub(crate) mv_rewrite_reads: tokio::sync::Mutex<
         HashMap<
-            novarocks_types::naming::TableIdentity,
+            novarocks_catalog_types::naming::TableIdentity,
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
         >,
     >,
     pub(crate) retained_mv_views: tokio::sync::Mutex<
         HashMap<
-            novarocks_types::naming::TableIdentity,
+            novarocks_catalog_types::naming::TableIdentity,
             crate::mv::domain::view_read::MvStorageReadCandidate,
         >,
     >,
@@ -756,7 +760,7 @@ pub struct QueryTableBindingStore {
     >,
     pub(crate) table_changes_sources: tokio::sync::Mutex<
         HashMap<
-            novarocks_types::naming::TableIdentity,
+            novarocks_catalog_types::naming::TableIdentity,
             (ConnectorTableMetadata, ConnectorControlPlanningPin),
         >,
     >,
@@ -792,7 +796,7 @@ pub struct QueryTableBindingStore {
 
 pub(crate) struct FrozenStatementViews {
     storage: HashMap<
-        novarocks_types::naming::TableIdentity,
+        novarocks_catalog_types::naming::TableIdentity,
         crate::mv::domain::view_read::MvStorageReadCandidate,
     >,
     local: novarocks_query::view::LocalViewSnapshot,

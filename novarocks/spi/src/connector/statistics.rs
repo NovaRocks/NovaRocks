@@ -1113,14 +1113,14 @@ pub struct StatisticsReadRequest {
 pub struct StatisticsScanColumn {
     ordinal: usize,
     name: Arc<str>,
-    value_type: novarocks_type_contract::FunctionValueType,
+    value_type: novarocks_scalar_types::FunctionValueType,
 }
 
 impl StatisticsScanColumn {
     pub fn try_new(
         ordinal: usize,
         name: impl Into<Arc<str>>,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         let name = name.into();
         if name.is_empty() || name.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES {
@@ -1150,7 +1150,7 @@ impl StatisticsScanColumn {
         &self.name
     }
 
-    pub const fn value_type(&self) -> &novarocks_type_contract::FunctionValueType {
+    pub const fn value_type(&self) -> &novarocks_scalar_types::FunctionValueType {
         &self.value_type
     }
 
@@ -1253,7 +1253,7 @@ pub enum StatisticsSummaryColumnType {
 #[derive(Clone, Debug)]
 pub struct StatisticsSummaryColumn {
     pub name: Arc<str>,
-    pub value_type: novarocks_type_contract::FunctionValueType,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
     pub column_type: StatisticsSummaryColumnType,
     pub null_count: Option<u64>,
     pub column_size: Option<u64>,
@@ -1831,7 +1831,7 @@ mod tests {
             StatisticsScanColumn::try_new(
                 ordinal,
                 format!("c{field_id}"),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .unwrap(),
             "$test_stat",
@@ -1842,7 +1842,7 @@ mod tests {
 
     #[test]
     fn scan_columns_preserve_every_explicit_root_value_domain() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         for (logical_type, data_type) in [
             (ValueLogicalType::Physical, DataType::Int64),
             (ValueLogicalType::Json, DataType::LargeBinary),
@@ -1895,7 +1895,7 @@ mod tests {
     fn scan_columns_preserve_complete_nested_domains_separately_from_source_encoding_and_attributes()
      {
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueField, ValueKind, ValueLayout,
             ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
         };
@@ -1975,7 +1975,7 @@ mod tests {
     #[test]
     fn scan_columns_require_checked_complete_declarations_before_publication() {
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueKind, ValueLayout, ValueLogicalType,
             ValueTypeError, ValueTypeRef, ValueTypeStorageLifetime,
         };

@@ -9,9 +9,10 @@ use tonic::Request;
 use tonic::service::interceptor::InterceptedService;
 
 use crate::metrics::observe_worker_heartbeat_rtt;
+use novarocks_cluster_types::NodeVersion;
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution_contract::WorkerProcessDescriptor as FrozenBackendDescriptor;
-use novarocks_execution_contract::membership::NodeVersion;
+use novarocks_execution_types::WorkerProcessDescriptor as FrozenBackendDescriptor;
 use novarocks_proto_codec::catalog::{
     PruneCatalogsOutcome, PruneCatalogsRequest, PruneCatalogsResponse,
 };
@@ -19,7 +20,6 @@ use novarocks_proto_codec::membership::{WorkerProcessDescriptor, parse_reported_
 use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod, RpcTrafficClass};
 use novarocks_query::api::HeartbeatOutcome;
 use novarocks_rpc_trust::RpcClientAuthInterceptor;
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 
 use super::data_runtime::{
     CachedRpcChannel, CoordinatorDataRuntime, HeartbeatChannelGeneration, RpcChannelKey,
@@ -767,12 +767,7 @@ mod routing_tests {
             "routing-test",
             NodeVersion::try_new("novarocks-00000071").unwrap(),
             4096,
-            Some(
-                novarocks_execution_contract::membership::InstallationNodeId::try_new(
-                    "worker-east",
-                )
-                .unwrap(),
-            ),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-east").unwrap()),
         )
         .unwrap();
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
@@ -829,12 +824,7 @@ mod routing_tests {
             "lane-test",
             NodeVersion::try_new("novarocks-00000071").unwrap(),
             4096,
-            Some(
-                novarocks_execution_contract::membership::InstallationNodeId::try_new(
-                    "worker-east",
-                )
-                .unwrap(),
-            ),
+            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-east").unwrap()),
         )
         .unwrap();
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());

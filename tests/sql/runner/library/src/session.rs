@@ -97,12 +97,12 @@ impl TrinoCaseSession {
         let TrinoStatement::Use(context) = statement else {
             bail!("runner database context must be exactly one USE namespace");
         };
-        let schema = novarocks_types::naming::normalize_identifier(&context.schema.value)
+        let schema = novarocks_catalog_types::naming::normalize_identifier(&context.schema.value)
             .map_err(anyhow::Error::msg)?;
         let catalog = context
             .catalog
             .as_ref()
-            .map(|name| novarocks_types::naming::normalize_identifier(&name.value))
+            .map(|name| novarocks_catalog_types::naming::normalize_identifier(&name.value))
             .transpose()
             .map_err(anyhow::Error::msg)?;
         // Validate the entire control before changing either current name.

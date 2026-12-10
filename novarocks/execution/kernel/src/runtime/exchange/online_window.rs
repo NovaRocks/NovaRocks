@@ -25,7 +25,7 @@ use arrow::{
 };
 use novarocks_arrow_batch_codec::{BatchRecipe, RepresentationPolicy};
 use novarocks_functions::KernelEvaluationControl;
-use novarocks_type_contract::owned_resources::{
+use novarocks_scalar_types::owned_resources::{
     hashmap::fresh_table_layout, layout::LayoutResourceError,
 };
 use novarocks_value_arrays::{ByteLayout, access::ByteSource};
@@ -83,10 +83,10 @@ pub(super) fn project_unit_window(
             continue;
         }
         let declaration = &recipe.declarations()[ordinal];
-        if !novarocks_type_contract::value_layout_matches_carrier_with_nullability_observed(
+        if !novarocks_scalar_types::value_layout_matches_carrier_with_nullability_observed(
             declaration.typed_binding().layout(),
             source.data_type(),
-            novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
+            novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
             |_| Ok::<_, ExchangeFailure>(projection.work(1)?),
         )? {
             return Err(failure::contract(
@@ -124,16 +124,16 @@ pub(super) fn project_unit_window(
         columns.push(array);
         fields.push(projected_field);
     }
-    projection.retained.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(extent(Layout::array::<
-            FieldRef,
-        >(
-            fields.len()
-        ))?)?,
-    )?;
-    projection.retained.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<Schema>())?,
-    )?;
+    projection
+        .retained
+        .request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+            extent(Layout::array::<FieldRef>(fields.len()))?,
+        )?)?;
+    projection
+        .retained
+        .request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+            Layout::new::<Schema>(),
+        )?)?;
     let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
     RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), columns, &options)
         .map(Some)

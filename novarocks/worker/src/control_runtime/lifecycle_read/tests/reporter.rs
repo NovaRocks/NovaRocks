@@ -89,7 +89,7 @@ fn original_host_reporters_only_propose_and_keep_the_same_sealed_neutral_read_af
     f.publish_ingress();
     assert_eq!(
         reporter.current().unwrap().state(),
-        novarocks_execution_contract::TaskState::Failing
+        novarocks_execution_types::TaskState::Failing
     );
     assert!(f.port().publication().borrow().has_rich_source());
     assert_eq!(Arc::strong_count(f.port()), strong);
@@ -117,7 +117,7 @@ fn original_host_reporters_only_propose_and_keep_the_same_sealed_neutral_read_af
     let sealed = lifetime.seal_after_exit().unwrap();
     assert_eq!(
         sealed.status.state(),
-        novarocks_execution_contract::TaskState::Failed
+        novarocks_execution_types::TaskState::Failed
     );
     assert!(sealed.convergence.retired());
     assert_eq!(sealed.diagnostics.entries().len(), 1);

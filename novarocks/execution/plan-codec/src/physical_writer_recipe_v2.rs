@@ -41,7 +41,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_physical_plan::NodeId;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ValueSchemaCreationFactory, ValueSchemaCreationScope,
     ValueSchemaScopeBeginFailure, ValueTypeStorageLifetime,
 };
@@ -51,7 +51,7 @@ type E = WriterRecipeCodecError;
 #[derive(Debug)]
 pub enum WriterRecipeCodecError {
     Control(CompileControlError),
-    ConstructionResource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    ConstructionResource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     Provider(ConnectorError),
     Binding(ProviderBindingCodecError),
     Payload(ConnectorPayloadCodecError),
@@ -684,7 +684,7 @@ pub(crate) fn decode_write_layouts_in(
     model.fields(count)?;
     let slice_layout = array::<ConnectorWriteFieldToken>(count)?;
     model.request(slice_layout, 1)?;
-    let arc_layout = novarocks_type_contract::owned_resources::layout::arc_layout(slice_layout)
+    let arc_layout = novarocks_scalar_types::owned_resources::layout::arc_layout(slice_layout)
         .map_err(E::ConstructionResource)?;
     model.request(arc_layout, 1)?;
     // Ordered input identities are validated before the draft is published.
@@ -1299,7 +1299,7 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
 #[cfg(test)]
 mod resource_tests {
     use super::*;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use std::sync::Mutex;
 
     fn limits() -> WriterRecipeProjectionLimits {

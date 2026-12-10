@@ -47,7 +47,7 @@ use novarocks_physical_plan::{
     NullOrdering, OrderingKey, OutputPort, PhysicalNode, PlanVersionId, ResultField, ResultPort,
     SortDirection, SortExpr, TopNPhase, TopNReduction, TopNSequenceId, ValueOrigin,
 };
-use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 use std::collections::BTreeMap;
 
 // Isolate the new typed-construction requests from the original candidate
@@ -196,7 +196,7 @@ fn fixture_with_source_residual(
         independent_n_limits,
         ordered_scan,
         residual,
-        novarocks_type_contract::SemanticParameters::try_new([]).unwrap(),
+        novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
     )
 }
 fn fixture_with_source_parameters(
@@ -208,7 +208,7 @@ fn fixture_with_source_parameters(
     independent_n_limits: bool,
     ordered_scan: bool,
     residual: Option<ScanResidualAuthor>,
-    parameters: novarocks_type_contract::SemanticParameters,
+    parameters: novarocks_scalar_types::SemanticParameters,
 ) -> Fixture {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
@@ -331,7 +331,7 @@ fn fixture_with_source_parameters(
             .unwrap()
             .root(
                 definition,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 novarocks_expression_types::RootScope::Port(0),
             )
             .unwrap()
@@ -367,7 +367,7 @@ fn fixture_with_source_parameters(
                 .unwrap()
                 .root(
                     definition,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     novarocks_expression_types::RootScope::Port(0),
                 )
                 .unwrap()
@@ -442,7 +442,7 @@ fn fixture_with_source_parameters(
                 reduction: TopNReduction::GroupedStates {
                     group_by,
                     calls: calls.into_boxed_slice(),
-                    comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                    comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
             },
         })
@@ -486,7 +486,7 @@ fn fixture_with_source_parameters(
                     .unwrap()
                     .root(
                         definition,
-                        novarocks_type_contract::EvaluationDemand::Value,
+                        novarocks_scalar_types::EvaluationDemand::Value,
                         novarocks_expression_types::RootScope::Port(0),
                     )
                     .unwrap()
@@ -751,7 +751,7 @@ fn declared_values(
                             .unwrap()
                             .root(
                                 definition,
-                                novarocks_type_contract::EvaluationDemand::Value,
+                                novarocks_scalar_types::EvaluationDemand::Value,
                                 novarocks_expression_types::RootScope::AllPorts,
                             )
                             .unwrap()

@@ -23,14 +23,14 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::RootOrdinal;
 use novarocks_local_program::{LocalProgram, ProgramRootRef, ProgramUnitId};
-use novarocks_type_contract::ControlShape;
+use novarocks_scalar_types::ControlShape;
 use std::sync::Arc;
 
 fn like_use(
     unit: &novarocks_expression::CompiledExprSet,
-    root: novarocks_type_contract::ExpressionUseId,
-) -> Option<novarocks_type_contract::ExpressionUseId> {
-    use novarocks_type_contract::OperatorFunction;
+    root: novarocks_scalar_types::ExpressionUseId,
+) -> Option<novarocks_scalar_types::ExpressionUseId> {
+    use novarocks_scalar_types::OperatorFunction;
     let identity = |use_id| {
         OperatorFunction::from_function_id(unit.calls().get(&use_id)?.call_contract().function_id())
     };
@@ -95,7 +95,7 @@ fn like_actual_source_original_ordered_definitions_exact_recipe_and_negation() {
         assert_eq!(flow.uses()[&occurrence.arguments[1]].definition, args[1]);
         let contract = unit.calls()[&use_id].call_contract();
         for argument in contract.selected().argument_types.iter() {
-            let novarocks_type_contract::FunctionArgumentType::Value(value) = argument else {
+            let novarocks_scalar_types::FunctionArgumentType::Value(value) = argument else {
                 panic!("LIKE has value arguments")
             };
             assert_eq!(value.data_type(), &DataType::Utf8View);

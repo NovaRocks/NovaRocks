@@ -16,13 +16,12 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     ParticipationRef, TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
     TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 
 fn task(attempt: u64, stage: u32, task: u32, backend: WorkerProcessId) -> TaskIdentity {
@@ -71,7 +70,7 @@ fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan
 
 #[test]
 fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
-    use novarocks_execution_contract::{FinalTaskInfo, FinalTaskInfoKey};
+    use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey};
     use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
 
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
@@ -274,7 +273,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
 
 #[test]
 fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, SafeDetail, TaskFailure, TerminationDetail,
         failure::{FailureClass, FailureFact, FailureReason},
     };
@@ -360,7 +359,7 @@ fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
 
 #[test]
 fn success_compatible_task_cancellation_preserves_the_actual_stage_state() {
-    use novarocks_execution_contract::{CancelReason, TerminationDetail};
+    use novarocks_execution_types::{CancelReason, TerminationDetail};
 
     let fixture = Fixture::new(None);
     let registration = fixture.post(None);

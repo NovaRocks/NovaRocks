@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use arrow_schema::DataType;
 use novarocks_failure_types::kernel_reason::MAP_KEY_INDETERMINATE;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ExpressionEffectContext, ExpressionEffects,
     FunctionValueType, KeyComparison, KeyRelation, OperatorFunction, PureCompileControl, ValueKind,
     ValueLogicalType, ValueTypeRef, key_domains_match_observed,
@@ -447,7 +447,7 @@ fn bind<'a>(
 fn observe_compile(
     work: &mut CompileCheckpoints<'_>,
     units: usize,
-) -> Result<(), novarocks_type_contract::CompileControlError> {
+) -> Result<(), novarocks_scalar_types::CompileControlError> {
     for _ in 0..units {
         work.step()?;
     }

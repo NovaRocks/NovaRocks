@@ -100,7 +100,7 @@ pub(crate) fn prepare(
         }
         CatalogSqlCommand::DropTable { name, if_exists }
             if name.parts.last().is_some_and(|name| {
-                novarocks_types::naming::normalize_identifier(name)
+                novarocks_catalog_types::naming::normalize_identifier(name)
                     .is_ok_and(|name| is_private_mv_table_name(&name))
             }) =>
         {

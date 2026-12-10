@@ -16,8 +16,8 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::InstallationNodeId;
-use novarocks_types::CoordinatorProcessId;
+use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_cluster_types::InstallationNodeId;
 
 const VERSION: &str = "novarocks-00000071";
 

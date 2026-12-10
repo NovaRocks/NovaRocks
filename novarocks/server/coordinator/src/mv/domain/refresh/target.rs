@@ -19,9 +19,9 @@
 
 use crate::mv::domain::analysis::resolve_mv_name;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
+use novarocks_catalog_types::naming::{TableIdentity, normalize_catalog_name};
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_sql::semantic::ObjectName;
-use novarocks_types::naming::{TableIdentity, normalize_catalog_name};
 
 /// A normalized Iceberg MV target identity.  Refresh planning and the domain
 /// persistence paths share this value without acquiring query assembly state.

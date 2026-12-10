@@ -142,7 +142,7 @@ mod tests {
                 .map(|n| OutputColumn {
                     column_id: ColumnId::UNSET,
                     name: (*n).into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -207,7 +207,7 @@ mod tests {
         let mut ctx = RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         );
         set_empty_stats_input(&mut ctx);
@@ -251,7 +251,7 @@ mod tests {
                     qualifier: None,
                     column: name.into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             }
         }
 
@@ -292,14 +292,14 @@ mod tests {
             vec![OutputColumn {
                 column_id: gb_output_id,
                 name: "k".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
             vec![OutputColumn {
                 column_id: sum_spec.output_column_id,
                 name: "sum".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
                 is_internal: false,
             }],
@@ -309,7 +309,7 @@ mod tests {
             BinOp::Eq,
             col_typed("k"),
             col_typed("k"),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let cond_id = intern_typed(
             &mut arena,
@@ -345,7 +345,7 @@ mod tests {
         let mut ctx = RewriteContext::new(
             RewriteConsumer::Query,
             crate::optimizer::options::SessionOptimizerSettings::default(),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         );
         set_empty_stats_input(&mut ctx);

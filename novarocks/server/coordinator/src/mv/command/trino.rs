@@ -18,12 +18,12 @@ use novarocks_query::{
         trino_admission::unsupported_statement,
     },
 };
+use novarocks_scalar_types::PureCompileControl;
 use novarocks_spi::connector::{
     ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorError,
     ConnectorProviderBindingKey,
 };
 use novarocks_sql_parser::ast::{ObjectName, StatementProperty, TrinoCreateMaterializedView};
-use novarocks_type_contract::PureCompileControl;
 
 use crate::mv::domain::application::MvCreateStorage;
 use crate::mv::domain::refresh::target::{IcebergMvTarget, resolve_refresh_target};

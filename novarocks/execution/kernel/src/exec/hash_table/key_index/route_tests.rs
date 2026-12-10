@@ -32,7 +32,7 @@ use arrow::{
 };
 use novarocks_failure_types::FailureProjection;
 use novarocks_functions::KernelFailure;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{
     ValueError, decode::ValueConversionContext, reachability::ReachableRows,
 };
@@ -503,7 +503,7 @@ fn merge_growth_refusal_preserves_original_cause_destroys_failed_state_and_block
     let partial = take_partial(cursor.advance(1, &ports).unwrap());
     let mut merge = MergeAccumulator::new(Arc::clone(&plan), 0, &ports).unwrap();
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());
@@ -594,7 +594,7 @@ fn route_reference_growth_refusal_destroys_active_sketches_without_consuming_the
     let mut cursor = workspace.start(ids[0], 0..2, &ports).unwrap();
     let merge = MergeAccumulator::new(Arc::clone(&plan), 0, &ports).unwrap();
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());

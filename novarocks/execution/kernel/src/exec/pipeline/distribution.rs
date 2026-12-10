@@ -34,7 +34,7 @@ pub enum Distribution {
     Single,
     /// Compiled local stages route already emitted keys by actual output slots.
     HashInputSlots {
-        slots: Vec<novarocks_types::SlotId>,
+        slots: Vec<novarocks_local_program::SlotId>,
         partitions: usize,
         hash_version: u32,
     },

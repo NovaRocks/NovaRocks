@@ -636,7 +636,7 @@ impl CoordinatorStatisticsAttemptExecutor {
         let cancelled = matches!(error, WorkError::Cancelled(_));
         let failure = StatisticsFailure {
             error: QueryServiceError::from_compile_control(
-                novarocks_type_contract::CompileControlError::Source(
+                novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::from_static_detail(
                         error,
                         "statistics original workload refused progress",
@@ -675,7 +675,7 @@ impl CoordinatorStatisticsAttemptExecutor {
         let mut compile_control = None;
         while let Some(cause) = current {
             if let Some(control) =
-                cause.downcast_ref::<novarocks_type_contract::CompileControlError>()
+                cause.downcast_ref::<novarocks_scalar_types::CompileControlError>()
             {
                 compile_control = Some(control.provenance());
                 break;
@@ -1001,7 +1001,7 @@ pub(super) mod tests {
         use novarocks_failure_types::FailureProjection;
         use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         let cause = ConnectorMutationFailure::from_connector(ConnectorError::compile_interruption(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ));
         let cleanup = ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::Unavailable,
@@ -1022,7 +1022,7 @@ pub(super) mod tests {
         };
         assert_eq!(
             failure.compile_control(),
-            Some(novarocks_type_contract::CompileControlProvenance::ResourceExhausted)
+            Some(novarocks_scalar_types::CompileControlProvenance::ResourceExhausted)
         );
         assert_eq!(failure.fact(), cause.failure_fact());
         assert_eq!(failure.local_diagnostic(), cause.to_string());
@@ -1481,11 +1481,11 @@ pub(super) mod tests {
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         let input = ExecutionFailureInput::new(
             WorkError::Capacity("original statistics capacity").failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating(
+            novarocks_execution_types::SafeDetail::truncating(
                 "original selected statistics failure",
             ),
             ExecutionFailureSite::Backend {
-                process: novarocks_types::WorkerProcessId::new_v7(),
+                process: novarocks_cluster_types::WorkerProcessId::new_v7(),
             },
         );
         for original in [
@@ -1497,7 +1497,7 @@ pub(super) mod tests {
             let projected = preparation_failure(&original).failure().error;
             assert_eq!(projected.execution_failure(), Some(&input));
         }
-        let cause = novarocks_type_contract::CompileControlError::Source(
+        let cause = novarocks_scalar_types::CompileControlError::Source(
             novarocks_failure_types::SharedFailureCause::new(WorkError::Cancelled(
                 novarocks_workload_control::CancellationReason::Requested,
             )),
@@ -1534,7 +1534,7 @@ pub(super) mod tests {
             let failure = CoordinatorStatisticsAttemptExecutor::scope_error(work.clone());
             let original = failure.failure();
             let control = original.error.compile_control_error().unwrap();
-            let novarocks_type_contract::CompileControlError::Source(cause) = &control else {
+            let novarocks_scalar_types::CompileControlError::Source(cause) = &control else {
                 panic!("original scope source")
             };
             assert_eq!(cause.downcast_ref::<WorkError>(), Some(&work));

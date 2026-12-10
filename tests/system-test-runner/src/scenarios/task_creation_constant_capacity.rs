@@ -605,7 +605,7 @@ fn check_oversize_refusal(
     result: Result<StatementResult, StatementFailure>,
     before_freeze: (i64, i64),
 ) -> Result<()> {
-    use novarocks_execution_contract::failure::{FailureClass, ResourceDimension, ResourceScope};
+    use novarocks_execution_types::failure::{FailureClass, ResourceDimension, ResourceScope};
 
     let after_freeze = super::completed_statement_freeze_bytes(context)?;
     let frozen_bytes = after_freeze.1 - before_freeze.1;

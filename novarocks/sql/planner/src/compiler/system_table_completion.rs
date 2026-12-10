@@ -31,12 +31,12 @@ use crate::system_table::{
     SystemTableKeyConstraint, SystemTableKeyValues, SystemTableOccurrenceId,
 };
 use novarocks_functions::like::{self, LikeError, LikeObservation};
-use novarocks_spi::connector::read_stack::{
-    ConnectorValue, ConnectorValueType, MAX_CONNECTOR_VALUE_BYTES,
-};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
     ValueKind, trino_can_coerce_scalar,
+};
+use novarocks_spi::connector::read_stack::{
+    ConnectorValue, ConnectorValueType, MAX_CONNECTOR_VALUE_BYTES,
 };
 use std::collections::BTreeMap;
 
@@ -107,9 +107,8 @@ fn lower_varchar_literal(expression: &TypedExpr) -> Option<ConnectorValue> {
 fn like_operands(expression: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr, Option<&TypedExpr>)> {
     match &expression.kind {
         ExprKind::FunctionCall { binding, args, .. }
-            if novarocks_type_contract::OperatorFunction::from_function_id(
-                &binding.function_id,
-            ) == Some(novarocks_type_contract::OperatorFunction::Like) =>
+            if novarocks_scalar_types::OperatorFunction::from_function_id(&binding.function_id)
+                == Some(novarocks_scalar_types::OperatorFunction::Like) =>
         {
             match &args[..] {
                 [input, pattern] => Some((input, pattern, None)),
@@ -495,7 +494,7 @@ pub(crate) fn install(
             (
                 SystemTableSnapshotNeed,
                 std::sync::Arc<[arrow::record_batch::RecordBatch]>,
-                novarocks_type_contract::ValueTypeStorageLifetime,
+                novarocks_scalar_types::ValueTypeStorageLifetime,
             ),
         >,
         work: &mut CompileCheckpoints<'_>,

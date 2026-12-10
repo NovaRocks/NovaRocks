@@ -28,10 +28,10 @@ use arrow::{
     array::{Array, Int32Array, Int64Array, StructArray},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_physical_plan::ConstantReferenceError;
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, SemanticParameterId, SemanticParameterValue, ValueLogicalType,
 };
 use std::sync::{
@@ -311,19 +311,19 @@ impl Fixture {
             (
                 SemanticParameterId::new(0),
                 SemanticParameterValue::TimeZone(
-                    novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                    novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                 ),
             ),
             (
                 SemanticParameterId::new(u32::MAX),
                 SemanticParameterValue::StatementStartUtc(
-                    novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                    novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
                 ),
             ),
             (
                 SemanticParameterId::new(5),
                 SemanticParameterValue::TimeZone(
-                    novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                    novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
                 ),
             ),
         ])
@@ -853,7 +853,7 @@ fn receiving_constants_preserve_selected_ordinal_and_require_exact_nested_source
     assert!(matches!(
         run(&changed, &[bad], SOURCE, limits(), &Control::default()),
         Err(Error::Constant(ConstantReferenceError::Table(
-            novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(_)
+            novarocks_constant_types::ConstantTableError::SourceTypeMismatch(_)
         )))
     ));
     let value = expression(0, 1, K::ValueId(0));
@@ -878,7 +878,7 @@ fn receiving_constants_preserve_selected_ordinal_and_require_exact_nested_source
             &Control::default()
         ),
         Err(Error::Constant(ConstantReferenceError::Table(
-            novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(_)
+            novarocks_constant_types::ConstantTableError::SourceTypeMismatch(_)
         )))
     ));
     bad.value_type_id = Some(4);
@@ -1139,7 +1139,7 @@ fn receiving_expression_success_ordinary_tails_and_real_quantum_preserve_all_con
             &ordinal_exit
         ),
         Err(Error::Constant(ConstantReferenceError::Constant(
-            novarocks_constant_contract::ConstantError::Invalid(_)
+            novarocks_constant_types::ConstantError::Invalid(_)
         )))
     ));
     let trace = ordinal_exit.trace();

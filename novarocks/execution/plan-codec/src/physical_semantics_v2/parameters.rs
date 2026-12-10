@@ -21,7 +21,7 @@
 
 use super::{SemanticsCodecError, required_id};
 use novarocks_proto::physical_semantics_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, MAX_SEMANTIC_PARAMETERS, SemanticParameterError, SemanticParameterId,
     SemanticParameterKey, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
     StatementStartUtc, TimeZoneKey,
@@ -228,7 +228,7 @@ pub(super) fn decode_parameters_observed(
     parameters: &wire::SemanticParameters,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<SemanticParameters, SemanticsCodecError> {
-    use novarocks_type_contract::SemanticParameterProjectionError;
+    use novarocks_scalar_types::SemanticParameterProjectionError;
     if parameters.entries.len() > MAX_SEMANTIC_PARAMETERS {
         return Err(SemanticsCodecError::from(
             SemanticParameterError::TooManyParameters,
@@ -270,7 +270,7 @@ pub(super) fn decode_parameters_observed(
 /// not publish a naked independently owning parameter table.
 pub struct CreatedWriterSemanticParameters {
     parameters: SemanticParameters,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedWriterSemanticParameters {
     pub fn parameters(&self) -> &SemanticParameters {
@@ -283,14 +283,14 @@ impl CreatedWriterSemanticParameters {
 /// the stock constructor; the bound is not an allocator receipt or grant.
 pub fn decode_writer_semantic_parameters_with_creator_in<H>(
     source: &wire::SemanticParameters,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     std::sync::Arc<CreatedWriterSemanticParameters>,
     crate::host_projection_v2::ProjectionFailure<SemanticsCodecError, H>,
 > {
     use crate::host_projection_v2::ProjectionFailure;
-    use novarocks_type_contract::{SemanticParameterId, owned_resources::layout::arc_layout};
+    use novarocks_scalar_types::{SemanticParameterId, owned_resources::layout::arc_layout};
     use std::{alloc::Layout, sync::Arc};
     if source.entries.len() > MAX_SEMANTIC_PARAMETERS {
         return Err(SemanticsCodecError::from(SemanticParameterError::TooManyParameters).into());
@@ -336,7 +336,7 @@ pub fn decode_writer_semantic_parameters_with_creator_in<H>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -438,13 +438,13 @@ mod tests {
             (
                 SemanticParameterId::new(0),
                 SemanticParameterValue::StatementStartUtc(
-                    novarocks_type_contract::StatementStartUtc::try_new(i64::MIN, 0).unwrap(),
+                    novarocks_scalar_types::StatementStartUtc::try_new(i64::MIN, 0).unwrap(),
                 ),
             ),
             (
                 SemanticParameterId::new(9),
                 SemanticParameterValue::TimeZone(
-                    novarocks_type_contract::TimeZoneKey::parse("-07:30").unwrap(),
+                    novarocks_scalar_types::TimeZoneKey::parse("-07:30").unwrap(),
                 ),
             ),
             (
@@ -479,7 +479,7 @@ mod tests {
             assert_eq!(
                 table.get(SemanticParameterId::new(42)),
                 Some(&SemanticParameterValue::StatementStartUtc(
-                    novarocks_type_contract::StatementStartUtc::try_new(raw, 0).unwrap()
+                    novarocks_scalar_types::StatementStartUtc::try_new(raw, 0).unwrap()
                 ))
             );
         }

@@ -30,7 +30,7 @@ use crate::*;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 use std::sync::Arc;
 #[derive(Debug)]
 pub(super) struct TopKKernel {
@@ -443,11 +443,11 @@ impl PreparedAggregateKernel for TopKKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(
             control,
-            novarocks_type_contract::CompilePhase::FunctionSpecialization,
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         )
         .map_err(compile_failure)?;
         validate_contract(&contract, &mut work)?;

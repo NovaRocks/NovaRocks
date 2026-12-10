@@ -22,9 +22,10 @@
 
 use std::{error::Error, fmt};
 
+use crate::column_value_type::{ColumnValueTypeError, sql_type_from_value_type};
+use novarocks_catalog_types::schema::SqlType;
+use novarocks_scalar_types::{FunctionValueType, IntervalField, TemporalType, ValueLogicalType};
 use novarocks_sql_parser::{SYNTHETIC, ast, build};
-use novarocks_type_contract::{FunctionValueType, IntervalField, TemporalType, ValueLogicalType};
-use novarocks_types::{ColumnValueTypeError, schema::SqlType, sql_type_from_value_type};
 
 /// A declaration rejection or construction defect, without a parser re-entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -90,7 +91,7 @@ fn declaration_syntax(declaration: &SqlType) -> Result<ast::TypeName, TypeSyntax
         SqlType::Double => "DOUBLE",
         SqlType::String => "VARCHAR",
         SqlType::BoundedCharacter(character) => {
-            use novarocks_type_contract::CharacterKind;
+            use novarocks_scalar_types::CharacterKind;
             let name = match character.kind() {
                 CharacterKind::Char => "CHAR",
                 CharacterKind::Varchar => "VARCHAR",
@@ -236,8 +237,8 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::{DataType, Field, TimeUnit};
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use novarocks_sql_parser::ast::SyntaxEq;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
 
     use super::*;
 
@@ -263,7 +264,7 @@ mod tests {
 
     fn declared(declaration: SqlType, carrier: DataType) -> FunctionValueType {
         FunctionValueType::try_from_typed_binding(
-            novarocks_types::execution_value_type_from_declaration(
+            crate::execution_value_type::execution_value_type_from_declaration(
                 &declaration,
                 &carrier,
                 true,

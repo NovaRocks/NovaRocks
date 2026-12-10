@@ -23,7 +23,7 @@ use crate::query_execution::{
     statistics::{StatisticsArtifactList, StatisticsRootResultDecoder},
     write_result::RootWriteResultDecoder,
 };
-use novarocks_execution_contract::root_result::RootResultEnd;
+use novarocks_execution_types::root_result::RootResultEnd;
 use novarocks_query::api::{RetainedRootReply, RootReplyView};
 use novarocks_result_types::{DeleteVerificationCounts, RootContractError};
 
@@ -88,7 +88,7 @@ impl InternalDomainFailure {
         Some(
             novarocks_query::execution_error::ExecutionFailureInput::new(
                 source.failure_fact(),
-                novarocks_execution_contract::SafeDetail::truncating(
+                novarocks_execution_types::SafeDetail::truncating(
                     "statement execution failed in its coordinator",
                 ),
                 novarocks_query::execution_error::ExecutionFailureSite::Coordinator,
@@ -391,21 +391,20 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn bad_domain_body_never_produces_an_ack_receipt() {
-        use novarocks_execution_contract::{
+        use novarocks_cluster_types::WorkerProcessId;
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+        use novarocks_execution_types::{
             identity::TaskIdentity,
             root_result::{RootReadOutcome, RootResultData, RootResultReply},
         };
         use novarocks_result_types::{InternalResultDomain, RootOutputKind, RootProfileId};
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
         let (_control, root, binding, capacity) = admitted_internal_fixture();
         let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let cancellation = QueryCancellationSource::new();
         let kind = RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1);
         let reply = RetainedRootReply::try_new(
-            novarocks_execution_contract::root_result::RootReadResponse::Reply(RootResultReply {
+            novarocks_execution_types::root_result::RootReadResponse::Reply(RootResultReply {
                 root_task: TaskIdentity::new(
                     QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                     StageId::new(1).unwrap(),

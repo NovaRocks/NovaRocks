@@ -33,7 +33,7 @@ use novarocks_coordination_types::{
     AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
     MonotonicInstant, PreReadyProcessReplacementWitness, logical_port::AttemptAuthorization,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     EstablishSemanticIdentity, LeaseValidFor, OperationKind, OperationOutcome,
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
@@ -415,12 +415,12 @@ pub(crate) struct EstablishIssueLedger {
 /// Constructed one charged row at a time for a successor whose topology was
 /// unknown at installation. The two indexes move into the ledger without N-copy.
 pub(crate) struct EstablishLedgerBuilder {
-    execution: novarocks_types::QueryExecutionId,
+    execution: novarocks_execution_types::QueryExecutionId,
     required: BTreeSet<ParticipationRef>,
     pending: BTreeSet<ParticipationRef>,
 }
 impl EstablishLedgerBuilder {
-    pub(crate) fn new(execution: novarocks_types::QueryExecutionId) -> Self {
+    pub(crate) fn new(execution: novarocks_execution_types::QueryExecutionId) -> Self {
         Self {
             execution,
             required: BTreeSet::new(),

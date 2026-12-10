@@ -34,6 +34,7 @@ use novarocks_control_runtime::{
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptConvergenceClosure, ExecutionFailure, QueryExecutionError,
 };
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::{
     effect::{BackendEffect, GovernanceEffect},
     input::{BackendFact, GovernanceFact},
@@ -44,7 +45,6 @@ use novarocks_query::{
         BackendCleanupInventory, GovernanceObligationState, GovernanceOwnerState,
     },
 };
-use novarocks_types::QueryExecutionId;
 use std::sync::Arc;
 
 pub(in crate::control_runtime::logical) struct LogicalFailureSupervisor {
@@ -209,7 +209,7 @@ impl LogicalFailureSupervisor {
                             // that may itself need this child's convergence.
                             let key = Job::SealRead(row.activation);
                             if !issued.contains(&key) {
-                                let mut read=novarocks_execution_contract::root_lifetime::RootReadConvergence::new(root);
+                                let mut read=novarocks_execution_types::root_lifetime::RootReadConvergence::new(root);
                                 // The SAME retained failed-owner proof is this
                                 // local termination author; it proves no remote
                                 // close, read future exit or delivery settlement.
@@ -668,7 +668,7 @@ fn exact_closure(
     )))
 }
 fn closure_matches_roster(
-    expected: &[novarocks_execution_contract::ParticipationRef],
+    expected: &[novarocks_execution_types::ParticipationRef],
     closure: &AttemptConvergenceClosure,
 ) -> bool {
     use std::collections::BTreeSet;

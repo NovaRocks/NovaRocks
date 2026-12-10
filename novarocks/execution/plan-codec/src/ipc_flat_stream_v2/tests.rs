@@ -29,7 +29,7 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use flatbuffers::FlatBufferBuilder;
-use novarocks_type_contract::{CompileControlError, NR_LOGICAL_TYPE_KEY};
+use novarocks_scalar_types::{CompileControlError, NR_LOGICAL_TYPE_KEY};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -697,8 +697,8 @@ fn real_view_stream_has_repeated_work_extent_and_original_quantum_control() {
     prefixes(&input, &field, bound, &trace, positions);
 }
 
-fn constant_policy() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+fn constant_policy() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 4096,
         max_array_nodes: 4096,
         max_logical_elements: 16384,
@@ -714,8 +714,8 @@ fn constant_policy() -> novarocks_constant_contract::ConstantPolicy {
 
 fn pool_prefixes(
     projected: &FlatConstantStream<'_, '_>,
-    ty: &novarocks_type_contract::FunctionValueType,
-    policy: novarocks_constant_contract::ConstantPolicy,
+    ty: &novarocks_scalar_types::FunctionValueType,
+    policy: novarocks_constant_types::ConstantPolicy,
     trace: &[(CompilePhase, u32)],
 ) {
     for at in 0..trace.len() {
@@ -732,8 +732,8 @@ fn pool_prefixes(
 
 #[test]
 fn real_flat_stream_pool_projection_dominates_actual_owner_facts() {
-    use novarocks_constant_contract::ConstantPool;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_constant_types::ConstantPool;
+    use novarocks_scalar_types::FunctionValueType;
     for array in [
         Arc::new(Float32Array::from(vec![Some(-0.0), None, Some(f32::NAN)])) as ArrayRef,
         Arc::new(StringArray::from(vec![Some("first"), None, Some("last")])),
@@ -805,7 +805,7 @@ fn real_flat_stream_pool_projection_dominates_actual_owner_facts() {
 
 #[test]
 fn pool_projection_checks_original_fvt_policy_and_ordinary_failure_tails() {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let field = Arc::new(Field::new("exact", DataType::Float32, true));
     let input = stream(Arc::new(Float32Array::from(vec![1.0, 2.0, 3.0])), &field, 8);
     let checked = preflight(&input, &field, &Control::good()).unwrap();
@@ -813,7 +813,7 @@ fn pool_projection_checks_original_fvt_policy_and_ordinary_failure_tails() {
     let good = checked
         .preflight_pool_resources(&ty, constant_policy(), &Control::good())
         .unwrap();
-    let exact = novarocks_constant_contract::ConstantPolicy {
+    let exact = novarocks_constant_types::ConstantPolicy {
         max_rows: 3,
         max_retained_buffer_bytes: good.owned_body_capacity_bytes as u64,
         max_library_validation_work: good.constant.library_validation_work_upper_bound,
@@ -831,28 +831,28 @@ fn pool_projection_checks_original_fvt_policy_and_ordinary_failure_tails() {
         (&wrong, exact),
         (
             &ty,
-            novarocks_constant_contract::ConstantPolicy {
+            novarocks_constant_types::ConstantPolicy {
                 max_rows: 2,
                 ..exact
             },
         ),
         (
             &ty,
-            novarocks_constant_contract::ConstantPolicy {
+            novarocks_constant_types::ConstantPolicy {
                 max_retained_buffer_bytes: exact.max_retained_buffer_bytes - 1,
                 ..exact
             },
         ),
         (
             &ty,
-            novarocks_constant_contract::ConstantPolicy {
+            novarocks_constant_types::ConstantPolicy {
                 max_library_validation_work: exact.max_library_validation_work - 1,
                 ..exact
             },
         ),
         (
             &ty,
-            novarocks_constant_contract::ConstantPolicy {
+            novarocks_constant_types::ConstantPolicy {
                 max_library_validation_bytes: exact.max_library_validation_bytes - 1,
                 ..exact
             },
@@ -872,8 +872,8 @@ fn pool_projection_checks_original_fvt_policy_and_ordinary_failure_tails() {
 
 #[test]
 fn intrinsic_null_false_reader_oracle_keeps_final_pool_value_obligation() {
-    use novarocks_constant_contract::{ConstantError, ConstantPool};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_constant_types::{ConstantError, ConstantPool};
+    use novarocks_scalar_types::FunctionValueType;
     let field = Arc::new(Field::new("exact", DataType::Null, false));
     let input = stream(Arc::new(NullArray::new(4)), &field, 8);
     let checked = preflight(&input, &field, &Control::good()).unwrap();
@@ -933,8 +933,8 @@ fn raw_flat_batch(rows: i64, nulls: i64, buffers: &[(i64, i64)], body: &[u8]) ->
 
 #[test]
 fn pool_projection_includes_synthesized_empty_offset_backing_and_inspection() {
-    use novarocks_constant_contract::ConstantPool;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_constant_types::ConstantPool;
+    use novarocks_scalar_types::FunctionValueType;
     for (ty, width) in [(DataType::Utf8, 4), (DataType::LargeBinary, 8)] {
         let field = Arc::new(Field::new("exact", ty.clone(), true));
         let input = raw_flat_batch(0, 0, &[(0, 0), (0, 0), (0, 0)], &[]);
@@ -973,8 +973,8 @@ fn pool_projection_includes_synthesized_empty_offset_backing_and_inspection() {
 
 #[test]
 fn pool_projection_covers_full_unaligned_typed_descriptor_and_utf8_fallback() {
-    use novarocks_constant_contract::ConstantPool;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_constant_types::ConstantPool;
+    use novarocks_scalar_types::FunctionValueType;
     for (ty, buffers, body, repair) in [
         (
             DataType::Int64,

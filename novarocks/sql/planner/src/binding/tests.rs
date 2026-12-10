@@ -18,7 +18,7 @@
 use super::*;
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::{AggregateStateFormatIdentity, FunctionId, FunctionOverloadId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, FunctionArgumentEvaluation,
     FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionKind, FunctionVolatility,
     ValueLogicalType,
@@ -171,7 +171,7 @@ fn observed_binding_identity_retains_policy_overload_arguments_results_and_aggre
             let mut arguments = b.selected.argument_types.to_vec();
             arguments[0] =
                 FunctionArgumentType::Value(FunctionValueType::new(DataType::Int32, true));
-            b.selected.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            b.selected.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 arguments.into_boxed_slice(),
             );
         }),
@@ -181,7 +181,7 @@ fn observed_binding_identity_retains_policy_overload_arguments_results_and_aggre
         }),
         changed(&binding, |b| {
             b.selected.result_type = FunctionResultType::Relation(
-                novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice(),
                 ),
             )
@@ -235,9 +235,9 @@ fn observed_binding_types_cover_lambda_relation_and_deep_metadata_without_order_
     let base = actual();
     let make = |ty: FunctionValueType| {
         changed(&base, |b| {
-            b.selected.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+            b.selected.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                 vec![FunctionArgumentType::Lambda {
-                    parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         vec![ty.clone()].into_boxed_slice(),
                     ),
                     result_type: ty.clone(),
@@ -245,7 +245,7 @@ fn observed_binding_types_cover_lambda_relation_and_deep_metadata_without_order_
                 .into_boxed_slice(),
             );
             b.selected.result_type = FunctionResultType::Relation(
-                novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     vec![ty.clone()].into_boxed_slice(),
                 ),
             );
@@ -271,7 +271,7 @@ fn observed_binding_types_cover_lambda_relation_and_deep_metadata_without_order_
             true,
         ));
         b.selected.argument_types =
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
     });
     let uuid = changed(&physical, |b| {
         let mut arguments = b.selected.argument_types.to_vec();
@@ -284,7 +284,7 @@ fn observed_binding_types_cover_lambda_relation_and_deep_metadata_without_order_
             .unwrap(),
         );
         b.selected.argument_types =
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(arguments.into_boxed_slice());
     });
     assert!(!exact(&physical, &uuid));
     let mut nullable = nested(false, false);
@@ -312,7 +312,7 @@ impl PureCompileControl for Recording {
 #[test]
 fn binding_observation_preserves_every_original_control_prefix_and_false_success_tails() {
     let first = changed(&actual(), |b| {
-        b.selected.argument_types = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        b.selected.argument_types = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             (0..320)
                 .map(|_| FunctionArgumentType::Value(FunctionValueType::new(DataType::Int64, true)))
                 .collect::<Vec<_>>()

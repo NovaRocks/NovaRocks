@@ -29,7 +29,7 @@ use novarocks_control_runtime_core::{
     identity::{ActionId, Generation, InputId, ScopeId, ScopedWorkRef, Tick},
     mailbox::InputEnvelope,
 };
-use novarocks_execution_contract::{ParticipationState, TaskIdentity};
+use novarocks_execution_types::{ParticipationState, TaskIdentity};
 use novarocks_worker_decisions::{
     creation::RequestReplyTag,
     lease::MonotonicInstant,

@@ -21,7 +21,7 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
 use novarocks_proto::{novarocks as proto, result as result_proto};
 use prost::Message;
 use serde::Deserialize;
@@ -96,7 +96,7 @@ fn foreign_root_task() -> proto::TaskIdentity {
         // must reach exact-process refusal; each malformed field below
         // must instead be rejected before that same route lookup.
         worker_process_id: Some(proto::WorkerProcessId {
-            value: novarocks_types::WorkerProcessId::new_v7()
+            value: novarocks_cluster_types::WorkerProcessId::new_v7()
                 .to_bytes()
                 .to_vec(),
         }),

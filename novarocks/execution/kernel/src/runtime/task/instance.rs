@@ -25,8 +25,8 @@ use crate::exec::fragment::program::{FragmentContractVersion, FragmentNodeId};
 use crate::exec::node::scan::BoundScanRanges;
 use crate::runtime::endpoint::TaskDestination;
 use crate::runtime::query_options::QueryOptions;
-use novarocks_types::QueryId;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::QueryId;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TaskKey(UniqueId);
@@ -125,7 +125,7 @@ impl ScanAssignments {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExchangeInputAssignment {
     sender_count: NonZeroUsize,
-    source_roster: Option<std::sync::Arc<[novarocks_execution_contract::ExchangeSource]>>,
+    source_roster: Option<std::sync::Arc<[novarocks_execution_types::ExchangeSource]>>,
 }
 
 impl ExchangeInputAssignment {
@@ -142,7 +142,7 @@ impl ExchangeInputAssignment {
 
     pub fn with_source_roster(
         mut self,
-        sources: std::sync::Arc<[novarocks_execution_contract::ExchangeSource]>,
+        sources: std::sync::Arc<[novarocks_execution_types::ExchangeSource]>,
     ) -> Self {
         self.source_roster = Some(sources);
         self
@@ -150,7 +150,7 @@ impl ExchangeInputAssignment {
 
     pub(crate) fn source_roster(
         &self,
-    ) -> Option<&std::sync::Arc<[novarocks_execution_contract::ExchangeSource]>> {
+    ) -> Option<&std::sync::Arc<[novarocks_execution_types::ExchangeSource]>> {
         self.source_roster.as_ref()
     }
 }
@@ -299,8 +299,8 @@ mod tests {
     use crate::exec::fragment::error::{FragmentBindingErrorKind, FragmentBindingTarget};
     use crate::exec::fragment::program::{FragmentContractVersion, FragmentNodeId};
     use crate::runtime::query_options::QueryOptions;
-    use novarocks_types::QueryId;
-    use novarocks_types::UniqueId;
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::QueryId;
 
     use super::*;
 

@@ -253,7 +253,7 @@ fn successive_real_closed_batches_reuse_the_root_payload_after_each_actual_activ
         QueryResultCapacityBinding::from_internal_payload(&root_scope, &root_scope, grant).unwrap();
     let old = original.try_window_alias().unwrap();
     let mut execution = QueryExecutionContext::new(
-        novarocks_types::ClusterRole::Coordinator,
+        novarocks_cluster_types::ClusterRole::Coordinator,
         crate::api::WorkerTopologySnapshot::try_new(1, Vec::new()).unwrap(),
         Some(std::time::Instant::now() + std::time::Duration::from_secs(30)),
         crate::cancellation::QueryCancellationSource::new().view(),
@@ -407,7 +407,7 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     assert_eq!(peer.window.retained_payload_bytes(), 8);
     assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
     let execution = QueryExecutionContext::new(
-        novarocks_types::ClusterRole::Coordinator,
+        novarocks_cluster_types::ClusterRole::Coordinator,
         crate::api::WorkerTopologySnapshot::try_new(1, Vec::new()).unwrap(),
         Some(std::time::Instant::now() + std::time::Duration::from_secs(30)),
         crate::cancellation::QueryCancellationSource::new().view(),

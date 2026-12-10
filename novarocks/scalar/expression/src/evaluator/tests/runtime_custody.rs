@@ -33,7 +33,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootScope, ValueId,
 };
@@ -42,7 +42,7 @@ use novarocks_functions::{
     ScalarInvocationActivation, ScalarInvocationScope, Selection, builtin::json_sql::JsonFunction,
     testkit::installed_builtin_owner_catalogue,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand, FunctionValueType,
     SemanticParameters,
 };

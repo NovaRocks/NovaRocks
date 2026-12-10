@@ -39,7 +39,7 @@ use novarocks_physical_plan::{
     PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
     UnpivotConstant, UnpivotSpec, UnpivotValueMapping, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
 };
 use std::collections::BTreeSet;
@@ -1031,7 +1031,7 @@ fn unpivot_special_reference_missing_pool_and_ordinal_are_exact_package_errors()
         };
         match shape {
             Shape::MissingCollectionPool => assert!(matches!(error,
-                ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::MissingPool(id)) if id.get()==u32::MAX-2)),
+                ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::MissingPool(id)) if id.get()==u32::MAX-2)),
             Shape::BadCollectionOrdinal => assert!(matches!(
                 error,
                 ConstantReferenceError::Constant(ConstantError::Invalid(

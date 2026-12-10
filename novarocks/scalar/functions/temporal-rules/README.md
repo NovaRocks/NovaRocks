@@ -17,7 +17,7 @@ docker run --rm --pull never \
   -v "$PWD/novarocks/scalar/functions/temporal-rules:/generator:ro" \
   -v "$output:/output" --entrypoint java "$image" \
   -cp '/usr/lib/trino/lib/*' /generator/ExportTemporalRules.java /output
-cmp "$output/temporal_zone_ids.rs" novarocks/type-contract/src/time_zone_key/temporal_zone_ids.rs
+cmp "$output/temporal_zone_ids.rs" novarocks/scalar/types/src/time_zone_key/temporal_zone_ids.rs
 cmp "$output/temporal_zone_rules.bin" novarocks/scalar/functions/src/temporal_zone_rules.bin
 ```
 

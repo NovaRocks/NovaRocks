@@ -24,7 +24,7 @@ use std::fmt;
 use novarocks_connector_contract::{
     ConnectorWriteRecipeDraft, FrozenConnectorRead, WriteTargetOrdinal,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
     SemanticParameterError, SemanticParameterProjectionError, SemanticParameterRef,
     SemanticParameters,
@@ -73,7 +73,7 @@ pub struct FragmentPackageAdmission {
 #[derive(Clone)]
 pub struct FragmentPackage(
     FragmentPackageInput,
-    Option<novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
+    Option<novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>,
 );
 impl fmt::Debug for FragmentPackage {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -81,7 +81,7 @@ impl fmt::Debug for FragmentPackage {
     }
 }
 
-type PackageResourceAdmission<'a> = dyn FnMut(&novarocks_type_contract::ControlOwnedResourceFacts) -> Result<(), CompileControlError>
+type PackageResourceAdmission<'a> = dyn FnMut(&novarocks_scalar_types::ControlOwnedResourceFacts) -> Result<(), CompileControlError>
     + 'a;
 
 #[derive(Clone, Copy)]
@@ -125,12 +125,12 @@ impl FragmentPackage {
     /// No semantic plan facts, runtime capability or capacity grant changes.
     pub fn with_original_metadata_namespace(
         mut self,
-        namespace: novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace,
+        namespace: novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace,
     ) -> Self {
         self.1 = Some(namespace);
         self
     }
-    pub fn original_metadata_namespace(&self) -> Option<&novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
+    pub fn original_metadata_namespace(&self) -> Option<&novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace>{
         self.1.as_ref()
     }
     pub fn try_new(
@@ -214,7 +214,7 @@ impl FragmentPackage {
         profile: PackageValidationProfile,
         mut observation: PackageValidation<'_, '_, '_>,
     ) -> Result<Self, FragmentPackageError> {
-        let mut resources = novarocks_type_contract::ControlResourceCounter::default();
+        let mut resources = novarocks_scalar_types::ControlResourceCounter::default();
         match &mut observation {
             PackageValidation::Plain(control) => {
                 crate::validation::validate_fragment_output_properties_observed_with_admission(
@@ -228,7 +228,7 @@ impl FragmentPackage {
             PackageValidation::Caller { admit, work, .. } => {
                 // One original call/control contribution emits cumulative
                 // snapshots. Replace that contribution, never sum snapshots.
-                let mut child = novarocks_type_contract::ControlOwnedResourceFacts::default();
+                let mut child = novarocks_scalar_types::ControlOwnedResourceFacts::default();
                 crate::validation::validate_fragment_output_properties_with_admission_in(
                     &input.fragment,
                     profile.plan_limits,
@@ -379,13 +379,13 @@ impl FragmentPackage {
                     |reference| references.push(reference),
                 )
                 .map_err(parameter_error)?;
-                let mut tree = novarocks_type_contract::ControlOwnedResourceFacts::default();
+                let mut tree = novarocks_scalar_types::ControlOwnedResourceFacts::default();
                 input.parameters.project_in::<FragmentPackageError>(
                     references,
                     &mut |visit| {
                         parameter_projection_resources(&mut resources, &mut tree, visit)?;
                         let mut combined =
-                            novarocks_type_contract::ControlResourceCounter::default();
+                            novarocks_scalar_types::ControlResourceCounter::default();
                         combined
                             .merge(resources.facts())
                             .map_err(package_resource_error)?;
@@ -619,26 +619,26 @@ impl From<SemanticParameterProjectionError> for FragmentPackageError {
 }
 
 pub(crate) fn package_resource_error(
-    error: novarocks_type_contract::ControlResourceError,
+    error: novarocks_scalar_types::ControlResourceError,
 ) -> FragmentPackageError {
     match error {
-        novarocks_type_contract::ControlResourceError::Control(cause) => {
+        novarocks_scalar_types::ControlResourceError::Control(cause) => {
             FragmentPackageError::Control(cause)
         }
-        novarocks_type_contract::ControlResourceError::SourceModel(message) => {
+        novarocks_scalar_types::ControlResourceError::SourceModel(message) => {
             FragmentPackageError::ResourceSource(message)
         }
     }
 }
 
 fn parameter_walk_resources(
-    resources: &mut novarocks_type_contract::ControlResourceCounter,
+    resources: &mut novarocks_scalar_types::ControlResourceCounter,
     fragment: &Fragment,
     relation_items: usize,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentPackageError> {
     use novarocks_function_types::json_path::JsonPathSourceFact;
-    use novarocks_type_contract::{control_resource_add, control_resource_mul};
+    use novarocks_scalar_types::{control_resource_add, control_resource_mul};
     let mut expressions = 0usize;
     let mut scalar_items = 0usize;
     let mut scalar_claims = 0usize;
@@ -694,11 +694,11 @@ fn parameter_walk_resources(
 }
 
 fn parameter_projection_resources(
-    resources: &mut novarocks_type_contract::ControlResourceCounter,
-    tree: &mut novarocks_type_contract::ControlOwnedResourceFacts,
-    visit: novarocks_type_contract::SemanticParameterProjectionVisit<'_>,
+    resources: &mut novarocks_scalar_types::ControlResourceCounter,
+    tree: &mut novarocks_scalar_types::ControlOwnedResourceFacts,
+    visit: novarocks_scalar_types::SemanticParameterProjectionVisit<'_>,
 ) -> Result<(), FragmentPackageError> {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ControlResourceCounter, SemanticParameterId, SemanticParameterProjectionVisit,
         SemanticParameterValue,
     };
@@ -728,7 +728,7 @@ fn parameter_projection_resources(
         } => {
             if is_new {
                 let count =
-                    novarocks_type_contract::control_resource_add(output_definition_count, 1)
+                    novarocks_scalar_types::control_resource_add(output_definition_count, 1)
                         .map_err(package_resource_error)?;
                 let mut next_tree = ControlResourceCounter::default();
                 next_tree
@@ -1172,7 +1172,7 @@ mod parameter_preallocation_review_tests {
     use novarocks_expression_types::{
         BoundFunction, DefinitionControl, ExprKind, ExpressionCallClaim, RootScope,
     };
-    use novarocks_type_contract::*;
+    use novarocks_scalar_types::*;
     use std::sync::Arc;
 
     struct Control;
@@ -1300,7 +1300,7 @@ mod parameter_preallocation_review_tests {
         let parameters = SemanticParameters::try_new([(
             reference.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         )])
         .unwrap();

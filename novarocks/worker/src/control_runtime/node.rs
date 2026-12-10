@@ -39,7 +39,7 @@ use novarocks_control_runtime::{
     publication::PublishedSnapshot,
 };
 use novarocks_control_runtime_core::identity::{ActorId, Generation, ReservationId, Tick};
-use novarocks_execution_contract::{ParticipationRef, ParticipationState, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, ParticipationState, TaskOperationId};
 use novarocks_worker_decisions::{
     control::{ControlCore, ControlEffect, ControlInput},
     lease::MonotonicInstant,
@@ -278,7 +278,7 @@ impl WorkerNodeHost {
     pub(crate) fn set_status_handoff_hold_for_test(
         &self,
         participation: ParticipationRef,
-        task: Option<novarocks_execution_contract::TaskIdentity>,
+        task: Option<novarocks_execution_types::TaskIdentity>,
     ) -> Option<()> {
         if let Some(task) = task {
             task.verify_participation(participation).ok()?;
@@ -301,7 +301,7 @@ impl WorkerNodeHost {
     pub(crate) fn hold_normal_retire_handoff_for_test(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> bool {
         if task.verify_participation(participation).is_err() {
             return false;
@@ -318,7 +318,7 @@ impl WorkerNodeHost {
     pub(crate) fn release_normal_retire_handoff_for_test(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> bool {
         if task.verify_participation(participation).is_err() {
             return false;
@@ -335,7 +335,7 @@ impl WorkerNodeHost {
     pub(crate) fn finalized_task_closing_for_test(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<super::participation_host::task_io::FinalizedTaskClosingForTest> {
         task.verify_participation(participation).ok()?;
         let address = self.directory.participation(participation)?;
@@ -346,7 +346,7 @@ impl WorkerNodeHost {
     pub(crate) fn closing_task_retirement_for_test(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<(
         novarocks_worker_decisions::creation::PayloadId,
         Generation,
@@ -363,7 +363,7 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn task_domain_refusal_is_closed_for_test(
         &self,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
         refusal: &NodeHostRefusal,
     ) -> bool {
         use super::participation_host::requests::{
@@ -371,7 +371,7 @@ impl WorkerNodeHost {
         };
         let Some((admission, request, _)) = refusal.original.downcast_ref::<(
             ParticipationRequestAdmissionRefusal,
-            novarocks_execution_contract::UpdateTask,
+            novarocks_execution_types::UpdateTask,
             super::node_api::WorkerIngressResponsibility,
         )>() else {
             return false;
@@ -390,7 +390,7 @@ impl WorkerNodeHost {
     pub(crate) fn retired_task_contract_for_test(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<(bool, bool)> {
         let address = self.directory.participation(participation)?;
         let mut host = address.lock()?;
@@ -415,7 +415,7 @@ impl WorkerNodeHost {
     pub(crate) fn closed_participation_domain_refusal_for_test(
         &self,
         participation: ParticipationRef,
-        operation: novarocks_execution_contract::TaskOperationId,
+        operation: novarocks_execution_types::TaskOperationId,
         refusal: &NodeHostRefusal,
     ) -> Option<bool> {
         use super::participation_host::requests::{
@@ -430,7 +430,7 @@ impl WorkerNodeHost {
         };
         if let Some((admission, request, _)) = refusal.original.downcast_ref::<(
             ParticipationRequestAdmissionRefusal,
-            novarocks_execution_contract::AdvanceParticipationDomain,
+            novarocks_execution_types::AdvanceParticipationDomain,
             super::node_api::WorkerIngressResponsibility,
         )>() {
             return (closed(admission)
@@ -448,7 +448,7 @@ impl WorkerNodeHost {
     pub(crate) fn dispose_closed_participation_domain_refusal_for_test(
         &self,
         participation: ParticipationRef,
-        operation: novarocks_execution_contract::TaskOperationId,
+        operation: novarocks_execution_types::TaskOperationId,
         refusal: NodeHostRefusal,
     ) -> Result<(), NodeHostRefusal> {
         use super::participation_host::requests::ParticipationRequestAdmissionRefusal;
@@ -472,7 +472,7 @@ impl WorkerNodeHost {
         let (admission, request, ingress) = *original
             .downcast::<(
                 ParticipationRequestAdmissionRefusal,
-                novarocks_execution_contract::AdvanceParticipationDomain,
+                novarocks_execution_types::AdvanceParticipationDomain,
                 super::node_api::WorkerIngressResponsibility,
             )>()
             .unwrap_or_else(|_| unreachable!("the inspected original rich refusal"));
@@ -496,7 +496,7 @@ impl WorkerNodeHost {
         use super::node_api::WorkerIngressResponsibility;
         use super::participation_host::requests::ParticipationRequestAdmissionRefusal;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
-        use novarocks_execution_contract::UpdateTask;
+        use novarocks_execution_types::UpdateTask;
         if refusal.operation != "Task domain original R admission" {
             return Err(refusal);
         }
@@ -554,7 +554,7 @@ impl WorkerNodeHost {
         work: novarocks_control_runtime_core::identity::ScopedWorkRef,
     ) -> Option<(
         novarocks_worker_decisions::creation::RequestReplyTag,
-        novarocks_execution_contract::TaskIdentity,
+        novarocks_execution_types::TaskIdentity,
         bool,
         bool,
     )> {
@@ -574,7 +574,7 @@ impl WorkerNodeHost {
 
     pub(crate) fn admission_epoch_capability(
         &self,
-    ) -> novarocks_execution_contract::AdmissionEpochCapability {
+    ) -> novarocks_execution_types::AdmissionEpochCapability {
         self.control
             .lock()
             .resources()
@@ -585,7 +585,7 @@ impl WorkerNodeHost {
 
     pub(crate) fn task_participation(
         &self,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<ParticipationRef> {
         self.directory.task_participation(task)
     }
@@ -621,7 +621,7 @@ impl WorkerNodeHost {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn live_task_execution_control_for_test(
         &self,
-        identity: novarocks_execution_contract::TaskIdentity,
+        identity: novarocks_execution_types::TaskIdentity,
     ) -> Option<Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>> {
         let participation = self.directory.task_participation(identity)?;
         let address = self.directory.participation(participation)?;
@@ -634,7 +634,7 @@ impl WorkerNodeHost {
             novarocks_execution::runtime::task_control::TaskExecutionControl::for_test(
                 identity,
                 owner.port().execution_port(),
-                novarocks_execution_contract::TaskFailurePhase::Execution,
+                novarocks_execution_types::TaskFailurePhase::Execution,
             )
             .expect("same original held Task execution view"),
         ))
@@ -810,7 +810,7 @@ impl WorkerNodeHost {
     pub(crate) fn task_update_retirement_for_test(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<(bool, bool)> {
         task.verify_participation(participation).ok()?;
         let address = self.directory.participation(participation)?;
@@ -820,7 +820,7 @@ impl WorkerNodeHost {
     pub(crate) fn submit_task_domain(
         &self,
         participation: ParticipationRef,
-        original: novarocks_execution_contract::UpdateTask,
+        original: novarocks_execution_types::UpdateTask,
         deadline: MonotonicInstant,
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> Result<super::participation_host::TaskRequestHandle, NodeRequestRefusal> {
@@ -1032,7 +1032,7 @@ impl WorkerNodeHost {
     }
     pub(crate) fn submit_participation_domain(
         &self,
-        original: novarocks_execution_contract::AdvanceParticipationDomain,
+        original: novarocks_execution_types::AdvanceParticipationDomain,
         deadline: MonotonicInstant,
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
@@ -1141,7 +1141,7 @@ impl WorkerNodeHost {
     /// a Cancel tombstone or a fabricated successful Task delivery.
     pub(crate) fn submit_cancel_task(
         &self,
-        request: novarocks_execution_contract::CancelTask,
+        request: novarocks_execution_types::CancelTask,
         deadline: MonotonicInstant,
     ) -> Result<NodeCancelHandle, NodeRequestRefusal> {
         use super::participation_host::requests::ParticipationRequestError;
@@ -1308,7 +1308,7 @@ impl WorkerNodeHost {
     pub(crate) fn print_neutral_task_inventory(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) {
         if let Some(address) = self.directory.participation(participation)
             && let Some(mut host) = address.lock()
@@ -1465,7 +1465,7 @@ impl WorkerNodeHost {
         &self,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        ticket: novarocks_execution_contract::AdmissionTicketId,
+        ticket: novarocks_execution_types::AdmissionTicketId,
         participation: ParticipationRef,
         preflight: bool,
     ) -> Result<ControlRequestHandle, NodeHostRefusal> {
@@ -1929,7 +1929,7 @@ impl WorkerNodeHost {
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        request: &novarocks_execution_contract::root_result::RootResultRead,
+        request: &novarocks_execution_types::root_result::RootResultRead,
     ) -> Result<super::participation_host::NodeRootRead, super::participation_host::RootReadError>
     {
         let Some(address) = self.directory.participation(participation) else {
@@ -1947,7 +1947,7 @@ impl WorkerNodeHost {
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        raw: novarocks_execution_contract::EstablishParticipation,
+        raw: novarocks_execution_types::EstablishParticipation,
         payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<ControlRequestHandle, NodeHostRefusal> {
         let mut root = self.control.lock();
@@ -2932,7 +2932,7 @@ impl WorkerNodeHost {
     pub(crate) fn preparation_fixture_inventory(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> Option<PreparationFixtureInventory> {
         let address = self.directory.participation(participation)?;
         let mut host = address.lock()?;
@@ -2981,7 +2981,7 @@ impl WorkerNodeHost {
     pub(crate) fn with_original_task_projection_locked_for_test<T>(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
         observe: impl FnOnce(bool) -> T,
     ) -> T {
         let address = self.directory.participation(participation).unwrap();
@@ -3001,7 +3001,7 @@ impl WorkerNodeHost {
     pub(crate) fn resume_original_uninvoked_activation_for_test(
         &self,
         participation: ParticipationRef,
-        task: novarocks_execution_contract::TaskIdentity,
+        task: novarocks_execution_types::TaskIdentity,
     ) -> bool {
         let original = {
             let address = self.directory.participation(participation).unwrap();

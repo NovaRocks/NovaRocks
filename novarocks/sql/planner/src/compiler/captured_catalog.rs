@@ -105,7 +105,7 @@ impl SqlCapturedCatalogPreparation {
         query: novarocks_sql_parser::ast::Query,
         catalog: &str,
         database: &str,
-        target: Option<novarocks_types::naming::TableIdentity>,
+        target: Option<novarocks_catalog_types::naming::TableIdentity>,
         control: SqlCompileControl,
     ) -> Result<Self, SqlCompileError> {
         Self::try_new_definition_with_qualifications(
@@ -122,7 +122,7 @@ impl SqlCapturedCatalogPreparation {
         query: novarocks_sql_parser::ast::Query,
         catalog: &str,
         database: &str,
-        target: Option<novarocks_types::naming::TableIdentity>,
+        target: Option<novarocks_catalog_types::naming::TableIdentity>,
         control: SqlCompileControl,
         qualifications: super::CatalogQualifications,
     ) -> Result<Self, SqlCompileError> {
@@ -140,7 +140,7 @@ impl SqlCapturedCatalogPreparation {
         query: novarocks_sql_parser::ast::Query,
         current_catalog: Option<&str>,
         current_database: &str,
-        definition: Option<Option<novarocks_types::naming::TableIdentity>>,
+        definition: Option<Option<novarocks_catalog_types::naming::TableIdentity>>,
         control: SqlCompileControl,
         qualifications: super::CatalogQualifications,
     ) -> Result<Self, SqlCompileError> {
@@ -336,9 +336,9 @@ impl SqlCapturedCatalogPreparation {
         )?;
         crate::planning::mv::validate_persistable_output(&resolved, &factory)
             .map_err(SqlCompileError::Compilation)?;
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &self.control,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
         )?;
         let mut columns = Vec::with_capacity(names.len());
         for (source, name) in resolved
@@ -533,7 +533,7 @@ mod view_definition_tests {
     #[test]
     fn public_view_types_widen_nested_nullability_without_erasing_domains() {
         use arrow::datatypes::{DataType, Field};
-        use novarocks_type_contract::{FunctionValueType, ValueKind, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueKind, ValueLogicalType};
         let source = FunctionValueType::new(
             DataType::Struct(vec![Field::new("a", DataType::Int32, false)].into()),
             false,

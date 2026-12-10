@@ -23,7 +23,7 @@ use arrow::array::{
     TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
 };
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::{ControlShape, EvaluationDemand};
+use novarocks_scalar_types::{ControlShape, EvaluationDemand};
 
 fn nullsafe_batch(program: &CompiledFixture, left: ArrayRef, right: ArrayRef) -> RecordBatch {
     RecordBatch::try_new(program.input_schema().clone(), vec![left, right]).unwrap()
@@ -198,7 +198,7 @@ fn null_left_keeps_required_right_random_state_and_round_row_error() {
             .for_use(call.effects().context())
             .unwrap()
             .value_stability
-            == novarocks_type_contract::FunctionVolatility::Volatile
+            == novarocks_scalar_types::FunctionVolatility::Volatile
     }));
     let batch = nullsafe_batch(
         &random,

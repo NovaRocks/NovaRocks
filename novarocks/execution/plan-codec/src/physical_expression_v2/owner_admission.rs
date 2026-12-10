@@ -20,7 +20,7 @@ use super::{
     ExpressionCodecError as Error, ExpressionNamespaceWriteFacts as Facts,
     ExpressionProjectionLimits as Limits,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PureCompileControl};
 
 pub(super) type Admit<'a> = dyn FnMut(&Facts) -> Result<(), CompileControlError> + 'a;
 

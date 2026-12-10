@@ -1,6 +1,6 @@
 use super::*;
 use crate::common::naa::NaaAuthorFacts;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 fn intern(arena: &mut ScalarArena, node: ScalarNode, ty: DataType, nullable: bool) -> ScalarId {
     arena
@@ -31,7 +31,7 @@ fn binary(
         op,
         left,
         right,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 fn comparison(arena: &mut ScalarArena) -> ScalarId {

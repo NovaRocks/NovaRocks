@@ -19,7 +19,7 @@ use super::*;
 use arrow::array::FixedSizeBinaryArray;
 use novarocks_expression::typing::temporal_function_value_type;
 use novarocks_function_types::kernel_failure::{INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     StatementStartUtc, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey,
 };
 
@@ -48,8 +48,8 @@ fn temporal_arithmetic_keeps_exact_calendar_and_fractional_operators() {
     let TemporalType::Interval(q) = ty else {
         panic!("exact interval result")
     };
-    assert_eq!(q.start(), novarocks_type_contract::IntervalField::Minute);
-    assert_eq!(q.end(), novarocks_type_contract::IntervalField::Second);
+    assert_eq!(q.start(), novarocks_scalar_types::IntervalField::Minute);
+    assert_eq!(q.end(), novarocks_scalar_types::IntervalField::Second);
     assert_eq!(q.leading_precision(), 12);
     assert_eq!(q.fractional_precision(), TemporalPrecision::DEFAULT);
     let micros = result
@@ -299,7 +299,7 @@ fn temporal_arithmetic_live_time_rows_and_typed_date_errors_follow_the_same_oper
         .unwrap(),
     }];
     let unit = compile("t + INTERVAL '0.001' SECOND", &columns, &context);
-    let rows = Int64Array::from(vec![Some(novarocks_type_contract::PICOS_PER_DAY - 1), None]);
+    let rows = Int64Array::from(vec![Some(novarocks_scalar_types::PICOS_PER_DAY - 1), None]);
     let checked = evaluate(&unit, &batch(&columns, vec![Arc::new(rows)]));
     assert_compared(&checked, 1, 2);
     let output = checked
@@ -533,7 +533,7 @@ fn date_projection_reuses_the_exact_date_conversion() {
 #[test]
 fn selected_calendar_patterns_and_zone_names_keep_their_original_view_types() {
     use arrow::array::StringViewArray;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let functions = fixture();
     let parameters = parameters();

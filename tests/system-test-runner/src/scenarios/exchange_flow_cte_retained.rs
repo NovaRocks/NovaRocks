@@ -572,7 +572,7 @@ fn bind_retained_candidate(
     let source = stream.source().task();
     let destination = stream.destination();
     let original_execution = execution_marker(&candidate);
-    let edge = novarocks_execution_contract::ExchangeEdgeId::from_physical_ordinal(probe.edge)
+    let edge = novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(probe.edge)
         .context("frozen probe has no exchange edge identity")?;
     let original_destination_stage = format!(
         "destination_task={}/stage-{}/",
@@ -769,7 +769,7 @@ fn branch_end_receipts(
             };
             let raw: String = scalar(line, "task_key")?;
             let (hi, lo) = raw.split_once(':').context("invalid prepared task key")?;
-            let key = novarocks_types::UniqueId::new(
+            let key = novarocks_cluster_types::UniqueId::new(
                 u64::from_str_radix(hi, 16)? as i64,
                 u64::from_str_radix(lo, 16)? as i64,
             );
@@ -1260,7 +1260,7 @@ fn verify_work_retired(
 
 fn read_work_retirement(
     context: &mut ScenarioContext,
-    execution: novarocks_types::QueryExecutionId,
+    execution: novarocks_execution_types::QueryExecutionId,
     backend: usize,
 ) -> Result<WorkRetirement> {
     let query = format!("query={}", execution.query_id());

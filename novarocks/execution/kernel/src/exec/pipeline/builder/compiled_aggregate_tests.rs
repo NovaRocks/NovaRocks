@@ -29,14 +29,14 @@ use std::collections::BTreeMap;
 
 use arrow::array::{Array, Float64Array, Int64Array};
 use arrow::datatypes::DataType;
+use novarocks_cluster_types::UniqueId;
 use novarocks_local_program::{CompiledAggregateGrouping, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
     AggregateCallId, AggregateGrouping, AggregatePhase, AggregateSequenceId, Distribution, EdgeId,
     FragmentId, FragmentSink, OutputPort, PhysicalPlan, PlanVersionId, ResultField, ResultPort,
     ValueId,
 };
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::UniqueId;
+use novarocks_scalar_types::FunctionValueType;
 
 use super::aggregate_fixture::{
     Bound, CallSpec, LoopbackTransmitter, add_aggregate, bind, compile, destination, edge,
@@ -218,7 +218,7 @@ fn two_phase_plan(
     grouped: bool,
 ) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let mut source = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
         SOURCE,
@@ -587,7 +587,7 @@ fn grouped_count_plan(
     pipeline_dop: u32,
 ) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let count = bind(catalog, "count", &[]);
     let mut only = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
@@ -748,7 +748,7 @@ fn group_keys_equate_null_every_nan_and_signed_zero_as_the_key_table_owns_them()
 #[test]
 fn single_phase_group_less_aggregate_on_empty_input_publishes_one_row() {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = extrema_catalog();
     let calls = Calls::extrema(&catalog);
@@ -881,7 +881,7 @@ fn two_phase_bigint_sum_overflow_fails_only_the_final_value() {
 #[test]
 fn distinct_aggregate_the_owner_does_not_implement_is_an_explicit_compile_refusal() {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = extrema_catalog();
     let count = bind(&catalog, "count", &[int64(true)]);
@@ -940,7 +940,7 @@ fn distinct_aggregate_the_owner_does_not_implement_is_an_explicit_compile_refusa
 #[test]
 fn zero_width_project_carries_its_row_count_into_count_star() {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = extrema_catalog();
     let count = bind(&catalog, "count", &[]);
@@ -998,7 +998,7 @@ fn zero_width_project_carries_its_row_count_into_count_star() {
 #[test]
 fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two() {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     use super::aggregate_fixture::{
         aggregate_catalog, compile_with_providers, packages_with_reads, try_run_with_scans,

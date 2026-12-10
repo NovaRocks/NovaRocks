@@ -132,11 +132,11 @@ pub(crate) fn validate_fragment_construction_after_admission(
 pub(crate) fn validate_fragment_construction_after_admission_in(
     fragment: &Fragment,
     limits: PlanLimits,
-    resources: &mut novarocks_type_contract::ControlResourceCounter,
+    resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
-    ) -> Result<(), novarocks_type_contract::CompileControlError>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), FragmentPropertyError> {
     let mut errors = ValidationContext::for_construction(limits);
     validate_fragment_structure_into_in(fragment, &mut errors, resources, admit, work)?;
@@ -170,7 +170,7 @@ pub fn validate_plan_with_limits(
 pub(crate) fn validate_plan_with_limits_in(
     plan: &PhysicalPlan,
     limits: PlanLimits,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::PlanConstructionError> {
     validate_plan_with_limits_core(plan, limits, &mut CallerPlanWaitValidation { work })
 }
@@ -187,12 +187,12 @@ trait PlanWaitValidation {
 // The public plain validator has no caller control. This closed adapter is
 // never selected by caller-observed publication and grants no resources.
 struct PlainValidationControl;
-impl novarocks_type_contract::PureCompileControl for PlainValidationControl {
+impl novarocks_scalar_types::PureCompileControl for PlainValidationControl {
     fn checkpoint(
         &self,
-        _phase: novarocks_type_contract::CompilePhase,
+        _phase: novarocks_scalar_types::CompilePhase,
         _work: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
@@ -204,9 +204,9 @@ impl PlanWaitValidation for PlainPlanWaitValidation {
         plan: &PhysicalPlan,
         errors: &mut ValidationContext,
     ) -> Result<(), Self::Error> {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &PlainValidationControl,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
         )
         .expect("plain validation control cannot refuse");
         validate_runtime_filter_wait_graph_in(plan, errors, &mut work)
@@ -218,7 +218,7 @@ impl PlanWaitValidation for PlainPlanWaitValidation {
 }
 
 struct CallerPlanWaitValidation<'work, 'control> {
-    work: &'work mut novarocks_type_contract::CompileCheckpoints<'control>,
+    work: &'work mut novarocks_scalar_types::CompileCheckpoints<'control>,
 }
 impl PlanWaitValidation for CallerPlanWaitValidation<'_, '_> {
     type Error = crate::PlanConstructionError;
@@ -439,7 +439,7 @@ pub(crate) fn validate_fragment_into(fragment: &Fragment, errors: &mut Validatio
         let error = match error {
             crate::FrozenCallError::TooManyItems
             | crate::FrozenCallError::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             ) => ValidationError::resource_limit("fragment.calls", error.to_string()),
             _ => ValidationError::new("fragment.calls", error.to_string()),
         };
@@ -473,9 +473,9 @@ impl FragmentStructureScratch for PlainFragmentScratch {
         node: &crate::PhysicalNode,
         errors: &mut ValidationContext,
     ) -> Result<(), Self::Error> {
-        let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
             &PlainValidationControl,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
         )
         .expect("plain validation control is infallible");
         if let Err(error) = validate_node_unit_in(fragment, node, errors, &mut work) {
@@ -500,14 +500,14 @@ impl FragmentStructureScratch for PlainFragmentScratch {
     }
 }
 struct CallerFragmentScratch<'a, 'control> {
-    resources: &'a mut novarocks_type_contract::ControlResourceCounter,
+    resources: &'a mut novarocks_scalar_types::ControlResourceCounter,
     admit: &'a mut dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
-    ) -> Result<(), novarocks_type_contract::CompileControlError>,
-    work: &'a mut novarocks_type_contract::CompileCheckpoints<'control>,
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError>,
+    work: &'a mut novarocks_scalar_types::CompileCheckpoints<'control>,
 }
 impl FragmentStructureScratch for CallerFragmentScratch<'_, '_> {
-    type Error = novarocks_type_contract::ControlResourceError;
+    type Error = novarocks_scalar_types::ControlResourceError;
     fn unit(
         &mut self,
         fragment: &Fragment,
@@ -549,12 +549,12 @@ pub(crate) fn validate_fragment_structure_into(
 pub(crate) fn validate_fragment_structure_into_in(
     fragment: &Fragment,
     errors: &mut ValidationContext,
-    resources: &mut novarocks_type_contract::ControlResourceCounter,
+    resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut dyn FnMut(
-        &novarocks_type_contract::ControlOwnedResourceFacts,
-    ) -> Result<(), novarocks_type_contract::CompileControlError>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
-) -> Result<(), novarocks_type_contract::ControlResourceError> {
+        &novarocks_scalar_types::ControlOwnedResourceFacts,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<(), novarocks_scalar_types::ControlResourceError> {
     validate_fragment_structure_into_core(
         fragment,
         errors,
@@ -835,7 +835,7 @@ fn write_assignment_projection_matches(
     input: &crate::ValueType,
     storage: Option<&crate::ValueType>,
 ) -> bool {
-    novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+    novarocks_scalar_types::CheckedWriteInputProjection::try_new_observed(
         source.typed_binding().borrowed(),
         input.typed_binding().borrowed(),
         storage.map(|value| value.typed_binding().borrowed()),
@@ -852,7 +852,7 @@ fn value_binding_is_primitive(
     nullable: bool,
 ) -> bool {
     use arrow_schema::DataType;
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     value.nullable() == nullable
         && value.data_type() == expected
         && match value.value_type().kind() {
@@ -870,7 +870,7 @@ fn value_binding_is_primitive(
 }
 
 fn value_has_plain_string_map_semantics(value: &crate::ValueType) -> bool {
-    use novarocks_type_contract::ValueKind;
+    use novarocks_scalar_types::ValueKind;
     matches!(value.value_type().kind(),ValueKind::Map{key,value}
         if matches!(key.kind(),ValueKind::String) && matches!(value.kind(),ValueKind::String))
 }

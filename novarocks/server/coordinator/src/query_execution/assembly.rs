@@ -72,7 +72,7 @@ fn align_fetch_chunk_to_output_columns(
     let mut arrays = Vec::with_capacity(output_columns.len());
     for (idx, output) in output_columns.iter().enumerate() {
         let slot = &chunk.chunk_schema().slots()[idx];
-        let source = novarocks_type_contract::FunctionValueType::try_from_typed_binding(
+        let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
             slot.typed_binding().clone(),
         )
         .map_err(|error| error.to_string())?;
@@ -145,7 +145,7 @@ fn align_fetch_chunk_to_output_columns(
                 Arc::clone(field),
                 output.ty.typed_binding().clone(),
                 slot.unique_id(),
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             )
         })
         .collect::<Result<Vec<_>, _>>()
@@ -311,10 +311,10 @@ mod tests {
 
     use super::*;
     use crate::query_execution::schedule::TaskPlacement;
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::exec::chunk::ChunkSchema;
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-    use novarocks_types::SlotId;
-    use novarocks_types::UniqueId;
+    use novarocks_local_program::SlotId;
 
     fn placement(fragment_id: FragmentId, instance_lo: i64) -> TaskPlacement {
         TaskPlacement {
@@ -431,7 +431,7 @@ mod tests {
         use arrow::array::BinaryArray;
         use novarocks_execution::exec::chunk::ChunkSlotSchema;
         use novarocks_physical_plan::ResultValueDomain as D;
-        use novarocks_type_contract::ValueTypeStorageLifetime as S;
+        use novarocks_scalar_types::ValueTypeStorageLifetime as S;
         let ty = super::super::attempt_plan_facts::declared_test_value(
             DataType::Binary,
             false,

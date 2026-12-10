@@ -21,7 +21,7 @@ use crate::{
     physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources},
 };
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::{collections::HashMap, sync::Mutex};
 const SOURCE: usize = 1 << 20;
 const CAUSES: [CompileControlError; 3] = [
@@ -191,7 +191,7 @@ fn schema_metadata_hand_oracle_is_independent_of_complete_field_metadata() {
         decode_source_field_table_input_derived_with_creator, encode_source_field_table_pure_in,
     };
     use novarocks_connector_contract::{ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape};
-    use novarocks_type_contract::{ValueSchemaCreation, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
     let control = Control::default();
     let declared = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),

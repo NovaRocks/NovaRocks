@@ -19,7 +19,7 @@
 //! are needed to falsify these pure retirement predicates.
 use super::*;
 use novarocks_coordination_types::QueryExecutionErrorKind;
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{num::NonZeroU64, time::Duration};
 
 struct Budget(usize);

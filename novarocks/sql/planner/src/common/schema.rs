@@ -27,6 +27,6 @@ pub type CteId = u32;
 pub struct OutputColumn {
     pub column_id: ColumnId,
     pub name: String,
-    pub value_type: novarocks_type_contract::FunctionValueType,
+    pub value_type: novarocks_scalar_types::FunctionValueType,
     pub is_internal: bool,
 }

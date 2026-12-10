@@ -46,7 +46,7 @@ use novarocks_physical_plan::{
     ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, SortMode, ValueOrigin,
     ValueType, extract_fragment_packages,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PartitionCountParameterId,
     PartitionSpaceId, PureCompileControl,
 };
@@ -289,7 +289,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
                     unreachable!("hash fixture")
                 };
                 scheme.definition.algorithm =
-                    novarocks_type_contract::PartitionHashAlgorithm::ExchangeV2;
+                    novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV2;
             }
             (source, destination)
         }
@@ -300,7 +300,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
                     unreachable!()
                 };
                 scheme.definition.algorithm =
-                    novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
+                    novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1;
                 Distribution::Hash { keys, scheme }
             };
             (hierarchical([b, a]), hierarchical([ib, ia]))
@@ -311,7 +311,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
                     unreachable!()
                 };
                 scheme.definition.algorithm =
-                    novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1;
+                    novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1;
                 Distribution::ConditionalKey {
                     keys: if repeated { keys } else { Box::from([keys[1]]) },
                     applies,
@@ -799,7 +799,7 @@ fn paired_limit_packages_preserve_counts_scope_and_placement_without_partial_ord
 #[test]
 fn ordinary_exchange_freezes_the_same_algorithm_at_both_endpoints() {
     use novarocks_local_program::{CompiledExchangeRouting, StaticStreamRouting};
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
 
     for (shape, algorithm) in [
         (Shape::RepeatedHash, PartitionHashAlgorithm::ExchangeV1),
@@ -930,7 +930,7 @@ fn result_sink_without_result_port_never_reaches_lowering() {
 #[test]
 fn hierarchical_conditional_and_round_robin_keep_their_exact_sender_and_receiver_facts() {
     use novarocks_local_program::{CompiledExchangeRouting, StaticStreamRouting};
-    use novarocks_type_contract::{EvaluationDemand, PartitionHashAlgorithm};
+    use novarocks_scalar_types::{EvaluationDemand, PartitionHashAlgorithm};
     for shape in [Shape::Hierarchical, Shape::Conditional, Shape::RoundRobin] {
         let mut packages = packages(shape);
         let producer = compile(packages.remove(&PRODUCER).unwrap(), None)
@@ -1003,7 +1003,7 @@ fn hierarchical_conditional_and_round_robin_keep_their_exact_sender_and_receiver
 #[test]
 fn repeated_conditional_imports_use_the_same_first_mask_and_hash_key_occurrence() {
     use novarocks_local_program::{CompiledExchangeRouting, StaticStreamRouting};
-    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_scalar_types::PartitionHashAlgorithm;
     let mut packages = packages(Shape::RepeatedConditional);
     let producer = compile(packages.remove(&PRODUCER).unwrap(), None).unwrap();
     let root = &producer.graph().nodes()[producer.graph().root().index()];
@@ -1171,7 +1171,7 @@ fn full_outer_exchange_input_packages(
     }
     let keys = (0..2)
         .map(|ordinal| JoinKey {
-            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left: {
                 let definition = consumer
                     .fixture_definition(join, ty.clone(), ExprKind::input(imported[0][ordinal]))

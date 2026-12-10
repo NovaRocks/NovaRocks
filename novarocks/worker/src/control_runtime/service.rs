@@ -45,7 +45,7 @@ use novarocks_control_runtime::{
     transaction::RuntimeLedger,
 };
 use novarocks_control_runtime_core::identity::ActorId;
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::control::ControlEffect;
 
 #[derive(Debug)]

@@ -29,8 +29,8 @@ use crate::{
     resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
 };
 use flatbuffers::FlatBufferBuilder;
-use novarocks_constant_contract::ConstantPool;
-use novarocks_type_contract::{
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 

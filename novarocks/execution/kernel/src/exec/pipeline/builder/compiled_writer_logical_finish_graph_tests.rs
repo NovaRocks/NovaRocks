@@ -261,7 +261,7 @@ mod logical_finish_graph {
         }
         fn exchange_backlog_fits(
             &self,
-            stream: novarocks_execution_contract::ExchangeStreamIdentity,
+            stream: novarocks_execution_types::ExchangeStreamIdentity,
             backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
         ) -> bool {
             self.loopback.exchange_backlog_fits(stream, backlog)
@@ -291,12 +291,12 @@ mod logical_finish_graph {
         fn watch_unit_facts(
             &self,
             destination: RuntimeEndpoint,
-            stream: novarocks_execution_contract::ExchangeStreamIdentity,
+            stream: novarocks_execution_types::ExchangeStreamIdentity,
             wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
         ) -> Result<(), novarocks_failure_types::FailureFact> {
             self.loopback.watch_unit_facts(destination, stream, wake)
         }
-        fn forget_unit_facts(&self, stream: novarocks_execution_contract::ExchangeStreamIdentity) {
+        fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
             self.loopback.forget_unit_facts(stream)
         }
         fn schedule_unit_retry(
@@ -328,7 +328,7 @@ mod logical_finish_graph {
         assert_eq!(compiled.finish.exchange_inputs().len(), 2);
         assert_eq!(
             summary_input.delivery,
-            novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+            novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
         );
         let summary_layout = &summary_input.wire_layout;
         let fixture = tiny_fixture();
@@ -455,7 +455,7 @@ mod logical_finish_graph {
             port.stream_close_facts(writer_key, &[writer_stream])
                 .unwrap()[0]
                 .disposition,
-            novarocks_execution_contract::ExchangeCloseDisposition::Withdrawn
+            novarocks_execution_types::ExchangeCloseDisposition::Withdrawn
         ));
 
         let summary_creation = fixture.creation(SUMMARY_FINST);
@@ -577,7 +577,7 @@ mod logical_finish_graph {
                     let deadline = Instant::now() + Duration::from_secs(5);
                     loop {
                         if matches!(port.stream_close_facts(writer_key, &[writer_stream]).unwrap()[0].disposition,
-                            novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }) {
+                            novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }) {
                             break;
                         }
                         assert!(Instant::now() < deadline,
@@ -597,7 +597,7 @@ mod logical_finish_graph {
             assert!(
                 matches!(
                     port.stream_close_facts(key, &[stream]).unwrap()[0].disposition,
-                    novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+                    novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
                 ),
                 "only the actual input owners author normal consumption"
             );

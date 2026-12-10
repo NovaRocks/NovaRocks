@@ -20,13 +20,13 @@
 //! runs the real constructor under its original complete-operation funding.
 use super::{ChunkSchema, ChunkSlotSchema};
 use arrow::datatypes::{FieldRef, Schema};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, CompleteMetadataRequestFacts, MetadataRequestError,
     PureCompileControl, ValueTypeStorageLifetime,
     owned_resources::{hashmap, layout, metadata_request::MetadataRequestSum},
 };
-use novarocks_types::SlotId;
 use std::alloc::Layout;
 
 /// The complete request author retains array inspection separately from its
@@ -42,8 +42,8 @@ impl From<MetadataRequestError> for CompiledSchemaRequestFailure {
         Self::Request(source)
     }
 }
-impl From<novarocks_type_contract::CompileControlError> for CompiledSchemaRequestFailure {
-    fn from(source: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for CompiledSchemaRequestFailure {
+    fn from(source: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Request(source.into())
     }
 }
@@ -177,7 +177,7 @@ mod tests {
         ObservedInputConstructionFactory,
         runtime::{RuntimeInputConstructionControl, TrackedInputConstructionHost},
     };
-    use novarocks_type_contract::{CompileControlError, FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{CompileControlError, FunctionValueType, ValueLogicalType};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -314,13 +314,13 @@ mod tests {
             FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Hll)
                 .unwrap();
         let nested = FunctionValueType::try_from_value(
-            novarocks_type_contract::ValueTypeRef::try_new(
-                novarocks_type_contract::ValueKind::List(nominal.value_type().clone()),
+            novarocks_scalar_types::ValueTypeRef::try_new(
+                novarocks_scalar_types::ValueKind::List(nominal.value_type().clone()),
                 false,
                 ValueTypeStorageLifetime::pure(),
             )
             .unwrap(),
-            novarocks_type_contract::ValueLayout::try_new(
+            novarocks_scalar_types::ValueLayout::try_new(
                 &DataType::List(Arc::new(Field::new("item", DataType::Binary, true))),
                 ValueTypeStorageLifetime::pure(),
             )

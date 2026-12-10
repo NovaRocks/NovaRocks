@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -349,7 +349,7 @@ impl NumericBinaryOwner {
             || input.kind != FunctionKind::Scalar
             || contract.function_id() != input.function_id
             || !std::ptr::eq(contract.selected(), input.selected)
-            || novarocks_type_contract::CallEffectContext::from(contract.context()) != input.context
+            || novarocks_scalar_types::CallEffectContext::from(contract.context()) != input.context
             || contract.decimal_overflow_policy() != input.decimal_overflow_policy
             || contract.effects() != &self.call_effects(input.proof_scope)
             || !input.environment.is_empty()
@@ -381,7 +381,7 @@ mod tests {
         ScopedExpressionEffects, specialize_frozen_scalar, specialize_scalar,
     };
     use arrow_schema::DataType;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameterId, SemanticParameterKey,
         SemanticParameterRef, SemanticParameters, ValueLogicalType,
@@ -641,7 +641,7 @@ mod tests {
         .unwrap();
         let canonical = fresh.prepared().contract().clone();
         let mut foreign = input;
-        foreign.context = novarocks_type_contract::ExpressionEffectContext {
+        foreign.context = novarocks_scalar_types::ExpressionEffectContext {
             use_id: ExpressionUseId::new(100),
             ..foreign.context.expression().unwrap()
         }

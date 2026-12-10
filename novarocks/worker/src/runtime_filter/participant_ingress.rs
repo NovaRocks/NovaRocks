@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     CanonicalContributionBytes, LiveTerminal, PartitionId, ProducerSequence,
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContribution,
@@ -29,7 +30,6 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterProducerOpenRequest, RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome,
     SnapshotAcquireOutcome, UnavailableReason,
 };
-use novarocks_types::UniqueId;
 use sha2::{Digest, Sha256};
 
 use super::artifact_query::WorkerRuntimeFilterArtifactQuery;

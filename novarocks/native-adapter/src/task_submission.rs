@@ -18,15 +18,15 @@
 //! RPC static sink projection against the task's frozen outbound edges.
 
 use crate::task_instance::task_sink_edge_ids_path;
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::endpoint::TaskDestination;
 use novarocks_execution::runtime::task::TaskSinkAssignment;
-use novarocks_execution_contract::ExchangeEdgeId;
-use novarocks_execution_contract::task_execution::descriptor::{
+use novarocks_execution_types::ExchangeEdgeId;
+use novarocks_execution_types::task_execution::descriptor::{
     DataStreamPartitionType, ExchangeEdge, ExchangeTopology,
 };
 use novarocks_physical_plan::EdgeId;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_types::UniqueId;
 use std::collections::BTreeSet;
 
 /// Binds a compiled sink without package-owned multicast branches.
@@ -223,14 +223,13 @@ fn error(path: FieldPath, kind: ProtocolErrorKind, detail: impl Into<String>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::FragmentNodeId;
-    use novarocks_execution_contract::task_execution::descriptor::{
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::FragmentNodeId;
+    use novarocks_execution_types::task_execution::descriptor::{
         ExchangeDestination, RuntimeEndpoint,
     };
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::num::NonZeroU32;
     const SOURCE: UniqueId = UniqueId::new(5, 6);
     fn task(execution: QueryExecutionId, task: u32) -> TaskIdentity {
@@ -297,20 +296,20 @@ mod tests {
     #[test]
     fn router_binds_provider_and_summary_to_their_exact_frozen_edges() {
         use arrow::datatypes::{DataType, Field, Schema};
-        use novarocks_execution_contract::ExchangeDeliveryRequirement;
+        use novarocks_execution_types::ExchangeDeliveryRequirement;
         use novarocks_local_program::{
             ProgramOutputRole, ProgramWriteLayoutPreference, StaticLayout, StaticRouterRoute,
             StaticSinkProgram, StaticStreamBranch, StaticStreamContract, StaticStreamRouting,
         };
         use std::sync::Arc;
-        let slots = [10, 11, 12].map(novarocks_types::SlotId::new);
+        let slots = [10, 11, 12].map(novarocks_local_program::SlotId::new);
         struct Control;
-        impl novarocks_type_contract::PureCompileControl for Control {
+        impl novarocks_scalar_types::PureCompileControl for Control {
             fn checkpoint(
                 &self,
-                _: novarocks_type_contract::CompilePhase,
+                _: novarocks_scalar_types::CompilePhase,
                 _: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 Ok(())
             }
         }
@@ -324,14 +323,14 @@ mod tests {
             (0..3)
                 .map(|_| {
                     (
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false)
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false)
                             .typed_binding()
                             .clone(),
                         None,
                     )
                 })
                 .collect(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             |_| Ok(()),
             &Control,
         )
@@ -353,14 +352,14 @@ mod tests {
         let sink = StaticSinkProgram::try_change_stream_router(
             vec![branch(
                 9,
-                vec![novarocks_types::SlotId::new(2)],
+                vec![novarocks_local_program::SlotId::new(2)],
                 ProgramOutputRole::ProviderRoute {
                     target: novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(0)
                         .unwrap(),
                 },
             )],
             &[],
-            novarocks_types::SlotId::new(1),
+            novarocks_local_program::SlotId::new(1),
             vec![StaticRouterRoute {
                 branch: 0,
                 layout: ProgramWriteLayoutPreference::None,
@@ -423,11 +422,10 @@ mod tests {
                 dest_node_id,
                 partitioning,
                 Vec::new(),
-                vec![novarocks_types::SlotId::new(0)],
+                vec![novarocks_local_program::SlotId::new(0)],
                 novarocks_local_program::StaticStreamContract {
                     role: novarocks_local_program::ProgramOutputRole::Relational,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: novarocks_local_program::StaticStreamRouting::Ordinary,
                 },
             )
@@ -605,11 +603,11 @@ mod tests {
 
     #[test]
     fn multicast_projection_is_bound_to_its_own_destination_group() {
+        use novarocks_local_program::SlotId;
         use novarocks_local_program::{
             ProgramOutputRole, StaticSinkProgram, StaticStreamBranch, StaticStreamContract,
             StaticStreamRouting,
         };
-        use novarocks_types::SlotId;
 
         let execution = execution();
         let node = FragmentNodeId::new(9);
@@ -653,8 +651,7 @@ mod tests {
                 vec![SlotId::new(slot)],
                 StaticStreamContract {
                     role: ProgramOutputRole::Relational,
-                    delivery:
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: StaticStreamRouting::Ordinary,
                 },
             )

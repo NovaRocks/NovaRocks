@@ -107,7 +107,7 @@ impl CompiledScanBindingError {
     fn at_domain<E>(scan_node: i32, source: E) -> Self
     where
         E: std::error::Error
-            + novarocks_execution_contract::failure::FailureProjection
+            + novarocks_execution_types::failure::FailureProjection
             + Send
             + Sync
             + 'static,
@@ -140,8 +140,8 @@ impl std::error::Error for CompiledScanBindingError {
         Some(&self.source)
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for CompiledScanBindingError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for CompiledScanBindingError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         self.source.failure_fact()
     }
 }
@@ -195,7 +195,7 @@ enum ScanBindingContractFailure {
         ordinal: usize,
         first: usize,
     },
-    Observation(novarocks_execution_contract::failure::BoundedDetail),
+    Observation(novarocks_execution_types::failure::BoundedDetail),
 }
 impl fmt::Display for ScanBindingContractFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -245,9 +245,9 @@ impl std::error::Error for ScanBindingContractFailure {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for ScanBindingContractFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for ScanBindingContractFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let code = match self {
             Self::MissingNode(_) => 9700,
             Self::DisplayRange { .. } => 9701,
@@ -495,7 +495,7 @@ pub(crate) fn bind_compiled_scan(
                 CompiledScanBindingError::at_domain(
                     scan_node,
                     ScanBindingContractFailure::Observation(
-                        novarocks_execution_contract::failure::BoundedDetail::truncating(&detail),
+                        novarocks_execution_types::failure::BoundedDetail::truncating(&detail),
                     ),
                 )
             })?

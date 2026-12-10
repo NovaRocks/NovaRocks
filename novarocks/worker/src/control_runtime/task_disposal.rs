@@ -38,7 +38,7 @@ use novarocks_control_runtime_core::{
     scope::ScopeError,
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity, TaskState,
     failure::{FailureClass, FailureFact},
 };

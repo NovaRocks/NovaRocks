@@ -24,8 +24,8 @@ use crate::mv::domain::iceberg_guard::inventory::{
     qualified_private_role,
 };
 use crate::system_tables::PinnedCatalogListing;
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::system_tables::SystemTableError;
-use novarocks_types::naming::normalize_identifier;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias};
 
 use novarocks_spi::connector::{

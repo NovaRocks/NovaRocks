@@ -90,12 +90,12 @@ impl TaskHostRecord {
         // conclusion remains Canceled while its receiver uses abort cleanup.
         let status = self.resources.port.current();
         let strict_canceled = status.state()
-            == novarocks_execution_contract::TaskState::Canceled
+            == novarocks_execution_types::TaskState::Canceled
             && owner.as_ref().is_some_and(|owner| {
                 owner.state.lock().expect("original retirement descriptor")
                     .descriptor.as_ref().is_some_and(|descriptor| {
                         descriptor.topology().inbound().iter().any(|input| {
-                            input.delivery() == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                            input.delivery() == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                         })
                     })
             });
@@ -435,9 +435,8 @@ impl ProductionPreparation {
                 return ExecutionRetirementOutcome::Completed;
             }
             Ok(Err(rejection)) => {
-                let fact = novarocks_execution_contract::failure::FailureProjection::failure_fact(
-                    &rejection,
-                );
+                let fact =
+                    novarocks_execution_types::failure::FailureProjection::failure_fact(&rejection);
                 state.retirement_failure = Some(ExecutionRetirementFailure::Rejected(
                     ManuallyDrop::new(Box::new(rejection)),
                 ));
@@ -449,8 +448,8 @@ impl ProductionPreparation {
                 ));
                 (
                     ExecutionRetirementOutcome::Unresolved,
-                    novarocks_execution_contract::failure::FailureFact::new(
-                        novarocks_execution_contract::failure::FailureClass::Invariant,
+                    novarocks_execution_types::failure::FailureFact::new(
+                        novarocks_execution_types::failure::FailureClass::Invariant,
                         crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved
                             .reason(),
                     ),
@@ -462,7 +461,7 @@ impl ProductionPreparation {
             health.report_unresolved(
                 novarocks_execution::runtime::execution_health::ExecutionExitOrigin::Task {
                     identity: *task,
-                    phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                    phase: novarocks_execution_types::TaskFailurePhase::Execution,
                 },
                 fact,
             );

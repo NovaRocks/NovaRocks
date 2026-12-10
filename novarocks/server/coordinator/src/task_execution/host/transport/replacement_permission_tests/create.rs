@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::{TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{TaskIdentity, TaskOperationId};
 use novarocks_query::execution_error::ExecutionFailureInput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

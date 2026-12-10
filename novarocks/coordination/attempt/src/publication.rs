@@ -21,7 +21,7 @@ pub(crate) mod protocol_cursor;
 
 pub use novarocks_coordination_types::RuntimeFilterDiagnostic;
 use novarocks_coordination_types::{AttemptComputationCut, SelectedTaskTermination};
-use novarocks_execution_contract::{OperationOutcome, TaskIdentity, TaskStatus};
+use novarocks_execution_types::{OperationOutcome, TaskIdentity, TaskStatus};
 use novarocks_result_types::PerKind;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -37,7 +37,7 @@ pub struct ProtocolTaskChange {
     pub identity: TaskIdentity,
     pub create_ownership_proven: bool,
     pub create_rejected: bool,
-    pub convergence: Option<novarocks_execution_contract::TaskConvergenceReceipt>,
+    pub convergence: Option<novarocks_execution_types::TaskConvergenceReceipt>,
     pub status: Option<TaskStatus>,
     pub first_writer_witness: Option<TaskStatus>,
 }

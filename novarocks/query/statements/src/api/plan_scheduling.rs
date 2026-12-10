@@ -26,7 +26,7 @@
 
 use std::collections::BTreeSet;
 
-use novarocks_execution_contract::{CatalogManagementMode, ExchangeEdgeId};
+use novarocks_execution_types::{CatalogManagementMode, ExchangeEdgeId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_spi::connector::CatalogHandle;
 

@@ -20,6 +20,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::exec::node::table_write_relation::{
     ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
 };
@@ -27,6 +28,7 @@ use novarocks_execution::exec::node::table_write_relation::{
 use novarocks_execution::exec::node::table_write_relation::{
     TableWriteAggregateBoundary, TableWriteAggregateFaultHook,
 };
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::connector_write as dto;
 use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::connector_write::{
@@ -35,7 +37,6 @@ use novarocks_proto_codec::connector_write::{
 use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
 use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, WriteTargetOrdinal};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_types::{QueryExecutionId, WorkerProcessId};
 use novarocks_worker::connector_write_runtime::{
     ConnectorWriteObservation, ConnectorWriteObservationPort, ConnectorWriterAbortOutcome,
     ConnectorWriterObservation,
@@ -278,7 +279,7 @@ impl ConnectorCommitFragmentEncoder for RoleBoundCommitFragmentEncoder {
         self.encoder
             .canonical_commit_fragment_bytes(fragment)
             .map_err(|error| {
-                use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+                use novarocks_execution_types::failure::{FailureClass, FailureProjection};
                 let kind = match error.failure_fact().class() {
                     FailureClass::Resource | FailureClass::Representation => {
                         ConnectorErrorKind::ResourceExhausted
@@ -537,6 +538,7 @@ mod tests {
     use novarocks_execution::exec::node::table_write_relation::{
         ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
     };
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_proto::connector_write as dto;
     use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
     use novarocks_spi::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
@@ -544,7 +546,6 @@ mod tests {
         CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
         ConnectorProviderId,
     };
-    use novarocks_types::{AttemptId, QueryId};
     use prost::Message;
 
     use super::*;
@@ -754,8 +755,8 @@ mod tests {
                             0,
                             fixture.process,
                             QueryExecutionId::new(
-                                novarocks_types::QueryId::new(71, 74),
-                                novarocks_types::AttemptId::new(1).unwrap(),
+                                novarocks_execution_types::QueryId::new(71, 74),
+                                novarocks_execution_types::AttemptId::new(1).unwrap(),
                             )
                             .unwrap(),
                         )
@@ -791,8 +792,8 @@ mod tests {
                     // The same role still owns its predeclared later statement
                     // and observations; do not end the role to release DOP 1.
                     let next_execution = QueryExecutionId::new(
-                        novarocks_types::QueryId::new(71, 74),
-                        novarocks_types::AttemptId::new(1).unwrap(),
+                        novarocks_execution_types::QueryId::new(71, 74),
+                        novarocks_execution_types::AttemptId::new(1).unwrap(),
                     )
                     .unwrap();
                     let next_token = format!("{}-next", fixture.token);

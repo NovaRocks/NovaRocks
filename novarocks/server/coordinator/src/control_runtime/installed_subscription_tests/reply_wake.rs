@@ -30,8 +30,8 @@ use crate::query_execution::internal_consumer::profile::{
 use novarocks_control_runtime::actor_turn::ActorTurnError;
 use novarocks_control_runtime_core::history::HistoryFact;
 use novarocks_coordination_types::SelectedTaskTermination;
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason};
-use novarocks_execution_contract::{TaskFailure, TaskFailurePhase, TerminationDetail};
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason};
+use novarocks_execution_types::{TaskFailure, TaskFailurePhase, TerminationDetail};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::{
     ExecutionOutputObligation, QueryExecutionError, WorkerProcessObservation,
@@ -80,7 +80,7 @@ impl WorkerProcessObservationPort for OriginalPeers {
     fn observe_process_at_endpoint(
         &self,
         process: WorkerProcessId,
-        endpoint: &novarocks_execution_contract::RuntimeEndpoint,
+        endpoint: &novarocks_execution_types::RuntimeEndpoint,
     ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
         let original = self
             .0
@@ -180,7 +180,7 @@ fn original_task_failure() -> TaskFailure {
             FailureClass::Data,
             FailureReason::new(NonZeroU16::MAX, NonZeroU16::MIN),
         ),
-        novarocks_execution_contract::SafeDetail::new(
+        novarocks_execution_types::SafeDetail::new(
             "original Task failure before ordinary reply wake",
         )
         .unwrap(),
@@ -262,7 +262,7 @@ async fn run() {
                     Duration::from_secs(5),
                 ),
             ),
-            namespace: novarocks_types::identity::QueryProcessNamespace::new(712),
+            namespace: novarocks_execution_types::QueryProcessNamespace::new(712),
             observation_budget: None,
             process_observation: Arc::new(OriginalPeers([
                 descriptor.clone(),

@@ -18,7 +18,7 @@
 use super::*;
 use crate::{FunctionValueType, ScalarEvaluationInstance, Selection};
 use arrow_array::{ArrayRef, Decimal128Array, Float32Array, Float64Array, Int8Array, Int32Array};
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::time::Duration;
 
 struct Control;

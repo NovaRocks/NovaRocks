@@ -37,8 +37,8 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::ExecutionResult,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::{AccountKind, ExternalRef, RequestOutcome};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::num::NonZeroU64;
 use std::sync::{
     Arc, Barrier,

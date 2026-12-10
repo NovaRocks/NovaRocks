@@ -22,7 +22,7 @@ use crate::builtin::json_sql_selected::{RowFailure, RowWork, assemble_bytes, ass
 use crate::json_value::{self, JsonError, JsonWork, Kind, Node, Scalar};
 use crate::{AggregateStateAllocator, SelectedValues, Selection};
 use arrow_array::LargeBinaryArray;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, TemporalPrecision, TemporalType, TemporalValue, ValueKind,
 };
 use std::sync::Arc;

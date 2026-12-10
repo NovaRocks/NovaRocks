@@ -25,7 +25,7 @@ use arrow_array::{
 };
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use arrow_schema::Field;
-use novarocks_type_contract::{CompileControlError, NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 #[derive(Default)]
@@ -340,7 +340,7 @@ fn opaque_changed_metadata_only_preserves_five_container_shapes_bytes_offsets_an
             EvaluatedArgument::Column(&source),
             Selection::all(2),
         );
-        assert!(novarocks_type_contract::arrow_data_types_exact(
+        assert!(novarocks_scalar_types::arrow_data_types_exact(
             output.data_type(),
             target.data_type()
         ));
@@ -431,7 +431,7 @@ fn opaque_sparse_conversion_preserves_typed_uuid_and_explicitly_decoded_plain_si
         EvaluatedArgument::Column(&array),
         selection,
     );
-    assert!(novarocks_type_contract::arrow_data_types_exact(
+    assert!(novarocks_scalar_types::arrow_data_types_exact(
         output.data_type(),
         target.data_type()
     ));

@@ -21,11 +21,11 @@ use std::{convert::Infallible, fmt};
 
 #[derive(Debug)]
 pub enum AdmissionRefusal<H> {
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
     Host(H),
 }
-impl<H> From<novarocks_type_contract::CompileControlError> for AdmissionRefusal<H> {
-    fn from(cause: novarocks_type_contract::CompileControlError) -> Self {
+impl<H> From<novarocks_scalar_types::CompileControlError> for AdmissionRefusal<H> {
+    fn from(cause: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Control(cause)
     }
 }

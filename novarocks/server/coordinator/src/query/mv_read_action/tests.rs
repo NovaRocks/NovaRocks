@@ -536,7 +536,7 @@ fn explain_domain_projection_preserves_actual_connector_cause_and_missing_pure_i
     ));
     assert_eq!(
         selected.compile_control_error(),
-        Some(novarocks_type_contract::CompileControlError::ResourceExhausted)
+        Some(novarocks_scalar_types::CompileControlError::ResourceExhausted)
     );
 }
 

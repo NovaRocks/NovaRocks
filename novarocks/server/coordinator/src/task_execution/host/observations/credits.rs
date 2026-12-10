@@ -31,7 +31,7 @@ use novarocks_control_runtime_core::{
     identity::DimensionId,
     owned_storage::{OwnedSlotKind, OwnedSlotNeed},
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,

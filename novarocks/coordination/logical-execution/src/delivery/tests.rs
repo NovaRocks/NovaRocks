@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
 fn activation(attempt: u64, generation: u64) -> AttemptActivationIdentity {
     AttemptActivationIdentity::from_parts(

@@ -21,10 +21,12 @@ use arrow::{
     array::{BinaryArray, Int32Array, Int64Array, RecordBatch, StringArray, StructArray},
     datatypes::{DataType, Field, Schema},
 };
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::{ConnectorMutationContributionGroupId, WriteTargetOrdinal};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeInputOrder,
 };
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     BindingRequirement, BindingRequirements, CompileProfile, CompiledExchangeInput,
     CompiledExchangeRouting, CompiledProgramFacts, DiagnosticSourceNodeId, InputCompletion,
@@ -34,8 +36,7 @@ use novarocks_local_program::{
     ProgramPositionShardInput, StaticLayout, StaticSinkProgram, StaticStreamBranch,
     StaticStreamContract, StaticStreamRouting, StaticValues,
 };
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::{SlotId, UniqueId};
+use novarocks_scalar_types::FunctionValueType;
 use roaring::RoaringBitmap;
 
 use super::{

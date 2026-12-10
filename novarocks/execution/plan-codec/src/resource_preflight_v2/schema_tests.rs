@@ -23,7 +23,7 @@ use novarocks_proto::physical_package_v2::FragmentPackage;
 use novarocks_proto::resource_layout::{
     Cardinality, GeneratedResourceLayout, ObjectKind, ObjectLayout, RustLayout, Storage, WireKind,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 

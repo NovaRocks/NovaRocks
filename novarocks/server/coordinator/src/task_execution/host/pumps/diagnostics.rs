@@ -28,7 +28,7 @@ use novarocks_control_runtime::exit_custody::ExitCustody;
 #[cfg(test)]
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::AttemptRequestToken;
-use novarocks_execution_contract::{FinalTaskInfo, FinalTaskInfoKey, TaskIdentity};
+use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey, TaskIdentity};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},

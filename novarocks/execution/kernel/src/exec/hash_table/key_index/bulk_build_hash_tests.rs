@@ -670,7 +670,7 @@ fn full_frontier_stops_route_data_without_stopping_eager_merge_progress() {
 
 #[test]
 fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
     use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
     use std::{

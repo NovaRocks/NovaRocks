@@ -470,7 +470,7 @@ fn port_with(
     );
     let source = CatalogDesiredStateSource::from_input(
         CatalogDesiredStateSourceInput::DevMemory,
-        novarocks_types::CoordinatorProcessId::new_v7(),
+        novarocks_cluster_types::CoordinatorProcessId::new_v7(),
     )
     .expect("development catalog source");
     let port = Arc::new(

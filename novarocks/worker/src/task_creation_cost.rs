@@ -17,7 +17,7 @@
 
 //! Actual retained creation geometry. Input getters execute only on host work;
 //! the Core receives neutral costs and performs all admission decisions.
-use novarocks_execution_contract::{CreateTask, TaskCreationInput};
+use novarocks_execution_types::{CreateTask, TaskCreationInput};
 use novarocks_worker_decisions::creation::CreationCost;
 
 pub(crate) fn measure(
@@ -64,18 +64,18 @@ pub(crate) fn structural_bytes(request: &CreateTask) -> usize {
     }
     for domain in request.initial_domains() {
         let extra = match domain {
-            novarocks_execution_contract::TaskDomainUpdate::SplitAssignment(intent) => {
+            novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent) => {
                 intent.payload().encoded_len()
             }
-            novarocks_execution_contract::TaskDomainUpdate::TaskDynamicFilter {
-                payload, ..
-            } => payload.encoded_len(),
-            novarocks_execution_contract::TaskDomainUpdate::OpenExchangeEdges { edges, .. } => {
+            novarocks_execution_types::TaskDomainUpdate::TaskDynamicFilter { payload, .. } => {
+                payload.encoded_len()
+            }
+            novarocks_execution_types::TaskDomainUpdate::OpenExchangeEdges { edges, .. } => {
                 std::mem::size_of_val(edges.as_slice())
             }
-            novarocks_execution_contract::TaskDomainUpdate::CloseExchangeDestination { .. } => {
-                std::mem::size_of::<novarocks_execution_contract::TaskIdentity>()
-                    + std::mem::size_of::<novarocks_execution_contract::ExchangeEdgeId>()
+            novarocks_execution_types::TaskDomainUpdate::CloseExchangeDestination { .. } => {
+                std::mem::size_of::<novarocks_execution_types::TaskIdentity>()
+                    + std::mem::size_of::<novarocks_execution_types::ExchangeEdgeId>()
             }
         };
         bytes = bytes.saturating_add(extra);

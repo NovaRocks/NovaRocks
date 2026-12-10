@@ -19,7 +19,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptRequestToken, ExecutionFailure,
     SelectedTaskTermination, logical_port as lp,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationReceipt, ParticipationState, TaskFailure, TaskIdentity, TerminationDetail,
 };
 use std::num::NonZeroU64;
@@ -283,8 +283,8 @@ fn logical_selected_task_input_roundtrips_without_host_reference_or_fact_downgra
     let (a, p, _) = identity();
     let task = TaskIdentity::new(
         a.execution(),
-        novarocks_types::StageId::new(1).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         p.worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
@@ -303,7 +303,7 @@ fn logical_replacement_witness_roundtrips_with_same_definitive_input() {
     let (_, p, op) = identity();
     let input = ExecutionFailureInput::new(
         FailureFact::new(
-            novarocks_execution_contract::failure::FailureClass::Invariant,
+            novarocks_execution_types::failure::FailureClass::Invariant,
             novarocks_coordination_types::TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
         ),
         SafeDetail::truncating(
@@ -410,8 +410,8 @@ fn authoritative_root_projection_retains_complete_selected_task_beside_original_
     let (a, p, _) = identity();
     let task = TaskIdentity::new(
         a.execution(),
-        novarocks_types::StageId::new(1).unwrap(),
-        novarocks_types::TaskId::new(1).unwrap(),
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
         p.worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
@@ -421,12 +421,12 @@ fn authoritative_root_projection_retains_complete_selected_task_beside_original_
             SafeDetail::truncating("selected root producer cause"),
         )),
     );
-    let status = novarocks_execution_contract::TaskStatus::try_new(
+    let status = novarocks_execution_types::TaskStatus::try_new(
         task,
-        novarocks_execution_contract::TaskStatusVersion::new(4).unwrap(),
-        novarocks_execution_contract::TaskState::Failed,
+        novarocks_execution_types::TaskStatusVersion::new(4).unwrap(),
+        novarocks_execution_types::TaskState::Failed,
         Some(selected.detail().clone()),
-        novarocks_execution_contract::TaskOutputFacts::new(false),
+        novarocks_execution_types::TaskOutputFacts::new(false),
     )
     .unwrap();
     let original = Box::new(novarocks_coordination_types::AttemptRootProjection {
@@ -452,7 +452,7 @@ fn authoritative_root_projection_retains_complete_selected_task_beside_original_
 
 #[test]
 fn establish_projection_requires_the_same_original_full_immutable_request_facts() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionTicketId, CodecOwnedContent, ConfidentialContent, ContentFingerprint,
         CredentialDomainId, CredentialEpoch, CredentialUpdate, EstablishParticipation,
         LeaseValidFor,

@@ -17,7 +17,7 @@
 
 use super::*;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::sync::Arc;
 
 fn admitted(default: &FunctionValueType, result: &FunctionValueType) -> bool {

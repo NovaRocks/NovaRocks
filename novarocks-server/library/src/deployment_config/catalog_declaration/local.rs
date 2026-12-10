@@ -21,13 +21,13 @@ use std::ffi::OsString;
 use std::ops::Range;
 
 use anyhow::{Result, anyhow};
+use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_boolean;
 use novarocks_iceberg::catalog_config::declarations::{
     self as iceberg, CatalogPropertySource, Profile as IcebergProfile, REST_SESSION, REST_VENDING,
     RoleUse,
 };
 use novarocks_iceberg::catalog_config::{IcebergCatalogKind, IcebergDeploymentText};
-use novarocks_types::ClusterRole;
 
 use super::*;
 use crate::deployment_config::declarations::Policy;

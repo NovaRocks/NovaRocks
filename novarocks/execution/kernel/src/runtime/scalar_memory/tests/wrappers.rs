@@ -25,7 +25,7 @@ use std::sync::Arc;
 type CallFailure = novarocks_expression::ScalarCallFailure<Infallible>;
 
 fn actual_shift(name: &str, source: arrow::datatypes::DataType) -> ScalarEvaluationInstance {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     actual_scalar(
         name,
         &[
@@ -37,7 +37,7 @@ fn actual_shift(name: &str, source: arrow::datatypes::DataType) -> ScalarEvaluat
 
 fn actual_scalar(
     name: &str,
-    sources: &[novarocks_type_contract::FunctionValueType],
+    sources: &[novarocks_scalar_types::FunctionValueType],
 ) -> ScalarEvaluationInstance {
     let novarocks_functions::PreparedPureKernel::Scalar(prepared) = actual_prepared(name, sources)
     else {
@@ -48,13 +48,13 @@ fn actual_scalar(
 
 fn actual_prepared(
     name: &str,
-    sources: &[novarocks_type_contract::FunctionValueType],
+    sources: &[novarocks_scalar_types::FunctionValueType],
 ) -> novarocks_functions::PreparedPureKernel {
     use novarocks_functions::{
         CallArgumentUses, CallEffectInput, FunctionArgument, FunctionBindingRequest, FunctionKind,
         PureCallPreparation, ScopedExpressionEffects,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameters,
     };
@@ -279,7 +279,7 @@ fn runtime_scalar_memory_actual_bitwise_bigint_sources_keep_exact_arity_mapping_
         array::{ArrayRef, Int64Array},
         datatypes::DataType,
     };
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let ty = DataType::Int64;
     for (name, arity) in [
         ("bitwise_and", 2),
@@ -495,7 +495,7 @@ fn runtime_scalar_memory_uncovered_original_source_has_no_host_substitution() {
         array::{ArrayRef, Int64Array},
         datatypes::DataType,
     };
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let control = control(None, Arc::default());
     // ABS remains an installed scalar without the call-scoped memory profile.
     let mut instance = actual_scalar("abs", &[FunctionValueType::new(DataType::Int64, true)]);

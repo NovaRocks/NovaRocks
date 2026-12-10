@@ -19,9 +19,9 @@
 //! The checked program establishes only shape and references. The installed
 //! Functions owner separately authenticates types, recipes and environment.
 
-use novarocks_constant_contract::ConstantValue;
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
-use novarocks_type_contract::{
+use novarocks_constant_types::ConstantValue;
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, FunctionId, FunctionOverloadId, FunctionValueType,
     JsonPathControl, SemanticParameterRef, ValueTypeStorageLifetime,
 };
@@ -659,7 +659,7 @@ impl<C> JsonPathCall<C> {
         &self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<[Option<SemanticParameterRef>; 2], JsonPathContractError> {
-        use novarocks_type_contract::SemanticParameterKey;
+        use novarocks_scalar_types::SemanticParameterKey;
         let mut result = [None; 2];
         let mut visit = |dispatch: &JsonPathDispatch, work: &mut CompileCheckpoints<'_>| {
             for &reference in dispatch.environment() {
@@ -796,7 +796,7 @@ impl std::error::Error for JsonPathContractError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
     struct Control;
 

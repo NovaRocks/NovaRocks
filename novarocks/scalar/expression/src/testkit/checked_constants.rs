@@ -18,10 +18,10 @@
 //! Checked scalar fixture sources. Every returned reference is installed in
 //! the caller's explicit table; this helper does not infer an environment.
 use super::{HarnessControl, register_constant};
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantValidation, ConstantValue};
-use novarocks_type_contract::{CompilePhase, FunctionValueType};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType};
 use std::sync::Arc;
 
 pub fn kind(pools: &mut ConstantPools, value: ConstantValue) -> ExprKind {

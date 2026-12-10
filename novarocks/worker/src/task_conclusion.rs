@@ -21,7 +21,7 @@
 use crate::failure_reason::WorkerFailureReason;
 use crate::task_diagnostics::TaskSecondaryDiagnostic;
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskConclusion, TaskConclusionProposal, TaskFailure, TerminationDetail,
     failure::{FailureClass, FailureEvidence, FailureFact, FailureProjection},
 };
@@ -117,7 +117,7 @@ impl PreparedTaskConclusion {
             novarocks_worker_decisions::proposal_summary::Diagnostic {
                 phase: record.phase(),
                 fact: record.fact(),
-                detail: novarocks_execution_contract::SafeDetail::truncating(record.detail()),
+                detail: novarocks_execution_types::SafeDetail::truncating(record.detail()),
                 cleanup: false,
             }
         });

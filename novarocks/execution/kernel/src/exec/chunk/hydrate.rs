@@ -23,12 +23,12 @@ use std::sync::Arc;
 use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 use super::typed_array_normalization::{ArrayNormalizationStep, ArrayPathStep, rebuild_field};
 use super::{Chunk, ChunkSchema, ChunkSlotSchema};
 
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[cfg(test)]
 #[path = "hydrated_required_strings.rs"]
@@ -71,7 +71,7 @@ where
             ChunkViolation::HydrationBinding,
         )));
     }
-    let mut path = [ArrayPathStep::ListItem; novarocks_type_contract::MAX_ARROW_TYPE_PATH_DEPTH];
+    let mut path = [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
     for (index, (slot, array)) in chunk
         .chunk_schema()
         .slots()
@@ -117,7 +117,7 @@ where
     let mut child = |ty: &DataType, step: ArrayPathStep| {
         let entry = path.get_mut(depth).ok_or_else(|| {
             E::from(ChunkConstructionFailure::from(
-                novarocks_type_contract::ValueTypeError::TooDeep,
+                novarocks_scalar_types::ValueTypeError::TooDeep,
             ))
         })?;
         *entry = step;
@@ -236,7 +236,7 @@ where
     {
         let mut keep = |path: &[HydratePathStep], carrier: &DataType| {
             let mut converted =
-                [ArrayPathStep::ListItem; novarocks_type_contract::MAX_VALUE_TYPE_DEPTH];
+                [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];
             for (input, output) in path.iter().zip(&mut converted) {
                 *output = match input {
                     HydratePathStep::ListItem => ArrayPathStep::ListItem,
@@ -315,7 +315,7 @@ mod typed_tests {
         Array, ArrayRef, DictionaryArray, Int32Array, LargeBinaryArray, StringArray, StructArray,
     };
     use arrow::datatypes::{Field, Int32Type};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
     };
 

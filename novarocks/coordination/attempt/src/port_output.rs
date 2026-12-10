@@ -23,7 +23,7 @@ use novarocks_coordination_types::{
     AttemptIssueSettlement, AttemptRequestToken, AttemptRootProjection, AttemptStopReason,
     ResultParticipationWithdrawal, RuntimeFilterDiagnostic,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, OperationOutcome, ParticipationAdmissionTicketReceipt,
     ParticipationRef, TaskOperationId,
 };

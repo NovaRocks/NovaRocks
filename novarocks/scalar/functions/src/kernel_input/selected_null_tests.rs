@@ -26,7 +26,7 @@ use arrow_array::{
     UnionArray,
 };
 use arrow_schema::{DataType, Field, UnionFields};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -70,7 +70,7 @@ fn refusals() -> [KernelFailure; 8] {
         KernelFailure::Operational(KernelDiagnostic::new("original operational refusal")),
         KernelFailure::InstanceFailed,
         KernelFailure::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
         ),
     ]
 }
@@ -430,7 +430,7 @@ fn ordinary_address_rejection_preserves_the_typed_source_without_a_footer() {
     // Valid Arrow dictionaries can exceed the kernel's checked addressing
     // depth. Preserve that original domain's refusal before a later callback.
     let mut values: ArrayRef = Arc::new(Int64Array::from(vec![1]));
-    for _ in 0..novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    for _ in 0..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         values = Arc::new(
             DictionaryArray::<Int8Type>::try_new(Int8Array::from(vec![0]), values).unwrap(),
         );
@@ -580,8 +580,8 @@ fn runtime_map64_argument_keeps_selected_values_original_nulls_and_control() {
     let value_type = FunctionValueType::new(values.data_type().clone(), false);
     assert_eq!(value_type.value_type().depth(), 64);
     assert!(
-        novarocks_type_contract::arrow_data_types_exact_observed::<
-            novarocks_type_contract::ValueTypeError,
+        novarocks_scalar_types::arrow_data_types_exact_observed::<
+            novarocks_scalar_types::ValueTypeError,
         >(values.data_type(), values.data_type(), || Ok(()))
         .unwrap()
     );

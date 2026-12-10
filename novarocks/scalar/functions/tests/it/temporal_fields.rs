@@ -23,7 +23,7 @@ use novarocks_functions::{
     EvaluatedArgument, FunctionArgument, FunctionArgumentType, FunctionBindingRequest,
     FunctionKind, FunctionResultType, Selection, testkit::shared_installed_builtin_owner_catalogue,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, IntervalField, IntervalQualifier, PICOS_PER_DAY, TemporalCarrier,
     TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, ValueKind, ValueLayout,
     ValueTypeRef, ValueTypeStorageLifetime,

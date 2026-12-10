@@ -21,7 +21,7 @@ use novarocks_coordination_types::{
     AttemptAuthorizationDecision, AttemptIssueSettlement,
     logical_port::{AttemptAuthorization, AttemptAuthorizationFailure},
 };
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 use novarocks_failure_types::FailureClass;
 use novarocks_logical_execution::facts::ParticipationClosureState;
 use std::time::Duration;
@@ -327,8 +327,8 @@ fn terminal_ack_drain_refuses_unissued_admission_but_settles_the_original_issued
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
     ));
     assert!(authorize(&mut f, AttemptAuthorization::BeginAdmission(queued)).is_err());
-    let receipt = novarocks_execution_contract::ParticipationAdmissionTicketReceipt::new(
-        novarocks_execution_contract::AdmissionTicketId::try_from_bytes([1; 16]).unwrap(),
+    let receipt = novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
+        novarocks_execution_types::AdmissionTicketId::try_from_bytes([1; 16]).unwrap(),
         participants[0],
         original.valid_for(),
     );
@@ -479,10 +479,10 @@ fn observation_fixture(
     observed: bool,
 ) -> (
     Fixture,
-    novarocks_execution_contract::ParticipationRef,
+    novarocks_execution_types::ParticipationRef,
     Option<(
         novarocks_coordination_types::AttemptAuthorizationRef,
-        novarocks_execution_contract::TaskOperationId,
+        novarocks_execution_types::TaskOperationId,
     )>,
     novarocks_coordination_types::ExecutionFailure,
 ) {
@@ -490,7 +490,7 @@ fn observation_fixture(
         ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
         TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
     };
-    use novarocks_execution_contract::{OperationKind, SafeDetail};
+    use novarocks_execution_types::{OperationKind, SafeDetail};
     use novarocks_failure_types::FailureFact;
     let p = roster(1)[0];
     let mut initial = start(LogicalOutputMode::CompletionOnly);

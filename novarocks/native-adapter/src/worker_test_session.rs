@@ -18,9 +18,9 @@
 //! Exact BE role-launch test composition and joined provider cleanup.
 use crate::management_http::{MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation};
 use crate::test_observation_controls::ParticipationObservationOutput;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_failpoint::scope::{ProcessBinding, SessionScope};
-use novarocks_types::WorkerProcessId;
 use std::sync::Arc;
 
 pub type WriterFragmentPathDigest = fn(&[u8]) -> Option<String>;

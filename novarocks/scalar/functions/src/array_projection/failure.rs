@@ -21,7 +21,7 @@ use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, RepresentationBoundary,
     RepresentationFacts, RepresentationLayout, domain,
 };
-use novarocks_type_contract::{ValueTypeError, owned_resources::layout::LayoutResourceError};
+use novarocks_scalar_types::{ValueTypeError, owned_resources::layout::LayoutResourceError};
 use std::{error::Error, fmt, num::NonZeroU16};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,7 +133,7 @@ pub enum ArrayProjectionFailure {
     Value(novarocks_value_arrays::ValueError),
     ValueType(ValueTypeError),
     Layout(LayoutResourceError),
-    UnionFields(novarocks_type_contract::owned_resources::arrow_union::UnionFieldsRequestError),
+    UnionFields(novarocks_scalar_types::owned_resources::arrow_union::UnionFieldsRequestError),
     Contract(ArrayProjectionViolation),
     RequestArithmetic,
     ArrayLayout {

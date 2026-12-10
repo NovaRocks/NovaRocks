@@ -25,7 +25,7 @@ use novarocks_proto::resource_layout::{
     Cardinality, GeneratedResourceLayout, ObjectKind, ObjectLayout, RustLayout, Storage, WireField,
     WireKind,
 };
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 use super::ResourceModelError;
 

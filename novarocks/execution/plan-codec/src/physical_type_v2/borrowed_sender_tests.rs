@@ -166,8 +166,8 @@ fn original_source_wire(recipe: &c::ConnectorWriteRecipeDraft, id: u32) -> wire:
     let wire = encoded.as_source_wire().unwrap().clone();
     let mut request = |_: std::alloc::Layout| Ok::<(), CompileControlError>(());
     let mut opaque = |_: usize| Ok::<(), CompileControlError>(());
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         &mut request,
         &mut opaque,
     );
@@ -189,7 +189,7 @@ fn original_source_wire(recipe: &c::ConnectorWriteRecipeDraft, id: u32) -> wire:
             .source_field_observed(*field_id, &mut receiving)
             .unwrap()
             .unwrap();
-        assert!(novarocks_type_contract::arrow_fields_exact(
+        assert!(novarocks_scalar_types::arrow_fields_exact(
             actual,
             binding.field()
         ));
@@ -433,7 +433,7 @@ fn borrowed_known_initial_parent_refusal_precedes_pending_actual_copy_observatio
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
         let source = "x".repeat(255);
         assert_eq!(
-            novarocks_type_contract::owned_resources::copy::copy_string::<CompileControlError>(
+            novarocks_scalar_types::owned_resources::copy::copy_string::<CompileControlError>(
                 &source, &mut work
             )
             .unwrap(),

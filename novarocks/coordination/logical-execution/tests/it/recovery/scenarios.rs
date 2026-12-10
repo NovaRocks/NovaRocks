@@ -22,7 +22,7 @@ use novarocks_coordination_types::{
     PreReadyProcessReplacementWitness, QueryExecutionError, QueryFailureReason,
     TASK_PROTOCOL_IDENTITY_MISMATCH_REASON, logical_port::AttemptAuthorizationFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationKind, OperationOutcome, SafeDetail,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -1155,7 +1155,7 @@ fn settle_replacement_setup_error(
 #[test]
 fn original_setup_scope_cancellation_waits_for_observer_to_select_exact_reason_and_stop() {
     use novarocks_coordination_types::AttemptFailureClass;
-    use novarocks_execution_contract::failure::FailureEvidence;
+    use novarocks_execution_types::failure::FailureEvidence;
     use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     for (reason, observer, expected_class, detail) in [
         (
@@ -1246,7 +1246,7 @@ fn original_setup_scope_cancellation_waits_for_observer_to_select_exact_reason_a
 #[test]
 fn task_control_derived_stop_and_recovery_budget_are_not_original_scope_cancellation() {
     use novarocks_coordination_types::AttemptFailureClass;
-    use novarocks_execution_contract::failure::FailureEvidence;
+    use novarocks_execution_types::failure::FailureEvidence;
     let cases = [
         ExecutionFailureInput::new(
             QueryFailureReason::TaskCancelled.failure_fact(),

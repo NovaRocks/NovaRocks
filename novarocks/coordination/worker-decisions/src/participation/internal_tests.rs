@@ -18,10 +18,9 @@
 //! Pure protocol tests. Host results below are neutral model facts, never
 //! physical executor/capture/Source exit or production quota evidence.
 use super::*;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{ScopeId, ScopedWorkRef, WorkId};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use std::time::Duration;
 
 // One explicit model process owns these requests. The fixture's non-reused
@@ -85,19 +84,15 @@ impl Model {
                     elected_at: at(0),
                     semantics: EstablishSemanticFacts {
                         requires_task_catalogs: false,
-                        catalog: novarocks_execution_contract::ContentFingerprint::from_bytes(
-                            [1; 16],
-                        ),
-                        shared_filter: novarocks_execution_contract::ContentFingerprint::from_bytes(
+                        catalog: novarocks_execution_types::ContentFingerprint::from_bytes([1; 16]),
+                        shared_filter: novarocks_execution_types::ContentFingerprint::from_bytes(
                             [2; 16],
                         ),
-                        query_options: novarocks_execution_contract::ContentFingerprint::from_bytes(
+                        query_options: novarocks_execution_types::ContentFingerprint::from_bytes(
                             [3; 16],
                         ),
-                        credential_domain_id: novarocks_execution_contract::CredentialDomainId::new(
-                            1,
-                        ),
-                        credential_epoch: novarocks_execution_contract::CredentialEpoch::FIRST,
+                        credential_domain_id: novarocks_execution_types::CredentialDomainId::new(1),
+                        credential_epoch: novarocks_execution_types::CredentialEpoch::FIRST,
                         initial_lease_valid_for: LeaseValidFor::new(Duration::from_secs(30))
                             .unwrap(),
                     },
@@ -203,9 +198,7 @@ impl Model {
             updates: vec![
                 TaskDomainInput::Filter {
                     version: DomainVersion::FIRST,
-                    fingerprint: novarocks_execution_contract::ContentFingerprint::from_bytes(
-                        [7; 16]
-                    ),
+                    fingerprint: novarocks_execution_types::ContentFingerprint::from_bytes([7; 16]),
                 };
                 3
             ],
@@ -257,7 +250,7 @@ fn domain_authors_park_at_the_host_boundary_and_resume_only_from_the_original_re
         payload: PayloadId(4),
         update: ParticipationDomainInput::Filter {
             version: DomainVersion::new(2).unwrap(),
-            fingerprint: novarocks_execution_contract::ContentFingerprint::from_bytes([8; 16]),
+            fingerprint: novarocks_execution_types::ContentFingerprint::from_bytes([8; 16]),
         },
     });
     assert!(
@@ -430,7 +423,7 @@ fn close_parks_until_its_real_task_fact_then_drains_abort_waiters() {
     let applied = m.fact(ParticipationInput::ApplyTaskClose {
         task: task(1),
         generation,
-        intent: TaskCloseIntent::Abort(novarocks_execution_contract::AbortCause::QueryFailed),
+        intent: TaskCloseIntent::Abort(novarocks_execution_types::AbortCause::QueryFailed),
     });
     assert!(applied.requests.is_empty());
     assert!(m.core.has_internal_work());
@@ -511,7 +504,7 @@ fn rollback_terminal_before_abort_cut_waits_without_selecting_success_in_both_ex
             m.fact(ParticipationInput::CompletionExited {
                 task: id,
                 operators: None,
-                counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+                counters: novarocks_execution_types::TaskExecutionCounters::default(),
             });
             let record = &m.core.tasks[&id];
             assert!(record.actual_stopped && record.resources_converged);
@@ -546,7 +539,7 @@ fn rollback_terminal_before_abort_cut_waits_without_selecting_success_in_both_ex
             m.fact(ParticipationInput::CompletionExited {
                 task: id,
                 operators: None,
-                counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+                counters: novarocks_execution_types::TaskExecutionCounters::default(),
             });
         }
         assert!(!m.core.tasks[&id].loader_exited);
@@ -572,7 +565,7 @@ fn rollback_terminal_pending_close_keeps_the_original_generation_and_release_ver
         assert!(matches!(
             release.requests[0].body.as_ref(),
             ParticipationReplyBody::Release {
-                release: novarocks_execution_contract::ReleaseOutcome::NotReady,
+                release: novarocks_execution_types::ReleaseOutcome::NotReady,
                 ..
             }
         ));
@@ -602,7 +595,7 @@ fn rollback_terminal_pending_close_keeps_the_original_generation_and_release_ver
         m.fact(ParticipationInput::CompletionExited {
             task: id,
             operators: None,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         });
         assert!(m.core.tasks[&id].conclusion.accepted.is_none());
         m.fact(ParticipationInput::ApplyTaskClose {
@@ -617,10 +610,10 @@ fn rollback_terminal_pending_close_keeps_the_original_generation_and_release_ver
 
 #[test]
 fn rollback_terminal_pending_close_preserves_the_original_termination_and_failure_source() {
-    use novarocks_execution_contract::failure::{
+    use novarocks_execution_types::failure::{
         FailureClass, FailureEvidence, FailureFact, FailureReason, domain,
     };
-    use novarocks_execution_contract::{SafeDetail, TaskFailure};
+    use novarocks_execution_types::{SafeDetail, TaskFailure};
     use std::num::NonZeroU16;
     let failure = TaskConclusion::Terminated(TerminationDetail::Failed(TaskFailure::new(
         FailureFact::new(
@@ -711,7 +704,7 @@ fn rollback_terminal_without_a_real_unapplied_abort_remains_illegal() {
                 m.fact(ParticipationInput::CompletionExited {
                     task: id,
                     operators: None,
-                    counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+                    counters: novarocks_execution_types::TaskExecutionCounters::default(),
                 });
                 assert_eq!(
                     m.core.tasks[&id].conclusion.accepted,
@@ -762,7 +755,7 @@ fn rollback_terminal_keeps_original_acceptance_output_statistics_and_once_only_g
                     statistics: vec![
                         OperatorStatistics::new(
                             1,
-                            novarocks_execution_contract::SafeDetail::truncating(
+                            novarocks_execution_types::SafeDetail::truncating(
                                 "original bounded sample"
                             )
                         );

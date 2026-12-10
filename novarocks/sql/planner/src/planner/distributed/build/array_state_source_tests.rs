@@ -79,7 +79,7 @@ fn ordered_array_preserves_original_order_without_merge_state() {
         assert_eq!(original.distinct, distinct);
         assert_eq!(
             original.order_keys.as_ref(),
-            [novarocks_type_contract::AggregateStateOrderKey {
+            [novarocks_scalar_types::AggregateStateOrderKey {
                 ascending,
                 nulls_first
             }]

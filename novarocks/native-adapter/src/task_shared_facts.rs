@@ -25,9 +25,9 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 
 use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_execution_contract::task_execution::domain::{CodecOwnedContent, ContentFingerprint};
-use novarocks_execution_contract::task_execution::operation::CredentialUpdate;
-use novarocks_execution_contract::task_execution::status::TaskFailureCategory;
+use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, ContentFingerprint};
+use novarocks_execution_types::task_execution::operation::CredentialUpdate;
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
 #[cfg(test)]
 use novarocks_proto_codec::catalog::CatalogSet;
@@ -142,9 +142,9 @@ impl std::fmt::Display for SharedFactCarrier {
     }
 }
 impl std::error::Error for SharedFactCarrier {}
-impl novarocks_execution_contract::failure::FailureProjection for SharedFactCarrier {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for SharedFactCarrier {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let code = match self {
             #[cfg(test)]
             Self::Catalog => 800,
@@ -160,7 +160,7 @@ impl novarocks_execution_contract::failure::FailureProjection for SharedFactCarr
     }
 }
 fn carrier_mismatch(source: SharedFactCarrier) -> HostRejection {
-    let detail = novarocks_execution_contract::SafeDetail::truncating_display(&source);
+    let detail = novarocks_execution_types::SafeDetail::truncating_display(&source);
     HostRejection::from_domain_with_detail(TaskFailureCategory::Internal, source, detail)
 }
 
@@ -170,10 +170,10 @@ mod tests {
         catalog_bindings, credential_material, release_runtime_filter_telemetry,
         runtime_filter_install,
     };
-    use novarocks_execution_contract::task_execution::domain::{
+    use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, CredentialDomainId, CredentialEpoch,
     };
-    use novarocks_execution_contract::task_execution::operation::CredentialUpdate;
+    use novarocks_execution_types::task_execution::operation::CredentialUpdate;
     use novarocks_proto::{catalog, filter, novarocks as proto};
     use novarocks_proto_codec::FieldPath;
     use novarocks_task_codec::domain::{WireContent, WireCredential};
@@ -219,7 +219,7 @@ mod tests {
         let update = CredentialUpdate::new(
             CredentialDomainId::new(1),
             CredentialEpoch::new(1).expect("epoch"),
-            Arc::new(material) as Arc<dyn novarocks_execution_contract::ConfidentialContent>,
+            Arc::new(material) as Arc<dyn novarocks_execution_types::ConfidentialContent>,
         );
         assert!(
             credential_material(&update)
@@ -245,7 +245,7 @@ mod tests {
             .expect_err("only terminal telemetry may be encoded on release");
         assert_eq!(
             rejection.category(),
-            novarocks_execution_contract::task_execution::status::TaskFailureCategory::Internal
+            novarocks_execution_types::task_execution::status::TaskFailureCategory::Internal
         );
     }
 }

@@ -16,7 +16,11 @@
 // under the License.
 
 use arrow::datatypes::DataType;
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::{ConnectorProviderBinding, ConnectorProviderId};
+use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::{
     analyze_error::AnalyzeErrorKind,
     binding::SqlTableBindingAllocator,
@@ -27,8 +31,6 @@ use novarocks_sql::{
     },
     sql_mode::{SqlSemanticSettings, StatementSessionEnvironment},
 };
-use novarocks_type_contract::FunctionValueType;
-use novarocks_types::{naming::TableIdentity, schema::ColumnDef};
 
 pub(super) fn qualifications(provider: &str) -> CatalogQualifications {
     let provider = ConnectorProviderId::parse(provider).unwrap();

@@ -127,7 +127,7 @@ pub struct MvApplicationError {
     kind: MvApplicationErrorKind,
     message: String,
     original_failure: Option<novarocks_failure_types::SharedFailureCause>,
-    compile_control: Option<novarocks_type_contract::CompileControlError>,
+    compile_control: Option<novarocks_scalar_types::CompileControlError>,
     analyze_error: Option<novarocks_sql::analyze_error::AnalyzeError>,
 }
 
@@ -184,17 +184,17 @@ impl MvApplicationError {
     pub(crate) fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
         let control = match &error {
             novarocks_sql::compiler::SqlCompileError::Cancelled => {
-                Some(novarocks_type_contract::CompileControlError::Cancelled)
+                Some(novarocks_scalar_types::CompileControlError::Cancelled)
             }
             novarocks_sql::compiler::SqlCompileError::DeadlineExceeded => {
-                Some(novarocks_type_contract::CompileControlError::DeadlineExceeded)
+                Some(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
             }
             novarocks_sql::compiler::SqlCompileError::ResourceExhausted => {
-                Some(novarocks_type_contract::CompileControlError::ResourceExhausted)
+                Some(novarocks_scalar_types::CompileControlError::ResourceExhausted)
             }
             novarocks_sql::compiler::SqlCompileError::Analyze(error) => error.control_error(),
             novarocks_sql::compiler::SqlCompileError::CompilationSource(source) => Some(
-                novarocks_type_contract::CompileControlError::Source(source.clone()),
+                novarocks_scalar_types::CompileControlError::Source(source.clone()),
             ),
             _ => None,
         };
@@ -214,7 +214,7 @@ impl MvApplicationError {
     }
     pub(crate) fn with_compile_control(
         mut self,
-        error: Option<novarocks_type_contract::CompileControlError>,
+        error: Option<novarocks_scalar_types::CompileControlError>,
     ) -> Self {
         self.compile_control = error;
         self
@@ -231,7 +231,7 @@ impl MvApplicationError {
         self.original_failure.as_ref()
     }
 
-    pub fn compile_control_error(&self) -> Option<novarocks_type_contract::CompileControlError> {
+    pub fn compile_control_error(&self) -> Option<novarocks_scalar_types::CompileControlError> {
         self.compile_control.clone()
     }
 
@@ -291,8 +291,8 @@ pub struct MvCreateProjectionSeed {
 mod compile_error_tests {
     use super::*;
     use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
+    use novarocks_scalar_types::CompileControlError;
     use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
-    use novarocks_type_contract::CompileControlError;
 
     #[test]
     fn mv_application_and_create_preserve_the_original_analysis_code() {

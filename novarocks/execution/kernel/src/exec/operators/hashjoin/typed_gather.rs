@@ -24,7 +24,7 @@ use arrow::record_batch::RecordBatch;
 use crate::exec::chunk::{ArrayNormalizationStep, Chunk, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner};
 use crate::runtime::task::ExecutionFailure;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 mod paged;
 pub(crate) use paged::{CanonicalJoinOutput, JoinPairRow, PagedJoinGather, ProjectedJoinGather};
@@ -45,10 +45,10 @@ impl From<ConstructionFailure> for JoinGatherError {
         Self::Construction(value)
     }
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for JoinGatherError
 {
-    fn from(cause: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(cause: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Construction(ConstructionFailure::Resource(cause))
     }
 }

@@ -507,7 +507,7 @@ impl QueryJob {
             if let Outcome::NodeQueryLimit(limit, held_producer) = expected {
                 let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                     identity,
-                    phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                    phase: novarocks_execution_types::TaskFailurePhase::Execution,
                 }) = terminal.failure_site.as_ref() else {
                     bail!("the node query limit did not originate during Task execution: {terminal:?}");
                 };
@@ -648,7 +648,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
-    NodeQueryLimit(u64, novarocks_execution_contract::TaskIdentity),
+    NodeQueryLimit(u64, novarocks_execution_types::TaskIdentity),
     Deadline,
     Cancelled,
 }
@@ -1234,7 +1234,7 @@ impl ExplainedPlan {
         let expression = number_after::<u32>(root_line, &root_prefix)?;
         let canonical = format!(
             "n{node}:e{expression} = {}@",
-            novarocks_type_contract::JSON_CANONICAL_VIEW_FUNCTION_ID
+            novarocks_scalar_types::JSON_CANONICAL_VIEW_FUNCTION_ID
         );
         ensure!(
             source_fragment.lines().any(|line| {
@@ -1990,46 +1990,47 @@ fn require_unknown_route_refusal(
     // roster. Exercise the original BE Data listener's route validation.
     let advertised = context.handle().rpc_be_endpoint(2)?;
     let data_port = context.handle().runtime().be[2].grpc;
-    let endpoint = novarocks_types::RpcEndpoint::from_host_port(advertised.host(), data_port)
-        .map_err(anyhow::Error::msg)
-        .context("construct the route probe's BE Data listener endpoint")?;
+    let endpoint =
+        novarocks_cluster_types::RpcEndpoint::from_host_port(advertised.host(), data_port)
+            .map_err(anyhow::Error::msg)
+            .context("construct the route probe's BE Data listener endpoint")?;
     let mode = context.handle().rpc_trust_mode();
     let connector = context.handle().rpc_probe_connector(endpoint, mode)?;
     let trust = context.handle().rpc_backend_probe_trust()?;
     let authorization = authorization_header(&trust)?;
     // An internally complete fixture identity reaches the unknown-route cut;
     // malformed payload must still be rejected before any decoder runs.
-    let query = novarocks_types::QueryExecutionId::new(
-        novarocks_types::QueryId::new(11, 12),
-        novarocks_types::AttemptId::new(1)?,
+    let query = novarocks_execution_types::QueryExecutionId::new(
+        novarocks_execution_types::QueryId::new(11, 12),
+        novarocks_execution_types::AttemptId::new(1)?,
     )?;
     let process = match trust.local_process_identity() {
         Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(process)) => process,
         _ => anyhow::bail!("Exchange probe requires its authenticated backend process"),
     };
-    let source = novarocks_execution_contract::TaskIdentity::new(
+    let source = novarocks_execution_types::TaskIdentity::new(
         query,
-        novarocks_types::StageId::new(2)?,
-        novarocks_types::TaskId::new(1)?,
+        novarocks_execution_types::StageId::new(2)?,
+        novarocks_execution_types::TaskId::new(1)?,
         process,
     );
-    let destination = novarocks_execution_contract::TaskIdentity::new(
+    let destination = novarocks_execution_types::TaskIdentity::new(
         query,
-        novarocks_types::StageId::new(1)?,
-        novarocks_types::TaskId::new(1)?,
+        novarocks_execution_types::StageId::new(1)?,
+        novarocks_execution_types::TaskId::new(1)?,
         backend,
     );
-    let stream = novarocks_execution_contract::ExchangeStreamIdentity::try_new(
-        novarocks_execution_contract::ExchangeSource::new(
+    let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
+        novarocks_execution_types::ExchangeSource::new(
             source,
-            novarocks_types::UniqueId::new(21, 22),
+            novarocks_cluster_types::UniqueId::new(21, 22),
             0,
         ),
         destination,
-        novarocks_types::UniqueId::new(11, 12),
-        novarocks_execution_contract::FragmentNodeId::new(0),
+        novarocks_cluster_types::UniqueId::new(11, 12),
+        novarocks_execution_types::FragmentNodeId::new(0),
     )?;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
+    use novarocks_execution_types::ordered_retained_stream::exchange::{
         ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
     };
     use novarocks_task_codec::exchange_unit_codec as codec;

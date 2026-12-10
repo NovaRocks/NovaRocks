@@ -27,7 +27,7 @@ use std::{cmp::Ordering, fmt, num::NonZeroU16, ops::Range, sync::Arc};
 pub const FUNCTION_NAME: &str = "__json_canonical_key";
 pub const FUNCTION_ID: &str = "builtin.scalar/__json_canonical_key/v1";
 pub const VIEW_FUNCTION_NAME: &str = "__json_canonical_key_view";
-pub const VIEW_FUNCTION_ID: &str = novarocks_type_contract::JSON_CANONICAL_VIEW_FUNCTION_ID;
+pub const VIEW_FUNCTION_ID: &str = novarocks_scalar_types::JSON_CANONICAL_VIEW_FUNCTION_ID;
 
 pub(crate) fn projection_carrier(function: &str) -> Option<arrow_schema::DataType> {
     use arrow_schema::DataType;
@@ -282,7 +282,7 @@ fn scalar_key(
             return extend(out, &days.to_le_bytes());
         }
         Scalar::Temporal { ty, value } => {
-            use novarocks_type_contract::TemporalType;
+            use novarocks_scalar_types::TemporalType;
             push(
                 out,
                 match ty {

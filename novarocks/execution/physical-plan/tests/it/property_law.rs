@@ -18,7 +18,7 @@
 use arrow_schema::DataType;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use std::{collections::BTreeMap, sync::Arc};

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{AggregateStateInterpretation as I, AggregateStateOrderKey as K};
+use novarocks_scalar_types::{AggregateStateInterpretation as I, AggregateStateOrderKey as K};
 use std::sync::Mutex;
 #[derive(Default)]
 struct Control {
@@ -52,7 +52,7 @@ fn original_codec_preserves_explicit_plain_and_every_state_order_bit() {
         ] {
             let source = I {
                 distinct,
-                order_keys: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                order_keys: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                     keys.into_boxed_slice(),
                 ),
             };
@@ -101,7 +101,7 @@ fn original_codec_rejects_missing_distinct_direction_or_null_placement() {
 fn receipt_codec_keeps_control_cause_and_bounded_observation_on_long_keys() {
     let source = I {
         distinct: true,
-        order_keys: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        order_keys: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             vec![
                 K {
                     ascending: true,

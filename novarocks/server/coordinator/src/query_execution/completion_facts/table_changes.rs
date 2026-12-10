@@ -22,6 +22,7 @@ use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
 };
 use crate::connector::schema_creation;
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::preparation::TableChangesFactPort;
 use novarocks_spi::connector::{
@@ -33,8 +34,8 @@ use novarocks_spi::connector::{
         SchemaTableName,
     },
 };
+use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::compiler::{TableChangesFact, TableChangesNeed, TableChangesSelectors};
-use novarocks_types::schema::ColumnDef;
 
 pub(super) struct CoordinatorTableChangesFacts {
     pub(super) owners: CompletionFactOwners,

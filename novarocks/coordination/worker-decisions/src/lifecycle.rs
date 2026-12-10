@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::{ParticipationState, TaskState, TerminationDetail};
+use novarocks_execution_types::{ParticipationState, TaskState, TerminationDetail};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum TaskTransition {
@@ -240,7 +240,7 @@ mod tests {
         classify_operation_admission, classify_participation_transition, classify_root_drain,
         classify_task_transition,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AbortCause, ParticipationState, SafeDetail, TaskFailure, TaskState, TerminationDetail,
     };
 
@@ -283,9 +283,9 @@ mod tests {
         assert_eq!(latch.latch(derived.clone()), LatchOutcome::Won);
 
         let failure = TerminationDetail::Failed(TaskFailure::new(
-            novarocks_execution_contract::failure::FailureFact::new(
-                novarocks_execution_contract::failure::FailureClass::Data,
-                novarocks_execution_contract::failure::FailureReason::new(
+            novarocks_execution_types::failure::FailureFact::new(
+                novarocks_execution_types::failure::FailureClass::Data,
+                novarocks_execution_types::failure::FailureReason::new(
                     std::num::NonZeroU16::new(u16::MAX).unwrap(),
                     std::num::NonZeroU16::new(1).unwrap(),
                 ),
@@ -304,7 +304,7 @@ mod tests {
         for candidate in [
             TerminationDetail::Aborted(AbortCause::LeaseExpired),
             TerminationDetail::Canceled(
-                novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+                novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
             ),
         ] {
             assert_eq!(latch.latch(candidate), LatchOutcome::Lost(peer.clone()));

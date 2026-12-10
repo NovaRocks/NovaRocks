@@ -17,7 +17,7 @@
 
 //! Statement projections of the coordinator topology and query-control owners.
 use crate::topology::{ClusterWorkerService, CoordinatorNodeIdentity};
-use novarocks_execution_contract::membership::NodeVersion;
+use novarocks_cluster_types::NodeVersion;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
 use novarocks_query::serving_admission::CoordinatorServingAdmission;
@@ -25,11 +25,11 @@ use novarocks_query::session_control::QueryControlService;
 use novarocks_query::system_tables::{
     QUERY_OBSERVATION_TIME, SystemTableError, SystemTableRequest,
 };
-use novarocks_spi::connector::ConnectorOperationControl;
-use novarocks_sql::system_table::SystemTableKeyValues;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey,
 };
+use novarocks_spi::connector::ConnectorOperationControl;
+use novarocks_sql::system_table::SystemTableKeyValues;
 use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 use std::{
     sync::Arc,

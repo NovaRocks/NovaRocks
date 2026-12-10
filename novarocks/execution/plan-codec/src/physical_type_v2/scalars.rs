@@ -22,7 +22,7 @@
 use super::TypeCodecError;
 use arrow::datatypes::{DataType, IntervalUnit, TimeUnit};
 use novarocks_proto::{physical_type_v2 as wire, plan};
-use novarocks_type_contract::{CarrierParameterError, validate_arrow_carrier_parameters_observed};
+use novarocks_scalar_types::{CarrierParameterError, validate_arrow_carrier_parameters_observed};
 use wire::carrier_type_definition::Kind;
 
 type E = TypeCodecError;
@@ -69,7 +69,7 @@ pub(super) fn encode_scalar(data_type: &DataType) -> Result<Option<Kind>, E> {
 pub(super) fn encode_scalar_from_source(
     data_type: &DataType,
     source: super::encode::SourceLaw<'_>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<Option<Kind>, E> {
     encode_scalar_core(data_type, source.is_strict(), Some(work))
 }
@@ -77,7 +77,7 @@ pub(super) fn encode_scalar_from_source(
 fn encode_scalar_core(
     data_type: &DataType,
     _strict: bool,
-    work: Option<&mut novarocks_type_contract::CompileCheckpoints<'_>>,
+    work: Option<&mut novarocks_scalar_types::CompileCheckpoints<'_>>,
 ) -> Result<Option<Kind>, E> {
     use plan::ArrowPrimitiveType as P;
     let kind = match data_type {
@@ -168,7 +168,7 @@ pub(super) fn decode_scalar_in_package(
     kind: &Kind,
     graph: &super::PreparedPackageTypeGraph<'_>,
     id: u32,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<Option<DataType>, E> {
     let strict = graph.domain(super::graph::Node::Carrier(id), work)?
         != super::PackageTypeRootDomain::Writer;

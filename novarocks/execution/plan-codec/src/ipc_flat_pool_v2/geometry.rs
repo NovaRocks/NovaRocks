@@ -24,8 +24,8 @@ use crate::{
     physical_type_v2::TypeCodecError,
 };
 use arrow::array::ArrayData;
-use novarocks_constant_contract::ConstantPool;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_constant_types::ConstantPool;
+use novarocks_scalar_types::CompileCheckpoints;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Geometry {
@@ -167,7 +167,7 @@ fn inspect_span_policy_core<H>(
     let offset = add(data.offset(), start)?;
     if receiving.is_some_and(|profile| rows > profile.0) || i64::try_from(rows).is_err() {
         return Err((if policy.0 {
-            novarocks_type_contract::CompileControlError::ResourceExhausted.into()
+            novarocks_scalar_types::CompileControlError::ResourceExhausted.into()
         } else {
             TypeCodecError::InvalidShape("flat pool writer row envelope exceeded")
         })
@@ -187,7 +187,7 @@ fn inspect_span_policy_core<H>(
     };
     if receiving.is_some_and(|profile| buffers > profile.1) || i64::try_from(variadic).is_err() {
         return Err((if policy.0 {
-            novarocks_type_contract::CompileControlError::ResourceExhausted.into()
+            novarocks_scalar_types::CompileControlError::ResourceExhausted.into()
         } else {
             TypeCodecError::InvalidShape("flat pool writer buffer envelope exceeded")
         })
@@ -218,7 +218,7 @@ fn inspect_span_policy_core<H>(
             || i64::try_from(result.body_bytes).is_err()
         {
             return Err((if policy.0 {
-                novarocks_type_contract::CompileControlError::ResourceExhausted.into()
+                novarocks_scalar_types::CompileControlError::ResourceExhausted.into()
             } else {
                 TypeCodecError::InvalidShape("flat pool writer body envelope exceeded")
             })

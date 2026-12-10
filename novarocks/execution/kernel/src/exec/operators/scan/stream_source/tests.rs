@@ -27,10 +27,10 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use futures::Stream;
 use futures::future::BoxFuture;
+use novarocks_local_program::SlotId;
 use novarocks_spi::connector::read_stack::{
     ConnectorSourceOperations, ConnectorTurn, ConnectorTurnControl, Cooperate,
 };
-use novarocks_types::SlotId;
 
 use super::*;
 use crate::exec::chunk::ChunkSchema;

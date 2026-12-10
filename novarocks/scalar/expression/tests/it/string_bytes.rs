@@ -36,7 +36,7 @@ use novarocks_functions::{
     DataFailureReason, KernelEvaluationControl, KernelFailure, ScalarInvocationActivation,
     ScalarInvocationScope, SelectedValues, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy,
     FunctionValueType, SemanticParameters, ValueKind, ValueLayout, ValueTypeRef,
     ValueTypeStorageLifetime,

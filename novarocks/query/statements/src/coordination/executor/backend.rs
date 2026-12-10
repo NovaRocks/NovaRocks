@@ -38,11 +38,13 @@ use crate::coordination::{
     },
     schedule::build_attempt_schedule_with_catalogs,
 };
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, MonotonicClock,
     MonotonicInstant, QueryFailureReason,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
     SafeDetail, TaskIdentity, TaskOperationId, failure::FailureProjection,
 };
 use novarocks_logical_execution::{
@@ -52,7 +54,6 @@ use novarocks_logical_execution::{
         QualifiedAdmission, QualifiedReplacementFacts, SuccessorTopology,
     },
 };
-use novarocks_types::{CoordinatorProcessId, QueryExecutionId};
 use novarocks_workload_control::{CancellationReason, CancellationView};
 use std::{
     any::Any,
@@ -1512,8 +1513,8 @@ impl BackendExecutor {
         &self,
         identity: QualificationIdentity,
         operation: TaskOperationId,
-        failed_participations: Arc<[novarocks_execution_contract::ParticipationRef]>,
-        replacement_participations: Arc<[novarocks_execution_contract::ParticipationRef]>,
+        failed_participations: Arc<[novarocks_execution_types::ParticipationRef]>,
+        replacement_participations: Arc<[novarocks_execution_types::ParticipationRef]>,
         issued_at: MonotonicInstant,
         expires_at: MonotonicInstant,
     ) -> BackendFact {
@@ -1833,7 +1834,7 @@ impl BackendExecutor {
     async fn seal_root_read(
         &self,
         activation: AttemptActivationIdentity,
-        sealed: novarocks_execution_contract::root_lifetime::RootReadSealed,
+        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
     ) -> BackendFact {
         let port = std::future::poll_fn(|cx| {
             let waiter = cx.waker().clone();
@@ -2364,7 +2365,7 @@ fn absolute_deadline(clock: &dyn MonotonicClock, deadline: MonotonicInstant) -> 
     }
 }
 fn projected(
-    fact: novarocks_execution_contract::failure::FailureFact,
+    fact: novarocks_execution_types::failure::FailureFact,
     detail: SafeDetail,
 ) -> QueryExecutionError {
     QueryExecutionError::from_execution(ExecutionFailureInput::new(

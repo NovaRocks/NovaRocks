@@ -27,7 +27,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_functions::Selection;
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 use std::collections::BTreeMap;
 
 #[test]

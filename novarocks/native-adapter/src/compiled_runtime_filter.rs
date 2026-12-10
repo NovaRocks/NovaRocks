@@ -234,11 +234,9 @@ impl std::fmt::Display for CompiledRuntimeFilterBindingError {
     }
 }
 impl std::error::Error for CompiledRuntimeFilterBindingError {}
-impl novarocks_execution_contract::failure::FailureProjection
-    for CompiledRuntimeFilterBindingError
-{
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for CompiledRuntimeFilterBindingError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let code = match self {
             Self::UnnumberedScanBinding { .. } => 9310,
             Self::ProducerAtScan { .. } => 9311,
@@ -663,7 +661,7 @@ mod tests {
             error,
             super::CompiledRuntimeFilterBindingError::DuplicateBinding { binding: 3 }
         );
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
         assert_eq!(error.failure_fact().reason().code(), 9304);
     }

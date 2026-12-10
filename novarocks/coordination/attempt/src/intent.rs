@@ -18,10 +18,10 @@
 //! Passive request metadata retained by the pure protocol owners.
 use crate::config::{DispatchBudget, DispatchLane};
 use crate::effect::{OPERATION_FIXED_BYTES, OperationIntent, TaskDomainIntent};
-use novarocks_execution_contract::{
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{
     OperationEnvelope, OperationKind, RequestError, TaskIdentity, TaskOperationId,
 };
-use novarocks_types::WorkerProcessId;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

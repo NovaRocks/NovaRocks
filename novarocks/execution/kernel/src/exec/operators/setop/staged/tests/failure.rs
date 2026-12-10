@@ -21,7 +21,7 @@ use super::{
 };
 use arrow::datatypes::DataType;
 use novarocks_local_program::SetOpKind;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 #[test]
 fn first_failure_prevents_any_publication_or_tail_read() {

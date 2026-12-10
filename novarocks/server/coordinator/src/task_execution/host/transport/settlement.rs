@@ -30,7 +30,7 @@ use crate::{
     },
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 use novarocks_proto::novarocks as proto;
 use std::collections::VecDeque;
 

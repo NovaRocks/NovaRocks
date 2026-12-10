@@ -34,6 +34,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass, owned_storage::OwnedSlotNeed, scope::WorkKind,
 };
 use novarocks_coordination_types::{AttemptActivationIdentity, LogicalExecutionActorId};
+use novarocks_execution_types::QueryId;
 use novarocks_logical_execution::{
     LogicalSourceId,
     input::{LogicalInput, RegistryClose},
@@ -42,7 +43,6 @@ use novarocks_logical_execution::{
 use novarocks_query::api::{
     LogicalFuture, LogicalSourceClosed, LogicalSourceKind, LogicalSourceRefusal,
 };
-use novarocks_types::QueryId;
 use std::{
     future::poll_fn,
     num::NonZeroU64,
@@ -816,12 +816,12 @@ mod tests {
         mailbox::InputEnvelope,
     };
     use novarocks_coordination_types::{ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId};
     use novarocks_logical_execution::start::{
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
         ObservationBudgets,
     };
     use novarocks_query::api::{InstalledLogicalExecution, LogicalHostFact};
-    use novarocks_types::{AttemptId, QueryExecutionId};
     use std::{
         num::{NonZeroU32, NonZeroUsize},
         sync::atomic::AtomicUsize,

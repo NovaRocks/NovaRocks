@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{Actor, ActorConfig, ActorStep},
     actor_turn::{ActorRegistration, ActorRuntime},
@@ -35,14 +36,14 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     FinalTaskInfoKey, TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperatorCounter, OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState, TaskStatus,
     TaskStatusVersion,
 };
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
@@ -679,7 +680,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         AttemptActionId, AttemptComputationCut, AttemptConvergenceMode, AttemptInheritedAdmission,
         LogicalToAttempt, LogicalToAttemptBody, MonotonicClock,
     };
-    use novarocks_execution_contract::AdmissionEpochCapability;
+    use novarocks_execution_types::AdmissionEpochCapability;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_workload_control::{
         ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
@@ -905,10 +906,10 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         .collect::<Vec<_>>();
     let inherited = Box::new([AttemptInheritedAdmission {
         participation,
-        receipt: novarocks_execution_contract::ParticipationAdmissionTicketReceipt::new(
-            novarocks_execution_contract::AdmissionTicketId::try_from_bytes([0x71; 16]).unwrap(),
+        receipt: novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
+            novarocks_execution_types::AdmissionTicketId::try_from_bytes([0x71; 16]).unwrap(),
             participation,
-            novarocks_execution_contract::LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+            novarocks_execution_types::LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
         ),
     }]);
     let mut start = start();

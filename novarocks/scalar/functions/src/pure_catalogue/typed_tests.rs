@@ -22,7 +22,7 @@ use super::tests::{assert_preparation_provenance, checked_into_parts};
 use super::*;
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, SemanticParameters, WindowBound,
     WindowFrame, WindowFrameExclusion, WindowFrameUnits,
@@ -140,7 +140,7 @@ impl Owner {
                 "Int64",
                 (kind == FunctionKind::Aggregate).then(|| AggregateBindingDeclaration {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_pattern: "Int64".into(),
                     state_format: state_format(),
                 }),
@@ -165,7 +165,7 @@ impl Owner {
                 },
                 aggregate: (kind == FunctionKind::Aggregate).then(|| AggregateBindingSelection {
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: value_type(DataType::Int64),
                     state_format: state_format(),
                 }),
@@ -223,7 +223,7 @@ impl FunctionBindingResolver for Owner {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         self.counts.resolve.fetch_add(1, Ordering::Relaxed);
         self.selections
@@ -243,7 +243,7 @@ impl FunctionBindingResolver for Owner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if request.logical_argument_count != 1
             || !self
@@ -375,9 +375,9 @@ impl<'owner> Call<'owner> {
             demand: EvaluationDemand::Value,
         }
     }
-    fn relation_context() -> novarocks_type_contract::RelationEffectContext {
-        novarocks_type_contract::RelationEffectContext::call(
-            novarocks_type_contract::RelationCallId::new(0),
+    fn relation_context() -> novarocks_scalar_types::RelationEffectContext {
+        novarocks_scalar_types::RelationEffectContext::call(
+            novarocks_scalar_types::RelationCallId::new(0),
         )
     }
     fn relation_children(&self) -> ScopedRelationalEffects {
@@ -1591,8 +1591,8 @@ fn c02_p1_preparation_by_domains_follow_the_same_registered_owner_use_point() {
                     .unwrap()
                     .effect_declaration(&selected.overload)
                     .unwrap();
-                let context = novarocks_type_contract::RelationEffectContext::call(
-                    novarocks_type_contract::RelationCallId::new(7),
+                let context = novarocks_scalar_types::RelationEffectContext::call(
+                    novarocks_scalar_types::RelationCallId::new(7),
                 );
                 let parameters = SemanticParameters::default();
                 let uses = [Some(ExpressionUseId::new(8)), Some(ExpressionUseId::new(9))];

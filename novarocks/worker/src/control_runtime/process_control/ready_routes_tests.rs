@@ -20,9 +20,8 @@
 //! exit, physical execution or process-owner lifecycle transition.
 
 use super::*;
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
 fn participation(sequence: i64) -> ParticipationRef {
     let mut coordinator = [1; 16];

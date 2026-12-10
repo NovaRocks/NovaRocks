@@ -198,7 +198,7 @@ impl JoinInputSink {
             EvaluatedArgument, Selection, validate_evaluated_argument_observed,
         };
         use novarocks_local_program::{ProgramChannelLayoutRole, ProgramChannelSite};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CarrierNullabilityPolicy, arrow_fields_exact_with_nullability_observed,
         };
         let actual = chunk.record_batch().schema();

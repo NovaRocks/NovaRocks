@@ -148,7 +148,7 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
 fn closed_task_read_keeps_one_original_r_and_expires_before_the_actual_read_seal() {
     closed_task_command_expires_before_read_seal(|task| ParticipationCommand::GetFinalInfo {
         task,
-        stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+        stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
     });
 }
 
@@ -156,7 +156,7 @@ fn closed_task_read_keeps_one_original_r_and_expires_before_the_actual_read_seal
 fn closed_task_cancel_keeps_one_original_r_and_expires_before_the_actual_read_seal() {
     closed_task_command_expires_before_read_seal(|task| ParticipationCommand::Cancel {
         task,
-        reason: novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+        reason: novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
     });
 }
 
@@ -308,7 +308,7 @@ fn refused_seal_continuation_keeps_owner_failure_and_original_r_until_delivery_e
                 ParticipationCommand::AwaitTaskReadSeal {
                     task: task(f.identity, 1),
                     command: TaskReadCommand::Cancel {
-                        reason: novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+                        reason: novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
                     },
                 },
             )
@@ -371,7 +371,7 @@ fn refused_seal_continuation_keeps_owner_failure_and_original_r_until_delivery_e
 
 #[test]
 fn task_update_inspection_wakes_pending_future_before_its_original_raw_drop() {
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         CodecOwnedContent, ContentFingerprint, DomainVersion, TaskDomainUpdate, UpdateTask,
     };
     use std::{

@@ -22,7 +22,7 @@ use crate::system_table::{
     StatementSystemRelation, SystemTableDeclaration, SystemTableKeyConstraint,
 };
 use arrow::record_batch::RecordBatch;
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]

@@ -25,7 +25,8 @@ use axum::{
 };
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
-use novarocks_execution_contract::{OperatorStatistics, TaskExecutionCounters};
+use novarocks_execution_types::StageId;
+use novarocks_execution_types::{OperatorStatistics, TaskExecutionCounters};
 use novarocks_query::{
     query_control::{
         ClientQueryDetail, ClientQueryDetailLookup, ClientQueryDetailResponseCharge,
@@ -35,7 +36,6 @@ use novarocks_query::{
     },
     session_control::QueryControlService,
 };
-use novarocks_types::StageId;
 use serde::{
     Serialize, Serializer,
     ser::{SerializeMap, SerializeSeq, SerializeStruct},
@@ -832,7 +832,7 @@ impl Serialize for Metrics<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::{OperatorCounter, SafeDetail};
+    use novarocks_execution_types::{OperatorCounter, SafeDetail};
     use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
     use novarocks_query::query_control::{
         ClientQueryConclusion, ClientQueryHistoryConfig, ClientQueryText, QueryApplicationControl,
@@ -887,7 +887,7 @@ mod tests {
             .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
-                novarocks_types::CoordinatorProcessId::new_v7(),
+                novarocks_cluster_types::CoordinatorProcessId::new_v7(),
                 ClientQueryHistoryConfig::default(),
                 Some(account),
             ),

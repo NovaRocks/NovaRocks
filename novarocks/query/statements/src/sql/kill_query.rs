@@ -6,7 +6,7 @@ use crate::{
     query_control::KillClientQueryError,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_constant_contract::ConstantValue;
+use novarocks_constant_types::ConstantValue;
 use novarocks_sql::compiler::RequiredConstantTarget;
 use novarocks_sql_parser::{
     Span,

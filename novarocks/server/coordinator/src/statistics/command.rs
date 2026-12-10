@@ -21,8 +21,8 @@ use crate::statistics::application::{
     StatisticsApplicationCommand, StatisticsApplicationPort, StatisticsColumnIntent,
     StatisticsTableTarget,
 };
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_sql::semantic::StatisticsSqlCommand;
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 use std::sync::Arc;
 #[derive(Clone)]
 pub struct StatisticsCommandExecutor {

@@ -18,7 +18,7 @@
 use super::super::aggregate_extrema_dispatch::ExtremaState as InstalledExtremaState;
 use super::*;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, PureCompileControl, SemanticParameters,
@@ -68,9 +68,9 @@ impl KernelEvaluationControl for RuntimeControl {
         panic!("MIN/MAX never waits")
     }
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(0),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(0),
     )
 }
 fn ty(nullable: bool) -> FunctionValueType {
@@ -1225,7 +1225,7 @@ fn aggregate_extrema_uuid_and_varbinary_do_not_expand_window_or_top_n() {
 
 #[test]
 fn aggregate_extrema_temporal_partial_merge_keeps_the_actual_zoned_winner() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalCarrier, TemporalMicros, TemporalPrecision, TimeZoneKey, ValueKind, ValueLayout,
         ValueTypeRef, ValueTypeStorageLifetime,
     };

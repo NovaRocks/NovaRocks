@@ -29,8 +29,8 @@ use crate::ipc_flat_stream_v2::{
 };
 use crate::ipc_recursive_batch_v2::RecursiveNodeGeometry;
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::ConstantResourceFacts;
-use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+use novarocks_constant_types::ConstantResourceFacts;
+use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SourceMetadataWork {

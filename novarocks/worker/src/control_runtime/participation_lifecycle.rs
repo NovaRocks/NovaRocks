@@ -41,7 +41,7 @@ use novarocks_control_runtime_core::{
     identity::{BatchId, Generation, InputId, ScopedWorkRef},
     mailbox::InputClass,
 };
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{
     control::ControlInput,
     lease::{MonotonicInstant, RequestHorizon},

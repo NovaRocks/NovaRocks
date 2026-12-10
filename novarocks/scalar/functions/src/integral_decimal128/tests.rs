@@ -22,7 +22,7 @@ use crate::{
     EvaluatedArgument, EvaluationCheckpoints, KernelDiagnostic, KernelEvaluationControl,
     KernelFailure, PreparedCastRecipe, SelectedValues, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, FunctionValueType, PureCompileControl,
 };

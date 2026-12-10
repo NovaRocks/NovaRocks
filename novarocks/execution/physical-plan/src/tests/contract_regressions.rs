@@ -86,7 +86,7 @@ fn append_literal_with_distribution(
     let expression = builder.root_definition(
         node,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     let value = builder
@@ -142,7 +142,7 @@ fn finish_largeint_literal(
     let expression = builder.root_definition(
         node,
         expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::AllPorts,
     );
     let value = builder
@@ -188,13 +188,13 @@ fn finish_largeint_literal(
 #[test]
 fn largeint_literal_requires_a_largeint_carrier_that_may_admit_null() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let largeint = DataType::FixedSizeBinary(novarocks_type_contract::LARGEINT_BYTE_WIDTH);
+    let largeint = DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH);
     for nullable in [false, true] {
         finish_largeint_literal(
             ValueType::try_with_logical_type(
                 largeint.clone(),
                 nullable,
-                novarocks_type_contract::ValueLogicalType::LargeInt,
+                novarocks_scalar_types::ValueLogicalType::LargeInt,
             )
             .unwrap(),
             &mut fixture_constants,
@@ -224,7 +224,7 @@ fn null_safe_join_filter(
     let left_identity = builder.root_definition(
         left,
         left_identity,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let other_expression = builder
@@ -237,7 +237,7 @@ fn null_safe_join_filter(
     let other_expression = builder.root_definition(
         left,
         other_expression,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let other_left_value = builder
@@ -286,7 +286,7 @@ fn null_safe_join_filter(
     let left_key = builder.root_definition(
         join,
         left_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let right_key = builder
@@ -295,7 +295,7 @@ fn null_safe_join_filter(
     let right_key = builder.root_definition(
         join,
         right_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(1),
     );
     builder
@@ -328,7 +328,7 @@ fn null_safe_join_filter(
                         left: left_key,
                         right: right_key,
                         null_safe: true,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }]),
                     residual: None,
                 },
@@ -497,7 +497,7 @@ pub(super) fn scan_lineage_filter(
         let predicate = builder.root_definition(
             filter,
             predicate,
-            novarocks_type_contract::EvaluationDemand::TruthOnly,
+            novarocks_scalar_types::EvaluationDemand::TruthOnly,
             crate::RootScope::Port(0),
         );
         builder
@@ -541,13 +541,13 @@ pub(super) fn scan_lineage_filter(
         let identity = builder.root_definition(
             project,
             identity,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let identity_repeat = builder.root_definition(
             project,
             builder.construction_unit(project).unwrap().roots()[identity.get() as usize].definition,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let projected = builder
@@ -569,7 +569,7 @@ pub(super) fn scan_lineage_filter(
         let other_expression = builder.root_definition(
             project,
             other_expression,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let other = builder
@@ -632,7 +632,7 @@ pub(super) fn scan_lineage_filter(
         let left_key = builder.root_definition(
             inner_join,
             left_key,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let right_key = builder
@@ -645,7 +645,7 @@ pub(super) fn scan_lineage_filter(
         let right_key = builder.root_definition(
             inner_join,
             right_key,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(1),
         );
         builder
@@ -673,7 +673,7 @@ pub(super) fn scan_lineage_filter(
                             left: left_key,
                             right: right_key,
                             null_safe: false,
-                            match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         }]),
                         residual: None,
                     },
@@ -713,7 +713,7 @@ pub(super) fn scan_lineage_filter(
     let probe_key = builder.root_definition(
         join,
         probe_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let build_key = builder
@@ -726,7 +726,7 @@ pub(super) fn scan_lineage_filter(
     let build_key = builder.root_definition(
         join,
         build_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(1),
     );
     builder
@@ -755,7 +755,7 @@ pub(super) fn scan_lineage_filter(
                         left: probe_key,
                         right: build_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }]),
                     residual: None,
                 },
@@ -1100,7 +1100,7 @@ fn scope_plan(
 ) -> PhysicalPlan {
     crate::plan::PhysicalPlanParts {
         constants: ConstantPools::empty(),
-        parameters: novarocks_type_contract::SemanticParameters::try_new([]).unwrap(),
+        parameters: novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
         version: version(),
         fragments,
         edges,
@@ -1304,7 +1304,7 @@ fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
     let group_key = builder.root_definition(
         aggregate,
         group_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     builder
@@ -1336,7 +1336,7 @@ fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
     let order_key = builder.root_definition(
         topn,
         order_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     builder
@@ -2114,7 +2114,7 @@ fn ordered_join_filter() -> (Fragment, RuntimeFilter) {
     let group_key = builder.root_definition(
         aggregate,
         group_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     builder
@@ -2297,7 +2297,7 @@ fn append_partitioned_inner_join(
     let left_key = builder.root_definition(
         node,
         left_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let right_key = builder
@@ -2306,7 +2306,7 @@ fn append_partitioned_inner_join(
     let right_key = builder.root_definition(
         node,
         right_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(1),
     );
     builder
@@ -2328,7 +2328,7 @@ fn append_partitioned_inner_join(
                         left: left_key,
                         right: right_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }]),
                     residual: None,
                 },
@@ -2468,7 +2468,7 @@ fn append_inner_join_with_properties(
     let left_key = builder.root_definition(
         node,
         left_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let right_key = builder
@@ -2477,7 +2477,7 @@ fn append_inner_join_with_properties(
     let right_key = builder.root_definition(
         node,
         right_key,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(1),
     );
     builder
@@ -2499,7 +2499,7 @@ fn append_inner_join_with_properties(
                         left: left_key,
                         right: right_key,
                         null_safe: false,
-                        match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                     }]),
                     residual: None,
                 },
@@ -2878,7 +2878,7 @@ fn table_function_fragment(
     let argument = builder.root_definition(
         node,
         argument,
-        novarocks_type_contract::EvaluationDemand::Value,
+        novarocks_scalar_types::EvaluationDemand::Value,
         crate::RootScope::Port(0),
     );
     let nullable = left_outer && !matches!(fixture, TableFunctionFixture::NonNullableOuterResult);
@@ -2927,14 +2927,14 @@ fn table_function_fragment(
                         argument_evaluation: FunctionArgumentEvaluation::Eager,
                         failure_behavior: FunctionFailureBehavior::Propagate,
                         intrinsic_row_error:
-                            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError,
+                            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
                     }),
                     function_id: FunctionId::try_new("builtin/test_relation/v1").unwrap(),
                     overload: FunctionOverloadId::try_new("i64-to-i64-utf8").unwrap(),
-                    argument_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::from([FunctionArgumentType::Value(ty(DataType::Int64, false))]),
                     ),
-                    result_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    result_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::from([ty(DataType::Int64, false), ty(DataType::Utf8, false)]),
                     ),
                 },
@@ -3289,8 +3289,8 @@ fn writer_schema_role(ordinal: usize) -> WriterRelationFieldRole {
 
 // These are explicit finite test-source admission ceilings, not production
 // defaults or a replacement for the mandatory special-consumer gate.
-fn grouped_constant_policy() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+fn grouped_constant_policy() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 3,
         max_array_nodes: 4096,
         max_logical_elements: 1_000_000,
@@ -3305,19 +3305,19 @@ fn grouped_constant_policy() -> novarocks_constant_contract::ConstantPolicy {
 }
 #[derive(Default)]
 struct GroupedConstantControl;
-impl novarocks_type_contract::PureCompileControl for GroupedConstantControl {
+impl novarocks_scalar_types::PureCompileControl for GroupedConstantControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         units: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         assert!(units <= 256);
         Ok(())
     }
 }
 fn grouped_collection_pools(
     fixture: GroupedWriterFixture,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> ConstantPools {
     use arrow_array::{
         Array,
@@ -3368,12 +3368,12 @@ fn grouped_collection_pools(
     for (id, data) in [(0, lists.to_data()), (u32::MAX, maps.to_data())] {
         let source = ty(data.data_type().clone(), false);
         let field = Arc::new(source.try_to_field("grouped_collection_source").unwrap());
-        let pool = novarocks_constant_contract::ConstantPool::try_new(
+        let pool = novarocks_constant_types::ConstantPool::try_new(
             field,
             source,
             data,
             grouped_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             control,
         )
         .unwrap();
@@ -3566,18 +3566,18 @@ fn grouped_writer_fragment_with_sources(
                     argument_evaluation: FunctionArgumentEvaluation::Eager,
                     failure_behavior: FunctionFailureBehavior::Propagate,
                     intrinsic_row_error:
-                        novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                        novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
                 }),
                 function_id: FunctionId::try_new("builtin/test_statistics/v1").unwrap(),
                 overload: FunctionOverloadId::try_new("i64-to-binary").unwrap(),
                 kind: FunctionKind::Aggregate,
                 argument_types: if matches!(fixture, GroupedWriterFixture::MultiArgumentBinding) {
-                    novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+                    novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                         FunctionArgumentType::Value(ty(DataType::Int64, true)),
                         FunctionArgumentType::Value(ty(DataType::Int64, true)),
                     ]))
                 } else {
-                    novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+                    novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                         FunctionArgumentType::Value(ty(DataType::Int64, true)),
                     ]))
                 },
@@ -3595,7 +3595,7 @@ fn grouped_writer_fragment_with_sources(
             merge_state: Some(crate::AggregateMergeBinding {
                 state_interpretation: None,
                 state_argument_contract:
-                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                    novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                 intermediate_type: ty(DataType::Binary, true),
                 state_format: AggregateStateFormatId::try_new("test_statistics/state-v1").unwrap(),
             }),
@@ -3641,7 +3641,7 @@ fn grouped_writer_fragment_with_sources(
                     finish,
                     ty,
                     ExprKind::Cast {
-                        cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
                         expr: literal,
                         target: DataType::Utf8,
                     },
@@ -3673,7 +3673,7 @@ fn grouped_writer_fragment_with_sources(
         let scalar_constant = builder.root_definition(
             finish,
             scalar_constant,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             crate::RootScope::Port(0),
         );
         let mut constants = vec![
@@ -3708,7 +3708,7 @@ fn grouped_writer_fragment_with_sources(
                 *root = builder.root_definition(
                     finish,
                     definition,
-                    novarocks_type_contract::EvaluationDemand::Value,
+                    novarocks_scalar_types::EvaluationDemand::Value,
                     crate::RootScope::Port(0),
                 );
             }
@@ -3890,9 +3890,9 @@ fn writer_grouped_unpivot_keeps_target_local_mappings_for_a_shared_aggregate_cha
     assert!(!fragment.values()[&unpivot.grouping_output].ty.nullable());
 
     let control = GroupedConstantControl;
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
     for (target, expected) in [11, 12].into_iter().enumerate() {
@@ -3903,7 +3903,7 @@ fn writer_grouped_unpivot_keeps_target_local_mappings_for_a_shared_aggregate_cha
         let selected = pools.resolve_source_observed(reference, &mut work).unwrap();
         work.flush().unwrap();
         let view = selected
-            .int32_list_observed(novarocks_type_contract::CompilePhase::Validate, &control)
+            .int32_list_observed(novarocks_scalar_types::CompilePhase::Validate, &control)
             .unwrap()
             .unwrap();
         work.flush().unwrap();
@@ -3918,7 +3918,7 @@ fn writer_grouped_unpivot_keeps_target_local_mappings_for_a_shared_aggregate_cha
         let selected = pools.resolve_source_observed(reference, &mut work).unwrap();
         work.flush().unwrap();
         let view = selected
-            .utf8_map_observed(novarocks_type_contract::CompilePhase::Validate, &control)
+            .utf8_map_observed(novarocks_scalar_types::CompilePhase::Validate, &control)
             .unwrap()
             .unwrap();
         work.flush().unwrap();
@@ -4185,7 +4185,7 @@ fn writer_grouped_unpivot_rejects_nested_literal_collections_above_the_budget() 
     assert_eq!(
         error,
         PlanConstructionError::Constants(ConstantReferenceError::Control(
-            novarocks_type_contract::CompileControlError::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ))
     );
 }
@@ -4193,7 +4193,7 @@ fn writer_grouped_unpivot_rejects_nested_literal_collections_above_the_budget() 
 #[test]
 fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordinary_tail() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
     struct Control {
         trace: Mutex<Vec<(CompilePhase, u32)>>,
@@ -4248,9 +4248,9 @@ fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordina
             assert_eq!(
                 result,
                 Err(ConstantReferenceError::Table(
-                    novarocks_constant_contract::ConstantTableError::MissingPool(
-                        ConstantPoolId::new(42)
-                    )
+                    novarocks_constant_types::ConstantTableError::MissingPool(ConstantPoolId::new(
+                        42
+                    ))
                 ))
             );
         } else {
@@ -4287,7 +4287,7 @@ fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordina
 #[test]
 fn package_parameter_closure_includes_writer_final_state_calls() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, CompileControlError, CompilePhase,
         FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
         RelationCallId, RelationEffectContext, SemanticParameterError, SemanticParameterId,
@@ -4318,7 +4318,7 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
         materialized_writer_input: Some(RelationEffectContext::materialized_input(
             RelationCallId::new(u32::MAX),
         )),
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         site,
         context: RelationEffectContext::call(RelationCallId::new(u32::MAX)),
         effects: CallEffects {
@@ -4366,7 +4366,7 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
     let required = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -4374,13 +4374,13 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
         (
             reference.id,
             SemanticParameterValue::TimeZone(
-                novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
             ),
         ),
         (
             SemanticParameterId::new(0),
             SemanticParameterValue::StatementStartUtc(
-                novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
             ),
         ),
     ])
@@ -4408,7 +4408,7 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
     let wrong_key = SemanticParameters::try_new([(
         reference.id,
         SemanticParameterValue::StatementStartUtc(
-            novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+            novarocks_scalar_types::StatementStartUtc::try_new(1, 0).unwrap(),
         ),
     )])
     .unwrap();
@@ -4638,7 +4638,7 @@ fn runtime_filter_grouped_parent_reuses_complete_type_state_and_work_proofs() {
 
 #[test]
 fn runtime_filter_grouped_parent_observed_control_retains_every_first_refusal() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
     };
     use std::sync::Mutex;
@@ -4649,7 +4649,7 @@ fn runtime_filter_grouped_parent_observed_control_retains_every_first_refusal() 
     impl PureCompileControl for Control {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
             assert_eq!(phase, CompilePhase::Validate);
-            assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+            assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
             let mut trace = self.trace.lock().unwrap();
             let at = trace.len();
             trace.push(units);

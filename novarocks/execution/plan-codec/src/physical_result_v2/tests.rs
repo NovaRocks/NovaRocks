@@ -26,7 +26,7 @@ use crate::{
     physical_value_v2::{ValueProjectionLimits, ValueSource, decode_values, encode_values},
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 use std::{
     alloc::Layout,
     sync::{Arc, Mutex},

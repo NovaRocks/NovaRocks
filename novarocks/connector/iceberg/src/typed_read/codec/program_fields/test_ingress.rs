@@ -42,7 +42,7 @@ fn source_field_inner(
     use novarocks_connector_contract::{
         ConnectorError, ConnectorSourceFieldFacts, ConnectorSourceInitialDefault,
     };
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     let storage = ValueTypeStorageLifetime::pure();
     let id = field
         .metadata()
@@ -64,7 +64,7 @@ fn source_field_inner(
         .collect::<Vec<_>>();
     // This fixture is the actual one-reserve creator. Its request geometry
     // and each String::clone backing are known before the map is handed off.
-    let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+    let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
         String,
         String,
     >(entries.len())

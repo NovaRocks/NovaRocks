@@ -21,7 +21,7 @@ use novarocks_coordination_types::{
     ExecutionFailure, ExecutionFailureInput, QueryExecutionError, QueryFailureReason,
     SelectedTaskTermination,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
 };
 use novarocks_logical_execution::{
@@ -231,11 +231,11 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
 fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     // #1071: before any activation handoff, cancellation closes only the
     // original logical responsibilities. It cannot invent a remote grant.
-    let coordinator = novarocks_types::CoordinatorProcessId::try_from_bytes(
+    let coordinator = novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
         OperationIds::new(IdSeed::new(1100, 100)).issue().to_bytes(),
     )
     .unwrap();
-    let participation = novarocks_execution_contract::ParticipationRef::new(
+    let participation = novarocks_execution_types::ParticipationRef::new(
         activation(1).execution(),
         coordinator,
         root(1).worker_process_id(),

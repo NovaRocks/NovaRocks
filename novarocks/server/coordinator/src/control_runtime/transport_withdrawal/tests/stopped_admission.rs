@@ -21,12 +21,11 @@ use novarocks_attempt::{
     effect::{AttemptEffect, EffectBody, EffectClass, OperationIntent, QueuedInputPayload},
     input::SendGeneration,
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::exit_work::HandoffState;
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{ParticipationRef, QuiesceParticipation, TaskOperationId};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_execution_types::{ParticipationRef, QuiesceParticipation, TaskOperationId};
 use std::{num::NonZeroU64, sync::Arc};
 
 #[test]

@@ -129,7 +129,7 @@ where
 impl QueryCpuExecutor {
     pub fn preserving_geometry_for_composition<T, F>() -> Result<
         QueryCpuPreservingGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     >
     where
         T: Send + 'static,
@@ -139,10 +139,10 @@ impl QueryCpuExecutor {
             std::alloc::Layout::new::<O>()
         }
         Ok(QueryCpuPreservingGeometry {
-            header: novarocks_type_contract::owned_resources::layout::arc_layout(
+            header: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<CpuWork>(),
             )?,
-            actual_exit_header: novarocks_type_contract::owned_resources::layout::arc_layout(
+            actual_exit_header: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<bounded_worker::BoundedWorkerActualExit>(),
             )?,
             call: layout(make_cpu_call::<T, F>),
@@ -228,7 +228,7 @@ impl QueryCpuExecutor {
                 )]
                 match std::thread::Builder::new()
                     .name(format!("novarocks-query-planning-{id}"))
-                    .stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
+                    .stack_size(super::WORKER_STACK_SIZE_BYTES)
                     .spawn(move || {
                         worker_loop(
                             pool,

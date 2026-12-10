@@ -71,7 +71,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{OperationOutcome, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{OperationOutcome, TaskIdentity, TaskOperationId};
 use novarocks_worker_decisions::{
     creation::RequestReplyTag,
     lease::MonotonicInstant,
@@ -1104,7 +1104,7 @@ impl ParticipationRequestCustody {
             if matches!(
                 &*body,
                 ParticipationReplyBody::Release {
-                    release: novarocks_execution_contract::ReleaseOutcome::Released,
+                    release: novarocks_execution_types::ReleaseOutcome::Released,
                     ..
                 }
             ) && self.release_observation.is_none()
@@ -2820,7 +2820,7 @@ impl ParticipationHostRecord {
     pub(super) fn admit_deferred_root_request(
         &mut self,
         ready: &ControlRequestReady,
-        read: &novarocks_execution_contract::root_result::RootResultRead,
+        read: &novarocks_execution_types::root_result::RootResultRead,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
     ) -> Result<(ScopedWorkRef, TaskRequestHandle, Arc<RootReadShared>), RootReadError> {
@@ -3225,7 +3225,7 @@ impl ParticipationHostRecord {
         original: &mut ParticipationRequestCustody,
         ports: &super::task_io::TaskIoPorts,
         registration: &novarocks_control_runtime::actor_turn::ActorRegistration,
-        participation: novarocks_execution_contract::ParticipationRef,
+        participation: novarocks_execution_types::ParticipationRef,
     ) -> Result<(), ParticipationRequestError> {
         if !original.create.as_ref().is_some_and(|create| {
             !create.transferred && (create.payload.is_some() || create.disposal.is_some())
@@ -3319,7 +3319,7 @@ impl ParticipationHostRecord {
         original: &mut ParticipationRequestCustody,
         ports: &super::task_io::TaskIoPorts,
         registration: &novarocks_control_runtime::actor_turn::ActorRegistration,
-        participation: novarocks_execution_contract::ParticipationRef,
+        participation: novarocks_execution_types::ParticipationRef,
     ) -> Result<(), ParticipationRequestError> {
         if original.protocol_observation.failed() {
             return Err(ParticipationRequestError::SubmissionUnresolved);

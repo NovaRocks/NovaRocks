@@ -22,13 +22,13 @@ use arrow_buffer::NullBuffer;
 use arrow_schema::DataType;
 use novarocks_functions::KernelDiagnostic;
 use novarocks_functions::*;
-use novarocks_type_contract::CompileControlError;
-use novarocks_type_contract::CompilePhase;
-use novarocks_type_contract::DecimalOverflowPolicy;
-use novarocks_type_contract::ExpressionEffectContext;
-use novarocks_type_contract::FunctionValueType;
-use novarocks_type_contract::PureCompileControl;
-use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
+use novarocks_scalar_types::CompileControlError;
+use novarocks_scalar_types::CompilePhase;
+use novarocks_scalar_types::DecimalOverflowPolicy;
+use novarocks_scalar_types::ExpressionEffectContext;
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_scalar_types::PureCompileControl;
+use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionUseId};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -143,7 +143,7 @@ fn float_decimal128_complete_metadata_effect_nullable_and_policy() {
             FunctionValueType::try_with_logical_type(
                 target,
                 true,
-                novarocks_type_contract::ValueLogicalType::Physical
+                novarocks_scalar_types::ValueLogicalType::Physical
             )
             .is_err()
         );

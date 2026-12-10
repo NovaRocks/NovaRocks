@@ -563,7 +563,7 @@ fn two_stage_opaque_assignment_preserves_source_fields_before_carrier_cast() {
     assert!(!field.metadata().contains_key(NR_LOGICAL_TYPE_KEY));
     assert!(!intermediate.nullable());
     freeze(source, &intermediate, OPAQUE_BINARY);
-    assert!(novarocks_type_contract::preserves_nested_logical_identity(
+    assert!(novarocks_scalar_types::preserves_nested_logical_identity(
         intermediate.data_type(),
         target.data_type()
     ));

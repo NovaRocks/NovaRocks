@@ -214,7 +214,7 @@ fn json_in_subquery_authors_a_null_aware_hash_mark_with_canonical_keys() {
                     assert_eq!(ty.data_type(), &arrow::datatypes::DataType::Binary);
                     assert_eq!(
                         ty.logical_type(),
-                        novarocks_type_contract::ValueLogicalType::Physical
+                        novarocks_scalar_types::ValueLogicalType::Physical
                     );
                 }
             }

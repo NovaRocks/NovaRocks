@@ -22,8 +22,8 @@ use crate::owned_copy::{ObservedCopy, OwnedCopy, PlainCopy};
 use crate::{
     ConnectorError, ConnectorErrorKind, PureProviderCompileError, WriterOwnedResourceFacts,
 };
-use novarocks_type_contract::owned_resources::btree;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::owned_resources::btree;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;

@@ -32,7 +32,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::body::Frame;
 use hyper::http::{Request, Response};
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_native_adapter::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_endpoint};
 use novarocks_native_adapter::rpc_transport_admission::RpcTransportAdmission;
 use novarocks_native_adapter::rpc_transport_geometry::validate_rpc_transport_geometry;

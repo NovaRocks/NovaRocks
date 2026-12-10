@@ -21,10 +21,10 @@
 //! Worker only classifies the settled receipt or lifecycle fact once, so an
 //! adapter cannot accidentally reinterpret an idempotent replay as an apply.
 
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_contract::task_execution::lease::LeaseSequence;
-use novarocks_execution_contract::task_execution::operation::{OperationOutcome, ReleaseOutcome};
-use novarocks_execution_contract::task_execution::status::TaskState;
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::lease::LeaseSequence;
+use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
+use novarocks_execution_types::task_execution::status::TaskState;
 use novarocks_worker_decisions::participation::ParticipationAbortOrigin;
 
 use crate::{CreateTaskOutcome, ParticipationOutcome, ReleaseParticipationOutcome};
@@ -166,17 +166,13 @@ mod tests {
         CreateTaskOutcome, OperationReceipt, ParticipationOutcome, ReleaseAcknowledgement,
         ReleaseParticipationOutcome,
     };
-    use novarocks_execution_contract::task_execution::identity::{
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::task_execution::identity::{
         ParticipationRef, TaskIdentity, TaskOperationId,
     };
-    use novarocks_execution_contract::task_execution::operation::{
-        OperationOutcome, ReleaseOutcome,
-    };
-    use novarocks_execution_contract::task_execution::transition::ParticipationState;
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
+    use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
+    use novarocks_execution_types::task_execution::transition::ParticipationState;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     fn participation() -> ParticipationRef {
         ParticipationRef::new(

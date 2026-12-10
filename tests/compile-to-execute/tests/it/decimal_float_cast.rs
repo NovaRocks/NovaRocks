@@ -26,11 +26,11 @@ use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection, testkit::shared_installed_builtin_owner_catalogue,
 };
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql_testkit::sql_source;
 use novarocks_test_compile_to_execute::programs::{
     batch, producer_root, programs, programs_with_catalogue,
 };
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{sync::Arc, time::Duration};
 
 struct Control;

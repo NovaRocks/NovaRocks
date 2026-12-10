@@ -17,7 +17,7 @@
 
 use super::fragment_fixture::{compile, numeric_catalogue, options, package};
 use arrow_schema::{DataType, Field, TimeUnit};
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::checked_constants;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{FunctionBindingError, PureEngineFunctionCatalog};
@@ -26,7 +26,7 @@ use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, FragmentPackage, NodeId, ResultField, ResultValueDomain, ValueDef,
     ValueId, ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
     SemanticParameters, TrinoCastMode,
 };
@@ -249,7 +249,7 @@ fn nullsafe_fixture(
     let expr = novarocks_expression::testkit::add_catalogue_predicate(
         builder.unit(output).unwrap(),
         &mut source_pools,
-        novarocks_type_contract::OperatorFunction::Identical,
+        novarocks_scalar_types::OperatorFunction::Identical,
         vec![left, right],
     )?;
     let output_root = builder

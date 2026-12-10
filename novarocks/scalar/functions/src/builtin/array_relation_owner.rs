@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -57,10 +57,8 @@ pub(super) fn effects(operation: Operation) -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
         own_row_error: match operation.relation() {
-            novarocks_type_contract::KeyRelation::Equal => FunctionIntrinsicRowError::MayRaise,
-            novarocks_type_contract::KeyRelation::Identical => {
-                FunctionIntrinsicRowError::NoRowError
-            }
+            novarocks_scalar_types::KeyRelation::Equal => FunctionIntrinsicRowError::MayRaise,
+            novarocks_scalar_types::KeyRelation::Identical => FunctionIntrinsicRowError::NoRowError,
         },
         failure_behavior: FunctionFailureBehavior::Propagate,
         null_behavior: FunctionNullBehavior::Strict,
@@ -423,7 +421,7 @@ impl ArrayRelationOwner {
                 || input.kind != FunctionKind::Scalar
                 || contract.function_id() != input.function_id
                 || !std::ptr::eq(contract.selected(), input.selected)
-                || novarocks_type_contract::CallEffectContext::from(contract.context())
+                || novarocks_scalar_types::CallEffectContext::from(contract.context())
                     != input.context
                 || contract.decimal_overflow_policy() != input.decimal_overflow_policy
                 || contract.effects() != &self.call_effects(input.proof_scope)
@@ -460,7 +458,7 @@ mod tests {
     use super::*;
     use arrow_array::{Array, ArrayRef, BooleanArray, ListArray, types::Int64Type};
     use novarocks_function_types::kernel_failure::ARRAY_ELEMENT_COMPARISON_INDETERMINATE;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
         ExpressionUseId, SemanticParameters,
     };

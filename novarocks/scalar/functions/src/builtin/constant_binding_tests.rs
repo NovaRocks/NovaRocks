@@ -19,7 +19,7 @@
 use crate::{ConstantPolicy, ConstantPool, ConstantValue, FunctionValueType};
 use arrow_array::{Array, ArrayRef, Int32Array, StringArray};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 pub(crate) fn policy() -> ConstantPolicy {
@@ -71,7 +71,7 @@ use crate::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionBindingResolver,
     FunctionResultType,
 };
-use novarocks_type_contract::{CompileControlError, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, ValueLogicalType};
 use std::sync::Mutex;
 
 fn argument(value: ConstantValue) -> FunctionArgument {

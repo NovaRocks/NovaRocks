@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn split_receipt_keeps_all_nodes_in_one_domain() {
-        use novarocks_execution_contract::task_execution::operation::TaskDomainReceipt;
+        use novarocks_execution_types::task_execution::operation::TaskDomainReceipt;
         use novarocks_proto_codec::FieldPath;
 
         let domain = wire::TaskDomainReceipt {

@@ -24,9 +24,9 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 use novarocks_functions::{ConstantValidation, FunctionArgument, FunctionBindingError};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
 };
 use std::{
@@ -56,8 +56,8 @@ impl PureCompileControl for Control {
     }
 }
 fn policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 4,
             max_array_nodes: 16,
             max_logical_elements: 64,

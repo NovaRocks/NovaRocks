@@ -35,7 +35,7 @@ use novarocks_value_arrays::{
 /// cannot contain an entry without violating the ordinary non-null key rule.
 /// This is a complete-type fact, independent of literal origin or row bytes.
 pub fn has_uninhabited_map_key(value: &crate::FunctionValueType) -> bool {
-    use novarocks_type_contract::{ValueKind, ValueLogicalType};
+    use novarocks_scalar_types::{ValueKind, ValueLogicalType};
     if value.logical_type() != ValueLogicalType::Physical
         || !has_uninhabited_map_key_carrier(value.data_type())
     {

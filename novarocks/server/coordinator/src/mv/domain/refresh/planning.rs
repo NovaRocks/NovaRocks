@@ -21,13 +21,13 @@ use crate::mv::domain::model::{AffectedTargetPartitions, MvStorageEngine, Refres
 use crate::mv::domain::refresh::snapshot::{
     BaseSnapshotPolicy, BaseSnapshotStatus, ExecutableRefreshDecision, decide_refresh,
 };
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_spi::connector::ConnectorTableObjectId;
 use novarocks_spi::connector::{
     ConnectorControlResolver, ConnectorExactSemanticRevision, ConnectorRequestContext,
 };
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
-use novarocks_types::naming::TableIdentity;
 
 pub(crate) struct RefreshPlanningInput<'a> {
     pub(crate) snapshot_policy: BaseSnapshotPolicy,
@@ -250,12 +250,12 @@ mod tests {
     use crate::mv::domain::refresh::snapshot::{
         BaseSnapshotPolicy, BaseSnapshotStatus, ExecutableRefreshDecision,
     };
+    use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_spi::connector::{
         ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
     };
     use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
     use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
-    use novarocks_types::naming::TableIdentity;
 
     fn object_id(value: &str) -> ConnectorTableObjectId {
         ConnectorTableObjectId::try_new(bytes::Bytes::copy_from_slice(value.as_bytes()))

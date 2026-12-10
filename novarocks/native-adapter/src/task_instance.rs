@@ -29,16 +29,17 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::{
     ExchangeInputAssignment, ExchangeInputAssignments, InstanceOrdinal, TaskKey,
 };
-use novarocks_execution_contract::task_execution::descriptor::TaskDescriptor;
-use novarocks_execution_contract::{FragmentNodeId, FragmentSinkKind};
+use novarocks_execution_types::QueryId;
+use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
+use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_types::{QueryId, WorkerProcessId};
 
 /// The immutable Execution facts of one fragment instance.
 #[derive(Debug)]
@@ -152,7 +153,7 @@ pub fn project_task_instance(
             let assignment = ExchangeInputAssignment::new(senders);
             let assignment = if sink_kind == FragmentSinkKind::Result
                 && inbound.delivery()
-                    == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                    == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             {
                 assignment.with_source_roster(std::sync::Arc::from(inbound.sources()))
             } else {

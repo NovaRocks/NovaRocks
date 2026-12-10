@@ -33,17 +33,17 @@ use novarocks_attempt::{
     ids::IdSeed,
     start::{AttemptSources, AttemptStart, FrozenAttemptPlan, PayloadRef},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptActivation, AttemptActivationIdentity, AttemptAuthorizationLimits,
     AttemptInheritedAdmission, AttemptLifecyclePolicy, MonotonicInstant,
 };
-use novarocks_execution_contract::WorkerProcessDescriptor;
-use novarocks_execution_contract::{AdmissionEpochCapability, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::WorkerProcessDescriptor;
+use novarocks_execution_types::{AdmissionEpochCapability, ParticipationRef, TaskIdentity};
 use novarocks_query::api::{PlanSeal, WorkerProcessObservationPort};
 use novarocks_query::coordination::ReplacementWorkerAdmissionEvidence;
 use novarocks_result_types::PerKind;
 use novarocks_task_codec::TransportBudget;
-use novarocks_types::WorkerProcessId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::{NonZeroU64, NonZeroUsize},

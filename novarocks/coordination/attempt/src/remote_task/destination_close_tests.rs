@@ -17,14 +17,14 @@
 
 use super::*;
 use crate::input::{LocalDispatchResult, OperationReplyResult};
-use novarocks_execution_contract::DomainVersion;
-use novarocks_types::{StageId, TaskId};
+use novarocks_execution_types::DomainVersion;
+use novarocks_execution_types::{StageId, TaskId};
 use std::{num::NonZeroU64, sync::Arc};
 struct TestIds {
     operations: OperationIds,
     grant: u64,
 }
-fn identity(task: u32, backend: novarocks_types::WorkerProcessId) -> TaskIdentity {
+fn identity(task: u32, backend: novarocks_cluster_types::WorkerProcessId) -> TaskIdentity {
     TaskIdentity::new(
         crate::test_support::remote(1)
             .identity()
@@ -88,7 +88,7 @@ fn worker_receipt(
         operation_id,
         kind,
         result: OperationReplyResult::Worker(
-            novarocks_execution_contract::operation::OperationResult::Verdict {
+            novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome,
                 detail: None,
                 acknowledgement: Some(payload),

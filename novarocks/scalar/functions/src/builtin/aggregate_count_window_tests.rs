@@ -23,7 +23,7 @@ use arrow_array::{
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, SemanticParameters,
     WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
@@ -86,9 +86,9 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
-fn context() -> novarocks_type_contract::RelationEffectContext {
-    novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(41),
+fn context() -> novarocks_scalar_types::RelationEffectContext {
+    novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(41),
     )
 }
 
@@ -477,7 +477,7 @@ fn original_nested_metadata_and_child_encoded_nulls_preserve_root_contribution_a
     };
     let decoded = arrow_cast::cast(values.as_ref(), selected.data_type()).unwrap();
     let values = crate::test_value_ingress::array_for_binding(&decoded, selected).unwrap();
-    assert!(novarocks_type_contract::arrow_data_types_exact(
+    assert!(novarocks_scalar_types::arrow_data_types_exact(
         selected.data_type(),
         values.data_type()
     ));
@@ -1094,7 +1094,7 @@ fn count_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
     let trace = baseline.trace.lock().unwrap().clone();
     assert!(!trace.is_empty());
     let source = CompileControlError::from_domain(
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
     );
     let original_owners = Arc::strong_count(&fixture.selected);
     let control = CompileControl {

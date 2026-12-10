@@ -27,7 +27,7 @@ use crate::{
     AttemptStopReason, ExecutionFailure, MonotonicInstant, ResultParticipationWithdrawal,
     RuntimeFilterDiagnostic,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionTicketId,
     EstablishSemanticIdentity, OperationOutcome, ParticipationAdmissionTicketReceipt,
     ParticipationRef, ParticipationState, TaskIdentity, TaskOperationId,

@@ -31,7 +31,7 @@ use arrow_array::{Array, ArrayRef, UInt32Array, UInt64Array};
 use arrow_buffer::ArrowNativeType;
 use arrow_data::{ArrayData, transform::MutableArrayData};
 use arrow_schema::{DataType, UnionMode};
-use novarocks_type_contract::owned_resources::hashmap::{HashMapResourceError, fresh_table_layout};
+use novarocks_scalar_types::owned_resources::hashmap::{HashMapResourceError, fresh_table_layout};
 use std::sync::Arc;
 
 /// These are the two actual gather-index carriers used by the existing hosts.
@@ -159,9 +159,9 @@ impl CopyOperationFacts {
     }
 }
 fn original_unreserved_vec_upper<T>(count: usize) -> Result<usize, CopyError> {
-    novarocks_type_contract::owned_resources::vec::original_fresh_push_requests::<
+    novarocks_scalar_types::owned_resources::vec::original_fresh_push_requests::<
         T,
-        novarocks_type_contract::ControlResourceError,
+        novarocks_scalar_types::ControlResourceError,
     >(count, &mut || Ok(()))
     .map_err(|cause| CopyError::Control(KernelFailure::from_domain(cause)))
 }

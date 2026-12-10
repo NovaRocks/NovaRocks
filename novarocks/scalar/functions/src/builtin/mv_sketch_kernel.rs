@@ -23,7 +23,7 @@ use arrow_array::{
     Array, ArrayRef, BinaryViewArray, BooleanArray, Float64Array, Int64Array, StructArray,
     builder::{BooleanBuilder, Int64Builder},
 };
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Clone, Debug)]

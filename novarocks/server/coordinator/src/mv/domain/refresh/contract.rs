@@ -16,8 +16,8 @@
 // under the License.
 
 use crate::mv::domain::refresh::apply_key::ApplyKeyContract;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
-use novarocks_types::naming::TableIdentity;
 
 /// One base relation this refresh reads, as the occurrence it is.
 ///

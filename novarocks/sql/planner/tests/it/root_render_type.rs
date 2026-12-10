@@ -22,12 +22,12 @@ use novarocks_physical_plan::{
     FragmentId, NodeId, OutputPort, ResultField, ResultPort, ResultValueDomain, ValueId, ValueType,
 };
 use novarocks_result_types::{RenderPresentation, RenderType as R, TrinoJsonFacts};
+use novarocks_scalar_types::{
+    ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+};
 use novarocks_sql::compiler::{
     ClientRenderSchemaError, RenderFamilyRequest, client_render_schema_from_port,
     validate_public_result_logical_identities,
-};
-use novarocks_type_contract::{
-    ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
 
 fn port(ty: ValueType) -> ResultPort {

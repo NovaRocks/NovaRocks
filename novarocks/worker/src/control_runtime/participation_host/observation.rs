@@ -25,9 +25,7 @@ use novarocks_control_runtime::{
     reply_notification::{ReplyNotification, ReplyNotificationError},
 };
 use novarocks_control_runtime_core::identity::ScopedWorkRef;
-use novarocks_execution_contract::{
-    ParticipationRef, TaskConvergenceReceipt, TaskConvergenceVersion,
-};
+use novarocks_execution_types::{ParticipationRef, TaskConvergenceReceipt, TaskConvergenceVersion};
 use novarocks_worker_decisions::{
     observation::{
         CoveredObservationBookmark, CoveredObservationFact, CoveredSubscriptionError,

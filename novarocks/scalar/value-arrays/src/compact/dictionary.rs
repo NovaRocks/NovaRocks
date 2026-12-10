@@ -29,7 +29,7 @@ use arrow_array::{
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
 use arrow_schema::DataType;
 use novarocks_failure_types::RepresentationBoundary;
-use novarocks_type_contract::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use std::{alloc::Layout, sync::Arc};
 
 pub fn is_string_dictionary(ty: &DataType) -> bool {

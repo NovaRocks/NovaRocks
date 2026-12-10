@@ -37,8 +37,8 @@ use crate::persistence::validation::runtime::{
 };
 use bytes::Bytes;
 use novarocks_spi::connector::ConnectorPreparedCreateDocumentTarget;
+use novarocks_sql::mv_aggregate_layout::MvAggregateRuntimeLayout;
 use novarocks_sql::planning::mv::{SqlMvCreatePersistenceFacts, TargetIdentity};
-use novarocks_types::mv_aggregate_layout::MvAggregateRuntimeLayout;
 use sha2::{Digest, Sha256};
 
 use super::aggregate_bindings::{

@@ -30,7 +30,7 @@ doctest = false
 [dependencies]
 novarocks-failpoint = { workspace = true }
 novarocks-failure-types.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 anyhow.workspace = true
 arrow.workspace = true
 bytes.workspace = true

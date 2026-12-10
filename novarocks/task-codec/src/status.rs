@@ -17,23 +17,23 @@
 
 //! Task status and final task info codec.
 
-use novarocks_execution_contract::TaskExecutionCounters;
-use novarocks_execution_contract::failure::{
+use novarocks_execution_types::TaskExecutionCounters;
+use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureFact, FailureReason, FailureRowPosition,
     RepresentationBoundary, RepresentationFacts, RepresentationLayout, ResourceDimension,
     ResourceFacts, ResourceScope,
 };
 use std::time::Duration;
 
-use novarocks_execution_contract::task_execution::domain::DomainVersion;
-use novarocks_execution_contract::task_execution::status::{
+use novarocks_execution_types::task_execution::domain::DomainVersion;
+use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS,
     FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
     SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts,
     TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion, TaskWriterFacts,
     TerminationDetail,
 };
-use novarocks_execution_contract::{FinalTaskInfoKey, TaskConvergenceVersion};
+use novarocks_execution_types::{FinalTaskInfoKey, TaskConvergenceVersion};
 use novarocks_proto::novarocks;
 
 use novarocks_proto_codec::{FieldPath, ProtocolError};

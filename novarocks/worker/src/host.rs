@@ -20,18 +20,16 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::task_execution::creation::{
-    PreparedTaskFacts, TaskCreationInput,
-};
-use novarocks_execution_contract::task_execution::descriptor::TaskDescriptor;
-use novarocks_execution_contract::task_execution::domain::CodecOwnedContent;
-use novarocks_execution_contract::task_execution::identity::ParticipationRef;
-use novarocks_execution_contract::task_execution::operation::{CredentialUpdate, TaskDomainUpdate};
-use novarocks_execution_contract::task_execution::status::{
+use novarocks_execution_types::task_execution::creation::{PreparedTaskFacts, TaskCreationInput};
+use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
+use novarocks_execution_types::task_execution::domain::CodecOwnedContent;
+use novarocks_execution_types::task_execution::identity::ParticipationRef;
+use novarocks_execution_types::task_execution::operation::{CredentialUpdate, TaskDomainUpdate};
+use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, SafeDetail, TaskFailureCategory,
 };
 
-use novarocks_execution_contract::failure::FailureProjection;
+use novarocks_execution_types::failure::FailureProjection;
 
 use crate::RuntimeFilterReleaseObservation;
 use crate::TaskStatusReporter;
@@ -40,7 +38,7 @@ use crate::root_result_channel::RootResultChannel;
 /// The actual preparation capture moves this complete original set of work and capabilities.
 /// Binding refusal returns the same set; observers cannot recreate its work or capabilities.
 pub struct TaskPreparationCapture {
-    pub completion_work: novarocks_execution_contract::AdmittedWorkParts<
+    pub completion_work: novarocks_execution_types::AdmittedWorkParts<
         novarocks_execution::runtime::task::ExecutionFailure,
     >,
     pub start: crate::TaskStartPermit,
@@ -51,7 +49,7 @@ pub struct TaskPreparationCapture {
     pub completion_exit: crate::CompletionExitNotice,
 }
 impl TaskPreparationCapture {
-    pub(crate) fn matches(&self, identity: novarocks_execution_contract::TaskIdentity) -> bool {
+    pub(crate) fn matches(&self, identity: novarocks_execution_types::TaskIdentity) -> bool {
         self.completion_work.identity() == Some(identity)
             && self.start.identity() == identity
             && self.terminal.identity() == identity
@@ -75,7 +73,7 @@ impl fmt::Debug for TaskPreparationCapture {
 #[derive(Clone)]
 pub struct TaskPreparationView {
     owner: std::sync::Weak<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
-    identity: novarocks_execution_contract::TaskIdentity,
+    identity: novarocks_execution_types::TaskIdentity,
     admission: Option<novarocks_control_runtime::obligation::AdmissionProof>,
 }
 
@@ -93,7 +91,7 @@ impl TaskPreparationView {
             admission: admission.ok(),
         }
     }
-    pub const fn identity(&self) -> novarocks_execution_contract::TaskIdentity {
+    pub const fn identity(&self) -> novarocks_execution_types::TaskIdentity {
         self.identity
     }
     pub fn borrow_control(&self) -> crate::PreparationControlLoan<'_> {
@@ -116,7 +114,7 @@ pub struct TaskPreparationContext<'a> {
     readiness_waker: std::task::Waker,
     preparation_capture: Option<TaskPreparationCapture>,
     admission: novarocks_control_runtime::obligation::AdmissionProof,
-    task_key: novarocks_types::UniqueId,
+    task_key: novarocks_cluster_types::UniqueId,
 }
 impl<'a> TaskPreparationContext<'a> {
     pub(crate) fn from_admitted(
@@ -125,7 +123,7 @@ impl<'a> TaskPreparationContext<'a> {
         capture: TaskPreparationCapture,
         readiness_waker: std::task::Waker,
         admission: novarocks_control_runtime::obligation::AdmissionProof,
-        task_key: novarocks_types::UniqueId,
+        task_key: novarocks_cluster_types::UniqueId,
     ) -> Result<
         Self,
         (
@@ -178,7 +176,7 @@ impl<'a> TaskPreparationContext<'a> {
                 &self.admission,
                 self.owner.identity(),
                 self.owner.clone(),
-                novarocks_execution_contract::TaskFailurePhase::Execution,
+                novarocks_execution_types::TaskFailurePhase::Execution,
             )
             .expect("admitted preparation retains its exact Task port"),
         )
@@ -209,7 +207,7 @@ impl<'a> TaskPreparationContext<'a> {
         &self,
     ) -> (
         novarocks_control_runtime::obligation::AdmissionProof,
-        novarocks_types::UniqueId,
+        novarocks_cluster_types::UniqueId,
     ) {
         (self.admission.clone(), self.task_key)
     }
@@ -227,15 +225,15 @@ impl<'a> TaskPreparationContext<'a> {
 #[derive(Clone)]
 pub struct TaskScanSourceIssuer {
     admission: novarocks_control_runtime::obligation::AdmissionProof,
-    execution: novarocks_types::QueryExecutionId,
-    task_key: novarocks_types::UniqueId,
+    execution: novarocks_execution_types::QueryExecutionId,
+    task_key: novarocks_cluster_types::UniqueId,
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
     memory_delivery: Option<novarocks_memory::Account>,
 }
 pub(crate) fn connector_work_failure(
     cause: novarocks_memory::WorkPublicationError,
 ) -> novarocks_spi::connector::ConnectorError {
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_memory_failure::WorkPublicationFailure;
     use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
     let cause = WorkPublicationFailure(cause);
@@ -309,8 +307,8 @@ impl TaskScanSourceIssuer {
     }
     #[cfg(any(test, novarocks_dev_controls))]
     pub fn for_test(
-        execution: novarocks_types::QueryExecutionId,
-        task_key: novarocks_types::UniqueId,
+        execution: novarocks_execution_types::QueryExecutionId,
+        task_key: novarocks_cluster_types::UniqueId,
     ) -> Self {
         use novarocks_control_runtime::transaction::RuntimeLedger;
         use novarocks_control_runtime_core::{
@@ -358,8 +356,8 @@ impl fmt::Display for TaskPreparationCaptureTaken {
 }
 impl std::error::Error for TaskPreparationCaptureTaken {}
 impl FailureProjection for TaskPreparationCaptureTaken {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         FailureFact::new(
             FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
@@ -382,9 +380,9 @@ impl std::fmt::Display for PreparationOwnerUnavailable {
     }
 }
 impl std::error::Error for PreparationOwnerUnavailable {}
-impl novarocks_execution_contract::failure::FailureProjection for PreparationOwnerUnavailable {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for PreparationOwnerUnavailable {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Invariant,
             crate::failure_reason::WorkerFailureReason::PreparationOwnerUnavailable.reason(),
@@ -401,7 +399,7 @@ impl<'a> PreparationControlLoan<'a> {
                     admission,
                     view.identity,
                     owner,
-                    novarocks_execution_contract::TaskFailurePhase::Preparation,
+                    novarocks_execution_types::TaskFailurePhase::Preparation,
                 )
                 .ok()
             });
@@ -432,7 +430,7 @@ impl<'a> PreparationControlLoan<'a> {
 
 /// Pure preparation facts and the exact runtime owner created alongside them.
 /// The participation's creation transaction takes the optional root atomically;
-/// transport handles never enter the shared execution-contract vocabulary.
+/// transport handles never enter the shared execution-types vocabulary.
 pub struct PreparedTaskInstallation {
     facts: PreparedTaskFacts,
     root: Option<Arc<RootResultChannel>>,
@@ -451,7 +449,7 @@ impl PreparedTaskInstallation {
         root: Option<Arc<RootResultChannel>>,
     ) -> Result<Self, HostRejection> {
         if root.is_some()
-            && facts.sink_kind() != novarocks_execution_contract::FragmentSinkKind::Result
+            && facts.sink_kind() != novarocks_execution_types::FragmentSinkKind::Result
         {
             return Err(installation_rejection(
                 PreparedInstallationFailure::RootSink,
@@ -546,8 +544,8 @@ impl<'a> SharedFactsRequest<'a> {
 enum PreparedInstallationFailure {
     RootSink,
     RootTask {
-        expected: novarocks_execution_contract::TaskIdentity,
-        actual: novarocks_execution_contract::TaskIdentity,
+        expected: novarocks_execution_types::TaskIdentity,
+        actual: novarocks_execution_types::TaskIdentity,
     },
 }
 impl fmt::Display for PreparedInstallationFailure {
@@ -562,10 +560,10 @@ impl fmt::Display for PreparedInstallationFailure {
     }
 }
 impl std::error::Error for PreparedInstallationFailure {}
-impl novarocks_execution_contract::failure::FailureProjection for PreparedInstallationFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for PreparedInstallationFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         FailureFact::new(
             FailureClass::Invariant,
             match self {
@@ -600,10 +598,10 @@ impl fmt::Display for TestUpdateConsumptionFailure {
 #[cfg(novarocks_dev_controls)]
 impl std::error::Error for TestUpdateConsumptionFailure {}
 #[cfg(novarocks_dev_controls)]
-impl novarocks_execution_contract::failure::FailureProjection for TestUpdateConsumptionFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for TestUpdateConsumptionFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         FailureFact::new(
             FailureClass::Invariant,
             match self {
@@ -621,7 +619,7 @@ impl novarocks_execution_contract::failure::FailureProjection for TestUpdateCons
 pub struct HostRejection {
     response_category: TaskFailureCategory,
     detail: SafeDetail,
-    fact: novarocks_execution_contract::failure::FailureFact,
+    fact: novarocks_execution_types::failure::FailureFact,
     source: novarocks_execution::runtime::task::ExecutionFailure,
     closed_queue: bool,
 }
@@ -629,7 +627,7 @@ impl HostRejection {
     pub fn from_domain<E>(category: TaskFailureCategory, source: E) -> Self
     where
         E: std::error::Error
-            + novarocks_execution_contract::failure::FailureProjection
+            + novarocks_execution_types::failure::FailureProjection
             + Send
             + Sync
             + 'static,
@@ -662,7 +660,7 @@ impl HostRejection {
     ) -> Self
     where
         E: std::error::Error
-            + novarocks_execution_contract::failure::FailureProjection
+            + novarocks_execution_types::failure::FailureProjection
             + Send
             + Sync
             + 'static,
@@ -680,7 +678,7 @@ impl HostRejection {
     pub fn from_closed_queue<E>(category: TaskFailureCategory, source: E) -> Self
     where
         E: std::error::Error
-            + novarocks_execution_contract::failure::FailureProjection
+            + novarocks_execution_types::failure::FailureProjection
             + Send
             + Sync
             + 'static,
@@ -702,8 +700,8 @@ impl HostRejection {
     /// Freeze this port's neutral facts before source transfer or foreign cleanup.
     pub fn operation_failure(
         &self,
-    ) -> novarocks_execution_contract::operation::OperationDomainFailure {
-        novarocks_execution_contract::operation::OperationDomainFailure::new(
+    ) -> novarocks_execution_types::operation::OperationDomainFailure {
+        novarocks_execution_types::operation::OperationDomainFailure::new(
             self.fact,
             self.detail.clone(),
         )
@@ -724,8 +722,8 @@ impl std::error::Error for HostRejection {
         Some(&self.source)
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for HostRejection {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for HostRejection {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         self.fact
     }
 }
@@ -736,13 +734,13 @@ impl novarocks_execution_contract::failure::FailureProjection for HostRejection 
 #[derive(Clone)]
 pub struct FrozenCodecContent {
     domain_tag: &'static [u8],
-    fingerprint: novarocks_execution_contract::ContentFingerprint,
+    fingerprint: novarocks_execution_types::ContentFingerprint,
     bytes: Arc<[u8]>,
 }
 impl FrozenCodecContent {
     pub fn new(
         domain_tag: &'static [u8],
-        fingerprint: novarocks_execution_contract::ContentFingerprint,
+        fingerprint: novarocks_execution_types::ContentFingerprint,
         bytes: Arc<[u8]>,
     ) -> Self {
         Self {
@@ -754,7 +752,7 @@ impl FrozenCodecContent {
     pub const fn domain_tag(&self) -> &'static [u8] {
         self.domain_tag
     }
-    pub const fn fingerprint(&self) -> novarocks_execution_contract::ContentFingerprint {
+    pub const fn fingerprint(&self) -> novarocks_execution_types::ContentFingerprint {
         self.fingerprint
     }
     pub fn bytes(&self) -> &[u8] {
@@ -881,7 +879,7 @@ pub trait ParticipationHost: Send + Sync {
     fn advance_shared_domain(
         &self,
         participation: ParticipationRef,
-        domain: &novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate,
+        domain: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection>;
 }
 
@@ -924,7 +922,7 @@ pub trait ParticipationHostInstance: Send + Sync {
 
     fn advance_shared_domain(
         &self,
-        domain: &novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate,
+        domain: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
     ) -> Result<(), HostRejection>;
 }
 
@@ -1035,7 +1033,7 @@ pub trait TaskExecutionHost: Send + Sync {
     #[cfg(novarocks_dev_controls)]
     fn reserve_test_update_consumption(
         &self,
-        _request: &novarocks_execution_contract::UpdateTask,
+        _request: &novarocks_execution_types::UpdateTask,
         _control: novarocks_failpoint::scope::ControlCancellation,
     ) -> Result<Box<dyn TestTaskUpdateConsumptionReservation>, HostRejection> {
         Err(HostRejection::from_domain(
@@ -1057,7 +1055,7 @@ pub trait TaskExecutionHost: Send + Sync {
         &self,
         descriptor: &TaskDescriptor,
         domain: &TaskDomainUpdate,
-        operation: novarocks_execution_contract::TaskOperationId,
+        operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<u64>, HostRejection>;
 }
 
@@ -1073,9 +1071,9 @@ mod tests {
         }
     }
     impl std::error::Error for ClosedQueueFixture {}
-    impl novarocks_execution_contract::failure::FailureProjection for ClosedQueueFixture {
-        fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-            use novarocks_execution_contract::failure::*;
+    impl novarocks_execution_types::failure::FailureProjection for ClosedQueueFixture {
+        fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+            use novarocks_execution_types::failure::*;
             FailureFact::stop_observation(FailureReason::new(
                 domain::WORKER,
                 std::num::NonZeroU16::new(65000).unwrap(),
@@ -1099,7 +1097,7 @@ mod tests {
 #[cfg(test)]
 mod operation_failure_snapshot_tests {
     use super::*;
-    use novarocks_execution_contract::failure::*;
+    use novarocks_execution_types::failure::*;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},

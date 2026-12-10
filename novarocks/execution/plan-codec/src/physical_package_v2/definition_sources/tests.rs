@@ -41,7 +41,7 @@ use arrow::{
 use novarocks_connector_contract as c;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::*;
+use novarocks_scalar_types::*;
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -106,7 +106,7 @@ fn function(
         FunctionId::try_new("fixture/binding-source").unwrap(),
         FunctionOverloadId::try_new("fixture/selected-v1").unwrap(),
         kind,
-        novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(args),
+        novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(args),
         int(),
     )
 }
@@ -306,7 +306,7 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
                     FunctionKind::Scalar,
                     Box::from([FunctionArgumentType::Lambda {
                         parameter_types:
-                            novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                            novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                                 Box::from([dictionary(), int()]),
                             ),
                         result_type: int(),
@@ -342,7 +342,7 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
         BTreeMap::from([(
             scalar,
             request(Box::from([p::StaticFunctionArgument::Lambda {
-                parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                     Box::from([dictionary(), int()]),
                 ),
                 result_type: int(),
@@ -454,8 +454,8 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
                 function: p::BoundTableFunction::from_exact_signature(
                     FunctionId::try_new("fixture/table-source").unwrap(),
                     FunctionOverloadId::try_new("fixture/table-v1").unwrap(),
-                    novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::default()),
-                    novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(Box::from([
+                    novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::default()),
+                    novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(Box::from([
                         int(),
                         dictionary(),
                     ])),
@@ -548,11 +548,11 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
     pools
         .insert(
             p::ConstantPoolId::new(u32::MAX),
-            novarocks_constant_contract::ConstantPool::try_new(
+            novarocks_constant_types::ConstantPool::try_new(
                 Arc::new(Field::new("body", DataType::Int64, false)),
                 int(),
                 Int64Array::from(vec![42]).to_data(),
-                novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+                novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
                 CompilePhase::Validate,
                 &Setup,
             )
@@ -622,7 +622,7 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
             FunctionId::try_new("fixture/original-cv").unwrap(),
             FunctionOverloadId::try_new("fixture/value-v1").unwrap(),
             FunctionKind::Scalar,
-            novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::from([
+            novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(nullable.clone()),
             ])),
             int(),
@@ -738,8 +738,8 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
         .with_calls_observed(vec![], &Setup)
         .unwrap();
     let mut pools = p::ConstantPools::empty();
-    let policy = novarocks_constant_contract::ConstantValidation::INPUT_DERIVED;
-    let pool = novarocks_constant_contract::ConstantPool::try_new(
+    let policy = novarocks_constant_types::ConstantValidation::INPUT_DERIVED;
+    let pool = novarocks_constant_types::ConstantPool::try_new(
         Arc::new(Field::new("original\0pool", DataType::Int64, true)),
         nullable,
         Int64Array::from(vec![Some(42), None]).to_data(),
@@ -805,11 +805,11 @@ pub(in crate::physical_package_v2) fn values_package(
     rows: usize,
     columns: usize,
 ) -> p::FragmentPackage {
-    let pool = novarocks_constant_contract::ConstantPool::try_new(
+    let pool = novarocks_constant_types::ConstantPool::try_new(
         Arc::new(Field::new("cells", DataType::Int64, false)),
         int(),
         Int64Array::from_iter_values(0..16).to_data(),
-        novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+        novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
         CompilePhase::Validate,
         &Setup,
     )
@@ -2218,7 +2218,7 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
                 Arc::new(doc_type.try_to_field("document").unwrap()),
                 doc_type.clone(),
                 arrow::array::StringViewArray::from(vec!["{}"]).to_data(),
-                novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+                novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
                 CompilePhase::Validate,
                 &Setup,
             )
@@ -2237,7 +2237,7 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
                 Arc::new(Field::new("path only", DataType::Int64, false)),
                 int(),
                 Int64Array::from_iter_values([41, 42]).to_data(),
-                novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+                novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
                 CompilePhase::Validate,
                 &Setup,
             )

@@ -28,7 +28,7 @@ use bytes::Bytes;
 use h2::{RecvStream, SendStream, client};
 use http::{HeaderValue, Request, header};
 use novarocks_cluster_harness::RpcTrustFixtureMode;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskIdentity,
     root_result::{RootReadOutcome, RootResultRead, RootResultReply},
 };
@@ -355,8 +355,9 @@ impl HeldRootResponse {
         // As in the existing strict root probe, retain the advertised host
         // identity but connect the exact original runtime BE listener. An
         // advertised proxy port is not an actual listener identity.
-        let endpoint = novarocks_types::RpcEndpoint::from_host_port(advertised.host(), port)
-            .map_err(anyhow::Error::msg)?;
+        let endpoint =
+            novarocks_cluster_types::RpcEndpoint::from_host_port(advertised.host(), port)
+                .map_err(anyhow::Error::msg)?;
         let connector = handle.rpc_probe_connector(endpoint, mode)?;
         let mut authorization_request = tonic::Request::new(());
         handle

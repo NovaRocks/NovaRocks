@@ -102,7 +102,7 @@ impl CatalogResolutionError {
             .unwrap_or_else(|| novarocks_failure_types::SharedFailureCause::new(error.clone()));
         let original_provider = Some(Box::new((error.clone(), original_source.clone())));
         let error = if let Some(source) = source {
-            match source.downcast_ref::<novarocks_type_contract::CompileControlError>() {
+            match source.downcast_ref::<novarocks_scalar_types::CompileControlError>() {
                 Some(control) => SqlCompileError::from(control.clone()),
                 None => SqlCompileError::CompilationSource(source),
             }
@@ -223,8 +223,8 @@ pub struct ConnectorQueryTableMaterialization {
     /// remains request-local so CREATE can ask the provider for opaque source
     /// field identities without resolving a newer generation.
     pub source_metadata: novarocks_spi::connector::ConnectorTableMetadata,
-    pub columns: Vec<novarocks_types::schema::ColumnDef>,
-    pub row_lineage_metadata_columns: Vec<novarocks_types::schema::ColumnDef>,
+    pub columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
+    pub row_lineage_metadata_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub read_table: novarocks_spi::connector::ConnectorTableHandle,
     pub read_schema: arrow::datatypes::SchemaRef,
     pub read_selector: novarocks_spi::connector::ConnectorReadSelector,
@@ -540,10 +540,10 @@ mod typed_resolution_tests {
 
     #[test]
     fn catalog_memo_preserves_original_controls_and_domain_causes() {
-        use novarocks_sql::compiler::SqlCompileError;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
+        use novarocks_sql::compiler::SqlCompileError;
         for control in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,

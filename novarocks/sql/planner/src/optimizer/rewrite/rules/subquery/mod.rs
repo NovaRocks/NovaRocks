@@ -131,7 +131,7 @@ mod tests {
                         qualifier: None,
                         column: "sq".to_string(),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -139,7 +139,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: ColumnId(5),
                     name: "sq".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -165,7 +165,7 @@ mod tests {
                 kind: ApplyKind::Exists { negated: false },
                 subquery_expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Bool(true)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -173,7 +173,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: ColumnId(6),
                     name: "exists".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -197,7 +197,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -210,7 +210,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -225,7 +225,7 @@ mod tests {
                 output_column: OutputColumn {
                     column_id: ColumnId(10),
                     name: "in_result".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Boolean,
                         false,
                     ),
@@ -275,7 +275,7 @@ mod tests {
         inner.columns.push(OutputColumn {
             column_id: ColumnId(5),
             name: "sq".into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             is_internal: false,
         });
         let expr = to_opt_expr(&plan, &mut ctx);

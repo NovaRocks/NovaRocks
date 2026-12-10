@@ -22,8 +22,8 @@ use crate::analyze_error::AnalyzeErrorKind;
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
 use crate::compiler::SqlCompileControl;
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql_parser::{Span, ast, build};
-use novarocks_type_contract::FunctionValueType;
 
 struct NoTables;
 impl PlannerTableProvider for NoTables {
@@ -142,7 +142,7 @@ fn case_clauses_keep_original_order_bindings_and_full_branch_declarations() {
             let ExprKind::Cast {
                 expr,
                 target,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 cast_mode: None,
             } = &actual.kind
             else {
@@ -249,7 +249,7 @@ fn partial_case_unique_and_invalid_exists_fail_before_inputs_and_table_lookup() 
 
 #[test]
 fn cast_safe_syntax_distinguishes_conversion_modes_and_preserves_display_contract() {
-    use novarocks_type_contract::TrinoCastMode;
+    use novarocks_scalar_types::TrinoCastMode;
 
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);
@@ -325,7 +325,7 @@ fn array_item_borrow_retains_original_constant_ordinal_through_coercion() {
     use crate::compiler::materialized_values::MaterializedSourceBorrow;
     use arrow::array::{Array, Int32Array};
     use novarocks_functions::ConstantPool;
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     use std::sync::Arc;
     let control = SqlCompileControl::unbounded();
     let field = Arc::new(arrow::datatypes::Field::new(
@@ -388,7 +388,7 @@ fn case_result_cast_path_preserves_original_constant_ordinal() {
     };
     use arrow::array::{Array, Int32Array};
     use novarocks_functions::ConstantPool;
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     use std::sync::Arc;
     let control = SqlCompileControl::unbounded();
     let field = Arc::new(arrow::datatypes::Field::new(
@@ -460,7 +460,7 @@ fn case_result_cast_path_preserves_original_constant_ordinal() {
     let ExprKind::Cast {
         expr,
         target,
-        cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+        cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
         ..
     } = &original_conversion.kind
     else {

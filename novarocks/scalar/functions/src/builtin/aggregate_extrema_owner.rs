@@ -27,7 +27,7 @@ use super::{
 use crate::kernel_control::{compile_failure, internal, invalid};
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -291,7 +291,7 @@ impl AggregateSignatureResolver for ExtremaOwner {
     fn state_argument_contract(
         &self,
         selected_overload: &crate::AggregateOverloadIdentity,
-    ) -> Result<novarocks_type_contract::AggregateStateArgumentContract, FunctionResolutionError>
+    ) -> Result<novarocks_scalar_types::AggregateStateArgumentContract, FunctionResolutionError>
     {
         self.resolver.state_argument_contract(selected_overload)
     }
@@ -576,12 +576,12 @@ impl ExtremaOwner {
                     || source.value_type().kind() == intermediate.value_type().kind());
             work.step().map_err(compile_failure)?;
             if !exact
-                || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+                || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                     source.data_type(),
                     final_type.data_type(),
                     || work.step().map_err(compile_failure),
                 )?
-                || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+                || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
                     state_carrier,
                     intermediate.data_type(),
                     || work.step().map_err(compile_failure),

@@ -93,7 +93,7 @@ fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_
     );
     assert_eq!(
         prepared.contract().effects().instance_state,
-        novarocks_type_contract::FunctionInstanceState::ScalarInstance
+        novarocks_scalar_types::FunctionInstanceState::ScalarInstance
     );
     let mut repeated = mapped::MappedValues::new(&DataType::Int64, 1, 3, None).unwrap();
     let bound = repeated

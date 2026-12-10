@@ -74,7 +74,7 @@ fn unsupported_relations_keep_their_typed_unsupported_fact() {
 fn connector_projection_keeps_the_original_typed_cause() {
     use novarocks_failure_types::FailureProjection;
     let original =
-        ConnectorError::compile_interruption(novarocks_type_contract::CompileControlError::Source(
+        ConnectorError::compile_interruption(novarocks_scalar_types::CompileControlError::Source(
             novarocks_failure_types::SharedFailureCause::new(WorkError::Capacity(
                 "original read capacity",
             )),

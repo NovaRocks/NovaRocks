@@ -33,9 +33,9 @@ impl LedgerReleaseWake {
     /// Reuse the locked Rust allocation-layout author for the same payload.
     pub(crate) fn allocation_layout() -> Result<
         std::alloc::Layout,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        novarocks_type_contract::owned_resources::layout::arc_layout(
+        novarocks_scalar_types::owned_resources::layout::arc_layout(
             std::alloc::Layout::new::<Self>(),
         )
     }

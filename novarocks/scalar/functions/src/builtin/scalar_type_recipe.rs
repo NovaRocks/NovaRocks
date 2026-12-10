@@ -20,7 +20,7 @@ use super::scalar_construction::{Failure, ScalarConstruction, pure_value};
 use super::signature::{Bindings, TypeSpec, realize};
 use crate::{FunctionBindingError, FunctionValueType};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     BorrowedTypedValueBinding, CharacterKind, CharacterType, CompileCheckpoints, ValueKind,
     ValueLogicalType, ValueTypeError,
 };
@@ -227,7 +227,7 @@ impl<'a> ScalarTypeRecipe<'a> {
         if actual.value_type().kind() != &kind {
             return Ok(false);
         }
-        novarocks_type_contract::arrow_data_types_exact_observed::<crate::KernelFailure>(
+        novarocks_scalar_types::arrow_data_types_exact_observed::<crate::KernelFailure>(
             actual.data_type(),
             carrier,
             || work.step().map_err(crate::kernel_control::compile_failure),

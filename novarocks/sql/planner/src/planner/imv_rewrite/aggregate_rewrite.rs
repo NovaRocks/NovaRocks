@@ -48,7 +48,7 @@ use crate::planner::table::sql_mv_target_state_scan;
 use crate::planner::table::{
     SqlMvTargetStatePartitionConstraint, SqlMvTargetStateRowFilter, TableDef,
 };
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 pub(crate) struct RewriteAggregateStateRule;
 
@@ -225,7 +225,7 @@ pub(crate) fn build_aggregate_state_merge(
                 None => allocate_imv_column(
                     ctx,
                     ImvActionColumn::NAME,
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
                 )
                 .map_err(SqlCompileError::from)?,
             }
@@ -251,7 +251,7 @@ pub(crate) fn build_aggregate_state_merge(
 }
 
 fn target_state_old_scan(
-    target: &novarocks_types::naming::TableIdentity,
+    target: &novarocks_catalog_types::naming::TableIdentity,
     target_columns: Vec<ColumnDef>,
     group_key_names: &[String],
     aggregate_state_names: &[String],
@@ -485,7 +485,7 @@ fn build_relational_aggregate_change_stream(
             join_type: JoinKind::LeftOuter,
             condition: Some(selected_scalar_operator(
                 ctx,
-                novarocks_type_contract::OperatorFunction::Equal,
+                novarocks_scalar_types::OperatorFunction::Equal,
                 vec![column_ref(&delta_row_id), column_ref(&old_row_id)],
             )?),
         }),
@@ -523,7 +523,7 @@ fn build_relational_aggregate_change_stream(
                 expr: novarocks_sql_parser::ast::AstBox::new(column_ref(old_row_id_join)),
                 negated: true,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         },
     );
     let state_all_zero_args = vec![merged_count];
@@ -544,13 +544,13 @@ fn build_relational_aggregate_change_stream(
             distinct: false,
             binding: state_all_zero_binding,
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
     };
     let insert_predicate = bool_and(
         branch_marker_eq(ctx, branch_marker, CHANGE_BRANCH_INSERT)?,
         selected_scalar_operator(
             ctx,
-            novarocks_type_contract::OperatorFunction::BooleanNot,
+            novarocks_scalar_types::OperatorFunction::BooleanNot,
             vec![zero_state],
         )?,
     );
@@ -583,7 +583,7 @@ fn change_branch_column(ctx: &RewriteContext) -> Result<OutputColumn, String> {
     allocate_imv_output_column(
         ctx,
         "__imv_change_branch",
-        novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         true,
     )
 }
@@ -604,7 +604,7 @@ fn change_branch_values(column: OutputColumn) -> LogicalPlanNode {
 
 fn selected_scalar_operator(
     ctx: &RewriteContext,
-    operator: novarocks_type_contract::OperatorFunction,
+    operator: novarocks_scalar_types::OperatorFunction,
     operands: Vec<TypedExpr>,
 ) -> Result<TypedExpr, SqlCompileError> {
     let binding = crate::binding::SqlFunctionBinding::resolve_operator_for_plan(
@@ -628,7 +628,7 @@ fn branch_marker_eq(
 ) -> Result<TypedExpr, SqlCompileError> {
     selected_scalar_operator(
         ctx,
-        novarocks_type_contract::OperatorFunction::Equal,
+        novarocks_scalar_types::OperatorFunction::Equal,
         vec![column_ref(branch_marker), tinyint_literal(branch)],
     )
 }
@@ -636,7 +636,7 @@ fn branch_marker_eq(
 fn tinyint_literal(value: i8) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Int(i64::from(value))),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
     }
 }
 
@@ -647,7 +647,7 @@ fn bool_and(left: TypedExpr, right: TypedExpr) -> TypedExpr {
             op: crate::common::BooleanOp::And,
             right: novarocks_sql_parser::ast::AstBox::new(right),
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
     }
 }
 
@@ -658,7 +658,7 @@ fn bool_or(left: TypedExpr, right: TypedExpr) -> TypedExpr {
             op: crate::common::BooleanOp::Or,
             right: novarocks_sql_parser::ast::AstBox::new(right),
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
     }
 }
 
@@ -685,7 +685,7 @@ fn delta_state_with_row_id(
     let row_id_column_id = allocate_imv_column(
         ctx,
         &row_id_name,
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
     )?;
     let mut items = Vec::with_capacity(delta_outputs.len() + 1);
     let row_id_binding = crate::binding::SqlFunctionBinding::resolve_for_plan(
@@ -706,7 +706,7 @@ fn delta_state_with_row_id(
                 args: (row_id_args).into(),
                 distinct: false,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         },
         output_name: row_id_name,
         output_column_id: row_id_column_id,
@@ -763,7 +763,7 @@ fn merged_state_expr(
                     distinct: false,
                     binding,
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Binary,
                     state_column.state_role == SqlImvAggregateStateRole::Single
                         && state_column.value_type.nullable(),
@@ -776,7 +776,7 @@ fn merged_state_expr(
             let previous = coalesce_retraction_count(ctx, old.clone())?;
             let sum = selected_scalar_operator(
                 ctx,
-                novarocks_type_contract::OperatorFunction::Add,
+                novarocks_scalar_types::OperatorFunction::Add,
                 vec![previous, delta.clone()],
             )?;
             let result = state_column
@@ -799,7 +799,7 @@ fn merged_state_expr(
                                 expr: novarocks_sql_parser::ast::AstBox::new(old),
                                 negated: false,
                             },
-                            value_type: novarocks_type_contract::FunctionValueType::new(
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
                                 DataType::Boolean,
                                 false,
                             ),
@@ -847,7 +847,7 @@ fn aggregate_change_stream_project(
                     &delete_branch,
                     tinyint_literal(ImvActionColumn::DELETE_VALUE),
                     tinyint_literal(ImvActionColumn::INSERT_VALUE),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
                 ),
                 output_name: output.name.clone(),
                 output_column_id: output.column_id,
@@ -862,7 +862,7 @@ fn aggregate_change_stream_project(
             items.push(ProjectItem {
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(scope.branch_id as i64)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int32,
                         false,
                     ),
@@ -1004,9 +1004,9 @@ fn aggregate_insert_expr_for_output(
         if !result.same_physical_binding_ignoring_root_nullability_observed(
             &visible.value_type,
             || {
-                novarocks_type_contract::PureCompileControl::checkpoint(
+                novarocks_scalar_types::PureCompileControl::checkpoint(
                     &ctx.control_view(),
-                    novarocks_type_contract::CompilePhase::Validate,
+                    novarocks_scalar_types::CompilePhase::Validate,
                     1,
                 )
                 .map_err(crate::compiler::SqlCompileError::from)
@@ -1057,7 +1057,7 @@ fn aggregate_insert_expr_for_output(
     .into())
 }
 
-fn typed_null(mut value_type: novarocks_type_contract::FunctionValueType) -> TypedExpr {
+fn typed_null(mut value_type: novarocks_scalar_types::FunctionValueType) -> TypedExpr {
     value_type = value_type
         .with_nullable(true)
         .expect("validated root NULL contract");
@@ -1081,7 +1081,7 @@ fn branch_case_expr(
     delete_branch: &TypedExpr,
     delete_expr: TypedExpr,
     insert_expr: TypedExpr,
-    value_type: novarocks_type_contract::FunctionValueType,
+    value_type: novarocks_scalar_types::FunctionValueType,
 ) -> TypedExpr {
     let delete_expr = branch_case_arm_expr(delete_expr, &value_type);
     let insert_expr = branch_case_arm_expr(insert_expr, &value_type);
@@ -1098,7 +1098,7 @@ fn branch_case_expr(
 
 fn branch_case_arm_expr(
     expr: TypedExpr,
-    target: &novarocks_type_contract::FunctionValueType,
+    target: &novarocks_scalar_types::FunctionValueType,
 ) -> TypedExpr {
     if !branch_case_requires_runtime_cast(target.data_type())
         && expr
@@ -1116,7 +1116,7 @@ fn branch_case_arm_expr(
             cast_mode: None,
             expr: novarocks_sql_parser::ast::AstBox::new(expr),
             target: target.data_type().clone(),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         },
         value_type: (target.clone())
             .with_nullable(nullable)
@@ -1143,7 +1143,7 @@ fn aggregate_change_stream_output_columns(
     columns.push(allocate_imv_output_column(
         ctx,
         &layout.row_id_column_name,
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         true,
     )?);
     for column in &layout.visible_columns {
@@ -1166,7 +1166,7 @@ fn aggregate_change_stream_output_columns(
         columns.push(allocate_imv_output_column(
             ctx,
             &scope.branch_id_column_name,
-            novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
             true,
         )?);
     }
@@ -1179,25 +1179,25 @@ fn aggregate_change_stream_output_columns(
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_ROW_ID_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         true,
     )?);
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_LAST_UPDATED_SEQ_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         true,
     )?);
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_FILE_PATH_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
         true,
     )?);
     columns.push(allocate_imv_output_column(
         ctx,
         crate::common::ICEBERG_ROW_POS_COL,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         true,
     )?);
     for field in super::position_metadata::target_file_metadata_columns(ctx) {
@@ -1211,7 +1211,7 @@ fn aggregate_change_stream_output_columns(
     columns.push(allocate_imv_output_column(
         ctx,
         ImvActionColumn::NAME,
-        novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         true,
     )?);
     Ok(columns)
@@ -1373,7 +1373,7 @@ fn visible_state_function(
 fn visible_state_args(
     state_column: &crate::compiler::mv_rewrite::SqlImvAggregateStateColumn,
     merged_state: TypedExpr,
-    visible_type: &novarocks_type_contract::FunctionValueType,
+    visible_type: &novarocks_scalar_types::FunctionValueType,
 ) -> Result<Vec<TypedExpr>, String> {
     use crate::mv_refresh::AggregateFunctionKind;
 
@@ -1444,7 +1444,7 @@ fn visible_avg_state_args(
 fn int64_literal(value: i64) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Int(value)),
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
     }
 }
 
@@ -1463,7 +1463,7 @@ fn branch_scope_predicate(
     };
     selected_scalar_operator(
         ctx,
-        novarocks_type_contract::OperatorFunction::Equal,
+        novarocks_scalar_types::OperatorFunction::Equal,
         vec![column_ref(branch_column), branch],
     )
 }
@@ -1540,9 +1540,9 @@ fn is_unpartitioned_target_contract(
 
 fn group_key_names(
     aggregate: &LogicalAggregateNode,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let result = (|| {
         let mut aggregate_ids = HashSet::new();
@@ -2343,12 +2343,12 @@ fn signed_aggregate_child_output<'a>(
 
 fn state_shaped_state_value_type(
     state_column: &crate::compiler::mv_rewrite::SqlImvAggregateStateColumn,
-) -> novarocks_type_contract::FunctionValueType {
+) -> novarocks_scalar_types::FunctionValueType {
     match state_column.state_role {
         crate::compiler::mv_rewrite::SqlImvAggregateStateRole::Single
         | crate::compiler::mv_rewrite::SqlImvAggregateStateRole::AvgSum
         | crate::compiler::mv_rewrite::SqlImvAggregateStateRole::AvgCount => {
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 DataType::Binary,
                 state_column.value_type.nullable(),
             )
@@ -2362,9 +2362,9 @@ fn state_shaped_state_value_type(
 fn retraction_count_aggregate_call(
     action_column: ColumnId,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<AggregateCall, crate::compiler::SqlCompileError> {
     let args = vec![TypedExpr {
         kind: ExprKind::ColumnRef {
@@ -2372,7 +2372,7 @@ fn retraction_count_aggregate_call(
             qualifier: None,
             column: ImvActionColumn::NAME.to_string(),
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
     }];
     let resolved = crate::functions::resolve_sql_aggregate_binding(
         function_catalog,
@@ -2417,7 +2417,7 @@ fn signed_aggregate_call(
     action_column: ColumnId,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<AggregateCall, crate::compiler::SqlCompileError> {
     let signed_name = match state_column.state_role {
         SqlImvAggregateStateRole::AvgSum => "sum_state_signed",
@@ -2480,7 +2480,7 @@ fn signed_value_arg(call: &AggregateCall) -> Result<TypedExpr, String> {
     match call.source.arguments() {
         [] if call.name.eq_ignore_ascii_case("count") => Ok(TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(1)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }),
         [arg] => Ok(arg.clone()),
         [] => Err(format!(
@@ -2498,9 +2498,9 @@ fn signed_state_input(
     value: TypedExpr,
     action_column: ColumnId,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<TypedExpr, crate::compiler::SqlCompileError> {
     let args = vec![
         value,
@@ -2510,7 +2510,7 @@ fn signed_state_input(
                 qualifier: None,
                 column: ImvActionColumn::NAME.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
         },
     ];
     let function = novarocks_functions::FunctionId::try_new("builtin.scalar/row/v1")
@@ -2518,9 +2518,9 @@ fn signed_state_input(
     let overload =
         novarocks_functions::FunctionOverloadId::try_new("builtin.scalar/row/dynamic-v1")
             .expect("frozen IVM row constructor overload");
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
     )?;
     let target = novarocks_expression::typing::row_constructor_result(
         [Some("value"), Some("change_op")]
@@ -2597,7 +2597,7 @@ mod tests {
     use crate::planner::optimizer_bridge::logical::{to_logical_plan, to_optimizer_expr};
     use crate::planner::payload::{AggregateCall, PlanScanNode};
     use crate::planner::table::{ScanSource, TableDef};
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     #[test]
     fn signed_state_function_maps_supported_aggregates() {
@@ -2775,10 +2775,7 @@ mod tests {
         ] {
             let state_column = crate::compiler::mv_rewrite::SqlImvAggregateStateColumn {
                 name: "avg_component".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Binary,
-                    false,
-                ),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false),
                 visible_source_index: 0,
                 aggregate_index: 0,
                 function: AggregateFunctionKind::Avg,
@@ -2788,7 +2785,7 @@ mod tests {
             let old = OutputColumn {
                 column_id: ColumnId::new_for_test(10),
                 name: state_column.name.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
 
                 is_internal: true,
             };
@@ -2834,14 +2831,14 @@ mod tests {
             visible_columns: vec![
                 crate::compiler::mv_rewrite::SqlImvAggregateVisibleColumn {
                     name: "k".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         false,
                     ),
                 },
                 crate::compiler::mv_rewrite::SqlImvAggregateVisibleColumn {
                     name: "a".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Decimal128(38, 10),
                         true,
                     ),
@@ -2850,7 +2847,7 @@ mod tests {
             state_columns: vec![
                 crate::compiler::mv_rewrite::SqlImvAggregateStateColumn {
                     name: "a__state_avg_sum".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Binary,
                         false,
                     ),
@@ -2862,7 +2859,7 @@ mod tests {
                 },
                 crate::compiler::mv_rewrite::SqlImvAggregateStateColumn {
                     name: "a__state_avg_count".to_string(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Binary,
                         false,
                     ),
@@ -2894,7 +2891,7 @@ mod tests {
                 qualifier: None,
                 column: state_column.name.clone(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Binary, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false),
         };
 
         let count_state = TypedExpr {
@@ -2903,7 +2900,7 @@ mod tests {
                 qualifier: None,
                 column: "a__state_avg_count".to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Binary, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Binary, false),
         };
 
         let args = visible_avg_state_args(state_column, sum_state, count_state, &layout)
@@ -2934,7 +2931,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -2969,7 +2966,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -2979,7 +2976,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(2),
                         name: "v".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -3003,7 +3000,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -3018,7 +3015,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -3028,7 +3025,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(3),
                         name: "s".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -3050,7 +3047,7 @@ mod tests {
                 aggregates: vec![AggregateCall {
                     name: "sum".to_string(),
                     distinct: false,
-                    result_type: novarocks_type_contract::FunctionValueType::new(
+                    result_type: novarocks_scalar_types::FunctionValueType::new(
                         DataType::Int64,
                         true,
                     ),
@@ -3065,7 +3062,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(3),
                         name: "s".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -3075,7 +3072,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -3098,7 +3095,7 @@ mod tests {
         node.aggregates.push(AggregateCall {
             name: "count".to_string(),
             distinct: false,
-            result_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             output_column_id: ColumnId::new_for_test(4),
             source: crate::binding::AggregateArgumentSource::uncertified(
                 Vec::new(),
@@ -3109,7 +3106,7 @@ mod tests {
         node.output_columns.push(OutputColumn {
             column_id: ColumnId::new_for_test(4),
             name: "c".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: false,
         });
@@ -3269,7 +3266,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(1),
                         name: "k".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             false,
                         ),
@@ -3279,7 +3276,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId::new_for_test(2),
                         name: "v".to_string(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int64,
                             true,
                         ),
@@ -3573,7 +3570,7 @@ mod tests {
         let Some(target) = binding.result_constraint() else {
             panic!("signed input has its original ROW declaration");
         };
-        let novarocks_type_contract::ValueKind::Struct(fields) = target.value_type().kind() else {
+        let novarocks_scalar_types::ValueKind::Struct(fields) = target.value_type().kind() else {
             panic!("signed input target is ROW");
         };
         assert_eq!(fields[0].row_name(), Some("value"));
@@ -4076,7 +4073,7 @@ mod tests {
         let branch_output =
             find_output_column_by_name(old_scan.columns.as_slice(), "__branch_id__")
                 .expect("branch id output column");
-        let Some((novarocks_type_contract::OperatorFunction::Equal, [left, _])) =
+        let Some((novarocks_scalar_types::OperatorFunction::Equal, [left, _])) =
             crate::common::binary_operator::typed_operands(&filter.predicate)
         else {
             panic!("expected branch equality predicate");
@@ -4343,7 +4340,7 @@ mod tests {
     }
 
     fn materialized_group_key(value: i64) -> TypedExpr {
-        let value_type = novarocks_type_contract::FunctionValueType::new(DataType::Int64, false);
+        let value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
         let value = novarocks_functions::ConstantValue::from_i64(
             std::sync::Arc::new(arrow::datatypes::Field::new(
                 "literal",
@@ -4353,7 +4350,7 @@ mod tests {
             value_type.clone(),
             value,
             crate::constant::test_constant_policy(),
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
@@ -4440,7 +4437,7 @@ mod tests {
 
     #[test]
     fn materialized_group_output_mapping_observes_real_loops_and_all_typed_failure_tails() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Control {
             trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
             refuse: Option<usize>,

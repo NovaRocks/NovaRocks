@@ -16,6 +16,7 @@
 // under the License.
 
 use anyhow::{Result, anyhow};
+use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_boolean;
 use novarocks_iceberg::catalog_config::declarations::{OAUTH_EXCHANGE, OAUTH_REFRESH, REST_URI};
 use novarocks_iceberg::catalog_config::{
@@ -27,7 +28,6 @@ use novarocks_iceberg::catalog_config::{
     REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, prepare_hms_deployment_configuration,
     prepare_role_rest_deployment_configuration,
 };
-use novarocks_types::ClusterRole;
 
 use super::IcebergRoleInputs;
 

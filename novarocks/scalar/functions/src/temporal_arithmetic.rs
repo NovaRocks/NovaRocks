@@ -17,7 +17,7 @@
 
 //! Exact interval and datetime arithmetic after selected binding.
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     IntervalField, IntervalQualifier, OperatorFunction, PICOS_PER_DAY, PICOS_PER_MICROSECOND,
     PICOS_PER_MINUTE, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
 };

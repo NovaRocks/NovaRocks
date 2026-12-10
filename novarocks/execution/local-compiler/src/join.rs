@@ -51,6 +51,7 @@ use crate::{
     lowering::FragmentCompileError,
 };
 
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     DiagnosticSourceNodeId, FilterConsumerAtJoinKey, FilterProducerAtExpr, JoinDistributionMode,
     JoinType, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, MetricAggregation,
@@ -63,11 +64,10 @@ use novarocks_physical_plan::{
     JsonJoinKeySource, NestLoopJoinDistribution, NodeId, NodeKind, PhysicalNode, RowMultiplicity,
     ValueId, ValueOrigin, expression_value, json_join_key_source,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, JoinKeyMatch,
     PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The local join family and kind after orientation normalization.
@@ -446,7 +446,7 @@ pub(crate) fn shape_join_with_creation<H>(
     node: &PhysicalNode,
     ports: &BTreeMap<NodeId, BTreeMap<ValueId, usize>>,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<JoinShape, crate::FragmentCreationError<H>> {
     let orientation = orient_join(node)?;
     let probe = node.inputs[orientation.probe_input];
@@ -746,7 +746,7 @@ pub(crate) struct JoinInput<'a> {
 )]
 pub(crate) fn lower_join_with_creation<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &FragmentPackage,
     node: &PhysicalNode,
@@ -757,7 +757,7 @@ pub(crate) fn lower_join_with_creation<
     expression_units: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
     policy: novarocks_functions::ConstantValidation,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
     runtime_filters: Vec<(usize, StaticFilterProducer)>,
     runtime_filter_build_presence: Option<StaticFilterProducer>,
@@ -767,7 +767,7 @@ pub(crate) fn lower_join_with_creation<
         novarocks_local_program::StaticFilterConsumer,
     )>,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredJoin, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = lower_core_with_creation(
@@ -821,7 +821,7 @@ fn named_layout_with_creation<H>(
     slots: &[SlotId],
     labels: bool,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<StaticLayout, crate::FragmentCreationError<H>> {
     // Full result labels are authoritative only when the entire ordered
     // physical output is the result port's, whichever node publishes it.
@@ -906,7 +906,7 @@ fn lowered(
     clippy::too_many_arguments,
     reason = "Mirrors lower_join with the caller's checkpoint scope"
 )]
-fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     node: &PhysicalNode,
     planned: &PlannedJoin,
@@ -916,7 +916,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
     expression_units: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
     policy: novarocks_functions::ConstantValidation,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
     runtime_filters: Vec<(usize, StaticFilterProducer)>,
     runtime_filter_build_presence: Option<StaticFilterProducer>,
@@ -926,7 +926,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
         novarocks_local_program::StaticFilterConsumer,
     )>,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredJoin, crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
     let probe_types = channel_types(package, planned.probe, work)?;
@@ -1067,7 +1067,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
             work.step()?;
             reads.push((
                 *ordinal as usize,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
             ));
         }
         Some(crate::union_flow::compile_reads(

@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{ConnectorSourceFieldFacts, ConnectorSourceInitialDefault, ConnectorSourceSchemaShape};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
 };
 use std::{collections::HashMap, sync::Mutex};
@@ -27,7 +27,7 @@ fn pure() -> ValueTypeStorageLifetime {
 }
 fn fresh_attributes(entries: &[(&str, &str)]) -> (HashMap<String, String>, usize) {
     // This test owns the actual one-reserve map creation and every String backing.
-    let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+    let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
         String,
         String,
     >(entries.len())
@@ -194,7 +194,7 @@ struct Control {
     trace: Mutex<Vec<u32>>,
     stop: Option<(usize, CompileControlError)>,
 }
-impl novarocks_type_contract::PureCompileControl for Control {
+impl novarocks_scalar_types::PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
         assert_eq!(phase, CompilePhase::ProviderValidation);
         assert!(units <= 256);
@@ -341,7 +341,7 @@ fn pure_typed_publication_keeps_complete_semantics_and_every_original_control_pr
 /// These fixture creators retain only finite construction responsibility.
 /// They contain no query/provider service and introduce no FE quota.
 struct CreatorHold(Arc<std::sync::atomic::AtomicUsize>);
-impl novarocks_type_contract::ValueTypeStorageHold for CreatorHold {}
+impl novarocks_scalar_types::ValueTypeStorageHold for CreatorHold {}
 impl Drop for CreatorHold {
     fn drop(&mut self) {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -356,7 +356,7 @@ fn typed_public_creator_first_refusal_keeps_borrowed_host_cause_and_control_pref
         before: AtomicUsize,
         after: AtomicUsize,
     }
-    impl novarocks_type_contract::PureCompileControl for PrefixControl {
+    impl novarocks_scalar_types::PureCompileControl for PrefixControl {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
             assert_eq!(phase, CompilePhase::ProviderValidation);
             assert!(units <= 256);
@@ -388,7 +388,7 @@ fn typed_public_creator_first_refusal_keeps_borrowed_host_cause_and_control_pref
     };
     let mut opaque = |_: usize| Ok::<_, HostRefusal<'_>>(());
     let mut creation =
-        novarocks_type_contract::ValueSchemaCreation::new(pure(), &mut exact, &mut opaque);
+        novarocks_scalar_types::ValueSchemaCreation::new(pure(), &mut exact, &mut opaque);
     let (execution, source, _) = parts(17);
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
     let result = ConnectorReadPublicFacts::try_new_typed_with_creator(
@@ -432,7 +432,7 @@ fn last_typed_public_reference_keeps_created_labels_and_original_schema_independ
         Ok::<_, std::convert::Infallible>(())
     };
     let mut opaque = |_: usize| Ok::<_, std::convert::Infallible>(());
-    let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
         ValueTypeStorageLifetime::held(Arc::new(CreatorHold(created_drops.clone()))),
         &mut exact,
         &mut opaque,
@@ -489,7 +489,7 @@ fn last_typed_public_reference_keeps_created_labels_and_original_schema_independ
 #[test]
 fn source_field_path_keeps_map_entries_at_maximum_logical_depth() {
     use crate::MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH;
-    let depth = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
+    let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
     let mut data_type = DataType::Int64;
     let mut field_path = vec![0];
     for _ in 1..depth {

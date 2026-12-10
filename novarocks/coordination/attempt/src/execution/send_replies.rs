@@ -25,7 +25,7 @@ use crate::{
     input::{AckPayload, OperationObservation, OperationReply, WithdrawalOutcome},
     operation::OperationDispatchResult,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationKind, OperationOutcome, OperationShape, ParticipationRef, ReleaseOutcome,
 };
 
@@ -169,7 +169,7 @@ impl QueryTaskExecution {
 
     pub(crate) fn dispatched_participation(
         &self,
-        operation: novarocks_execution_contract::TaskOperationId,
+        operation: novarocks_execution_types::TaskOperationId,
     ) -> Option<ParticipationRef> {
         match self.operation_targets.get(&operation) {
             Some(OperationTarget::Participation(participation)) => Some(*participation),

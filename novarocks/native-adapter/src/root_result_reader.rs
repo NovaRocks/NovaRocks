@@ -25,10 +25,10 @@ use std::alloc::Layout;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use novarocks_execution_contract::root_result::{
+use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadRefusal, RootResultRead, RootResultReply,
 };
-use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_worker::root_result_channel::{
     RootChannelError, RootDeliveryOwner, RootMetadataReservation,
 };
@@ -194,7 +194,7 @@ impl RpcRootResultReader {
     #[cfg(novarocks_dev_controls)]
     fn observe_read_marker(
         &self,
-        identity: novarocks_execution_contract::task_execution::identity::TaskIdentity,
+        identity: novarocks_execution_types::task_execution::identity::TaskIdentity,
         action: novarocks_failpoint::observation_marker::ObservationAction,
         marker: impl FnOnce() -> Option<String>,
     ) {
@@ -361,7 +361,7 @@ impl RpcRootResultReader {
     ) -> RpcRootReadResponse {
         let deadline = self.control.now().saturating_add(request.max_wait());
         let admitted = match self.control.begin_task_root_read(
-            novarocks_execution_contract::TaskOperationId::new_v7(),
+            novarocks_execution_types::TaskOperationId::new_v7(),
             deadline,
             request,
         ) {
@@ -428,12 +428,12 @@ impl RpcRootResultReader {
                 }
                 TaskRootDrainOutcome::EndPublished { .. }
                 | TaskRootDrainOutcome::AlreadyTerminal {
-                    state: novarocks_execution_contract::TaskState::Finished,
+                    state: novarocks_execution_types::TaskState::Finished,
                 } => {}
                 TaskRootDrainOutcome::AlreadyTerminal { .. }
                 | TaskRootDrainOutcome::AwaitTerminalControl
                 | TaskRootDrainOutcome::Refused(_) => {
-                    reply.outcome = novarocks_execution_contract::root_result::RootReadOutcome::AwaitTerminalControl;
+                    reply.outcome = novarocks_execution_types::root_result::RootReadOutcome::AwaitTerminalControl;
                 }
             }
         }
@@ -461,7 +461,7 @@ impl RpcRootResultReader {
 
 #[cfg(any(test, novarocks_dev_controls))]
 fn root_marker_identity(
-    identity: novarocks_execution_contract::task_execution::identity::TaskIdentity,
+    identity: novarocks_execution_types::task_execution::identity::TaskIdentity,
 ) -> String {
     let execution = identity.query_execution_id();
     format!(
@@ -478,7 +478,7 @@ fn root_marker_identity(
 
 #[cfg(any(test, novarocks_dev_controls))]
 fn root_reply_marker(reply: &RootResultReply) -> Option<String> {
-    use novarocks_execution_contract::root_result::RootReadOutcome;
+    use novarocks_execution_types::root_result::RootReadOutcome;
     let prefix = || root_marker_identity(reply.root_task);
     match &reply.outcome {
         RootReadOutcome::Data(data)
@@ -572,7 +572,7 @@ fn write_root_read_fault(
     request: &RootResultRead,
     reply: &mut RootResultReply,
 ) -> Result<Option<RootReadRefusal>, String> {
-    use novarocks_execution_contract::root_result::RootReadOutcome;
+    use novarocks_execution_types::root_result::RootReadOutcome;
     use novarocks_result_types::{InternalResultDomain, RootOutputKind};
     if request.kind() != RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1)
         || !matches!(request.wanted().map(|sequence| sequence.get()), Some(1 | 2))
@@ -647,9 +647,7 @@ fn write_root_read_fault(
 mod write_prefix_tests {
     use super::*;
     use crate::test_controls::tests::{bind_fixture, controlled, end_fixture, task};
-    use novarocks_execution_contract::root_result::{
-        RootReadOutcome, RootResultData, RootResultEnd,
-    };
+    use novarocks_execution_types::root_result::{RootReadOutcome, RootResultData, RootResultEnd};
     use novarocks_result_types::{InternalResultDomain, RootOutputKind, RootProfileId};
     use std::{num::NonZeroU64, time::Duration};
 
@@ -845,12 +843,11 @@ mod write_prefix_tests {
 mod observation_marker_tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_execution_contract::root_result::{
-        RootReadOutcome, RootResultData, RootResultEnd,
-    };
-    use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::root_result::{RootReadOutcome, RootResultData, RootResultEnd};
+    use novarocks_execution_types::task_execution::identity::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{RootOutputKind, RootProfileId};
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::num::NonZeroU64;
 
     fn sequence(value: u64) -> NonZeroU64 {

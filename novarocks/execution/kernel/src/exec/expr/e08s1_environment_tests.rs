@@ -17,13 +17,13 @@
 //! Same-journal static environment admission; no preparation or data evaluation.
 use super::environment_sql_source_tests::{concat_source, unix_source};
 use novarocks_functions::FunctionBindingError;
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, PureCompileControl, SemanticParameterRef,
+};
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
     SqlCompileControl, SqlCompileError, builtin_sql_function_catalog,
     check_pure_call_definitions_observed,
-};
-use novarocks_type_contract::{
-    CompileControlError, CompilePhase, PureCompileControl, SemanticParameterRef,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 /// Borrow the actual emitted aggregate's original logical request, including separator.
@@ -34,7 +34,7 @@ fn original_concat_binding(
     use novarocks_physical_plan::{NodeKind, PhysicalCallSite};
     use novarocks_sql::compiler::SqlCallDependencySite;
     let mut work =
-        novarocks_type_contract::CompileCheckpoints::try_new(control, CompilePhase::Validate)
+        novarocks_scalar_types::CompileCheckpoints::try_new(control, CompilePhase::Validate)
             .unwrap();
     for fragment in owner.plan().fragments().values() {
         for node in fragment.nodes().values() {
@@ -74,8 +74,8 @@ fn e08s1_environment_same_original_concat_source_and_parameters_pass_without_pre
         let binding = original_concat_binding(&source, &c);
         let parameters = source.plan().parameters();
         let unrelated = SemanticParameterRef {
-            id: novarocks_type_contract::SemanticParameterId::new(0),
-            expected_key: novarocks_type_contract::SemanticParameterKey::StatementStartUtc,
+            id: novarocks_scalar_types::SemanticParameterId::new(0),
+            expected_key: novarocks_scalar_types::SemanticParameterKey::StatementStartUtc,
         };
         scoped
             .admit_bound_environment_observed(&binding, &[], parameters, &c)

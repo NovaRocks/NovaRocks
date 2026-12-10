@@ -30,8 +30,8 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_functions::{FunctionValueType, KernelFailure};
-use novarocks_type_contract::ValueTypeStorageLifetime;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{num::NonZeroU32, time::Duration};
 
 struct Running;
@@ -349,11 +349,8 @@ fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
 }
 
 fn assert_refused_combination_preserves_prefixes(node_query_limit: bool) {
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, NodeQueryMemoryLimit};
-    use novarocks_types::{
-        QueryId,
-        identity::{AttemptId, QueryExecutionId},
-    };
     use std::num::NonZeroU64;
 
     let mut config = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);

@@ -31,7 +31,7 @@ use arrow::{array::BooleanArray, datatypes::DataType, record_batch::RecordBatch}
 use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::{ControlShape, EvaluationDemand};
+use novarocks_scalar_types::{ControlShape, EvaluationDemand};
 fn assert_all_nary_evaluation_callbacks(
     program: Fixture,
     input: RecordBatch,

@@ -138,7 +138,7 @@ mod tests {
             assert_eq!(call.cause(), &source);
             assert_eq!(call.failure_fact(), source.failure_fact());
             assert!(
-                call.detail().len() <= novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES
+                call.detail().len() <= novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES
             );
             assert_eq!(
                 call.source().unwrap().downcast_ref::<ConnectorError>(),

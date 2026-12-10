@@ -38,8 +38,8 @@ use std::task::Poll;
 use std::time::Instant;
 
 use super::original_exit::{OriginalAssociation, OriginalLogicalExit};
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::identity::{QueryExecutionId, QueryId};
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::{QueryExecutionId, QueryId};
 use tokio::sync::Notify;
 
 use crate::coordination::assert_shutdown_complete;
@@ -157,10 +157,11 @@ impl LogicalExecutionRegistryEntryGeometry {
     pub fn inline_bytes_for_entries(
         self,
         entries: usize,
-    ) -> Result<usize, novarocks_type_contract::owned_resources::layout::LayoutResourceError> {
-        self.record.size().checked_mul(entries).ok_or(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
-        )
+    ) -> Result<usize, novarocks_scalar_types::owned_resources::layout::LayoutResourceError> {
+        self.record
+            .size()
+            .checked_mul(entries)
+            .ok_or(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic)
     }
 }
 impl Default for LogicalExecutionRuntimeRegistry {
@@ -264,11 +265,11 @@ impl fmt::Display for LogicalExecutionRuntimeRegistryError {
 
 impl std::error::Error for LogicalExecutionRuntimeRegistryError {}
 
-impl novarocks_execution_contract::failure::FailureProjection
+impl novarocks_execution_types::failure::FailureProjection
     for LogicalExecutionRuntimeRegistryError
 {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let (class, code, observed_stop) = match self {
@@ -304,7 +305,7 @@ impl novarocks_execution_contract::failure::FailureProjection
 
 impl LogicalExecutionRuntimeRegistryError {
     /// Bounded diagnostic authored here; no foreign Display becomes safe detail.
-    pub fn safe_detail(&self) -> novarocks_execution_contract::SafeDetail {
+    pub fn safe_detail(&self) -> novarocks_execution_types::SafeDetail {
         let message = match self {
             Self::AlreadyRegistered => "logical query already has a runtime registration",
             Self::RegistryClosing => "logical execution runtime registry is closing",
@@ -337,7 +338,7 @@ impl LogicalExecutionRuntimeRegistryError {
                 "logical execution retains its original unhandled exit cause"
             }
         };
-        novarocks_execution_contract::SafeDetail::truncating(message)
+        novarocks_execution_types::SafeDetail::truncating(message)
     }
 }
 
@@ -590,7 +591,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
     }
 
     pub(crate) fn process_health(&self) -> Option<crate::api::QueryExecutionError> {
-        use novarocks_execution_contract::failure::FailureProjection as _;
+        use novarocks_execution_types::failure::FailureProjection as _;
         self.inner.health.health().or_else(|| {
             let state = self.lock();
             let retained = state.entries.values().any(|entry| match entry {
@@ -603,7 +604,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
                     crate::execution_error::ExecutionFailureInput::new(
                         LogicalExecutionRuntimeRegistryError::InternalConsumerHealthUnresolved
                             .failure_fact(),
-                        novarocks_execution_contract::SafeDetail::truncating(
+                        novarocks_execution_types::SafeDetail::truncating(
                             "Original Internal CPU failure remains in custody",
                         ),
                         crate::execution_error::ExecutionFailureSite::Coordinator,
@@ -1846,10 +1847,11 @@ mod tests {
     use crate::coordination::backend_active_custody::{
         BackendActivationReturnObligation, PendingBackendCleanupRefusal,
     };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_coordination_types::AttemptActivationIdentity;
-    use novarocks_execution_contract::TaskIdentity;
-    use novarocks_types::identity::{AttemptId, CoordinatorProcessId, WorkerProcessId};
-    use novarocks_types::{StageId, TaskId};
+    use novarocks_execution_types::AttemptId;
+    use novarocks_execution_types::TaskIdentity;
+    use novarocks_execution_types::{StageId, TaskId};
     use std::future::Future;
     use std::num::NonZeroUsize;
     use std::sync::atomic::AtomicBool;
@@ -2315,7 +2317,7 @@ mod tests {
         );
         assert_eq!(
             geometry.inline_bytes_for_entries(usize::MAX),
-            Err(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,)
+            Err(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,)
         );
     }
 }

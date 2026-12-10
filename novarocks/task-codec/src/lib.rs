@@ -92,32 +92,30 @@ mod tests {
         encode_participation_state,
     };
     use super::status::{decode_task_status, encode_task_status};
-    use novarocks_execution_contract::task_execution::creation::FrozenBytes;
-    use novarocks_execution_contract::task_execution::domain::{
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::task_execution::creation::FrozenBytes;
+    use novarocks_execution_types::task_execution::domain::{
         CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId,
     };
-    use novarocks_execution_contract::task_execution::identity::{
+    use novarocks_execution_types::task_execution::identity::{
         AdmissionEpochCapability, AdmissionTicketId, ParticipationRef, TaskIdentity,
         TaskOperationId,
     };
-    use novarocks_execution_contract::task_execution::lease::{
+    use novarocks_execution_types::task_execution::lease::{
         LeaseReceipt, LeaseSequence, LeaseValidFor,
     };
-    use novarocks_execution_contract::task_execution::operation::{
+    use novarocks_execution_types::task_execution::operation::{
         AcquireParticipationAdmissionTicket, OperationKind, OperationOutcome,
         ParticipationAdmissionTicketReceipt, ReleaseOutcome,
     };
-    use novarocks_execution_contract::task_execution::status::{
+    use novarocks_execution_types::task_execution::status::{
         AbortCause, CancelReason, SafeDetail, TaskFailure, TaskOutputFacts, TaskState, TaskStatus,
         TaskStatusVersion, TerminationDetail,
     };
-    use novarocks_execution_contract::task_execution::transition::ParticipationState;
+    use novarocks_execution_types::task_execution::transition::ParticipationState;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_proto::{common, filter, novarocks};
     use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
-    use novarocks_types::identity::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
-    };
     use prost::Message;
     use std::time::Duration;
 
@@ -701,7 +699,7 @@ mod tests {
         assert_eq!(decoded.outbound().len(), 1);
         assert_eq!(
             decoded.inbound()[0].delivery(),
-            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
+            novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
         );
         for delivery in [
             novarocks::ExchangeDeliveryRequirement::DemandDriven,
@@ -714,7 +712,7 @@ mod tests {
         }
         assert_eq!(
             decoded.outbound()[0].destinations()[0].task_key(),
-            novarocks_types::UniqueId::new(3, 1)
+            novarocks_cluster_types::UniqueId::new(3, 1)
         );
         assert_eq!(decoded.inbound()[0].expected_sender_count().get(), 2);
         assert_eq!(
@@ -856,7 +854,10 @@ mod tests {
         let descriptor =
             decode_task_descriptor(&wire, FieldPath::root("descriptor")).expect("legal descriptor");
         assert_eq!(descriptor.identity(), identity(2, 3, process));
-        assert_eq!(descriptor.task_key(), novarocks_types::UniqueId::new(7, 8));
+        assert_eq!(
+            descriptor.task_key(),
+            novarocks_cluster_types::UniqueId::new(7, 8)
+        );
         assert_eq!(descriptor.pipeline_dop().get(), 4);
         assert!(descriptor.accepts_split_plan_node(PlanNodeId::new(10).expect("nonnegative")));
         assert!(!descriptor.accepts_split_plan_node(PlanNodeId::new(12).expect("nonnegative")));
@@ -1020,9 +1021,9 @@ mod tests {
             TerminationDetail::Canceled(CancelReason::UpstreamNoLongerNeeded),
             TerminationDetail::Aborted(AbortCause::LeaseExpired),
             TerminationDetail::Failed(TaskFailure::new(
-                novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Dependency,
-                    novarocks_execution_contract::failure::FailureReason::new(
+                novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Dependency,
+                    novarocks_execution_types::failure::FailureReason::new(
                         std::num::NonZeroU16::new(u16::MAX).unwrap(),
                         std::num::NonZeroU16::new(2).unwrap(),
                     ),
@@ -1136,9 +1137,7 @@ mod tests {
     #[test]
     fn final_task_info_checks_the_requested_task_and_stop_version() {
         use super::status::{decode_final_task_info, encode_final_task_info};
-        use novarocks_execution_contract::{
-            FinalTaskInfo, FinalTaskInfoKey, TaskConvergenceVersion,
-        };
+        use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey, TaskConvergenceVersion};
 
         let process = backend();
         let task = identity(2, 3, process);
@@ -1172,7 +1171,7 @@ mod tests {
     #[test]
     fn one_operator_row_count_survives_the_wire_without_the_other() {
         use super::status::{decode_final_task_info, encode_final_task_info};
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, TaskConvergenceVersion,
         };
 
@@ -1254,7 +1253,7 @@ mod tests {
 
     #[test]
     fn final_info_read_round_trips_its_exact_stop_address() {
-        use novarocks_execution_contract::{FinalTaskInfoKey, TaskConvergenceVersion};
+        use novarocks_execution_types::{FinalTaskInfoKey, TaskConvergenceVersion};
         let process = backend();
         let root = identity(4, 7, process);
 
@@ -2236,7 +2235,7 @@ mod tests {
             encode_cancel_task, encode_create_task, encode_operation_batch,
             encode_release_participation, encode_renew_lease,
         };
-        use novarocks_execution_contract::task_execution::operation::{
+        use novarocks_execution_types::task_execution::operation::{
             CancelTask, CreateTask, ReleaseParticipation, RenewParticipationLease,
         };
 
@@ -2343,7 +2342,7 @@ mod tests {
     #[test]
     fn an_encoded_batch_over_the_budget_is_refused_before_the_wire() {
         use super::operation::{encode_cancel_task, encode_operation_batch};
-        use novarocks_execution_contract::task_execution::operation::CancelTask;
+        use novarocks_execution_types::task_execution::operation::CancelTask;
 
         let process = backend();
         let one = encode_cancel_task(CancelTask::new(
@@ -2368,10 +2367,10 @@ mod tests {
     #[test]
     fn a_credential_receipt_reports_its_lease_and_epoch() {
         use super::operation::encode_participation_domain_receipt;
-        use novarocks_execution_contract::task_execution::domain::{
+        use novarocks_execution_types::task_execution::domain::{
             CredentialDomainId, DomainProgression,
         };
-        use novarocks_execution_contract::task_execution::operation::ParticipationDomainReceipt;
+        use novarocks_execution_types::task_execution::operation::ParticipationDomainReceipt;
 
         let receipt = ParticipationDomainReceipt::Credential {
             credential_domain_id: CredentialDomainId::new(7),
@@ -2452,10 +2451,10 @@ mod tests {
             decode_participation_domain_receipt, decode_task_domain_receipt,
             encode_participation_domain_receipt, encode_task_domain_receipt,
         };
-        use novarocks_execution_contract::task_execution::domain::{
+        use novarocks_execution_types::task_execution::domain::{
             CredentialDomainId, DomainProgression, SplitSequence, SplitWatermark,
         };
-        use novarocks_execution_contract::task_execution::operation::{
+        use novarocks_execution_types::task_execution::operation::{
             ParticipationDomainReceipt, PlanNodeSplitReceipt, TaskDomainReceipt,
         };
 
@@ -2553,10 +2552,10 @@ mod tests {
             encode_create_task_ack, encode_participation_domain_receipt,
             encode_task_domain_receipt, encode_update_task_ack,
         };
-        use novarocks_execution_contract::task_execution::domain::{
+        use novarocks_execution_types::task_execution::domain::{
             DomainConflict, DomainProgression,
         };
-        use novarocks_execution_contract::task_execution::operation::{
+        use novarocks_execution_types::task_execution::operation::{
             CreateTaskReceipt, ParticipationDomainReceipt, TaskDomainReceipt, UpdateTaskReceipt,
         };
 
@@ -2615,7 +2614,7 @@ mod tests {
             decode_create_task_ack, decode_participation_ack, decode_update_task_ack,
             encode_create_task_ack, encode_participation_ack, encode_update_task_ack,
         };
-        use novarocks_execution_contract::task_execution::operation::{
+        use novarocks_execution_types::task_execution::operation::{
             CreateTaskReceipt, ParticipationReceipt, UpdateTaskReceipt,
         };
 
@@ -2678,7 +2677,7 @@ mod tests {
             encode_control_operation_batch, encode_quiesce_participation,
             encode_revision_quiesce_ack,
         };
-        use novarocks_execution_contract::task_execution::operation::{
+        use novarocks_execution_types::task_execution::operation::{
             QuiesceParticipation, QuiesceParticipationReceipt,
         };
 
@@ -2716,7 +2715,7 @@ mod tests {
     #[test]
     fn revision_quiesce_ack_round_trips_without_accepted_identities() {
         use crate::operation::{decode_revision_quiesce_ack, encode_revision_quiesce_ack};
-        use novarocks_execution_contract::QuiesceParticipationReceipt;
+        use novarocks_execution_types::QuiesceParticipationReceipt;
         use std::num::NonZeroU64;
 
         let participation = participation(backend());
@@ -2754,7 +2753,7 @@ mod tests {
 
     #[test]
     fn unsupported_task_failure_round_trips_category_and_both_phases() {
-        use novarocks_execution_contract::TaskFailurePhase;
+        use novarocks_execution_types::TaskFailurePhase;
         for (phase, installed) in [
             (TaskFailurePhase::Preparation, false),
             (TaskFailurePhase::Execution, true),
@@ -2764,9 +2763,9 @@ mod tests {
                 TaskStatusVersion::new(2).unwrap(),
                 TaskState::Failed,
                 Some(TerminationDetail::Failed(TaskFailure::new_in_phase(
-                    novarocks_execution_contract::failure::FailureFact::new(
-                        novarocks_execution_contract::failure::FailureClass::Unsupported,
-                        novarocks_execution_contract::failure::FailureReason::new(
+                    novarocks_execution_types::failure::FailureFact::new(
+                        novarocks_execution_types::failure::FailureClass::Unsupported,
+                        novarocks_execution_types::failure::FailureReason::new(
                             std::num::NonZeroU16::new(u16::MAX).unwrap(),
                             std::num::NonZeroU16::new(1).unwrap(),
                         ),
@@ -2788,7 +2787,7 @@ mod tests {
 
     #[test]
     fn operation_domain_failure_round_trips_its_original_facts_without_an_ack() {
-        use novarocks_execution_contract::operation::{
+        use novarocks_execution_types::operation::{
             DomainFailureOutcome, OperationDomainFailure, OperationResult,
         };
         let fact = complete_canonical_fact();
@@ -2828,7 +2827,7 @@ mod tests {
     }
     #[test]
     fn operation_domain_failure_requires_facts_and_a_domain_refusal_outcome() {
-        use novarocks_execution_contract::operation::{
+        use novarocks_execution_types::operation::{
             DomainFailureOutcome, OperationDomainFailure, OperationResult,
         };
         let operation = TaskOperationId::new_v7();
@@ -2899,7 +2898,7 @@ mod tests {
         ));
     }
 
-    fn canonical_status(fact: novarocks_execution_contract::failure::FailureFact) -> TaskStatus {
+    fn canonical_status(fact: novarocks_execution_types::failure::FailureFact) -> TaskStatus {
         TaskStatus::try_new_with_installed(
             identity(2, 3, backend()),
             TaskStatusVersion::new(2).unwrap(),
@@ -2907,7 +2906,7 @@ mod tests {
             Some(TerminationDetail::Failed(TaskFailure::new_in_phase(
                 fact,
                 SafeDetail::new("producer redacted detail").unwrap(),
-                novarocks_execution_contract::TaskFailurePhase::Preparation,
+                novarocks_execution_types::TaskFailurePhase::Preparation,
             ))),
             TaskOutputFacts::default(),
             false,
@@ -2922,8 +2921,8 @@ mod tests {
         };
         failure
     }
-    fn complete_canonical_fact() -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+    fn complete_canonical_fact() -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let nonzero = |n| std::num::NonZeroU16::new(n).unwrap();
         FailureFact::new(
             FailureClass::Representation,
@@ -2956,7 +2955,7 @@ mod tests {
     }
     #[test]
     fn canonical_failure_facts_survive_status_protobuf_bytes() {
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         let full = complete_canonical_fact();
         let reason = full.reason();
         for fact in [
@@ -3250,7 +3249,7 @@ mod tests {
 
     #[test]
     fn canonical_failure_wire_preserves_all_scopes_dimensions_and_boundaries() {
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         for scope in [
             None,
             Some(ResourceScope::Request),
@@ -3302,15 +3301,15 @@ mod tests {
             TaskStatusVersion::new(2).unwrap(),
             TaskState::Failed,
             Some(TerminationDetail::Failed(TaskFailure::new_in_phase(
-                novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
-                    novarocks_execution_contract::failure::FailureReason::new(
+                novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Invariant,
+                    novarocks_execution_types::failure::FailureReason::new(
                         std::num::NonZeroU16::new(u16::MAX).unwrap(),
                         std::num::NonZeroU16::new(3).unwrap(),
                     ),
                 ),
                 SafeDetail::truncating("invalid preparation"),
-                novarocks_execution_contract::TaskFailurePhase::Preparation,
+                novarocks_execution_types::TaskFailurePhase::Preparation,
             ))),
             TaskOutputFacts::default(),
             false,
@@ -3351,7 +3350,7 @@ mod tests {
             decode_participation_ack, decode_release_ack, encode_participation_ack,
             encode_release_ack,
         };
-        use novarocks_execution_contract::task_execution::operation::ParticipationReceipt;
+        use novarocks_execution_types::task_execution::operation::ParticipationReceipt;
 
         // The cause is the only statement of why a participation the coordinator still
         // believed in is gone. Validating and discarding it would leave the

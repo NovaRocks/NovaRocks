@@ -53,6 +53,7 @@ use novarocks_attempt::{
     input::SendGeneration,
     start::PayloadRef,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor_turn::{ActorHostTurn, ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket},
     causal_input::CausalInputObligation,
@@ -67,8 +68,7 @@ use novarocks_control_runtime_core::{
     scheduler::SchedulerError,
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::TaskOperationId;
-use novarocks_types::WorkerProcessId;
+use novarocks_execution_types::TaskOperationId;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     mem::ManuallyDrop,

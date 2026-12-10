@@ -27,7 +27,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_functions::{CastPrepareError, ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 fn decimals(precision: u8, scale: i8, coefficients: Vec<Option<i128>>) -> ArrayRef {
     Arc::new(

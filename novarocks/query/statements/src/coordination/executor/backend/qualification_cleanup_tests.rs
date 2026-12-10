@@ -24,9 +24,10 @@ use crate::coordination::replacement::{
     QualifiedWorkerAdmission,
 };
 use crate::coordination::{LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeReservation};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{IdSeed, OperationIds};
-use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::{AttemptId, QueryId, WorkerProcessId};
+use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };

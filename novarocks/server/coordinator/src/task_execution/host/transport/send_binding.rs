@@ -37,7 +37,7 @@ use novarocks_attempt::{
     effect::{EffectBody, OperationIntent as ProtocolIntent, TaskDomainIntent},
     start::PayloadRef,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     OperationEnvelope, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
     UpdateTask,
 };
@@ -676,22 +676,21 @@ mod tests {
         task_execution::sources::AttemptEstablishFacts,
     };
     use novarocks_attempt::port_output::AttemptAuthorization;
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::{
         AdmissionTicketId, LeaseSequence, LeaseValidFor, OperationEnvelope, OperationKind,
         ParticipationRef, RenewParticipationLease, UpdateParticipation,
     };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use std::time::Duration;
 
     #[derive(Debug)]
     struct PreparationOnlyContent {
-        original: Arc<dyn novarocks_execution_contract::CodecOwnedContent>,
+        original: Arc<dyn novarocks_execution_types::CodecOwnedContent>,
         forbidden: Arc<std::sync::atomic::AtomicBool>,
     }
-    impl novarocks_execution_contract::CodecOwnedContent for PreparationOnlyContent {
-        fn fingerprint(&self) -> novarocks_execution_contract::ContentFingerprint {
+    impl novarocks_execution_types::CodecOwnedContent for PreparationOnlyContent {
+        fn fingerprint(&self) -> novarocks_execution_types::ContentFingerprint {
             assert!(
                 !self.forbidden.load(std::sync::atomic::Ordering::SeqCst),
                 "no opaque fingerprint getter on the Source poller"
@@ -726,7 +725,7 @@ mod tests {
                 Arc::new(PreparationOnlyContent {
                     original,
                     forbidden: self.forbidden.clone(),
-                }) as Arc<dyn novarocks_execution_contract::CodecOwnedContent>
+                }) as Arc<dyn novarocks_execution_types::CodecOwnedContent>
             };
             original.catalog_binding = wrap(original.catalog_binding);
             original.initial_runtime_filter = wrap(original.initial_runtime_filter);
@@ -870,8 +869,8 @@ mod tests {
 
     #[test]
     fn core_exchange_updates_preserve_original_wire_request_on_replay() {
-        use novarocks_execution_contract::{DomainVersion, EdgeOpenVersion, ExchangeEdgeId};
-        use novarocks_types::{StageId, TaskId};
+        use novarocks_execution_types::{DomainVersion, EdgeOpenVersion, ExchangeEdgeId};
+        use novarocks_execution_types::{StageId, TaskId};
 
         let execution =
             QueryExecutionId::new(QueryId::new(0x7a5c, 7), AttemptId::new(1).unwrap()).unwrap();
@@ -964,10 +963,10 @@ mod tests {
             identity::{ConsumerId, Generation},
             scope::{WorkAdmission, WorkKind},
         };
-        use novarocks_execution_contract::{PlanNodeId, SplitOffer};
+        use novarocks_execution_types::{PlanNodeId, SplitOffer};
+        use novarocks_execution_types::{StageId, TaskId};
         use novarocks_proto::connector_read::SplitAssignment;
         use novarocks_task_codec::domain::wire_split_assignment;
-        use novarocks_types::{StageId, TaskId};
 
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let generation = Generation::new(1).unwrap();

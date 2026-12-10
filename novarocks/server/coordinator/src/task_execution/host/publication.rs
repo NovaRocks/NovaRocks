@@ -54,8 +54,9 @@ use novarocks_attempt::{
     },
     start::{AttemptStart, PayloadRef},
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationRef, ReleaseOutcome, SafeDetail, TaskIdentity, failure::FailureProjection,
 };
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
@@ -64,7 +65,6 @@ use novarocks_query::{
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
 use novarocks_spi::connector::read_stack::SplitSourceProfile;
-use novarocks_types::WorkerProcessId;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// A read-only projection of the original Source's frozen graph binding.
@@ -920,7 +920,7 @@ impl PublicationRecord {
                     }
                     TaskSummaryPublication::Missing { task, reason } => {
                         use novarocks_attempt::publication::DiagnosticMissing;
-                        use novarocks_execution_contract::OperationOutcome;
+                        use novarocks_execution_types::OperationOutcome;
                         use novarocks_query::query_control::StatementDetailMissingReason as Missing;
                         let projected = match reason {
                             DiagnosticMissing::Unavailable(OperationOutcome::Gone)

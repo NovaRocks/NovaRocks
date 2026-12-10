@@ -17,7 +17,7 @@
 
 use super::super::*;
 use arrow_array::{Array, Int64Array};
-use novarocks_type_contract::{CompileControlError, CompilePhase};
+use novarocks_scalar_types::{CompileControlError, CompilePhase};
 use std::sync::Mutex;
 
 struct Control {
@@ -306,7 +306,7 @@ fn exact_conversion_old_validation_still_refuses_signature_drift_before_pair_wal
         )
         .unwrap();
     let mut wrong_argument = selected.clone();
-    wrong_argument.argument_types = novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+    wrong_argument.argument_types = novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
         vec![FunctionArgumentType::Value(physical(
             DataType::Int32,
             false,

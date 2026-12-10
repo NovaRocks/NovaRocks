@@ -25,7 +25,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef};
-use novarocks_type_contract::{CompileControlError, FunctionValueType, FunctionVolatility};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType, FunctionVolatility};
 
 use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, FunctionBindingError,
@@ -418,7 +418,7 @@ pub fn check_scalar(case: &ScalarCase<'_>) -> Result<ScalarReport, CheckFailure>
 
 fn compile_operation<T, E: CompileRefusal>(
     context: &CheckContext,
-    operation: impl Fn(&dyn novarocks_type_contract::PureCompileControl) -> Result<T, E>,
+    operation: impl Fn(&dyn novarocks_scalar_types::PureCompileControl) -> Result<T, E>,
     original_error: impl FnOnce(E) -> CheckIssue,
 ) -> Result<(T, CompileReport), CheckFailure> {
     let (result, baseline) = in_operation(context, || {

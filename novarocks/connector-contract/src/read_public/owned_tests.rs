@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{alloc::Layout, collections::HashMap, sync::Mutex};
 
 const SOURCE: usize = 2 * 1024 * 1024;
@@ -143,7 +143,7 @@ fn borrowed_read_schema_detaches_root_nested_dictionary_and_metadata_backing() {
 #[test]
 fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
     let bad_label = Field::new("v", DataType::Int64, false).with_metadata(HashMap::from([(
-        novarocks_type_contract::NR_LOGICAL_TYPE_KEY.to_owned(),
+        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_owned(),
         "unknown-logical-domain".to_owned(),
     )]));
     let schemas = [
@@ -208,7 +208,7 @@ fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
 fn borrowed_read_primitive_requests_match_independent_layout_inventory() {
     let (_, invoice) = facts(&primitive());
     let arc = |payload: Layout| {
-        novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+        novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
             .unwrap()
             .size()
     };
@@ -274,7 +274,7 @@ fn borrowed_read_each_request_work_and_coexistence_gate_accepts_exact_and_refuse
 fn borrowed_read_small_success_and_ordinary_failures_preserve_every_control_prefix() {
     let invalid = Schema::new(vec![Field::new("v", DataType::Int64, false).with_metadata(
         HashMap::from([(
-            novarocks_type_contract::NR_LOGICAL_TYPE_KEY.to_owned(),
+            novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_owned(),
             "unknown-logical-domain".to_owned(),
         )]),
     )]);

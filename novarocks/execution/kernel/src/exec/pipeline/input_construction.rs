@@ -21,8 +21,8 @@
 use std::alloc::Layout;
 
 use arrow::datatypes::DataType;
-use novarocks_type_contract::ValueTypeStorageLifetime;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 use crate::exec::chunk::{ArrayNormalizationStep, ArrayPathStep, Chunk, ChunkSchema};
 use crate::runtime::task::ExecutionFailure;
@@ -55,8 +55,8 @@ pub enum ConstructionFailure {
     Memory(crate::runtime::mem_tracker::MemTrackerLimitExceeded),
     InvalidSource(String),
     Source(crate::runtime::task::SharedDomainFailure),
-    Control(novarocks_type_contract::CompileControlError),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Control(novarocks_scalar_types::CompileControlError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     Caller(Box<ExecutionFailure>),
 }
 impl ConstructionFailure {
@@ -66,16 +66,16 @@ impl ConstructionFailure {
             Self::Memory(error) => error.detail(),
             Self::InvalidSource(error) => error,
             Self::Source(error) => error.detail(),
-            Self::Control(novarocks_type_contract::CompileControlError::Cancelled) => {
+            Self::Control(novarocks_scalar_types::CompileControlError::Cancelled) => {
                 "input construction was cancelled"
             }
-            Self::Control(novarocks_type_contract::CompileControlError::DeadlineExceeded) => {
+            Self::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded) => {
                 "input construction deadline was exceeded"
             }
-            Self::Control(novarocks_type_contract::CompileControlError::ResourceExhausted) => {
+            Self::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted) => {
                 "input construction work resources were exhausted"
             }
-            Self::Control(novarocks_type_contract::CompileControlError::Source(source)) => {
+            Self::Control(novarocks_scalar_types::CompileControlError::Source(source)) => {
                 source.detail()
             }
             Self::Caller(error) => error.detail(),
@@ -93,8 +93,8 @@ impl From<crate::exec::chunk::ChunkConstructionFailure> for ConstructionFailure 
         Self::Source(crate::runtime::task::SharedDomainFailure::new(source))
     }
 }
-impl From<novarocks_type_contract::CompileControlError> for ConstructionFailure {
-    fn from(error: novarocks_type_contract::CompileControlError) -> Self {
+impl From<novarocks_scalar_types::CompileControlError> for ConstructionFailure {
+    fn from(error: novarocks_scalar_types::CompileControlError) -> Self {
         Self::Control(error)
     }
 }
@@ -103,10 +103,10 @@ impl From<ExecutionFailure> for ConstructionFailure {
         Self::Caller(Box::new(error))
     }
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for ConstructionFailure
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Resource(error)
     }
 }

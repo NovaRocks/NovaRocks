@@ -121,7 +121,7 @@ pub(crate) enum AggregateResultVerification {
 
 pub(crate) enum AggregateStateDeltaSource {
     Window {
-        table: novarocks_types::naming::TableIdentity,
+        table: novarocks_catalog_types::naming::TableIdentity,
         from: i64,
         to: i64,
     },

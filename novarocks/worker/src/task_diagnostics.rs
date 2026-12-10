@@ -19,8 +19,8 @@
 //! Retired Task export and wire/Coordinator projection are not connected here.
 
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::failure::FailureFact;
-use novarocks_execution_contract::{SafeDetail, TaskFailurePhase};
+use novarocks_execution_types::failure::FailureFact;
+use novarocks_execution_types::{SafeDetail, TaskFailurePhase};
 use std::{fmt, sync::Arc};
 
 const MAX_DIAGNOSTICS: usize = 4;
@@ -120,7 +120,7 @@ pub struct PreparedCleanupDiagnostic {
 }
 impl PreparedCleanupDiagnostic {
     pub fn from_failure(cause: &ExecutionFailure, phase: TaskFailurePhase) -> Self {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         Self {
             record: Some(TaskSecondaryDiagnostic::prepare(
                 cause,

@@ -21,7 +21,7 @@ use arrow_arith::numeric::{add, div, mul, rem, sub};
 use arrow_array::{Array, ArrayRef, Decimal128Array, Decimal256Array, Float64Array, Int64Array};
 use arrow_buffer::i256;
 use arrow_schema::DataType;
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -654,13 +654,13 @@ pub fn eval_decimal_binop(
         || (largeint::is_largeint_data_type(rhs.data_type()) && is_decimal(lhs.data_type()))
     {
         let operation = match &op {
-            DecimalOp::Add => novarocks_type_contract::ArithmeticOperator::Add,
-            DecimalOp::Sub => novarocks_type_contract::ArithmeticOperator::Subtract,
-            DecimalOp::Mul => novarocks_type_contract::ArithmeticOperator::Multiply,
-            DecimalOp::Div => novarocks_type_contract::ArithmeticOperator::Divide,
-            DecimalOp::Mod => novarocks_type_contract::ArithmeticOperator::Modulo,
+            DecimalOp::Add => novarocks_scalar_types::ArithmeticOperator::Add,
+            DecimalOp::Sub => novarocks_scalar_types::ArithmeticOperator::Subtract,
+            DecimalOp::Mul => novarocks_scalar_types::ArithmeticOperator::Multiply,
+            DecimalOp::Div => novarocks_scalar_types::ArithmeticOperator::Divide,
+            DecimalOp::Mod => novarocks_scalar_types::ArithmeticOperator::Modulo,
         };
-        if novarocks_type_contract::arithmetic_result_type_with_op(
+        if novarocks_scalar_types::arithmetic_result_type_with_op(
             lhs.data_type(),
             rhs.data_type(),
             operation,

@@ -18,6 +18,7 @@
 //! One real builtin owner through the final mandatory checked chain. This is
 //! a subset algorithm test, not Server catalogue or execution closure.
 
+use crate::SlotId;
 use crate::*;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
@@ -27,11 +28,10 @@ use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, PreparedPureKernel, PureCallPreparation,
     ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     FunctionInstanceState, PureCompileControl, SemanticParameters,
 };
-use novarocks_types::SlotId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
@@ -105,13 +105,13 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
     };
     let result_type = result_type.clone();
     assert_eq!(result_type.data_type(), &DataType::Int64);
-    use novarocks_constant_contract::{ConstantPoolId, ConstantPools, ConstantReference};
+    use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantReference};
     use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, compile_expr_set_pure};
     use novarocks_expression_types::{
         BoundExprSetBuilder, BoundFunction, DefinitionControl, ExprKind, ExpressionCallClaim,
         PhysicalCallRequest, RootOrdinal, RootScope, UnitLimits,
     };
-    use novarocks_type_contract::{CompileCheckpoints, ControlShape, MAX_CONTROL_DEPTH};
+    use novarocks_scalar_types::{CompileCheckpoints, ControlShape, MAX_CONTROL_DEPTH};
     let parameters = SemanticParameters::try_new([]).unwrap();
     let source_layout = StaticLayout::try_new_typed_for_compile(
         Arc::new(Schema::new(vec![Field::new(
@@ -121,7 +121,7 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
         )])),
         Arc::from([SlotId::new(77)]),
         vec![(bound_type.typed_binding().clone(), None)],
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         |_| Ok(()),
         &control,
     )

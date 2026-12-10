@@ -17,8 +17,8 @@
 
 //! Immutable declaration read from one exact stored-view version.
 
-use novarocks_type_contract::{CanonicalFactWriter, FunctionValueType};
-use novarocks_types::naming::TableIdentity;
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_scalar_types::{CanonicalFactWriter, FunctionValueType};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

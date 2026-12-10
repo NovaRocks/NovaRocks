@@ -25,7 +25,7 @@ use crate::common::negation::{
     negation_delimiters, typed_operand, typed_operand_has_lower_precedence,
 };
 use crate::compiler::SqlCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) fn typed_expr_display_name(
     expr: &TypedExpr,
@@ -147,7 +147,7 @@ fn expression(
         return with_parens(operand, out);
     }
     if let ExprKind::FunctionCall { binding, args, .. } = &expr.kind {
-        use novarocks_type_contract::OperatorFunction;
+        use novarocks_scalar_types::OperatorFunction;
         match (
             OperatorFunction::from_function_id(&binding.function_id),
             &args[..],
@@ -260,7 +260,7 @@ fn expression(
             // Boolean case is display spelling only, never value identity.
             if !array_item
                 && value.value_type().logical_type()
-                    == novarocks_type_contract::ValueLogicalType::Physical
+                    == novarocks_scalar_types::ValueLogicalType::Physical
                 && *value.value_type().data_type() == arrow::datatypes::DataType::Boolean
             {
                 out.append(match label.as_str() {
@@ -347,7 +347,7 @@ fn expression(
             ..
         } => {
             out.append(
-                if *cast_mode == Some(novarocks_type_contract::TrinoCastMode::Try) {
+                if *cast_mode == Some(novarocks_scalar_types::TrinoCastMode::Try) {
                     "try_cast("
                 } else {
                     "cast("
@@ -505,7 +505,7 @@ fn typed_string_literal<'a>(
         ExprKind::Constant(value) => {
             checked_constant(expr, value, out)?;
             if value.value_type().logical_type()
-                != novarocks_type_contract::ValueLogicalType::Physical
+                != novarocks_scalar_types::ValueLogicalType::Physical
                 || !matches!(
                     value.value_type().data_type(),
                     arrow::datatypes::DataType::Utf8
@@ -729,35 +729,35 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
     fn string_lit(value: &str) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
         }
     }
 
     fn int_lit(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn float_lit(value: f64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Float(value)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Float64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
         }
     }
 
     #[test]
     fn typed_expr_display_name_uses_negation_identity_and_keeps_operand_boundaries() {
         let negate = |operand: TypedExpr| {
-            let operator = novarocks_type_contract::OperatorFunction::Negation;
+            let operator = novarocks_scalar_types::OperatorFunction::Negation;
             let ty = operand.value_type.clone();
             let arguments = [novarocks_functions::FunctionArgument::Value {
                 value_type: ty.clone(),
@@ -784,7 +784,7 @@ mod tests {
                     volatility: resolved.semantics.volatility,
                     binding: crate::binding::SqlFunctionBinding::from_test(
                         resolved,
-                        novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+                        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
                     ),
                 },
                 value_type: ty,
@@ -794,7 +794,7 @@ mod tests {
             BinOp::Add,
             col("a"),
             col("b"),
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         );
         for (operand, expected) in [
             (col("x"), "-x"),
@@ -824,7 +824,7 @@ mod tests {
                 args: (args).into(),
                 distinct: false,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         };
         assert_eq!(typed_expr_display_name(&expr), "c13.a");
     }
@@ -846,7 +846,7 @@ mod tests {
                 args: (args).into(),
                 distinct: false,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         };
         assert_eq!(typed_expr_display_name(&expr), "c11[0]");
     }
@@ -860,12 +860,12 @@ mod tests {
                         BinOp::Add,
                         col("v4"),
                         col("v4"),
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     ),
                 ),
                 negated: true,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
         assert_eq!(typed_expr_display_name(&expr), "(v4 + v4) IS NOT NULL");
     }
@@ -887,7 +887,7 @@ mod tests {
                 args: (args).into(),
                 distinct: false,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         };
         assert_eq!(
             agg_call_display_name_from_parts(

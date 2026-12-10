@@ -38,8 +38,8 @@ use novarocks_expression::{
 use novarocks_functions::{
     ComparisonOperator, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
-use novarocks_type_contract::OperatorFunction;
-use novarocks_type_contract::{EvaluationDemand, FunctionValueType};
+use novarocks_scalar_types::OperatorFunction;
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
 use std::sync::Arc;
 fn operators() -> [(OperatorFunction, ComparisonOperator); 4] {
     [
@@ -87,7 +87,7 @@ fn assert_recipe(program: &Fixture, truth: bool, op: ComparisonOperator, ty: Dat
     ));
     assert_eq!(
         invocation.control,
-        novarocks_type_contract::ControlShape::OrderedNull
+        novarocks_scalar_types::ControlShape::OrderedNull
     );
     assert_eq!(invocation.arguments.len(), 2);
     for child in &invocation.arguments {
@@ -540,14 +540,14 @@ fn ordered_largeint_is_signed_i128_while_same_fixed16_physical_and_uuid_keep_byt
         FunctionValueType::try_with_logical_type(
             carrier.clone(),
             true,
-            novarocks_type_contract::ValueLogicalType::LargeInt,
+            novarocks_scalar_types::ValueLogicalType::LargeInt,
         )
         .unwrap(),
         FunctionValueType::new(carrier.clone(), true),
         FunctionValueType::try_with_logical_type(
             carrier,
             true,
-            novarocks_type_contract::ValueLogicalType::Uuid,
+            novarocks_scalar_types::ValueLogicalType::Uuid,
         )
         .unwrap(),
     ];
@@ -588,7 +588,7 @@ fn ordered_largeint_is_signed_i128_while_same_fixed16_physical_and_uuid_keep_byt
                 )
                 .unwrap();
             let relations =
-                if domain.logical_type() == novarocks_type_contract::ValueLogicalType::LargeInt {
+                if domain.logical_type() == novarocks_scalar_types::ValueLogicalType::LargeInt {
                     [Some(-1), Some(-1), Some(-1), Some(1), Some(1), None]
                 } else {
                     // Big-endian raw bytes order ff/80 after 00 and 7f before 80.

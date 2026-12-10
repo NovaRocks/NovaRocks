@@ -18,8 +18,8 @@
 //! Optimizer-owned amplification estimate for two frozen MV delta branches.
 
 use arrow::datatypes::Schema;
+use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_spi::connector::{StatisticsEvidence, StatisticsRowCoverage};
-use novarocks_types::schema::ColumnDef;
 
 use crate::common::JoinKind;
 use crate::optimizer::{

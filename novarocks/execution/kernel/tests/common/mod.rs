@@ -25,7 +25,7 @@
 
 use std::time::Duration;
 
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
 /// Generate a test query ID.
 pub fn test_query_id() -> UniqueId {

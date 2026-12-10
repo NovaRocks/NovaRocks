@@ -28,7 +28,7 @@ use crate::{
     SelectedAggregateMergeInput, SelectedAggregateUpdateInput, Selection,
 };
 use arrow_array::ArrayRef;
-use novarocks_type_contract::{CallEffects, CompilePhase, FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{CallEffects, CompilePhase, FunctionValueType, PureCompileControl};
 use std::{alloc::Layout, fmt, sync::Arc};
 
 /// A borrowed receipt from the actual host emission, never an update-row domain.
@@ -123,7 +123,7 @@ pub trait PreparedAggregateKernel: Send + Sync + fmt::Debug + 'static {
     fn clone_for_local_phase(
         &self,
         _contract: Arc<AggregateCallContract>,
-        _control: &dyn novarocks_type_contract::PureCompileControl,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure>
     where
         Self: Sized,
@@ -374,7 +374,7 @@ pub trait PureAggregateImplementation:
 
 #[derive(Clone, Debug)]
 pub struct AggregatePreparationOptions {
-    pub state_interpretation: Option<Arc<novarocks_type_contract::AggregateStateInterpretation>>,
+    pub state_interpretation: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
     pub phase: AggregateKernelPhase,
     pub distinct: bool,
     pub order_keys: Arc<[AggregateOrderKey]>,
@@ -570,7 +570,7 @@ fn specialize_aggregate_once_core<
     ) -> Result<(crate::RefinedCallEffects<'a>, ScopedRelationalEffects), E>,
     prepare: impl FnOnce(Arc<AggregateCallContract>) -> Result<Arc<O::Kernel>, E>,
 ) -> Result<AggregateSpecialization<O::Kernel>, E> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
         CompilePhase::FunctionSpecialization,
     )
@@ -628,13 +628,13 @@ fn specialize_aggregate_once_core<
         Err(error) if error.is_interruption() => {
             return Err(match error {
                 KernelFailure::Cancelled => FunctionSpecializationFailure::Control(
-                    novarocks_type_contract::CompileControlError::Cancelled,
+                    novarocks_scalar_types::CompileControlError::Cancelled,
                 ),
                 KernelFailure::DeadlineExceeded => FunctionSpecializationFailure::Control(
-                    novarocks_type_contract::CompileControlError::DeadlineExceeded,
+                    novarocks_scalar_types::CompileControlError::DeadlineExceeded,
                 ),
                 KernelFailure::ResourceExhausted => FunctionSpecializationFailure::Control(
-                    novarocks_type_contract::CompileControlError::ResourceExhausted,
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
                 ),
                 other => FunctionSpecializationFailure::Kernel(other),
             }

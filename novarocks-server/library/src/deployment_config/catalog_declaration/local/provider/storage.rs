@@ -52,9 +52,9 @@ impl IcebergRoleInputs {
 mod tests {
     use std::fs;
 
+    use novarocks_cluster_types::ClusterRole;
     use novarocks_connector_contract::ConnectorInstanceId;
     use novarocks_iceberg::catalog_config::IcebergS3DeploymentAuthority;
-    use novarocks_types::ClusterRole;
 
     use crate::deployment_config::{
         CatalogFiles, DeclarationRegistry, prepare_iceberg_catalog_definition,

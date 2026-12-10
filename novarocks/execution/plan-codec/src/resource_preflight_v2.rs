@@ -19,7 +19,7 @@
 //! fresh DTO decoding from a borrowed byte slice, not merging a caller-owned
 //! object, arbitrary Buf implementations, allocator RSS or a MEM grant.
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::fmt;

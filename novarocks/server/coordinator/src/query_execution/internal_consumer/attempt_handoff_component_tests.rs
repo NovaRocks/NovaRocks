@@ -17,13 +17,13 @@
 
 // Included as a child of attempt_handoff; all product payloads stay concrete.
 use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 
 struct UnavailableFinalInfo;
 impl TaskResultTransport for UnavailableFinalInfo {
     fn final_task_info(
         &self,
-        _: novarocks_execution_contract::FinalTaskInfoKey,
+        _: novarocks_execution_types::FinalTaskInfoKey,
     ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
         Box::pin(async { Ok(FinalTaskInfoRead::Unavailable(OperationOutcome::Gone)) })
     }

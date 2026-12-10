@@ -20,9 +20,9 @@ use arrow::{
     array::{Array, ArrayRef, Float32Array, Int64Array, StructArray},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::{ConstantPool, ConstantValue};
+use novarocks_constant_types::{ConstantPool, ConstantValue};
 use novarocks_physical_plan::{ConstantPoolId, ConstantReference, ExprId, ValueId};
-use novarocks_type_contract::{FunctionValueType, PureCompileControl, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, PureCompileControl, ValueLogicalType};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -71,8 +71,8 @@ impl PureCompileControl for Control {
 fn policy() -> ConstantValidation {
     ConstantValidation::bounded(policy_fixture())
 }
-fn policy_fixture() -> novarocks_constant_contract::ConstantPolicy {
-    novarocks_constant_contract::ConstantPolicy {
+fn policy_fixture() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 8,
         max_array_nodes: 32,
         max_logical_elements: 4096,
@@ -86,8 +86,8 @@ fn policy_fixture() -> novarocks_constant_contract::ConstantPolicy {
     }
 }
 fn refusal_policy() -> ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 0,
             max_array_nodes: 0,
             max_logical_elements: 0,
@@ -194,10 +194,10 @@ fn declared_json_list(nullable: bool, child_nullable: bool) -> FunctionValueType
         ))),
         nullable,
     );
-    let value = novarocks_type_contract::ValueTypeRef::try_new(
-        novarocks_type_contract::ValueKind::List(child.value_type().clone()),
+    let value = novarocks_scalar_types::ValueTypeRef::try_new(
+        novarocks_scalar_types::ValueKind::List(child.value_type().clone()),
         nullable,
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
     )
     .unwrap();
     FunctionValueType::try_from_value(value, layout.typed_binding().layout().clone()).unwrap()
@@ -225,7 +225,7 @@ fn physical_call_request_never_turns_reference_type_or_address_errors_into_nonco
     ty = ty.with_nullable(false).unwrap();
     let ref1 = reference(1);
     assert!(
-        matches!(invoke(&source(ty, ExprKind::Constant(ref1)), &pools, policy(), &Control::good()), Err(PhysicalArgumentError::Reference(ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(actual)))) if actual == ref1)
+        matches!(invoke(&source(ty, ExprKind::Constant(ref1)), &pools, policy(), &Control::good()), Err(PhysicalArgumentError::Reference(ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::SourceTypeMismatch(actual)))) if actual == ref1)
     );
     let missing = ConstantReference {
         pool: ConstantPoolId::new(0),
@@ -233,7 +233,7 @@ fn physical_call_request_never_turns_reference_type_or_address_errors_into_nonco
     };
     let ty = FunctionValueType::new(DataType::Float32, true);
     assert!(
-        matches!(invoke(&source(ty.clone(), ExprKind::Constant(missing)), &pools, policy(), &Control::good()), Err(PhysicalArgumentError::Reference(ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::MissingPool(actual)))) if actual == missing.pool)
+        matches!(invoke(&source(ty.clone(), ExprKind::Constant(missing)), &pools, policy(), &Control::good()), Err(PhysicalArgumentError::Reference(ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::MissingPool(actual)))) if actual == missing.pool)
     );
     assert!(matches!(
         invoke(
@@ -279,7 +279,7 @@ fn physical_call_request_never_turns_reference_type_or_address_errors_into_nonco
         false,
     );
     assert!(
-        matches!(invoke(&source(changed, ExprKind::Constant(ref1)), &table, policy(), &Control::good()), Err(PhysicalArgumentError::Reference(ConstantReferenceError::Table(novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(actual)))) if actual == ref1)
+        matches!(invoke(&source(changed, ExprKind::Constant(ref1)), &table, policy(), &Control::good()), Err(PhysicalArgumentError::Reference(ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::SourceTypeMismatch(actual)))) if actual == ref1)
     );
 }
 
@@ -363,7 +363,7 @@ fn physical_call_request_value_and_cast_stay_nonconstant_with_actual_nullable_so
     let cast = source(
         result.clone(),
         ExprKind::Cast {
-            cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
+            cast_mode: novarocks_scalar_types::TrinoCastMode::Explicit,
             expr: ExprId::new(0),
             target: DataType::Utf8,
         },

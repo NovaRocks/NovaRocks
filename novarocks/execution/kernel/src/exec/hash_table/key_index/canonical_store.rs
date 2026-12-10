@@ -35,7 +35,7 @@ use crate::{
 };
 use arrow::array::{Array, ArrayRef, BinaryViewArray};
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{
     ByteLayout, ValueViolation,
     batch::OwnedBytesPage,

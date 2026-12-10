@@ -40,11 +40,11 @@ use novarocks_physical_plan::{
     PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
     StagePlacementPolicy, ValueOrigin,
 };
-use novarocks_test_compile_to_execute::compiler_results::compile_options;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
+use novarocks_test_compile_to_execute::compiler_results::compile_options;
 use std::{collections::BTreeMap, sync::Arc};
 
 struct Control;

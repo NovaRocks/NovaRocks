@@ -21,7 +21,7 @@
 
 use novarocks_expression_types::{ExprId, ExprNode};
 use novarocks_proto::physical_control_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlShape, EvaluationDemand,
     EvaluationRegionId, ExpressionControlFlow, ExpressionControlFlowError, ExpressionEffectContext,
     ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, GuardKind,
@@ -29,7 +29,7 @@ use novarocks_type_contract::{
 };
 use std::{alloc::Layout, fmt};
 mod resources;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ControlOwnedResourceFacts, ControlResourceError, control_resource_add, control_resource_mul,
     expression_control_flow_edge_resource_facts, expression_control_flow_header_resource_facts,
 };
@@ -43,7 +43,7 @@ pub enum ControlCodecError {
     Control(CompileControlError),
     InvalidShape(&'static str),
     Flow(ExpressionControlFlowError),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
 }
 impl fmt::Display for ControlCodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -110,7 +110,7 @@ struct UnitDefinitions<'a>(
     &'a [ExprNode],
     Option<&'a novarocks_expression_types::ControlExpansions>,
 );
-impl novarocks_type_contract::ExpressionDefinitionMembership<ExprId> for UnitDefinitions<'_> {
+impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for UnitDefinitions<'_> {
     fn definition_count(&self) -> usize {
         self.0.len()
     }
@@ -195,7 +195,7 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
             body_demand: encode_demand(body_demand),
         }),
         (None, ControlShape::NullIf) => Kind::NullIf(wire::NullIfControl {
-            equality_function: novarocks_type_contract::OperatorFunction::Equal
+            equality_function: novarocks_scalar_types::OperatorFunction::Equal
                 .function_id_text()
                 .into(),
         }),
@@ -238,7 +238,7 @@ fn decode_shape(shape: &wire::ControlShape) -> Result<ControlShape, ControlCodec
         },
         Kind::NullIf(plan) => {
             if plan.equality_function
-                != novarocks_type_contract::OperatorFunction::Equal.function_id_text()
+                != novarocks_scalar_types::OperatorFunction::Equal.function_id_text()
             {
                 return Err(ControlCodecError::InvalidShape(
                     "NULLIF requires its exact equality identity",
@@ -249,7 +249,7 @@ fn decode_shape(shape: &wire::ControlShape) -> Result<ControlShape, ControlCodec
         Kind::TemporalSource(value) => {
             decode_temporal_shape(*value).map(ControlShape::TemporalSource)
         }
-        Kind::JsonPath(path) => novarocks_type_contract::JsonPathControl::try_new(
+        Kind::JsonPath(path) => novarocks_scalar_types::JsonPathControl::try_new(
             path.inputs,
             path.has_empty_default,
             path.has_error_default,
@@ -591,7 +591,7 @@ fn decode_parts_model_core(
         )?,
         16,
     )?)?;
-    let mut future = novarocks_type_contract::ControlResourceCounter::default();
+    let mut future = novarocks_scalar_types::ControlResourceCounter::default();
     future.merge(expression_control_flow_header_resource_facts::<ExprId>(
         input.regions.len(),
         input.uses.len(),
@@ -707,7 +707,7 @@ fn decode_expression_control_core(
 /// retained scope; dropping a containing Unit cannot retire their budget.
 pub(crate) fn decode_expression_control_with_creator_observed_in<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     definitions: &[ExprNode],
     expansions: &novarocks_expression_types::ControlExpansions,
@@ -715,7 +715,7 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
     source: usize,
     limits: impl Into<Option<ControlProjectionLimits>>,
     admit: &mut impl FnMut(&ControlProjectionFacts) -> Result<(), CompileControlError>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
@@ -723,7 +723,7 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
     crate::host_projection_v2::ProjectionFailure<ControlCodecError, H>,
 > {
     use crate::host_projection_v2::ProjectionFailure as Failure;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ExpressionControlCreationFailure as C, ValueSchemaScopeBeginFailure as B,
     };
     let mut model = decode_parts_model_core(input, source, limits.into())?;
@@ -806,7 +806,7 @@ fn project_funded_control_parts<H>(
     model: &mut Model,
     admit: &mut impl FnMut(&ControlProjectionFacts) -> Result<(), CompileControlError>,
     floor: usize,
-    creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+    creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     ControlProjectionParts,
@@ -922,7 +922,7 @@ impl<A: FnMut(&ControlProjectionFacts) -> Result<(), CompileControlError>> Contr
     }
 }
 struct CreatedControlProjection<'a, H> {
-    creation: &'a mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+    creation: &'a mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
 }
 impl<H> ControlPartsProjection for CreatedControlProjection<'_, H> {
     type Error = crate::host_projection_v2::ProjectionFailure<ControlCodecError, H>;
@@ -971,13 +971,13 @@ impl<H> ControlPartsProjection for CreatedControlProjection<'_, H> {
 pub type ExpressionControlParts = (
     Vec<ExpressionEvaluationRegion>,
     Vec<ExpressionInvocation<ExprId>>,
-    novarocks_type_contract::ValueTypeStorageLifetime,
+    novarocks_scalar_types::ValueTypeStorageLifetime,
 );
 
 pub struct CreatedExpressionControlParts {
     regions: Vec<ExpressionEvaluationRegion>,
     uses: Vec<ExpressionInvocation<ExprId>>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl CreatedExpressionControlParts {
     pub fn regions(&self) -> &[ExpressionEvaluationRegion] {
@@ -997,7 +997,7 @@ impl CreatedExpressionControlParts {
 pub fn decode_expression_control_parts_input_derived_with_creator_in<H>(
     input: &wire::ExpressionControl,
     source_retained_bytes: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     (CreatedExpressionControlParts, ControlProjectionFacts),
@@ -1008,7 +1008,7 @@ pub fn decode_expression_control_parts_input_derived_with_creator_in<H>(
 fn decode_expression_control_parts_core<H>(
     input: &wire::ExpressionControl,
     source_retained_bytes: usize,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     (CreatedExpressionControlParts, ControlProjectionFacts),
@@ -1083,7 +1083,7 @@ fn project_decode_core<P: ControlPartsProjection>(
                         .map_err(ControlCodecError::from)?,
                 )
                 .map_err(ControlCodecError::from)?;
-            let mut future = novarocks_type_contract::ControlResourceCounter::default();
+            let mut future = novarocks_scalar_types::ControlResourceCounter::default();
             future.merge(m.future).map_err(ControlCodecError::from)?;
             future
                 .merge(
@@ -1168,8 +1168,8 @@ mod tests;
 #[path = "physical_control_v2/owned_tests.rs"]
 mod owned_tests;
 
-pub(crate) fn encode_temporal_shape(shape: novarocks_type_contract::TemporalSourceShape) -> i32 {
-    use novarocks_type_contract::TemporalSourceShape as S;
+pub(crate) fn encode_temporal_shape(shape: novarocks_scalar_types::TemporalSourceShape) -> i32 {
+    use novarocks_scalar_types::TemporalSourceShape as S;
     use wire::TemporalSourceShape as W;
     (match shape {
         S::FormatOrdinary => W::FormatOrdinary,
@@ -1182,8 +1182,8 @@ pub(crate) fn encode_temporal_shape(shape: novarocks_type_contract::TemporalSour
 }
 pub(crate) fn decode_temporal_shape(
     value: i32,
-) -> Result<novarocks_type_contract::TemporalSourceShape, ControlCodecError> {
-    use novarocks_type_contract::TemporalSourceShape as S;
+) -> Result<novarocks_scalar_types::TemporalSourceShape, ControlCodecError> {
+    use novarocks_scalar_types::TemporalSourceShape as S;
     use wire::TemporalSourceShape as W;
     Ok(match W::try_from(value) {
         Ok(W::FormatOrdinary) => S::FormatOrdinary,

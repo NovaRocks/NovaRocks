@@ -90,7 +90,7 @@ struct LateProvider {
     descriptor: ConnectorInstanceDescriptor,
     catalog: CatalogHandle,
     table: Mutex<Option<Arc<ActualFrozenTable>>>,
-    declared_type: novarocks_type_contract::FunctionValueType,
+    declared_type: novarocks_scalar_types::FunctionValueType,
     opens: AtomicUsize,
     freezes: AtomicUsize,
     public_schemas: AtomicUsize,
@@ -738,7 +738,7 @@ fn original_provider_completion_fixture(
             release: Mutex::new(drop_held),
             destroyed: destroyed.clone(),
         }))),
-        declared_type: novarocks_type_contract::FunctionValueType::new(
+        declared_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -811,7 +811,7 @@ fn original_provider_completion_fixture(
                         catalog: instance.as_str().into(),
                         namespace: "db".into(),
                         table: "orders".into(),
-                        columns: vec![novarocks_types::schema::ColumnDef {
+                        columns: vec![novarocks_catalog_types::schema::ColumnDef {
                             name: "k".into(),
                             data_type: arrow::datatypes::DataType::Int64,
                             nullable: false,
@@ -1233,7 +1233,7 @@ fn frozen_mv_target_routing_preserves_exact_provider_facts_and_generic_history()
         },
         catalog: catalog.clone(),
         table: Mutex::new(None),
-        declared_type: novarocks_type_contract::FunctionValueType::new(
+        declared_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
             false,
         ),
@@ -1512,7 +1512,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
             Arc::new(arrow::datatypes::Schema::new(vec![
                 arrow::datatypes::Field::new("k", arrow::datatypes::DataType::Int64, false),
             ])),
-            vec![novarocks_type_contract::FunctionValueType::new(
+            vec![novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             )],
@@ -1533,7 +1533,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
             },
             catalog: catalog.clone(),
             table: Mutex::new(None),
-            declared_type: novarocks_type_contract::FunctionValueType::new(
+            declared_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -1642,7 +1642,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
                 catalog: instance.as_str().into(),
                 namespace: "db".into(),
                 table: "orders".into(),
-                columns: vec![novarocks_types::schema::ColumnDef {
+                columns: vec![novarocks_catalog_types::schema::ColumnDef {
                     name: "k".into(),
                     data_type: arrow::datatypes::DataType::Int64,
                     nullable: false,

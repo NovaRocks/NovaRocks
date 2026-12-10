@@ -23,7 +23,7 @@ use novarocks_functions::{
     FunctionResolutionError, FunctionResultType, FunctionValueType, ResolvedAggregateSignature,
     ResolvedFunctionBinding, builtin::catalogue::build_builtin_engine_function_catalog,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateFormatId, CallEffects, CallProofScope, DecimalOverflowPolicy, EvaluationDemand,
     FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
     FunctionNullBehavior, FunctionOverloadId, FunctionVolatility, ObservableEffects,
@@ -101,7 +101,7 @@ fn prefixes(
             .filter(|(phase, _)| *phase == CompilePhase::Validate)
             .map(|(_, units)| u64::from(*units))
             .sum();
-        assert!(source_count > novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK as usize);
+        assert!(source_count > novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize);
         assert!(
             observed >= u64::try_from(source_count).unwrap(),
             "every actual relation source contributes observed work"
@@ -118,7 +118,7 @@ fn prefixes(
                 if *phase == CompilePhase::Validate {
                     observed += u64::from(*units);
                 }
-                observed >= u64::from(novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK)
+                observed >= u64::from(novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK)
             })
             .expect("actual source work crosses one quantum");
         vec![0, quantum, trace.len() - 1]
@@ -345,7 +345,7 @@ fn seal_function_node(
         &mut work,
     )
     .unwrap();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
     work.flush().unwrap();
     let authored = super::super::expression_component_test_fixture::author_component_calls(
         &sealed,
@@ -446,7 +446,7 @@ fn relational_rootless_count_star_has_its_own_value_use_and_unguarded_domain() {
     );
     assert_eq!(
         authored.relational_contexts[0].1.identity.call,
-        novarocks_type_contract::RelationCallId::new(0)
+        novarocks_scalar_types::RelationCallId::new(0)
     );
     assert_contexts(&authored);
     prefixes(&fragment, &catalog, true, false);

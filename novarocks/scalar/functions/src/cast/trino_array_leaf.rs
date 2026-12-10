@@ -208,7 +208,7 @@ pub(super) fn profile(source: &DataType, target: &DataType) -> Option<Leaf> {
 /// ARRAY common coercion uses the neutral type relation before capability
 /// selection. Explicit narrowing conversions never grant implicit admission.
 pub(super) fn common_profile(source: &DataType, target: &DataType) -> Option<Leaf> {
-    if !novarocks_type_contract::array_common_numeric_coercion(source, target) {
+    if !novarocks_scalar_types::array_common_numeric_coercion(source, target) {
         return None;
     }
     if let (
@@ -399,7 +399,7 @@ fn valid_common_decimal(
         && target_scale >= source_scale
         // A short target must retain every declared source integer digit.
         && (target_precision > 18 || target_precision - target_scale >= source_precision - source_scale)
-        && novarocks_type_contract::array_common_numeric_coercion(
+        && novarocks_scalar_types::array_common_numeric_coercion(
             &DataType::Decimal128(source_precision, source_scale as i8),
             &DataType::Decimal128(target_precision, target_scale as i8),
         )

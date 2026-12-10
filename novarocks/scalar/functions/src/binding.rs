@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionParameterTypes,
     PureCompileControl,
 };
@@ -32,10 +32,10 @@ pub use novarocks_function_types::FunctionBindingError;
 /// by text/downcast; an unconverted owner never falls back to pure admission.
 #[derive(Debug)]
 pub enum FunctionBindingConstructionResource {
-    Layout(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
-    Vec(novarocks_type_contract::ControlResourceError),
-    HashMap(novarocks_type_contract::owned_resources::hashmap::HashMapResourceError),
-    BTree(novarocks_type_contract::owned_resources::btree::BTreeResourceError),
+    Layout(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
+    Vec(novarocks_scalar_types::ControlResourceError),
+    HashMap(novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError),
+    BTree(novarocks_scalar_types::owned_resources::btree::BTreeResourceError),
 }
 #[derive(Debug)]
 pub enum FunctionBindingCreationFailure<H> {
@@ -55,22 +55,22 @@ impl<H> From<CompileControlError> for FunctionBindingCreationFailure<H> {
         Self::Binding(error.into())
     }
 }
-impl<H> From<novarocks_type_contract::FunctionIdentityError> for FunctionBindingCreationFailure<H> {
-    fn from(error: novarocks_type_contract::FunctionIdentityError) -> Self {
+impl<H> From<novarocks_scalar_types::FunctionIdentityError> for FunctionBindingCreationFailure<H> {
+    fn from(error: novarocks_scalar_types::FunctionIdentityError) -> Self {
         Self::Binding(FunctionBindingError::InvalidBinding(
             error.to_string().into(),
         ))
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for FunctionBindingCreationFailure<H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Resource(FunctionBindingConstructionResource::Layout(error))
     }
 }
-impl<H> From<novarocks_type_contract::ValueTypeError> for FunctionBindingCreationFailure<H> {
-    fn from(error: novarocks_type_contract::ValueTypeError) -> Self {
+impl<H> From<novarocks_scalar_types::ValueTypeError> for FunctionBindingCreationFailure<H> {
+    fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Binding(error.into())
     }
 }
@@ -215,13 +215,13 @@ pub struct FunctionSemantics {
     pub volatility: FunctionVolatility,
     pub argument_evaluation: FunctionArgumentEvaluation,
     pub failure_behavior: FunctionFailureBehavior,
-    pub intrinsic_row_error: novarocks_type_contract::FunctionIntrinsicRowError,
+    pub intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError,
 }
 impl FunctionSemantics {
     /// Lossy discovery projection only. Exact controls, NULL, state,
     /// observables and environment facts remain in the full declaration.
-    pub fn from_effects(effects: &novarocks_type_contract::FunctionEffectDeclaration) -> Self {
-        use novarocks_type_contract::ArgumentControl;
+    pub fn from_effects(effects: &novarocks_scalar_types::FunctionEffectDeclaration) -> Self {
+        use novarocks_scalar_types::ArgumentControl;
         let argument_evaluation = match effects.argument_control {
             ArgumentControl::If
             | ArgumentControl::Coalesce
@@ -254,7 +254,7 @@ impl FunctionSemantics {
 /// The aggregate state contract remains separate from its Arrow carrier.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AggregateBindingDeclaration {
-    pub state_argument_contract: novarocks_type_contract::AggregateStateArgumentContract,
+    pub state_argument_contract: novarocks_scalar_types::AggregateStateArgumentContract,
     pub intermediate_pattern: Box<str>,
     pub state_format: AggregateStateFormatIdentity,
 }
@@ -267,7 +267,7 @@ pub struct FunctionOverloadDeclaration {
     pub semantics: FunctionSemantics,
     /// None is an explicit legacy-only declaration, never authority to infer
     /// missing base facts. Pure installation requires every overload's Some.
-    pub effects: Option<novarocks_type_contract::FunctionEffectDeclaration>,
+    pub effects: Option<novarocks_scalar_types::FunctionEffectDeclaration>,
     pub argument_pattern: Box<str>,
     pub result_pattern: Box<str>,
     pub aggregate: Option<AggregateBindingDeclaration>,
@@ -278,7 +278,7 @@ impl FunctionOverloadDeclaration {
         argument_pattern: impl Into<Box<str>>,
         result_pattern: impl Into<Box<str>>,
         aggregate: Option<AggregateBindingDeclaration>,
-        effects: novarocks_type_contract::FunctionEffectDeclaration,
+        effects: novarocks_scalar_types::FunctionEffectDeclaration,
     ) -> Self {
         Self {
             identity,
@@ -361,7 +361,7 @@ impl FunctionBindingDeclaration {
     pub fn effect_declaration(
         &self,
         identity: &FunctionOverloadId,
-    ) -> Result<&novarocks_type_contract::FunctionEffectDeclaration, FunctionBindingError> {
+    ) -> Result<&novarocks_scalar_types::FunctionEffectDeclaration, FunctionBindingError> {
         self.overload(identity)?
             .effects
             .as_ref()
@@ -553,12 +553,12 @@ fn validate_pattern(pattern: &str) -> Result<(), FunctionBindingError> {
 pub enum FunctionResultType {
     Scalar(FunctionValueType),
     /// Only the function's produced columns, excluding outer pass-throughs.
-    Relation(novarocks_type_contract::FunctionParameterTypes),
+    Relation(novarocks_scalar_types::FunctionParameterTypes),
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct AggregateBindingSelection {
-    pub state_argument_contract: novarocks_type_contract::AggregateStateArgumentContract,
+    pub state_argument_contract: novarocks_scalar_types::AggregateStateArgumentContract,
     pub intermediate_type: FunctionValueType,
     pub state_format: AggregateStateFormatIdentity,
 }
@@ -571,7 +571,7 @@ pub struct AggregateBindingSelection {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct FunctionBindingSelection {
     pub overload: FunctionOverloadId,
-    pub argument_types: novarocks_type_contract::FunctionArgumentTypes,
+    pub argument_types: novarocks_scalar_types::FunctionArgumentTypes,
     pub result_type: FunctionResultType,
     /// Merge contract. A bound aggregate with ORDER BY has no merge contract.
     pub aggregate: Option<AggregateBindingSelection>,
@@ -835,7 +835,7 @@ impl FunctionBindingResolverOwner {
         &self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         match creation {
@@ -1023,7 +1023,7 @@ pub(crate) fn parametric_aggregate_binding(
                     argument_evaluation: FunctionArgumentEvaluation::Eager,
                     failure_behavior: FunctionFailureBehavior::Propagate,
                     intrinsic_row_error:
-                        novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated,
+                        novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
                 },
                 identity: FunctionOverloadId::try_new(overload.identity.as_str())
                     .map_err(|error| invalid_identity(&error))?,
@@ -1320,7 +1320,7 @@ impl EngineFunctionCatalog {
             let effect = binding.declaration.effect_declaration(&shape.overload)?;
             if !matches!(
                 effect.argument_control,
-                novarocks_type_contract::ArgumentControl::HigherOrder { body_ordinal, .. }
+                novarocks_scalar_types::ArgumentControl::HigherOrder { body_ordinal, .. }
                     if u32::try_from(lambda_ordinal) == Ok(body_ordinal)
             ) || shape.parameter_types.len() != lambda_arity
             {
@@ -1580,7 +1580,7 @@ impl EngineFunctionCatalog {
         kind: FunctionKind,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         self.validate_frozen_selection_with_creation(
@@ -1599,7 +1599,7 @@ impl EngineFunctionCatalog {
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
-        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         self.checked_frozen_selection_with_creation(
             function, kind, selected, request, control, creation,
@@ -1610,7 +1610,7 @@ impl EngineFunctionCatalog {
     pub(crate) fn check_call_effect_input_with_creator_in<'a, H>(
         &'a self,
         input: crate::CallEffectInput<'a>,
-        creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
+        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<CheckedCallEffectInput<'a>, FunctionBindingCreationFailure<H>> {
         self.check_call_effect_input_with_creation(input, control, Some(creation))
@@ -1628,7 +1628,7 @@ impl EngineFunctionCatalog {
         &'a self,
         input: crate::CallEffectInput<'a>,
         control: &dyn PureCompileControl,
-        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     ) -> Result<CheckedCallEffectInput<'a>, FunctionBindingCreationFailure<H>> {
         let binding = self.checked_frozen_selection_with_creation(
             input.function_id,
@@ -1652,7 +1652,7 @@ impl EngineFunctionCatalog {
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
-        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     ) -> Result<&FunctionBindingDefinition, FunctionBindingCreationFailure<H>> {
         self.checked_frozen_selection_with_author(
             function,
@@ -1713,7 +1713,7 @@ impl EngineFunctionCatalog {
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingCreationFailure<H>>
     where
-        F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+        F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     {
         self.checked_frozen_selection_with_author(
             function,
@@ -1831,7 +1831,7 @@ fn validate_selected_definition_with_creation<H>(
     selected: &FunctionBindingSelection,
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Result<(), FunctionBindingCreationFailure<H>> {
     validate_selected_definition_with_author(binding, selected, request, work, |author, control| {
         author.validate_selected_with_creation(selected, request, creation, control)
@@ -2076,7 +2076,7 @@ fn validate_selection(
                 FunctionArgument::CandidateGroup { .. },
                 FunctionArgumentType::CandidateGroup { .. },
             ) if overload.effects.as_ref().is_some_and(|effects| {
-                effects.argument_control == novarocks_type_contract::ArgumentControl::CandidateGroup
+                effects.argument_control == novarocks_scalar_types::ArgumentControl::CandidateGroup
             }) => {}
             (
                 FunctionArgument::Lambda {
@@ -2236,9 +2236,9 @@ pub(crate) fn digest_binding_definition(
             FunctionFailureBehavior::ReturnsNull => 2,
         }]);
         hasher.update([match overload.semantics.intrinsic_row_error {
-            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError => 1,
-            novarocks_type_contract::FunctionIntrinsicRowError::MayRaise => 2,
-            novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated => 3,
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError => 1,
+            novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise => 2,
+            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated => 3,
         }]);
         digest_text(hasher, &overload.argument_pattern);
         digest_text(hasher, &overload.result_pattern);
@@ -2253,8 +2253,8 @@ pub(crate) fn digest_binding_definition(
             digest_text(hasher, &aggregate.intermediate_pattern);
             digest_text(hasher, aggregate.state_format.as_str());
             hasher.update([match aggregate.state_argument_contract {
-                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature => 1,
-                novarocks_type_contract::AggregateStateArgumentContract::ValueRootNullabilityIndependent => 2,
+                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature => 1,
+                novarocks_scalar_types::AggregateStateArgumentContract::ValueRootNullabilityIndependent => 2,
             }]);
         } else {
             hasher.update([0]);

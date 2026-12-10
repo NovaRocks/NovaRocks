@@ -36,7 +36,7 @@ use crate::optimizer::rewrite::rule::{LogicalRewriteRule, RewriteTraversal};
 use crate::planner::imv_rewrite::{PlanRewriteResult, bridge_apply_result, opt_expr_to_plan};
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
 use crate::planner::table::{ScanSource, SqlScanKind};
-use novarocks_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::ColumnDef;
 
 pub(crate) struct ImvRowIdColumn;
 
@@ -47,7 +47,7 @@ impl ImvRowIdColumn {
         OutputColumn {
             column_id,
             name: Self::NAME.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
 
             is_internal: true,
         }
@@ -134,7 +134,7 @@ impl LogicalRewriteRule for InjectRowIdRule {
                 .find(|column| column.name.eq_ignore_ascii_case(ImvRowIdColumn::NAME))
                 .expect("row-ID metadata was retained or inserted");
             let value_type =
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, metadata.nullable);
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, metadata.nullable);
             let column_id = match scan
                 .columns
                 .iter()
@@ -173,7 +173,7 @@ mod tests {
     use crate::planner::table::{
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
     };
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::cell::RefCell;
     use std::num::{NonZeroU32, NonZeroU64};
     use std::rc::Rc;
@@ -223,7 +223,7 @@ mod tests {
             columns: vec![OutputColumn {
                 column_id: ColumnId(1),
                 name: "k".to_string(),
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
                 is_internal: false,
             }],
@@ -373,7 +373,7 @@ mod tests {
         scan.columns.push(OutputColumn {
             column_id: ColumnId(9),
             name: ImvRowIdColumn::NAME.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         });

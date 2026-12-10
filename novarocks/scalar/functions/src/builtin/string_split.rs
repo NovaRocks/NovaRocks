@@ -31,7 +31,7 @@ use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, FieldRef};
-use novarocks_type_contract::{FunctionIntrinsicRowError, ValueLogicalType};
+use novarocks_scalar_types::{FunctionIntrinsicRowError, ValueLogicalType};
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
@@ -423,7 +423,7 @@ pub(super) fn validate_profile(
         false
     } else {
         match (target.value_type().kind(), target.data_type()) {
-            (novarocks_type_contract::ValueKind::List(_), DataType::List(item)) => {
+            (novarocks_scalar_types::ValueKind::List(_), DataType::List(item)) => {
                 step()?;
                 if item.name() != "item" || !item.is_nullable() {
                     false

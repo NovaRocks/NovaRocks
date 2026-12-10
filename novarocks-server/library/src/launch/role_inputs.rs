@@ -19,11 +19,11 @@ use std::fmt::Display;
 use std::net::IpAddr;
 
 use anyhow::Result;
+use novarocks_cluster_types::InstallationNodeId;
+use novarocks_cluster_types::{ClusterRole, ReferenceHost, RpcEndpoint};
 use novarocks_config_value::{parse_boolean, parse_list};
-use novarocks_execution_contract::InstallationNodeId;
 use novarocks_http_access::{ForwardedPolicy, WORKER_ANNOUNCE_PATH};
 use novarocks_rpc_trust::{DeploymentId, RpcTransportMode};
-use novarocks_types::{ClusterRole, ReferenceHost, RpcEndpoint};
 
 use super::WorkerRpcListeners;
 use crate::app_config::{

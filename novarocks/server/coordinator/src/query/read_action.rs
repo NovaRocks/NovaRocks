@@ -61,7 +61,7 @@ pub(super) struct ReadPreparationInput {
     pub(super) session_catalogs: SessionCatalogService,
     pub(super) parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     pub(super) state: SessionSqlState,
-    pub(super) statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     pub(super) deadline: Option<Instant>,
     pub(super) cancellation: QueryCancellationView,
     pub(super) scope: WorkScope,
@@ -1134,7 +1134,7 @@ mod tests {
     }
     #[test]
     fn read_stage_deadline_stop_retains_original_cause_before_protocol_reconciliation() {
-        use novarocks_execution_contract::failure::FailureEvidence;
+        use novarocks_execution_types::failure::FailureEvidence;
         use novarocks_query::session_error::QueryServiceErrorKind;
         use novarocks_workload_control::{CancellationReason, WorkError};
 
@@ -1189,7 +1189,7 @@ mod tests {
 
     #[test]
     fn read_source_configuration_retains_cancellation_before_and_after_install() {
-        use novarocks_execution_contract::failure::{FailureEvidence, FailureProjection};
+        use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
         use novarocks_failure_types::SharedFailureCause;
         use novarocks_workload_control::CancellationReason;
 

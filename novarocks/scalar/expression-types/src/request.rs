@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::ValueType;
-use novarocks_constant_contract::ConstantReference;
+use novarocks_constant_types::ConstantReference;
 use novarocks_function_types::json_path::JsonPathCall;
 use novarocks_function_types::{FunctionArgument, FunctionBindingRequest};
 

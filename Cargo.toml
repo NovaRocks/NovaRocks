@@ -22,7 +22,7 @@
 # `novarocks-server/` (executable is still `novarocks`).
 [workspace]
 resolver = "2"
-members = ["novarocks/coordination/logical-execution", "novarocks/coordination/attempt", "novarocks/control-runtime-core", "novarocks/control-runtime", "novarocks/coordination/worker-decisions", "novarocks-server", "novarocks-server/library", "novarocks/arrow/ipc-frame", "novarocks/arrow/batch-codec", "novarocks/catalog/service", "novarocks/config/declaration", "novarocks/config/value", "novarocks/connector-contract", "novarocks/coordination/types", "novarocks/connector/iceberg", "novarocks/connector/iceberg-functions", "novarocks/connector/paimon", "novarocks/connector/starrocks", "novarocks/constant-contract", "novarocks/scalar/expression-types", "novarocks/scalar/expression", "novarocks/execution/kernel", "novarocks/execution-contract", "novarocks/failpoint", "novarocks/failure/types", "novarocks/server/coordinator", "novarocks/storage/fs", "novarocks/scalar/function-types", "novarocks/scalar/functions", "novarocks/scalar/json-value-format", "novarocks/execution/local-compiler", "novarocks/execution/local-program", "novarocks/resource/memory", "novarocks/resource/memory-failure", "novarocks/maintenance/mv", "novarocks/query/trino-http", "novarocks/http-access", "novarocks/native-adapter", "novarocks/rpc/trust", "novarocks/sql/parser", "novarocks/execution/physical-plan", "novarocks/execution/plan-codec", "novarocks/proto-codec", "novarocks/rpc/proto", "novarocks/query/statements", "novarocks/resource-contract", "novarocks/result/types", "novarocks/result/render", "novarocks/config/secret", "novarocks/spi", "novarocks/sql/planner", "novarocks/state-store/api", "novarocks/state-store/foundationdb", "novarocks/state-store/mysql", "novarocks/state-store/runtime", "novarocks/state-store/sqlite", "novarocks/state-store/testkit", "novarocks/maintenance/tables", "novarocks/task-codec", "novarocks/rpc/transport-io", "novarocks/type-contract", "novarocks/scalar/value-arrays", "novarocks/types", "novarocks/failure/user-error", "novarocks/worker", "novarocks/resource/workload-control", "tests/cluster-harness", "tests/datasketches-tck", "tests/functional-catalog", "tests/sql/runner", "tests/sql/runner/library", "tests/system-test-runner", "tests/system-test-runner/cli", "tests/test-support", "tests/trino-client", "tools", "tools/error-manifest", "novarocks/sql/testkit", "tests/compile-to-execute"]
+members = ["novarocks/coordination/logical-execution", "novarocks/coordination/attempt", "novarocks/control-runtime-core", "novarocks/control-runtime", "novarocks/coordination/worker-decisions", "novarocks-server", "novarocks-server/library", "novarocks/arrow/ipc-frame", "novarocks/arrow/batch-codec", "novarocks/catalog/service", "novarocks/config/declaration", "novarocks/config/value", "novarocks/connector-contract", "novarocks/coordination/types", "novarocks/connector/iceberg", "novarocks/connector/iceberg-functions", "novarocks/connector/paimon", "novarocks/connector/starrocks", "novarocks/scalar/constant-types", "novarocks/scalar/expression-types", "novarocks/scalar/expression", "novarocks/execution/kernel", "novarocks/execution/types", "novarocks/failpoint", "novarocks/failure/types", "novarocks/server/coordinator", "novarocks/storage/fs", "novarocks/scalar/function-types", "novarocks/scalar/functions", "novarocks/scalar/json-value-format", "novarocks/execution/local-compiler", "novarocks/execution/local-program", "novarocks/resource/memory", "novarocks/resource/memory-failure", "novarocks/maintenance/mv", "novarocks/query/trino-http", "novarocks/http-access", "novarocks/native-adapter", "novarocks/rpc/trust", "novarocks/sql/parser", "novarocks/execution/physical-plan", "novarocks/execution/plan-codec", "novarocks/proto-codec", "novarocks/rpc/proto", "novarocks/query/statements", "novarocks/resource-contract", "novarocks/result/types", "novarocks/result/render", "novarocks/config/secret", "novarocks/spi", "novarocks/sql/planner", "novarocks/state-store/api", "novarocks/state-store/foundationdb", "novarocks/state-store/mysql", "novarocks/state-store/runtime", "novarocks/state-store/sqlite", "novarocks/state-store/testkit", "novarocks/maintenance/tables", "novarocks/task-codec", "novarocks/rpc/transport-io", "novarocks/scalar/types", "novarocks/scalar/value-arrays", "novarocks/cluster/types", "novarocks/catalog/types", "novarocks/failure/user-error", "novarocks/worker", "novarocks/resource/workload-control", "tests/cluster-harness", "tests/datasketches-tck", "tests/functional-catalog", "tests/sql/runner", "tests/sql/runner/library", "tests/system-test-runner", "tests/system-test-runner/cli", "tests/test-support", "tests/trino-client", "tools", "tools/error-manifest", "novarocks/sql/testkit", "tests/compile-to-execute"]
 # Development defaults to the server package.
 default-members = ["novarocks-server"]
 # Vendored upstream packages keep their own workspace and lock authority.
@@ -145,13 +145,13 @@ novarocks-cluster-harness = { path = "tests/cluster-harness", version = "0.1.0" 
 novarocks-config-declaration = { path = "novarocks/config/declaration", version = "0.1.0" }
 novarocks-config-value = { path = "novarocks/config/value", version = "0.1.0" }
 novarocks-connector-contract = { path = "novarocks/connector-contract", version = "0.1.0" }
-novarocks-constant-contract = { path = "novarocks/constant-contract", version = "0.1.0" }
+novarocks-constant-types = { path = "novarocks/scalar/constant-types", version = "0.1.0" }
 novarocks-iceberg = { path = "novarocks/connector/iceberg", version = "0.1.0" }
 novarocks-iceberg-functions = { path = "novarocks/connector/iceberg-functions", version = "0.1.0" }
 novarocks-paimon = { path = "novarocks/connector/paimon", version = "0.1.0" }
 novarocks-starrocks = { path = "novarocks/connector/starrocks", version = "0.1.0" }
 novarocks-execution = { path = "novarocks/execution/kernel", version = "0.1.0" }
-novarocks-execution-contract = { path = "novarocks/execution-contract", version = "0.1.0" }
+novarocks-execution-types = { path = "novarocks/execution/types", version = "0.1.0" }
 novarocks-failure-types = { path = "novarocks/failure/types", version = "0.1.0" }
 novarocks-failpoint = { path = "novarocks/failpoint", version = "0.1.0", default-features = false }
 novarocks-coordinator = { path = "novarocks/server/coordinator", version = "0.1.0" }
@@ -191,8 +191,9 @@ novarocks-test-functional-catalog = { path = "tests/functional-catalog", version
 novarocks-test-support = { path = "tests/test-support", version = "0.1.0" }
 novarocks-test-trino-client = { path = "tests/trino-client", version = "0.1.0" }
 novarocks-transport-io = { path = "novarocks/rpc/transport-io", version = "0.1.0" }
-novarocks-type-contract = { path = "novarocks/type-contract", version = "0.1.0" }
-novarocks-types = { path = "novarocks/types", version = "0.1.0" }
+novarocks-scalar-types = { path = "novarocks/scalar/types", version = "0.1.0" }
+novarocks-cluster-types = { path = "novarocks/cluster/types", version = "0.1.0" }
+novarocks-catalog-types = { path = "novarocks/catalog/types", version = "0.1.0" }
 novarocks-value-arrays = { path = "novarocks/scalar/value-arrays", version = "0.1.0" }
 novarocks-user-error = { path = "novarocks/failure/user-error", version = "0.1.0" }
 novarocks-worker = { path = "novarocks/worker", version = "0.1.0" }

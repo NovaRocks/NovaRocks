@@ -46,6 +46,7 @@ use novarocks_attempt::{
     input::{AttemptInput, ExecutorFact, QueuedInputGrantRef, SendGeneration},
     operation::OperationDispatchResult as PassiveDispatch,
 };
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{
@@ -65,10 +66,9 @@ use novarocks_control_runtime_core::{
     scope::ScopeError,
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity, MonotonicInstant};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AbortParticipation, OperationOutcome, ParticipationRef,
 };
-use novarocks_types::CoordinatorProcessId;
 
 type Position = CausalInputObligation<CoordinatorActor>;
 type CanonicalReports = Arc<Mutex<VecDeque<(transport::SendKey, OperationAcknowledgement)>>>;

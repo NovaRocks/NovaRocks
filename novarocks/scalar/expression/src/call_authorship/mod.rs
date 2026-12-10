@@ -35,7 +35,7 @@ use novarocks_functions::{
     FunctionBindingSelection, FunctionResultType, PureEngineFunctionCatalog,
     ScopedExpressionEffects,
 };
-use novarocks_type_contract::{DecimalOverflowPolicy, ExpressionUseId};
+use novarocks_scalar_types::{DecimalOverflowPolicy, ExpressionUseId};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Neutral inputs shared by both authorship steps. The decimal map is read only

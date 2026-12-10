@@ -23,6 +23,7 @@ use std::sync::{Arc, OnceLock};
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_memory::Account;
 use novarocks_spi::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_spi::connector::read_stack::{
@@ -34,7 +35,6 @@ use novarocks_spi::connector::{
     ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger,
     ConnectorStorageResolver,
 };
-use novarocks_types::QueryExecutionId;
 
 use crate::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 
@@ -77,10 +77,10 @@ impl std::fmt::Display for CatalogExecutionAccessError {
     }
 }
 impl std::error::Error for CatalogExecutionAccessError {}
-impl novarocks_execution_contract::failure::FailureProjection for CatalogExecutionAccessError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for CatalogExecutionAccessError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Dependency,
             match self {
@@ -683,10 +683,10 @@ impl std::fmt::Display for ConnectorResourceBindingError {
     }
 }
 impl std::error::Error for ConnectorResourceBindingError {}
-impl novarocks_execution_contract::failure::FailureProjection for ConnectorResourceBindingError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for ConnectorResourceBindingError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::{FailureClass, FailureFact};
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
         let reason = match self {
             Self::TrackerRebound => R::ConnectorTrackerRebound,
             Self::InstallationRaced => R::ConnectorTrackerInstallRaced,

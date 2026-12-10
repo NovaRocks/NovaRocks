@@ -25,7 +25,7 @@ use crate::{
         self as node, Model, NodeCodecError, NodeProjectionFacts, NodeProjectionLimits,
     },
 };
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts};
 
 pub(super) type Admission<'a> =
     dyn FnMut(&NodeProjectionFacts) -> Result<(), CompileControlError> + 'a;

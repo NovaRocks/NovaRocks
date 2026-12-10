@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy,
     FunctionEffectDeclaration, FunctionIntrinsicRowError, PureCompileControl,
 };
@@ -291,8 +291,8 @@ impl PureFunctionMetadataOwner for ValueConversionOwner {
     fn admit_frozen_environment_observed(
         &self,
         selected: &FunctionBindingSelection,
-        environment: &[novarocks_type_contract::SemanticParameterRef],
-        parameters: &novarocks_type_contract::SemanticParameters,
+        environment: &[novarocks_scalar_types::SemanticParameterRef],
+        parameters: &novarocks_scalar_types::SemanticParameters,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
@@ -467,7 +467,7 @@ pub(super) fn prepared_for_test(
     prepared_for_test_with_policy(
         source,
         target,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -475,15 +475,15 @@ pub(super) fn prepared_for_test(
 pub(super) fn prepared_for_test_with_policy(
     source: &crate::FunctionValueType,
     target: &crate::FunctionValueType,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<Arc<dyn PreparedScalarKernel>, crate::FunctionSpecializationFailure> {
     tests::prepare(source, target, policy)
 }
 
 fn conversion_environment_valid(
     selected: &FunctionBindingSelection,
-    environment: &[novarocks_type_contract::SemanticParameterRef],
-    parameters: &novarocks_type_contract::SemanticParameters,
+    environment: &[novarocks_scalar_types::SemanticParameterRef],
+    parameters: &novarocks_scalar_types::SemanticParameters,
 ) -> bool {
     let keys = value_conversion::temporal_cast_dependencies(selected.overload.as_str());
     environment.len() == keys.len()
@@ -550,7 +550,7 @@ impl ValueConversionOwner {
                 && input.kind == FunctionKind::Scalar
                 && contract.function_id() == input.function_id
                 && std::ptr::eq(contract.selected(), input.selected)
-                && novarocks_type_contract::CallEffectContext::from(contract.context())
+                && novarocks_scalar_types::CallEffectContext::from(contract.context())
                     == input.context
                 && contract.decimal_overflow_policy() == input.decimal_overflow_policy
                 && contract.effects() == &self.call_effects(input)

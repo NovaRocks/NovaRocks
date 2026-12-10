@@ -25,7 +25,7 @@ use crate::{
     FunctionArgumentType, FunctionCallContract, FunctionResultType, KernelEvaluationControl,
     KernelFailure, SelectedValues, Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionKind, FunctionValueType, PureCompileControl, WindowBound,
     WindowFrame, WindowFrameUnits,

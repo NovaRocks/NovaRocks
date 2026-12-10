@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::{CatalogManifestProgress, CatalogManifestReader};
+use novarocks_execution_types::{CatalogManifestProgress, CatalogManifestReader};
 use novarocks_spi::connector::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
 
 fn manifest_of_length(length: usize) -> CatalogManifest {

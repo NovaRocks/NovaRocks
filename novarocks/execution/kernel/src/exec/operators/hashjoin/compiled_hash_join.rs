@@ -66,7 +66,7 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use crate::runtime_filter::RuntimeFilterProducerFailure;
 use novarocks_expression::CompiledExpressionInstance;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::decode::ValueConversionContext;
 
 /// Runtime role schemas retain their own finite source/new storage holds.

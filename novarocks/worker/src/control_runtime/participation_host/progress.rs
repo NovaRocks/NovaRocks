@@ -48,7 +48,7 @@ pub(super) struct PendingHostJobs {
     /// The single source fence awaiting all already accepted Task statuses.
     pub(super) fence_wait: Option<EffectTicket<WorkerAction>>,
     #[cfg(test)]
-    pub(super) hold_status_for_test: Option<(novarocks_execution_contract::TaskIdentity, bool)>,
+    pub(super) hold_status_for_test: Option<(novarocks_execution_types::TaskIdentity, bool)>,
     #[cfg(test)]
     pub(super) deferred_status_fact_for_test: Option<(
         novarocks_worker_decisions::observation::CoveredObservationFact,
@@ -64,7 +64,7 @@ pub(super) struct PendingHostJobs {
     pub(super) close_fanouts:
         Vec<super::task_io::participation_admission::ParticipationCloseFanout>,
     pub(super) actor_seal: Option<EffectTicket<WorkerAction>>,
-    pub(super) root_release_after: Option<novarocks_execution_contract::TaskIdentity>,
+    pub(super) root_release_after: Option<novarocks_execution_types::TaskIdentity>,
     pub(super) root_release_finished: bool,
     pub(super) effect_scan_remaining: usize,
     pub(super) effect_scan_version: Option<u64>,
@@ -73,7 +73,7 @@ pub(super) struct PendingHostJobs {
     pub(super) route_sweep_complete: bool,
     pub(super) route_after: Option<novarocks_control_runtime_core::identity::InputId>,
     pub(super) route_until: Option<novarocks_control_runtime_core::identity::InputId>,
-    delivery_failure: Option<novarocks_execution_contract::failure::SharedFailureCause>,
+    delivery_failure: Option<novarocks_execution_types::failure::SharedFailureCause>,
 }
 
 #[derive(Debug)]
@@ -197,7 +197,7 @@ impl ParticipationHostRecord {
     pub(crate) fn effect_producer_task(
         &self,
         ticket: &EffectTicket<WorkerAction>,
-    ) -> Result<Option<novarocks_execution_contract::TaskIdentity>, ActorTurnError> {
+    ) -> Result<Option<novarocks_execution_types::TaskIdentity>, ActorTurnError> {
         let registration = self
             .resources
             .registration
@@ -218,7 +218,7 @@ impl ParticipationHostRecord {
     /// owners use the saved address; this does not complete an effect twice.
     pub(crate) fn notify_effect_producer_task(
         &self,
-        task: Option<novarocks_execution_contract::TaskIdentity>,
+        task: Option<novarocks_execution_types::TaskIdentity>,
     ) {
         if let Some(task) = task {
             self.notify_task_io_progress(task);
@@ -227,7 +227,7 @@ impl ParticipationHostRecord {
 
     /// Record an actual Task producer/Core/state transition, including a
     /// notification coalesced while its finite retirement round is running.
-    pub(super) fn notify_task_io_progress(&self, task: novarocks_execution_contract::TaskIdentity) {
+    pub(super) fn notify_task_io_progress(&self, task: novarocks_execution_types::TaskIdentity) {
         if let Some(
             super::TaskHostOwner::Ready(owner) | super::TaskHostOwner::Initializing(owner),
         ) = self.tasks.get(&task)
@@ -358,9 +358,12 @@ impl ParticipationHostRecord {
                     };
                     let port = task.port();
                     if !port.current().is_terminal() {
-                        port.submit(novarocks_execution_contract::TaskConclusionProposal::Failed {
-                            cause: novarocks_execution::runtime::task::ExecutionFailure::from_domain(cause.clone()),
-                            phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                        port.submit(novarocks_execution_types::TaskConclusionProposal::Failed {
+                            cause:
+                                novarocks_execution::runtime::task::ExecutionFailure::from_domain(
+                                    cause.clone(),
+                                ),
+                            phase: novarocks_execution_types::TaskFailurePhase::Execution,
                         });
                         submitted = true;
                     }

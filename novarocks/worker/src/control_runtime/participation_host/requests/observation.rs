@@ -30,7 +30,7 @@ use crate::control_runtime::{
 };
 use novarocks_control_runtime::{actor_turn::EffectTicket, reply_notification::ReplyObserver};
 use novarocks_control_runtime_core::identity::ScopedWorkRef;
-use novarocks_execution_contract::OperationOutcome;
+use novarocks_execution_types::OperationOutcome;
 use novarocks_worker_decisions::{
     observation::{CoveredObservationBookmark, SelectedCoveredObservation},
     participation::{ParticipationEffect, ParticipationReplyBody, RequestResult},
@@ -613,7 +613,7 @@ impl ParticipationHostRecord {
         &mut self,
         ready: &crate::control_runtime::request_ready::ControlRequestReady,
         source: novarocks_control_runtime_core::identity::ActorId,
-        operation: novarocks_execution_contract::TaskOperationId,
+        operation: novarocks_execution_types::TaskOperationId,
         deadline: novarocks_worker_decisions::lease::MonotonicInstant,
         generation: u64,
         resume_revision: u64,

@@ -20,17 +20,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::SlotId;
+use crate::arrow_metadata_owner::{FieldMetadataOrigins, MetadataOwnedSchema};
 use arrow_schema::{Schema, SchemaRef};
-use novarocks_type_contract::owned_resources::metadata_materialization::SchemaMetadataMaterializations;
-use novarocks_type_contract::{
+use novarocks_scalar_types::owned_resources::metadata_materialization::SchemaMetadataMaterializations;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, MAX_UNOBSERVED_COMPILE_WORK,
     PureCompileControl,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     TypedValueBinding, ValueTypeRef, ValueTypeStorageLifetime, write_value_type_identity_observed,
 };
-use novarocks_types::SlotId;
-use novarocks_types::arrow_metadata_owner::{FieldMetadataOrigins, MetadataOwnedSchema};
 use sha2::{Digest, Sha256};
 
 use crate::LayoutIdentity;
@@ -80,8 +80,8 @@ pub enum LayoutError {
     ValueBindingMismatch,
     TypedProjectionRequiresOwner,
     AllocationModel,
-    ValueType(novarocks_type_contract::ExecutionValueTypeError),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    ValueType(novarocks_scalar_types::ExecutionValueTypeError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     Encoding(novarocks_failure_types::SharedFailureCause),
 }
 
@@ -167,15 +167,15 @@ impl From<CompileControlError> for LayoutCompileError {
         Self::Control(error)
     }
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for LayoutCompileError {
-    fn from(source: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for LayoutCompileError {
+    fn from(source: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Layout(LayoutError::ValueType(source))
     }
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for LayoutCompileError
 {
-    fn from(source: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(source: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Layout(LayoutError::Resource(source))
     }
 }
@@ -201,7 +201,7 @@ impl std::error::Error for LayoutCompileError {
 pub enum LayoutCreationFailure<H> {
     Layout(LayoutCompileError),
     Creator(H),
-    Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
 }
 impl<H> From<LayoutCompileError> for LayoutCreationFailure<H> {
     fn from(error: LayoutCompileError) -> Self {
@@ -218,10 +218,10 @@ impl<H> From<CompileControlError> for LayoutCreationFailure<H> {
         Self::Layout(error.into())
     }
 }
-impl<H> From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for LayoutCreationFailure<H>
 {
-    fn from(error: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(error: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Resource(error)
     }
 }
@@ -647,10 +647,10 @@ impl StaticLayout {
         count: usize,
     ) -> Result<
         std::alloc::Layout,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         std::alloc::Layout::array::<StaticSlotMetadata>(count).map_err(|_| {
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
         })
     }
 
@@ -671,7 +671,7 @@ impl StaticLayout {
                 return Err(LayoutError::ValueBindingMismatch.into());
             }
             let array_layout = std::alloc::Layout::array::<(SlotId, usize)>(slots.len())
-                .map_err(|_| LayoutCreationFailure::Resource(novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic))?;
+                .map_err(|_| LayoutCreationFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?;
             if !slots.is_empty() {
                 request(array_layout)?;
             }
@@ -720,12 +720,14 @@ impl StaticLayout {
                     unique_id,
                 });
             }
-            request(
-                novarocks_type_contract::owned_resources::layout::arc_layout(metadata_layout)?,
-            )?;
+            request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+                metadata_layout,
+            )?)?;
             work.step()?;
             let slot_metadata = Some(Arc::from(metadata));
-            request(novarocks_type_contract::owned_resources::layout::arc_layout(array_layout)?)?;
+            request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+                array_layout,
+            )?)?;
             work.step()?;
             let slot_index = Some(Arc::from(ordered));
             Ok(Self {
@@ -836,27 +838,17 @@ impl StaticLayout {
                 bindings.push((binding.clone_observed(|| work.step())?, metadata.unique_id));
                 slots.push(*requested);
             }
-            request(
-                novarocks_type_contract::owned_resources::layout::arc_layout(layout_array::<
-                    arrow_schema::FieldRef,
-                >(
-                    count
-                )?)?,
-            )?;
-            request(
-                novarocks_type_contract::owned_resources::layout::arc_layout(
-                    std::alloc::Layout::new::<Schema>(),
-                )?,
-            )?;
+            request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+                layout_array::<arrow_schema::FieldRef>(count)?,
+            )?)?;
+            request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+                std::alloc::Layout::new::<Schema>(),
+            )?)?;
             work.step()?;
             let schema = Arc::new(Schema::new(fields));
-            request(
-                novarocks_type_contract::owned_resources::layout::arc_layout(layout_array::<
-                    SlotId,
-                >(
-                    count
-                )?)?,
-            )?;
+            request(novarocks_scalar_types::owned_resources::layout::arc_layout(
+                layout_array::<SlotId>(count)?,
+            )?)?;
             work.step()?;
             Ok((schema, Arc::from(slots), bindings, storage))
         })?;
@@ -916,7 +908,7 @@ impl StaticLayout {
                     source
                         .derive_schema(
                             fields.into(),
-                            novarocks_types::arrow_metadata_owner::MetadataOwnerLimits {
+                            crate::arrow_metadata_owner::MetadataOwnerLimits {
                                 entries: 65536,
                                 construction_bytes: 96 * 1024 * 1024,
                             },
@@ -1233,7 +1225,7 @@ fn canonicalize_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_type_contract::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
     fn value(kind: ValueKind, nullable: bool) -> ValueTypeRef {
         ValueTypeRef::try_new(kind, nullable, ValueTypeStorageLifetime::pure()).unwrap()
     }
@@ -1241,11 +1233,8 @@ mod tests {
     fn complete(value: ValueTypeRef, carrier: &DataType) -> TypedValueBinding {
         TypedValueBinding::try_new(
             value,
-            novarocks_type_contract::ValueLayout::try_new(
-                carrier,
-                ValueTypeStorageLifetime::pure(),
-            )
-            .unwrap(),
+            novarocks_scalar_types::ValueLayout::try_new(carrier, ValueTypeStorageLifetime::pure())
+                .unwrap(),
         )
         .unwrap()
     }
@@ -1413,7 +1402,7 @@ mod tests {
 
     #[test]
     fn projection_keeps_exact_field_arcs_and_derives_only_known_schema_metadata() {
-        use novarocks_types::arrow_metadata_owner::{ArrowMetadataOwner, MetadataOwnerLimits};
+        use crate::arrow_metadata_owner::{ArrowMetadataOwner, MetadataOwnerLimits};
         let limits = MetadataOwnerLimits {
             entries: 1,
             construction_bytes: 4096,

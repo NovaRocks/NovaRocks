@@ -23,6 +23,7 @@
 //! union of every group's prepared write set once.  It intentionally knows
 //! neither files, manifests, nor provider report formats.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -83,7 +84,7 @@ pub(crate) fn rewrite_cohort_provider_read_need(
     use crate::catalog_application::query_bindings::QueryFrozenCohortRead;
 
     let identity = frozen_rewrite_identity();
-    let relation = novarocks_types::naming::TableIdentity::new(
+    let relation = novarocks_catalog_types::naming::TableIdentity::new(
         identity.catalog(),
         identity.namespace(),
         identity.table(),
@@ -385,7 +386,7 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 /// Source annotations and physical binary/string resemblance confer no domain.
 pub(crate) fn connector_execution_columns(
     schema: &novarocks_connector_contract::ConnectorReadExecutionSchema,
-) -> Result<Vec<novarocks_types::schema::ColumnDef>, String> {
+) -> Result<Vec<novarocks_catalog_types::schema::ColumnDef>, String> {
     schema
         .schema()
         .fields()
@@ -395,7 +396,7 @@ pub(crate) fn connector_execution_columns(
             let binding = schema
                 .binding(ordinal)
                 .ok_or_else(|| "connector execution field has no complete binding".to_string())?;
-            novarocks_types::schema::ColumnDef::from_value_type(
+            novarocks_catalog_types::schema::ColumnDef::from_value_type(
                 field.name().clone(),
                 binding.clone(),
                 None,
@@ -533,11 +534,11 @@ mod tests {
                 Field::new("_last_updated_sequence_number", DataType::Int64, true),
             ])),
             vec![
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-                novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             ],
         )
     }
@@ -727,14 +728,14 @@ mod tests {
                 let digest = [u8::try_from(index).unwrap_or_default(); 32];
                 // Every column in these relation fixtures is declared BigInt.
                 // The declaration remains explicit even for widened groups.
-                let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+                let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
                 let bindings = schema
                     .fields()
                     .iter()
                     .map(|field| {
-                        novarocks_type_contract::FunctionValueType::try_from_typed_binding(
-                            novarocks_types::execution_value_type_from_declaration(
-                                &novarocks_types::schema::SqlType::BigInt,
+                        novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
+                            novarocks_sql::execution_value_type::execution_value_type_from_declaration(
+                                &novarocks_catalog_types::schema::SqlType::BigInt,
                                 field.data_type(),
                                 field.is_nullable(),
                                 storage.clone(),

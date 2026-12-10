@@ -34,14 +34,14 @@ where
     F: for<'a> FnMut(ArrayNormalizationStep<'a>) -> Result<(), E>,
 {
     observe(ArrayNormalizationStep::InspectType(source.data_type()))?;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(E::from(ArrayProjectionFailure::ValueType(
-            novarocks_type_contract::ValueTypeError::TooDeep,
+            novarocks_scalar_types::ValueTypeError::TooDeep,
         )));
     }
     *nodes = nodes.checked_add(1).ok_or_else(|| {
         E::from(ArrayProjectionFailure::ValueType(
-            novarocks_type_contract::ValueTypeError::TooManyNodes,
+            novarocks_scalar_types::ValueTypeError::TooManyNodes,
         ))
     })?;
     let mut child = |array: &ArrayRef| {

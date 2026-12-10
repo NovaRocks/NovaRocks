@@ -17,7 +17,7 @@
 
 use super::fragment_fixture::{compile, install_claims, options, package};
 use arrow_schema::DataType;
-use novarocks_constant_contract::{ConstantPoolId, ConstantPools};
+use novarocks_constant_types::{ConstantPoolId, ConstantPools};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, add_call, checked_constants, register_constant,
@@ -30,7 +30,7 @@ use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, NodeId, ResultField, ResultValueDomain, ValueDef, ValueId,
     ValueOrigin,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand, FunctionValueType,
     SemanticParameters,
 };

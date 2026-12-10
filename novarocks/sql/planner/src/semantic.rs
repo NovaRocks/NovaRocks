@@ -22,7 +22,7 @@
 //! They preserve admitted literal, object-name, and table-schema facts for
 //! SQL planning and Coordinator application owners.
 
-use novarocks_types::schema::SqlType;
+use novarocks_catalog_types::schema::SqlType;
 
 pub mod command;
 
@@ -58,8 +58,8 @@ pub enum DefaultLiteral {
     Date(i32),
     DateTime(i64),
     Temporal {
-        data_type: novarocks_type_contract::TemporalType,
-        value: novarocks_type_contract::TemporalValue,
+        data_type: novarocks_scalar_types::TemporalType,
+        value: novarocks_scalar_types::TemporalValue,
     },
     Binary(Vec<u8>),
 }

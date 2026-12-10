@@ -34,6 +34,7 @@ fn ordinary_read_offers_folded_bigint_predicate() {
 }
 
 fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) {
+    use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use novarocks_spi::connector::{
         ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteFieldToken,
         ConnectorWriteRouteId,
@@ -55,7 +56,6 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
         DmlStatisticsSnapshot, DmlWritePlanInput, DmlWritePlanShape, DmlWriteTarget,
         DmlWriteTargetField, begin_final_dml_change_stream,
     };
-    use novarocks_types::naming::DEFAULT_DATABASE;
 
     let columns = vec![col("id"), col("v")];
     let lineage = [col("_row_id"), col("_last_updated_sequence_number")];
@@ -296,7 +296,7 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
                 pre_expand_keyed_assert: assertion,
                 shape: DmlWritePlanShape::Dataflow,
             },
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
         .unwrap_or_else(|error| panic!("{label} optimization: {error}"));
         assert_eq!(

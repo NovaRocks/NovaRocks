@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_local_program::ProgramRootRef;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 #[derive(Clone, Debug)]
 pub struct UnpivotPassthroughColumn {

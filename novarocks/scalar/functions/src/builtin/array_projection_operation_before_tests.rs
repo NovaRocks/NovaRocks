@@ -154,7 +154,7 @@ fn array_operation_case_collision_is_rejected_before_any_output_conversion() {
         FunctionValueType,
     };
     use arrow_array::Int64Array;
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     let values = Arc::new(StructArray::new(
         vec![
             Arc::new(Field::new("ID", DataType::Int32, false)),

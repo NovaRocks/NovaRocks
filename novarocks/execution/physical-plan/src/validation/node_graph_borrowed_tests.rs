@@ -19,7 +19,7 @@ use super::*;
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
 use crate::{FragmentBuilder, PipelineDopDomain, RequiredInputs, SetOperationKind};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, owned_resources::copy::copy_string,
 };
 use std::{alloc::Layout, sync::Mutex};

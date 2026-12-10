@@ -21,7 +21,7 @@ use crate::{
     ProjectMetadataFailure, ProjectMetadataOutput, ProjectMetadataScope, ProjectOutputRequestFacts,
 };
 use novarocks_local_program::LocalProgram;
-use novarocks_type_contract::owned_resources::metadata_materialization::MaterializedFieldNamespace;
+use novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Debug)]
@@ -140,7 +140,7 @@ fn project_metadata_hosted_original_output_matches_direct_names_slots_and_types(
     assert_eq!(direct.graph().nodes().len(), hosted.graph().nodes().len());
     for (left, right) in direct.graph().nodes().iter().zip(hosted.graph().nodes()) {
         assert_eq!(left.output_layout().slots(), right.output_layout().slots());
-        assert!(novarocks_type_contract::arrow_schemas_exact(
+        assert!(novarocks_scalar_types::arrow_schemas_exact(
             left.output_layout().schema(),
             right.output_layout().schema()
         ));
@@ -273,7 +273,7 @@ fn assert_graph_outputs_match(left: &LocalProgram, right: &LocalProgram) {
     assert_eq!(left.graph().nodes().len(), right.graph().nodes().len());
     for (left, right) in left.graph().nodes().iter().zip(right.graph().nodes()) {
         assert_eq!(left.output_layout().slots(), right.output_layout().slots());
-        assert!(novarocks_type_contract::arrow_schemas_exact(
+        assert!(novarocks_scalar_types::arrow_schemas_exact(
             left.output_layout().schema(),
             right.output_layout().schema()
         ));
@@ -426,8 +426,8 @@ fn project_metadata_repeated_produced_value_keeps_original_pre_scope_refusal() {
 fn recipe(
     value: &FunctionValueType,
     count: usize,
-) -> novarocks_type_contract::CompleteMetadataRequestFacts {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+) -> novarocks_scalar_types::CompleteMetadataRequestFacts {
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &FixtureControl,
         CompilePhase::LowerProgram,
     )
@@ -455,7 +455,7 @@ fn project_metadata_recipe_counts_typed_occurrences_without_external_metadata_or
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     let child = |metadata: std::collections::HashMap<String, String>| {

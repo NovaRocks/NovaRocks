@@ -27,7 +27,7 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use novarocks_expression_types::ValueId;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType, SemanticParameters,
 };
 use std::cell::RefCell;

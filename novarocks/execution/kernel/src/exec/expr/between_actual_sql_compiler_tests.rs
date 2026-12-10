@@ -49,7 +49,7 @@ fn between_sql_source_original_required_case_retains_actual_bound_decimal_domain
                     };
                     assert_eq!(
                         function.function_id.as_str(),
-                        novarocks_type_contract::OperatorFunction::LessThanOrEqual
+                        novarocks_scalar_types::OperatorFunction::LessThanOrEqual
                             .function_id_text()
                     );
                     let [left, right] = args.as_ref() else {

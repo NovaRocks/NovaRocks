@@ -24,7 +24,7 @@ use arrow::{
     datatypes::DataType,
 };
 use novarocks_functions::{KernelEvaluationControl, MAX_UNOBSERVED_KERNEL_WORK};
-use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_value_arrays::{
     ValueError, ValueFailure,
     compact::{
@@ -467,7 +467,7 @@ mod tests {
         let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
         let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
             Vec::new(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let owner = factory.begin_typed_construction(&schema).unwrap();
@@ -511,7 +511,7 @@ mod tests {
         let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
         let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
             Vec::new(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -546,7 +546,7 @@ mod tests {
             builder.try_append_view(index, 0, 1024).unwrap();
             let source = Arc::new(builder.finish());
             let structure_bytes = source.views().inner().capacity()
-                + novarocks_type_contract::owned_resources::layout::arc_layout(
+                + novarocks_scalar_types::owned_resources::layout::arc_layout(
                     Layout::array::<Buffer>(source.data_buffers().len()).unwrap(),
                 )
                 .unwrap()
@@ -604,7 +604,7 @@ mod tests {
         let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
         let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
             Vec::new(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(
@@ -698,7 +698,7 @@ mod tests {
         let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
         let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
             Vec::new(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let owner = factory.begin_typed_construction(&schema).unwrap();
@@ -741,7 +741,7 @@ mod tests {
             array::{DictionaryArray, Int32Array, StringArray},
             datatypes::Int32Type,
         };
-        use novarocks_type_contract::ValueTypeStorageLifetime;
+        use novarocks_scalar_types::ValueTypeStorageLifetime;
 
         struct NoOutput;
         impl InputConstructionOwner for NoOutput {

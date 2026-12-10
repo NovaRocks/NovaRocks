@@ -22,16 +22,16 @@ use std::sync::{
 };
 
 use arrow::datatypes::{DataType, Field};
+use novarocks_catalog_types::schema::{ColumnDef, SqlType};
 use novarocks_functions::{
     FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionResolutionError,
     FunctionResultType, FunctionVolatility, ResolvedAggregateSignature, ResolvedFunctionBinding,
     ResolvedFunctionSignature,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionKind, FunctionValueType,
     PureCompileControl, ValueLogicalType,
 };
-use novarocks_types::schema::{ColumnDef, SqlType};
 
 use crate::analysis::{
     ExprKind, QueryBody, ResolvedQuery, TypedExpr, WindowBound, WindowFrameType,
@@ -282,7 +282,7 @@ fn window_canonical_default_parameter_keeps_common_domain_and_original_refusal()
 
 #[test]
 fn window_canonical_arithmetic_default_retains_the_selected_shape_and_refusals() {
-    use novarocks_type_contract::OperatorFunction;
+    use novarocks_scalar_types::OperatorFunction;
 
     let source = SourceCatalog {
         offset_nullable: false,
@@ -671,13 +671,13 @@ impl SqlFunctionCatalog for FaultCatalog {
                     arguments[1] =
                         FunctionArgumentType::Value(FunctionValueType::new(DataType::Int32, false));
                     binding.selected.argument_types =
-                        novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                             arguments.into_boxed_slice(),
                         );
                 }
                 WindowFault::ReboundArity => {
                     binding.selected.argument_types =
-                        novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                             binding.selected.argument_types[..1]
                                 .to_vec()
                                 .into_boxed_slice(),

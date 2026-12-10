@@ -23,7 +23,7 @@ use super::actors::{WorkerAction, WorkerActor};
 use crate::task_port::{ProjectionError, TaskProjection, TaskRuntimePort};
 use novarocks_control_runtime::actor_turn::{ActorRuntime, ActorTurnError, EffectTicket};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::{AcceptedTaskConclusion, RetainedTaskSource};
+use novarocks_execution_types::{AcceptedTaskConclusion, RetainedTaskSource};
 use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{num::NonZeroU64, sync::Arc};
 
@@ -185,6 +185,7 @@ mod tests {
         task_port::TaskPendingNotice,
         task_proposal_ingress::{PairRoute, TaskProposalIngress},
     };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_control_runtime::{
         actor::ActorConfig,
         actor_turn::InputPhase,
@@ -200,14 +201,11 @@ mod tests {
         scope::{WorkAdmission, WorkKind},
     };
     use novarocks_execution::runtime::execution_health::ExecutionHealth;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         CancelReason, ParticipationRef, SafeDetail, TaskConclusionProposal, TaskFailurePhase,
         TaskIdentity, TaskOperationId,
         failure::{FailureClass, FailureFact, FailureProjection},
-    };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-        WorkerProcessId,
     };
     use novarocks_worker_decisions::participation::ParticipationCommand;
     use novarocks_worker_decisions::{

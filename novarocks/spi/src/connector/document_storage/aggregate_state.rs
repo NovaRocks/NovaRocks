@@ -44,14 +44,14 @@ const TABLE_PREFIX: &str = "__novarocks_mv_state_";
 pub struct ConnectorAggregateStateFieldReplacement {
     pub original_field_id: bytes::Bytes,
     pub column: ConnectorColumnDefinition,
-    pub value_type: novarocks_type_contract::ValueTypeRef,
+    pub value_type: novarocks_scalar_types::ValueTypeRef,
 }
 
 /// The complete private layout for a fresh generation of state on the same T.
 #[derive(Clone, Debug)]
 pub struct ConnectorAggregateStateLayoutDefinition {
     pub columns: Vec<ConnectorColumnDefinition>,
-    pub declarations: Vec<novarocks_type_contract::ValueTypeRef>,
+    pub declarations: Vec<novarocks_scalar_types::ValueTypeRef>,
     pub partitioning: Vec<Option<String>>,
     pub sort_columns: Vec<Option<String>>,
 }

@@ -270,7 +270,7 @@ fn compact_hash_presence_keeps_membership_without_exposing_ids_and_accepts_empty
 fn compact_refusal_during_long_payload_growth_latches_original_cause() {
     struct DenyLarge<'a>(&'a dyn InputConstructionOwner, ExecutionFailure);
     impl InputConstructionOwner for DenyLarge<'_> {
-        fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+        fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
             self.0.storage_lifetime()
         }
         fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
@@ -312,7 +312,7 @@ fn compact_refusal_during_long_payload_growth_latches_original_cause() {
     );
     insert(&mut index, &keys, &tracker, owner.as_ref());
     let cause: ExecutionFailure = ConstructionFailure::Control(
-        novarocks_type_contract::CompileControlError::ResourceExhausted,
+        novarocks_scalar_types::CompileControlError::ResourceExhausted,
     )
     .into();
     let refusal = DenyLarge(owner.as_ref(), cause.clone());
@@ -334,7 +334,7 @@ fn compact_refusal_during_long_payload_growth_latches_original_cause() {
 
 #[test]
 fn compact_releases_previous_creator_only_after_last_escaped_buffer_alias() {
-    use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Tag(Arc<AtomicUsize>);
     impl ValueTypeStorageHold for Tag {}
@@ -1073,7 +1073,7 @@ fn class_chunk_publication_rejects_missing_foreign_repeated_and_still_shared_sou
 #[test]
 fn class_chunk_retirement_and_last_escaped_buffer_keep_separate_old_and_new_creators() {
     use super::super::table::ClassSourcePlan;
-    use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
     use std::{
         num::NonZeroUsize,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1198,7 +1198,7 @@ fn nominal_byte_fixture(
     first: &[u8],
     second: &[u8],
 ) -> (Vec<ArrayRef>, Vec<FunctionValueType>, Vec<usize>) {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
@@ -1442,7 +1442,7 @@ fn nominal_raw_bytes_preserve_legal_domains_cross_carriers_dictionaries_and_both
                         DataType::Binary
                     },
                     true,
-                    novarocks_type_contract::ValueLogicalType::Hll,
+                    novarocks_scalar_types::ValueLogicalType::Hll,
                 )
                 .unwrap();
                 let exported = index
@@ -1606,7 +1606,7 @@ fn nominal_raw_bytes_follow_the_real_bulk_hash_graph_without_reframing() {
 
 #[test]
 fn nominal_raw_byte_compaction_retains_the_actual_old_creator_until_the_last_buffer_alias() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueLogicalType, ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};

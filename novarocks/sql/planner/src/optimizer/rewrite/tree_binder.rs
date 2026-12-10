@@ -37,7 +37,7 @@ use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::Operator;
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{Pattern, op_kind};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 /// A successful tree pattern match.
 ///
@@ -197,7 +197,7 @@ mod tests {
     fn bool_literal_scalar(arena: &mut ScalarArena) -> ScalarId {
         arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Bool(true))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         )
     }
 
@@ -359,17 +359,17 @@ mod tests {
 
     struct Control {
         units: std::sync::Mutex<Vec<u32>>,
-        stop: Option<(Stop, novarocks_type_contract::CompileControlError)>,
+        stop: Option<(Stop, novarocks_scalar_types::CompileControlError)>,
         fired: std::sync::atomic::AtomicBool,
     }
-    impl novarocks_type_contract::PureCompileControl for Control {
+    impl novarocks_scalar_types::PureCompileControl for Control {
         fn checkpoint(
             &self,
-            phase: novarocks_type_contract::CompilePhase,
+            phase: novarocks_scalar_types::CompilePhase,
             units: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             use std::sync::atomic::Ordering;
-            assert_eq!(phase, novarocks_type_contract::CompilePhase::Validate);
+            assert_eq!(phase, novarocks_scalar_types::CompilePhase::Validate);
             let mut recorded = self.units.lock().unwrap();
             recorded.push(units);
             let total: u32 = recorded.iter().sum();
@@ -387,7 +387,7 @@ mod tests {
         }
     }
     impl Control {
-        fn new(stop: Option<(Stop, novarocks_type_contract::CompileControlError)>) -> Self {
+        fn new(stop: Option<(Stop, novarocks_scalar_types::CompileControlError)>) -> Self {
             Self {
                 units: Default::default(),
                 stop,
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn tree_matching_preserves_one_shot_controls_at_entry_child_scan_and_interiors() {
         use crate::compiler::SqlCompileError;
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         for error in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn short_finish_failure_discards_both_match_and_non_match() {
         use crate::compiler::SqlCompileError;
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         let tree = mk_scan();
         let mismatch = Pattern::Op {
             kind: OpKind::Filter,

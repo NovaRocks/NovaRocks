@@ -21,7 +21,7 @@ use super::string_measure::SelectedStrings;
 use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
 use arrow_array::{Array, Date32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffectContext, CallEffects, CallProofScope, CharacterKind, CharacterType,
     CompilePhase, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
     ObservableEffects, PureCompileControl, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
@@ -333,7 +333,7 @@ impl DateShiftResolver {
                     let default_kind = match field {
                         Field::Hour | Field::Minute | Field::Second => {
                             ValueKind::Temporal(TemporalType::Time(
-                                novarocks_type_contract::TemporalPrecision::WHOLE_SECONDS,
+                                novarocks_scalar_types::TemporalPrecision::WHOLE_SECONDS,
                             ))
                         }
                         _ => ValueKind::Scalar(DataType::Date32),
@@ -353,7 +353,7 @@ impl DateShiftResolver {
                     ValueKind::Scalar(DataType::Date32 | DataType::Null) => temporal_argument(
                         source,
                         &ValueKind::Temporal(TemporalType::Timestamp(
-                            novarocks_type_contract::TemporalPrecision::WHOLE_SECONDS,
+                            novarocks_scalar_types::TemporalPrecision::WHOLE_SECONDS,
                         )),
                     )?,
                     ValueKind::Temporal(
@@ -386,7 +386,7 @@ impl DateShiftResolver {
                 let target = temporal_argument(
                     &FunctionValueType::new(DataType::Null, nullable),
                     &ValueKind::Temporal(TemporalType::Timestamp(
-                        novarocks_type_contract::TemporalPrecision::DEFAULT,
+                        novarocks_scalar_types::TemporalPrecision::DEFAULT,
                     )),
                 )?;
                 (
@@ -400,7 +400,7 @@ impl DateShiftResolver {
                     ValueKind::Scalar(DataType::Date32) => temporal_argument(
                         source,
                         &ValueKind::Temporal(TemporalType::Timestamp(
-                            novarocks_type_contract::TemporalPrecision::WHOLE_SECONDS,
+                            novarocks_scalar_types::TemporalPrecision::WHOLE_SECONDS,
                         )),
                     )?,
                     ValueKind::Temporal(
@@ -1278,7 +1278,7 @@ fn format_view<'a>(
 
 enum PatternResult {
     Formatted(String),
-    Parsed(novarocks_type_contract::TemporalValue),
+    Parsed(novarocks_scalar_types::TemporalValue),
 }
 
 fn append_error(

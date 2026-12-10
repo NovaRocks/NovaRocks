@@ -23,7 +23,7 @@ use crate::{
     WorkerObservationStream,
 };
 use novarocks_control_runtime::transaction::RuntimeError;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationConvergenceReceipt, ParticipationConvergenceState, ParticipationConvergenceVersion,
 };
 use novarocks_worker_decisions::{
@@ -274,7 +274,7 @@ fn full_participation_observation_output_does_not_hold_original_retirement() {
 
 #[test]
 fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs() {
-    use novarocks_execution_contract::QuiesceParticipation;
+    use novarocks_execution_types::QuiesceParticipation;
 
     run_node_lifecycle_with_task(
         1,

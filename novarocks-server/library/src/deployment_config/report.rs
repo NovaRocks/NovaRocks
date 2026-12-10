@@ -18,7 +18,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use novarocks_types::ClusterRole;
+use novarocks_cluster_types::ClusterRole;
 
 use super::declarations::{DefaultPolicy, InventoryKey, KeyKind, Policy, PropertyDeclaration};
 pub use super::declarations::{FilePurpose, Impact};

@@ -16,10 +16,10 @@
 // under the License.
 
 use crate::mv::domain::refresh::pin::RefreshSnapshotPinOccurrence;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
 use novarocks_spi::connector::ConnectorExactSemanticRevision;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
-use novarocks_types::naming::TableIdentity;
 
 pub(crate) fn finish_pin_occurrence(
     occurrence_id: u32,

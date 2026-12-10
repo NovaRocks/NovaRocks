@@ -31,9 +31,9 @@ use h2::client;
 use http::{Request, header};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_trust::RpcEndpointConnector;
-use novarocks_types::WorkerProcessId;
 use prost::Message;
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -1718,7 +1718,7 @@ fn ticket_operation(
     deadline: Instant,
 ) -> Result<(
     proto::TaskOperation,
-    novarocks_execution_contract::CatalogManagementMode,
+    novarocks_execution_types::CatalogManagementMode,
 )> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
         control_connector,
@@ -1831,7 +1831,7 @@ fn establish_declared_participation(
             receipt: Some(
                 proto::participation_domain_receipt::Receipt::CatalogBinding(
                     proto::ScalarDomainReceipt {
-                        accepted_version: novarocks_execution_contract::DomainVersion::FIRST.get(),
+                        accepted_version: novarocks_execution_types::DomainVersion::FIRST.get(),
                     },
                 ),
             ),
@@ -1841,7 +1841,7 @@ fn establish_declared_participation(
             receipt: Some(
                 proto::participation_domain_receipt::Receipt::SharedDynamicFilter(
                     proto::ScalarDomainReceipt {
-                        accepted_version: novarocks_execution_contract::DomainVersion::FIRST.get(),
+                        accepted_version: novarocks_execution_types::DomainVersion::FIRST.get(),
                     },
                 ),
             ),

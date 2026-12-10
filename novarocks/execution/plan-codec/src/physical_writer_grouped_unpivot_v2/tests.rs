@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_unpivot_v2::tests::{Control, Fixture, limits};
 use novarocks_expression_types::RootOrdinal;
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::alloc::Layout;
 const SOURCE: usize = 1 << 20;
 const CAUSES: [CompileControlError; 3] = [

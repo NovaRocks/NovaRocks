@@ -20,9 +20,10 @@ use crate::coordination::replacement::{
     ActiveAttemptIsolationOwner, AttemptIsolationActivationFailure, AttemptIsolationReservation,
     QualifiedWorkerAdmission,
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{IdSeed, LogicalExecutionActorId, OperationIds};
-use novarocks_execution_contract::{ParticipationRef, failure::FailureClass};
-use novarocks_types::{AttemptId, QueryId, StageId, TaskId, WorkerProcessId};
+use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{ParticipationRef, failure::FailureClass};
 use std::{
     future::Future,
     pin::Pin,
@@ -2659,7 +2660,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         FrozenExecutionDescription, OutputContract,
     };
     use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
-    use novarocks_execution_contract::root_result::{
+    use novarocks_execution_types::root_result::{
         RootReadOutcome, RootReadResponse, RootResultData, RootResultReply,
     };
     use novarocks_result_types::{RootOutputKind, RootProfileId};
@@ -3471,7 +3472,7 @@ async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dorm
     impl BoundedRootReadPort for OriginalReadPort {
         fn read(
             &self,
-            _: novarocks_execution_contract::root_result::RootResultRead,
+            _: novarocks_execution_types::root_result::RootResultRead,
             _: novarocks_workload_control::ResultWindowAlias,
         ) -> LogicalFuture<
             'static,
@@ -3482,7 +3483,7 @@ async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dorm
         }
         fn seal(
             &self,
-            _: novarocks_execution_contract::root_lifetime::RootReadSealed,
+            _: novarocks_execution_types::root_lifetime::RootReadSealed,
         ) -> Result<(), QueryExecutionError> {
             panic!("return-custody test must not fabricate read close");
         }

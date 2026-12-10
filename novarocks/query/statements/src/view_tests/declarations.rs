@@ -16,11 +16,11 @@
 // under the License.
 
 use super::*;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
     CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
 };
-use novarocks_types::naming::TableIdentity;
 
 // The fixture supplies only immutable local relation facts. SQL remains the
 // sole dependency collector, declaration validator, and type author.

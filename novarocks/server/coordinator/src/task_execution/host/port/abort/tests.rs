@@ -22,6 +22,7 @@ use novarocks_attempt::{
     input::SendGeneration,
     port_projection::{AbortProjectionError, project_abort_settlement},
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
     actor_turn::{FailureSourceState, TimerSourceState},
@@ -37,13 +38,11 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::logical_port::AbortWorkerClosure;
 use novarocks_coordination_types::{IdSeed, OperationIds, logical_port as lp};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AbortParticipation, OperationOutcome, ParticipationReceipt, ParticipationState,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::{LogicalActionId, effect::LogicalEffect};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
 use std::num::NonZeroU64;
 fn action(n: u64) -> AttemptActionId {
     AttemptActionId::new(NonZeroU64::new(n).unwrap())

@@ -23,8 +23,8 @@ use arrow::{
     array::{Array, Int64Array, StringArray},
     datatypes::DataType,
 };
-use novarocks_constant_contract::{ConstantPool, ConstantValidation, ConstantValue};
-use novarocks_type_contract::{
+use novarocks_constant_types::{ConstantPool, ConstantValidation, ConstantValue};
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 use std::sync::{Arc, Mutex};
@@ -62,8 +62,8 @@ impl PureCompileControl for Control {
 }
 fn policy() -> ConstantValidation {
     // Explicit fixture ceiling; this is not a deployable profile or MEM grant.
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 4,
             max_array_nodes: 16,
             max_logical_elements: 1 << 20,
@@ -164,7 +164,7 @@ fn explain_selected_constants_preserve_scalar_text_and_column_first_equality() {
             },
             value_type: FunctionValueType::new(DataType::Int64, false),
         },
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     );
     assert_eq!(
         format_expr(&equality, &Control::new(None)).unwrap(),

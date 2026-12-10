@@ -660,7 +660,7 @@ mod tests {
         CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
         CoordinatorServingLifecycle,
     };
-    use novarocks_execution_contract::membership::NodeVersion;
+    use novarocks_cluster_types::NodeVersion;
 
     struct EmptyConvergenceReader;
 
@@ -764,7 +764,7 @@ mod tests {
 
     #[test]
     fn management_backend_projection_preserves_original_typed_rows() {
-        use novarocks_types::WorkerProcessId;
+        use novarocks_cluster_types::WorkerProcessId;
 
         let service = Arc::new(crate::topology::ClusterWorkerService::new_transient_for_test(1));
         let announcer = WorkerProcessId::new_v7();

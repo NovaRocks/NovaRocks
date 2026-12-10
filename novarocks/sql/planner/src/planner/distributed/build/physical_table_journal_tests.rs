@@ -28,7 +28,7 @@ use crate::{
     analysis::{ExprKind, TypedExpr},
     compiler::SqlAuthoredPhysicalPlan,
 };
-use novarocks_type_contract::PureCompileControl;
+use novarocks_scalar_types::PureCompileControl;
 use std::sync::Mutex;
 use {
     novarocks_expression_types::ExprKind as PhysicalExprKind,
@@ -163,7 +163,7 @@ fn genuine_sql_unnest_journal_borrows_original_whole_relation_and_same_selected_
     assert_eq!(results.len(), 1);
     assert_eq!(
         results[0],
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, true)
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true)
     );
     assert_eq!(
         request.captured_decimal_overflow_policy(),
@@ -206,7 +206,7 @@ fn original_list_value(ordinal: u32) -> crate::analysis::TypedExpr {
         ])),
         Some(arrow::buffer::NullBuffer::from(vec![true, true, false])),
     );
-    let ty = novarocks_type_contract::FunctionValueType::new(array.data_type().clone(), true);
+    let ty = novarocks_scalar_types::FunctionValueType::new(array.data_type().clone(), true);
     let source_field = std::sync::Arc::new(arrow::datatypes::Field::new(
         "original.list",
         array.data_type().clone(),
@@ -270,14 +270,8 @@ fn table_journal_selected_nonzero_cv_ordinals_keep_field_backing_metadata_and_le
     assert_eq!(
         results.as_ref(),
         &[
-            novarocks_type_contract::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                true
-            ),
-            novarocks_type_contract::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                true
-            )
+            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true)
         ]
     );
     for (index, ordinal) in [1, 2].into_iter().enumerate() {

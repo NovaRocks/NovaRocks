@@ -17,13 +17,13 @@
 
 //! Pure exchange identity, sequence and normal-close projection.
 
-use novarocks_execution_contract::exchange_flow::{
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::exchange_flow::{
     ExchangeCloseDisposition, ExchangeFrameSequence, ExchangeStreamClose, ExchangeStreamIdentity,
 };
-use novarocks_execution_contract::{ExchangeSource, FragmentNodeId};
+use novarocks_execution_types::{ExchangeSource, FragmentNodeId};
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
-use novarocks_types::UniqueId;
 
 use crate::identity::{decode_task_identity, encode_task_identity};
 use crate::{inconsistent, invalid, missing};

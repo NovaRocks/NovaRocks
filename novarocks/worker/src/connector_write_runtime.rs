@@ -28,12 +28,12 @@
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution, ConnectorWriterPhysicalContext, WriteTargetOrdinal,
 };
 use novarocks_spi::connector::{CatalogHandle, ConnectorError};
-use novarocks_types::QueryExecutionId;
 
 /// Immutable identity of one driver-local connector writer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -406,6 +406,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_spi::connector::write_stack::{
         ProviderWriteRuntime, WriteRuntimeAdapter, WriteTargetOrdinal,
     };
@@ -413,7 +414,6 @@ mod tests {
         CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
         ConnectorRequestContext, ConnectorStopOwner,
     };
-    use novarocks_types::{AttemptId, QueryId};
 
     use super::*;
 

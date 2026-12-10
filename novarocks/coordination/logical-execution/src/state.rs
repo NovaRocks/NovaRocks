@@ -31,7 +31,7 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionEffect, ExecutionFailure, ExecutionFailureInput,
     RecoveryMode,
 };
-use novarocks_types::{QueryExecutionId, QueryId};
+use novarocks_execution_types::{QueryExecutionId, QueryId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

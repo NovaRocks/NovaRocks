@@ -24,13 +24,13 @@ use novarocks_functions::array_projection::{
     observe_array_normalization_construction,
 };
 use novarocks_local_program::LayoutCompileError;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase, FunctionValueType};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, FunctionValueType};
 
 pub(crate) fn normalize_constant_column_with_creation<H>(
     source: &ArrayRef,
     ty: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<ArrayRef, crate::FragmentCreationError<H>> {
     let normalized =
         normalize_execution_array_observed::<crate::FragmentCreationError<H>, _>(source, |step| {

@@ -11,11 +11,11 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-execution-contract.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-proto-codec.workspace = true
 novarocks-proto.workspace = true
 novarocks-spi.workspace = true
-novarocks-types.workspace = true
 novarocks-result-types.workspace = true
 bytes.workspace = true
 prost.workspace = true

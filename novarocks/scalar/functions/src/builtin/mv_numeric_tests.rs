@@ -20,7 +20,7 @@ use crate::builtin::catalogue::builtin_engine_function_catalog;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Decimal128Array, Float64Array, Int64Array, StructArray,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, ExpressionUseId, RelationCallId,
     RelationEffectContext, SemanticParameters,
 };
@@ -153,10 +153,10 @@ fn prepare_aggregate(
     let argument_uses = match &state_input_type {
         Some(state_type) => CallArgumentUses::AggregateMerge {
             phase,
-            state_context: novarocks_type_contract::ExpressionEffectContext {
+            state_context: novarocks_scalar_types::ExpressionEffectContext {
                 use_id: ExpressionUseId::new(111),
-                region: novarocks_type_contract::EvaluationRegionId::new(0),
-                demand: novarocks_type_contract::EvaluationDemand::Value,
+                region: novarocks_scalar_types::EvaluationRegionId::new(0),
+                demand: novarocks_scalar_types::EvaluationDemand::Value,
             }
             .into(),
             state_input_type: state_type,
@@ -394,7 +394,7 @@ fn run_scalar_bound(
     policy: DecimalOverflowPolicy,
     lanes: &[ArrayRef],
 ) -> Result<ArrayRef, KernelFailure> {
-    use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionEffectContext};
+    use novarocks_scalar_types::{EvaluationDemand, EvaluationRegionId, ExpressionEffectContext};
     let request = request(arguments);
     let layout = Arc::new(selected.selected);
     let context = ExpressionEffectContext {

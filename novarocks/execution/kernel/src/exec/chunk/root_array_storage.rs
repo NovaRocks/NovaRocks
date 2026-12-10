@@ -27,7 +27,7 @@ use arrow::array::*;
 use arrow::buffer::Buffer;
 use arrow::datatypes::{ByteViewType, DataType, TimeUnit};
 use novarocks_result_types::RootProfileV1;
-use novarocks_type_contract::owned_resources::layout::arc_layout;
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 
 /// No String allocation is needed on the inspection/failure path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

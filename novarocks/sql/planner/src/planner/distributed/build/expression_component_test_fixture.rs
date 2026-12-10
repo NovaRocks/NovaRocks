@@ -27,7 +27,7 @@ use novarocks_expression_types::{
 };
 use novarocks_functions::ConstantValidation;
 use novarocks_physical_plan::{ConstantPools, FragmentBuilder, FragmentId, NodeId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, DecimalOverflowPolicy, EvaluationDemand,
     ExpressionControlFlow, ExpressionUseId, FunctionValueType, SemanticParameters,
 };

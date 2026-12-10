@@ -144,7 +144,7 @@ mod tests {
 
     use super::*;
     use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     fn one_row_chunk() -> Chunk {
         let field = Field::new("v", DataType::Int32, false);

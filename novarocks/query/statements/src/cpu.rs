@@ -84,9 +84,9 @@ impl QueryBlockingFailure {
     /// backing outside its public inline layout. No capacity is granted.
     pub fn payload_holder_layout() -> Result<
         std::alloc::Layout,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             QueryBlockingFailurePayload,
         >())
     }
@@ -293,7 +293,7 @@ impl ElasticPlanningPool {
                     .name(format!("novarocks-query-planning-{id}"))
                     // Planning traverses nested SQL trees on this worker,
                     // outside the runtime's explicitly sized worker threads.
-                    .stack_size(novarocks_types::WORKER_STACK_SIZE_BYTES)
+                    .stack_size(WORKER_STACK_SIZE_BYTES)
                     .spawn(move || worker_loop(pool, id, sender, receiver, job));
                 if let Ok(join) = &spawned {
                     before_publication(join);
@@ -1205,7 +1205,7 @@ impl QueryBlockingExecutor {
     /// row. All refusal paths leave both original slots populated/unexecuted.
     /// The same receipt must remain in its original stable caller through exit.
     /// ```compile_fail
-    /// use novarocks_query::cpu::{QueryBlockingExecutor,
+    /// use crate::cpu::{QueryBlockingExecutor,
     ///     QueryBlockingReservation, QueryBlockingPreparedJob};
     /// fn raw_is_not_a_grant(executor: &QueryBlockingExecutor,
     ///     mut raw: Option<QueryBlockingReservation>,
@@ -1236,7 +1236,7 @@ impl QueryBlockingExecutor {
         &self,
     ) -> Result<
         QueryBlockingQueueGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         Self::queue_geometry_for_composition()
     }
@@ -1245,7 +1245,7 @@ impl QueryBlockingExecutor {
     /// reserved, or certified finite by reading this value.
     pub fn queue_geometry_for_composition() -> Result<
         QueryBlockingQueueGeometry,
-        novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         Ok(QueryBlockingQueueGeometry {
             reservation_inline: std::alloc::Layout::new::<QueryBlockingReservation>(),
@@ -1257,7 +1257,7 @@ impl QueryBlockingExecutor {
             retirement_failure_box: std::alloc::Layout::new::<
                 bounded_worker::WorkerRetirementFailure,
             >(),
-            actual_exit_header: novarocks_type_contract::owned_resources::layout::arc_layout(
+            actual_exit_header: novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<bounded_worker::BoundedWorkerActualExit>(),
             )?,
         })
@@ -3423,3 +3423,6 @@ mod joint_queue_tests {
         shutdown(&mut foreign_owner).await;
     }
 }
+
+// Deep SQL planning and fragment building need more than the platform default stack.
+const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;

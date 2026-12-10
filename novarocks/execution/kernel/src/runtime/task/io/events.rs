@@ -1,5 +1,5 @@
 use crate::runtime::profile::RuntimeProfileTree;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
 #[derive(Clone, Debug)]
 pub enum TaskEvent {

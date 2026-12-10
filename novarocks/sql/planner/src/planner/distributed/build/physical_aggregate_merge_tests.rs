@@ -32,7 +32,7 @@ use novarocks_functions::{
     AggregateKernelPhase, PreparedPureKernel, ScopedExpressionEffects, ScopedRelationalEffects,
 };
 use novarocks_physical_plan::{AggregatePhase, NodeKind};
-use novarocks_type_contract::{CompilePhase, EvaluationDemand, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, EvaluationDemand, PureCompileControl};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -445,8 +445,8 @@ fn merge_state_summary_context_preserves_conservative_child_row_error() {
             .may_raise_row_error
     );
     assert_ne!(
-        novarocks_type_contract::CallEffectContext::Relation(result.frozen.context),
-        novarocks_type_contract::CallEffectContext::Expression(context)
+        novarocks_scalar_types::CallEffectContext::Relation(result.frozen.context),
+        novarocks_scalar_types::CallEffectContext::Expression(context)
     );
 }
 
@@ -456,7 +456,7 @@ fn merge_real_count_attachment_frozen_preparation_preserves_same_arc_and_state_d
         EngineFunctionCatalogBuilder, InstalledPureKernel, PureImplementationDeclaration,
         PureImplementationId,
     };
-    use novarocks_type_contract::{AggregateStateFormatId, FunctionId, FunctionOverloadId};
+    use novarocks_scalar_types::{AggregateStateFormatId, FunctionId, FunctionOverloadId};
     let original = crate::functions::builtin_engine_function_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder

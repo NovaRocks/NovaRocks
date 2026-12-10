@@ -34,7 +34,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_physical_plan as p;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 type Error = SimpleNodeCodecError;
 
 #[path = "physical_content_apply_v2.rs"]

@@ -31,7 +31,7 @@ use crate::physical_binding_v2::{
     ArgumentTypeIds, BindingSource, FunctionBindingInput, ResultTypeIds,
 };
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, PureCompileControl};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PureCompileControl};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug)]

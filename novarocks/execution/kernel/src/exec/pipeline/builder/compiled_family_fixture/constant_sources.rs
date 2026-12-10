@@ -26,7 +26,7 @@ use arrow::{
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantPool, ConstantValue};
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompilePhase, FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType, PureCompileControl};
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex},
@@ -159,7 +159,7 @@ pub(crate) fn largeint(value: i128) -> ConstantValue {
     let ty = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),
         false,
-        novarocks_type_contract::ValueLogicalType::LargeInt,
+        novarocks_scalar_types::ValueLogicalType::LargeInt,
     )
     .unwrap();
     ConstantValue::from_largeint(
@@ -348,7 +348,7 @@ impl FragmentBuilder {
     pub(crate) fn operator(
         &mut self,
         node: p::NodeId,
-        operator: novarocks_type_contract::OperatorFunction,
+        operator: novarocks_scalar_types::OperatorFunction,
         arguments: [p::ExprId; 2],
     ) -> p::ExprId {
         let mut pools = self.sources.0.lock().unwrap();
@@ -383,7 +383,7 @@ impl FragmentBuilder {
                 draft,
                 ports,
                 &pools,
-                &novarocks_type_contract::SemanticParameters::default(),
+                &novarocks_scalar_types::SemanticParameters::default(),
                 &FixtureControl,
             );
             self.physical.install_unit(node, Arc::new(unit)).unwrap();
@@ -454,7 +454,7 @@ impl PlanBuilder {
     }
     pub(crate) fn with_semantic_parameters(
         mut self,
-        parameters: novarocks_type_contract::SemanticParameters,
+        parameters: novarocks_scalar_types::SemanticParameters,
     ) -> Self {
         self.physical = self.physical.with_semantic_parameters(parameters);
         self

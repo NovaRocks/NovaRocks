@@ -20,7 +20,7 @@
 //! before entering this allocation owner. IDs never size an allocation.
 
 use crate::{allocation_exit_v2::reserve_exit, physical_binding_v2::BindingCodecError};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::alloc::Layout;
 
 /// The actual count-sized heap-sort owner below admits its construction once.
@@ -163,7 +163,7 @@ fn sift(
 #[cfg(test)]
 mod work_tests {
     use super::*;
-    use novarocks_type_contract::{CompilePhase, PureCompileControl};
+    use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use std::sync::Mutex;
     #[derive(Default)]
     struct Control(Mutex<Vec<u32>>);

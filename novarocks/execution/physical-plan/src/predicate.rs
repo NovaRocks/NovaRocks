@@ -26,7 +26,7 @@
 //! them as evidence for another plan with reused IDs.
 
 use crate::{ExprId, ExprKind, Fragment, FragmentId, NodeId, RootOrdinal};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlShape, EvaluationDemand,
     ExpressionEffectContext, ExpressionUseId, MAX_CONTROL_DEPTH, PureCompileControl,
     ValueLogicalType,

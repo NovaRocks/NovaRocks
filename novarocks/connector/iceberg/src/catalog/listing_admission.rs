@@ -666,7 +666,7 @@ mod original_outcome_tests {
         });
         let selected = ConnectorError::from_domain_static(
             ConnectorErrorKind::CorruptData,
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
             "selected original listing source",
         );
         let dropped = Arc::new(AtomicBool::new(false));

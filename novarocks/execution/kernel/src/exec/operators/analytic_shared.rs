@@ -29,7 +29,7 @@ use analytic_failure::contract as analytic_contract;
 use arrow::array::{Array, ArrayRef, UInt32Builder};
 use arrow::compute::take;
 use arrow::datatypes::DataType;
-use novarocks_type_contract::{FunctionValueType, TemporalType};
+use novarocks_scalar_types::{FunctionValueType, TemporalType};
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 use std::cmp::Ordering;
 #[cfg(test)]
@@ -570,13 +570,13 @@ mod tests {
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
     use arrow::array::{Int32Array, Int64Array};
     use arrow::datatypes::Field;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
     use std::sync::Arc;
 
     #[test]
     fn temporal_window_peers_use_instant_order_and_keep_input_zone_values() {
         use arrow::array::FixedSizeBinaryBuilder;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalValue, TimeZoneKey,
         };
 

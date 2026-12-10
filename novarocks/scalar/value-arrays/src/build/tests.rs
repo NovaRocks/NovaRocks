@@ -1442,7 +1442,7 @@ fn view_table_structure_refusal_precedes_publication_and_keeps_original_sources(
                 )
                 .unwrap();
             }
-            let expected = novarocks_type_contract::owned_resources::layout::arc_layout(
+            let expected = novarocks_scalar_types::owned_resources::layout::arc_layout(
                 Layout::array::<Buffer>(count).unwrap(),
             )
             .unwrap();

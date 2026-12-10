@@ -15,4 +15,4 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub(crate) use novarocks_type_contract::owned_resources::copy::reserve_exit;
+pub(crate) use novarocks_scalar_types::owned_resources::copy::reserve_exit;

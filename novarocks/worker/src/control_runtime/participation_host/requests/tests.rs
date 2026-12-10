@@ -38,7 +38,7 @@ use novarocks_control_runtime_core::{
     completion::{ConsumerKind, Consumption},
     identity::{ConsumerId, ScopedWorkRef},
 };
-use novarocks_execution_contract::LeaseSequence;
+use novarocks_execution_types::LeaseSequence;
 use novarocks_worker_decisions::participation::{
     ParticipationCommand, ParticipationEffect, ParticipationInput, ParticipationReplyBody,
 };
@@ -246,7 +246,7 @@ fn original_delivery_keeps_shared_r_until_its_actual_drop_and_core_receipt_survi
         ParticipationReplyBody::Participation(ack)
             if ack.outcome == OperationOutcome::ParticipationTerminalReceipt
                 && ack.receipt.participation() == f.identity
-                && ack.receipt.state() == novarocks_execution_contract::ParticipationState::Establishing
+                && ack.receipt.state() == novarocks_execution_types::ParticipationState::Establishing
                 && ack.receipt.lease().is_some_and(|lease| lease.sequence() == LeaseSequence::INITIAL)
     );
     drop(handle); // Actual delivery, not the old wait handle, now owns the leg.
@@ -1416,7 +1416,7 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
                 work,
                 ParticipationCommand::GetFinalInfo {
                     task,
-                    stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                    stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
                 },
             )
             .unwrap();
@@ -1803,7 +1803,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             effect::{EffectError, EffectState},
         };
         use novarocks_execution::runtime::execution_health::ExecutionHealth;
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             CreateTask, CreationContent, ExchangeTopology, FrozenBytes, TaskCreationInput,
             TaskDescriptor,
         };
@@ -1899,7 +1899,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 let registration = ready_owner(f);
                 let descriptor = TaskDescriptor::try_new(
                     task,
-                    novarocks_types::UniqueId::new(77, 88),
+                    novarocks_cluster_types::UniqueId::new(77, 88),
                     NonZeroUsize::new(1).unwrap(),
                     vec![],
                     ExchangeTopology::default(),

@@ -23,7 +23,7 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::Schema;
 pub use neutral::{IpcStreamBatchFacts, IpcStreamSchemaFacts};
 use novarocks_arrow_batch_codec::construction::{self as neutral, ConstructionWork};
-use novarocks_type_contract::ValueSchemaCreation;
+use novarocks_scalar_types::ValueSchemaCreation;
 pub type IpcConstructionError<H> = neutral::IpcConstructionError<H, KernelFailure>;
 
 struct KernelGeometryWork<'a, 'b>(&'a mut EvaluationCheckpoints<'b>);
@@ -156,7 +156,7 @@ mod retained_carrier_tests {
     use arrow_array::{ArrayRef, Int32Array};
     use arrow_buffer::ScalarBuffer;
     use arrow_schema::UnionFields;
-    use novarocks_type_contract::ValueTypeStorageLifetime;
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},

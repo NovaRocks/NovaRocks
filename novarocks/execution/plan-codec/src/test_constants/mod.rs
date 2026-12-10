@@ -18,9 +18,9 @@
 //! Checked constant sources for hand-authored physical test inputs.
 //! The fixture owns each source table explicitly; consumers pass `constants()`
 //! to the actual physical author rather than synthesizing dangling references.
-use novarocks_constant_contract::{ConstantPolicy, ConstantValue};
+use novarocks_constant_types::{ConstantPolicy, ConstantValue};
 use novarocks_physical_plan as p;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 struct Setup;
@@ -126,7 +126,7 @@ pub(crate) fn pure_root(
     draft
         .root(
             definition,
-            novarocks_type_contract::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::Value,
             scope,
         )
         .unwrap()
@@ -135,7 +135,7 @@ pub(crate) fn pure_root(
 /// Seal only drafts the fixture has actually authored. Empty claims are valid
 /// only for these fixed non-function units; the real constructor enforces this.
 pub(crate) fn seal_pure_units(builder: &mut p::FragmentBuilder) {
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let nodes = builder
         .construction_nodes()
         .map(|(id, _)| *id)

@@ -216,7 +216,7 @@ fn analytic_metadata_host_actual_builder_consumes_each_original_occurrence() {
 fn analytic_metadata_host_actual_builder_preserves_nominal_refusal_without_body() {
     let (program, node) = program();
     let original = ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
-        novarocks_execution_contract::AbortCause::LeaseExpired,
+        novarocks_execution_types::AbortCause::LeaseExpired,
     ));
     let mut host = scope(&program, Some(original.clone()));
     let failure = graph(&program, &mut host).err().unwrap();

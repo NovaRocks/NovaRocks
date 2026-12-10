@@ -20,7 +20,7 @@ use super::*;
 use crate::optimizer::{OptimizedOperatorNode, operator::Operator, scalar::ScalarNode};
 use arrow::datatypes::DataType;
 use novarocks_functions::PureKernelAbi;
-use novarocks_type_contract::{FunctionIntrinsicRowError, OperatorFunction, TrinoCastMode};
+use novarocks_scalar_types::{FunctionIntrinsicRowError, OperatorFunction, TrinoCastMode};
 
 fn compile(sql: &str) -> SqlOptimizedOutput {
     compile_with_id_type(sql, DataType::Int64)
@@ -50,7 +50,7 @@ fn compile_with_id_type(sql: &str, id_type: DataType) -> SqlOptimizedOutput {
                 name: "t".into(),
                 columns: ["id", "n"]
                     .into_iter()
-                    .map(|name| novarocks_types::schema::ColumnDef {
+                    .map(|name| novarocks_catalog_types::schema::ColumnDef {
                         name: name.into(),
                         data_type: if name == "id" {
                             id_type.clone()

@@ -44,7 +44,7 @@ use crate::{
 use novarocks_functions::KernelFailure;
 use novarocks_local_program::{ProgramNodeId, SetOpKind, StaticLayout};
 use novarocks_memory::Account;
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex, MutexGuard, OnceLock},

@@ -23,9 +23,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime_filter::{RuntimeFilterBindingId, RuntimeFilterChannelId};
-use novarocks_types::{UniqueId, WorkerProcessId};
 
 use super::{BackendEnvelopeKind, BackendParticipantIdentity, BackendRouteEdgeId};
 

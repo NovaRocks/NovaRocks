@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl,
@@ -325,7 +325,7 @@ pub(super) fn owner_for_test(name: &str) -> StringLocateOwner {
 pub(super) fn prepared_for_test_with_policy(
     name: &str,
     sources: &[crate::FunctionValueType],
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<Arc<dyn PreparedScalarKernel>, crate::FunctionSpecializationFailure> {
     prepared_for_test_with_control(name, sources, policy, crate::binding_test_control())
 }
@@ -333,11 +333,11 @@ pub(super) fn prepared_for_test_with_policy(
 pub(super) fn prepared_for_test_with_control(
     name: &str,
     sources: &[crate::FunctionValueType],
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedScalarKernel>, crate::FunctionSpecializationFailure> {
     use crate::{FunctionArgument, ScopedExpressionEffects, specialize_scalar};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
         SemanticParameters,
     };
@@ -437,7 +437,7 @@ impl StringLocateOwner {
                 || input.kind != FunctionKind::Scalar
                 || contract.function_id() != input.function_id
                 || !std::ptr::eq(contract.selected(), input.selected)
-                || novarocks_type_contract::CallEffectContext::from(contract.context())
+                || novarocks_scalar_types::CallEffectContext::from(contract.context())
                     != input.context
                 || contract.decimal_overflow_policy() != input.decimal_overflow_policy
                 || contract.effects()

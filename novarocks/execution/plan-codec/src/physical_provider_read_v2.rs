@@ -38,7 +38,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_physical_plan::ProviderReadReference;
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{alloc::Layout, fmt, mem::size_of, sync::Arc};

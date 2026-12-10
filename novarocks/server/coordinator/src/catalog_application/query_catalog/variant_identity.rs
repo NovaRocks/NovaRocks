@@ -22,11 +22,11 @@
 //! spellings as general query types or rebuild the provider's Arrow fields.
 
 use arrow::datatypes::{DataType, Field, TimeUnit};
+use novarocks_catalog_types::schema::SqlType;
 use novarocks_spi::connector::{
     ConnectorTableColumnSemanticKind, ConnectorTableDefinitionFacts,
     ConnectorTableDefinitionType as D,
 };
-use novarocks_types::schema::SqlType;
 
 fn invalid() -> String {
     "connector Variant declaration does not match its exact SQL read carrier".to_string()
@@ -78,7 +78,7 @@ fn project_field(declared: &D, field: &Field) -> Result<SqlType, String> {
     // recognized or unknown logical marker into an ordinary companion type.
     if field
         .metadata()
-        .contains_key(novarocks_types::logical::NR_LOGICAL_TYPE_KEY)
+        .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
     {
         return Err(invalid());
     }
@@ -95,7 +95,7 @@ fn project_type(declared: &D, actual: &DataType) -> Result<SqlType, String> {
         (D::Map(key, value), DataType::Map(entries, _)) => {
             if entries
                 .metadata()
-                .contains_key(novarocks_types::logical::NR_LOGICAL_TYPE_KEY)
+                .contains_key(novarocks_scalar_types::NR_LOGICAL_TYPE_KEY)
             {
                 return Err(invalid());
             }
@@ -429,7 +429,7 @@ mod tests {
                 original
                     .clone()
                     .with_metadata(std::collections::HashMap::<String, String>::from([(
-                        novarocks_types::logical::NR_LOGICAL_TYPE_KEY.to_string(),
+                        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
                         marker.to_string(),
                     )]));
             assert!(
@@ -437,7 +437,7 @@ mod tests {
             );
             let child = Field::new("id", DataType::Int32, false).with_metadata(
                 std::collections::HashMap::<String, String>::from([(
-                    novarocks_types::logical::NR_LOGICAL_TYPE_KEY.to_string(),
+                    novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
                     marker.to_string(),
                 )]),
             );

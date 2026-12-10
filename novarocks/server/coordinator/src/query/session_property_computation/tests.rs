@@ -646,7 +646,7 @@ fn property_business_boundary_preserves_outer_and_control_source_identity() {
             .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
     );
     let control = evaluation_error(
-        SqlConstantEvaluationError::Control(novarocks_type_contract::CompileControlError::Source(
+        SqlConstantEvaluationError::Control(novarocks_scalar_types::CompileControlError::Source(
             source.clone(),
         )),
         "novarocks_pipeline_dop",
@@ -656,7 +656,7 @@ fn property_business_boundary_preserves_outer_and_control_source_identity() {
             .user_error()
             .is_none_or(|error| error.code().as_str() != "sql.admit.invalid_session_property")
     );
-    let Some(novarocks_type_contract::CompileControlError::Source(original)) =
+    let Some(novarocks_scalar_types::CompileControlError::Source(original)) =
         control.compile_control_error()
     else {
         panic!("original control source");

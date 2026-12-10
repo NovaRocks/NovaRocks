@@ -24,6 +24,7 @@ use crate::mv::domain::storage_observation::MvSchemaValidationObservation;
 use crate::query_execution::mv_assembly::refresh_preparation::captured_sources::CapturedRefreshSources;
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use bytes::Bytes;
+use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_mv::persistence::{
     codec::{
         BindingDocument, InterpretationDocument, SourceFieldReference, StateRole,
@@ -44,6 +45,7 @@ use novarocks_spi::connector::{
     ConnectorChangeWindowFacts, ConnectorExactSemanticRevision, ConnectorTableObjectId,
 };
 use novarocks_sql::binding::SqlTableBindingId;
+use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::compiler::{
     SqlImvAggregateContractFacts, SqlImvAggregateExecutionFacts,
     SqlImvAggregateExecutionStateColumnFacts, SqlImvAggregateStateColumnFacts,
@@ -57,7 +59,6 @@ use novarocks_sql::compiler::{
 };
 use novarocks_sql::planning::mv::SqlMvAggregateCalls;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout;
-use novarocks_types::naming::TableIdentity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -197,7 +198,7 @@ impl IcebergMvRewriteContext {
                 .zip(target_arrow_schema.fields())
                 .any(|(request, field)| {
                     request.execution_type().is_none()
-                        || !novarocks_type_contract::arrow_fields_exact(
+                        || !novarocks_scalar_types::arrow_fields_exact(
                             request.field(),
                             field.as_ref(),
                         )
@@ -522,7 +523,7 @@ impl IcebergMvRewriteContext {
                 }
                 Ok(novarocks_sql::compiler::SqlImvContentField {
                     storage_field_id: bytes::Bytes::copy_from_slice(bound.field_id.as_bytes()),
-                    read_column: novarocks_types::schema::ColumnDef::from_value_type(
+                    read_column: novarocks_catalog_types::schema::ColumnDef::from_value_type(
                         bound.name.clone(),
                         read.clone(),
                         None,
@@ -591,7 +592,7 @@ impl IcebergMvRewriteContext {
                     let declared = field.execution_type().ok_or_else(|| {
                         "MV target has no complete execution declaration".to_string()
                     })?;
-                    novarocks_types::schema::ColumnDef::from_value_type(
+                    novarocks_catalog_types::schema::ColumnDef::from_value_type(
                         field.field().name().clone(),
                         declared.clone(),
                         None,
@@ -892,7 +893,7 @@ fn aggregate_states_in_layout_order<'a>(
     aggregate: &'a MvRewriteAggregateAnalysis,
 ) -> Result<
     Vec<(
-        &'a novarocks_types::mv_aggregate_layout::MvAggregateStateColumn,
+        &'a novarocks_sql::mv_aggregate_layout::MvAggregateStateColumn,
         &'a novarocks_mv::persistence::runtime_bindings::MvRuntimeStateBinding,
     )>,
     String,
@@ -999,9 +1000,9 @@ fn state_role(role: StateRole) -> SqlImvAggregateStateRoleFacts {
     }
 }
 fn runtime_state_role(
-    role: novarocks_types::mv_aggregate_layout::MvAggregateStateRole,
+    role: novarocks_sql::mv_aggregate_layout::MvAggregateStateRole,
 ) -> SqlImvAggregateStateRoleFacts {
-    use novarocks_types::mv_aggregate_layout::MvAggregateStateRole;
+    use novarocks_sql::mv_aggregate_layout::MvAggregateStateRole;
     match role {
         MvAggregateStateRole::Single => SqlImvAggregateStateRoleFacts::Single,
         MvAggregateStateRole::AvgSum => SqlImvAggregateStateRoleFacts::AvgSum,
@@ -1054,10 +1055,10 @@ fn aggregate_execution_facts(
 }
 
 fn aggregate_function_kind(
-    kind: novarocks_types::mv_aggregate_layout::MvAggregateRuntimeKind,
+    kind: novarocks_sql::mv_aggregate_layout::MvAggregateRuntimeKind,
 ) -> novarocks_sql::planning::mv::AggregateFunctionKind {
+    use novarocks_sql::mv_aggregate_layout::MvAggregateRuntimeKind;
     use novarocks_sql::planning::mv::AggregateFunctionKind;
-    use novarocks_types::mv_aggregate_layout::MvAggregateRuntimeKind;
 
     match kind {
         MvAggregateRuntimeKind::Count => AggregateFunctionKind::Count,
@@ -1127,8 +1128,8 @@ fn provider_type_node(
     use novarocks_spi::connector::{
         IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node,
     };
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
-        return Err(novarocks_type_contract::ValueTypeError::TooDeep.to_string());
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
+        return Err(novarocks_scalar_types::ValueTypeError::TooDeep.to_string());
     }
     let error = || "MV source type has an invalid provider node".to_string();
     Ok(match nodes.next().ok_or_else(error)? {

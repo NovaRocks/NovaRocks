@@ -1077,7 +1077,7 @@ fn file_hash(distribution: &crate::Distribution, file: crate::ValueId) -> bool {
     matches!(distribution, crate::Distribution::Hash { keys, scheme }
         if keys.as_ref() == [file]
             && scheme.definition.algorithm
-                == novarocks_type_contract::PartitionHashAlgorithm::HierarchicalV1)
+                == novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1)
 }
 
 fn validate_inbound_position_shards(

@@ -16,9 +16,9 @@
 // under the License.
 
 use super::*;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::attribution::AttributingAllocator;
 use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::num::NonZeroU64;
 use std::ptr::NonNull;

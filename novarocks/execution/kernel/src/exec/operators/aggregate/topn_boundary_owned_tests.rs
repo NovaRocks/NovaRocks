@@ -677,7 +677,7 @@ fn owned_topn_admits_zoned_keys_and_encodes_the_exact_instant_bound() {
         ContributionCodecExpectation, RuntimeFilterContribution, decode_contribution,
     };
     use arrow::array::FixedSizeBinaryBuilder;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType,
         TemporalValue, TimeZoneKey, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
@@ -791,7 +791,7 @@ fn owned_page_topn_reads_view_and_admitted_dictionary_as_text() {
     use crate::runtime_filter::contribution::{RuntimeOrderNullOrder, RuntimeOrderSortDirection};
     use arrow::array::{DictionaryArray, StringArray, StringViewArray};
     use arrow::datatypes::Int32Type;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let ty = FunctionValueType::new(DataType::Utf8View, true);
     let contract = RuntimeOrderContract::from_frozen(

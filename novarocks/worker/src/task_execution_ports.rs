@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, node_memory::NodeMemory};
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
+use novarocks_execution_types::task_execution::identity::TaskIdentity;
 
 use crate::{ParticipationLifecycleEvent, TaskProtocolEvent};
 

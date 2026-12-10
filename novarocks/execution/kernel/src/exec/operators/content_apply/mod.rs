@@ -34,7 +34,7 @@ use arrow::array::Int8Array;
 use hashbrown::{HashMap, HashSet, HashTable};
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
 use novarocks_result_types::DeleteVerificationCounts;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{
     ValueFailure, decode::ValueConversionContext, reachability::ReachableRows,
 };

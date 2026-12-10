@@ -31,7 +31,7 @@ use crate::*;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::ArrayRef;
 use arrow_schema::DataType;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ApproxPercentileOperation {
@@ -325,11 +325,11 @@ impl PreparedAggregateKernel for ApproxPercentileKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -837,9 +837,9 @@ pub(super) fn validate_contract(
         ));
     };
     let domain = match operation {
-        ApproxPercentileOperation::Union => novarocks_type_contract::ValueLogicalType::Percentile,
+        ApproxPercentileOperation::Union => novarocks_scalar_types::ValueLogicalType::Percentile,
         ApproxPercentileOperation::Unweighted | ApproxPercentileOperation::Weighted => {
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         }
     };
     // The immutable installed operation was authored from this exact name.

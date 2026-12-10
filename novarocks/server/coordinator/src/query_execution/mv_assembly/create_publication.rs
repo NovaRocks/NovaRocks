@@ -73,7 +73,7 @@ pub(crate) struct CreatedAggregateState {
 pub(crate) struct CreateStorageDeclarations {
     pub(crate) visible_partition_sources: Vec<Arc<str>>,
     pub(crate) properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
-    pub(crate) stateless_output_declarations: Option<Vec<novarocks_type_contract::ValueTypeRef>>,
+    pub(crate) stateless_output_declarations: Option<Vec<novarocks_scalar_types::ValueTypeRef>>,
 }
 
 #[expect(

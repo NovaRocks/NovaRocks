@@ -70,7 +70,8 @@ impl<T> Drop for JoinedThread<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     fn binding() -> StatementExecutionBinding {
         StatementExecutionBinding::new(
             "exact-session".into(),

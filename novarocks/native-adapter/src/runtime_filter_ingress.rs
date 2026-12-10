@@ -264,10 +264,10 @@ mod tests {
     }
 
     fn work_owner() -> ParticipationWorkTestOwner {
-        ParticipationWorkTestOwner::new_for(novarocks_execution_contract::ParticipationRef::new(
+        ParticipationWorkTestOwner::new_for(novarocks_execution_types::ParticipationRef::new(
             crate::runtime_filter_test_support::participant_execution_id(),
-            novarocks_types::CoordinatorProcessId::new_v7(),
-            novarocks_types::WorkerProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::WorkerProcessId::new_v7(),
         ))
     }
 

@@ -140,7 +140,7 @@ mod tests {
         // No capacity, CPU or I/O source exists. The system predicate must
         // select Unsupported before attempting any ordinary preparation.
         let execution = QueryExecutionContext::new(
-            novarocks_types::ClusterRole::Coordinator,
+            novarocks_cluster_types::ClusterRole::Coordinator,
             WorkerTopologySnapshot::empty(0),
             None,
             QueryCancellationSource::new().view(),

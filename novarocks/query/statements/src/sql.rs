@@ -19,13 +19,13 @@
 
 use std::sync::Arc;
 
+use novarocks_catalog_types::schema::SqlType;
 use novarocks_spi::connector::ConnectorPartitionTransform;
 use novarocks_sql::semantic::command::CommandLiteral;
 use novarocks_sql::semantic::{
     CatalogSqlCommand, IcebergPartitionFieldExpr, ObjectName, StatisticsSqlCommand,
 };
 use novarocks_sql_parser::{ParserError, ast::TrinoStatement};
-use novarocks_types::schema::SqlType;
 
 use crate::admitted_query_context::RequestContext;
 use crate::api::{
@@ -226,7 +226,7 @@ pub fn connector_partition_transform(
 fn lower_sql_type(
     type_name: &novarocks_sql_parser::ast::TypeName,
     source: &str,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<SqlType, QueryServiceError> {
     use novarocks_sql::{TypeDeclarationProblem, resolve_trino_type};
 
@@ -253,18 +253,19 @@ fn lower_sql_type(
             }
         })?;
     check_named_schema_rows(type_name, source, control)?;
-    novarocks_types::sql_type_from_execution_value(value.typed_binding()).map_err(|error| {
-        trino_admission::unsupported_statement_detail(source, type_name.span, error.to_string())
-    })
+    novarocks_sql::execution_value_type::sql_type_from_execution_value(value.typed_binding())
+        .map_err(|error| {
+            trino_admission::unsupported_statement_detail(source, type_name.span, error.to_string())
+        })
 }
 
 fn check_named_schema_rows(
     type_name: &novarocks_sql_parser::ast::TypeName,
     source: &str,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), QueryServiceError> {
+    use novarocks_scalar_types::CompilePhase;
     use novarocks_sql_parser::ast::{DataTypeParameter, TypeKind};
-    use novarocks_type_contract::CompilePhase;
 
     control
         .checkpoint(CompilePhase::Validate, 1)
@@ -298,11 +299,11 @@ fn validate_bounded_varchar_default(
     source: &str,
     literal: &novarocks_sql_parser::ast::Literal,
     data_type: &SqlType,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(), QueryServiceError> {
     use dml_admission::DmlAdmissionError;
+    use novarocks_scalar_types::{CharacterKind, CompileCheckpoints, CompilePhase};
     use novarocks_sql_parser::ast::LiteralKind;
-    use novarocks_type_contract::{CharacterKind, CompileCheckpoints, CompilePhase};
 
     let SqlType::BoundedCharacter(character) = data_type else {
         return Ok(());
@@ -394,8 +395,8 @@ mod tests {
 
     #[test]
     fn schema_type_lowering_uses_structured_children_and_named_rows() {
+        use novarocks_catalog_types::schema::SqlType;
         use novarocks_sql_parser::{SYNTHETIC, ast, build};
-        use novarocks_types::schema::SqlType;
         let row = build::row_type(vec![ast::RowDataTypeField {
             name: Some(build::ident("payload", false)),
             data_type: build::type_name(
@@ -445,8 +446,8 @@ mod tests {
 
     #[test]
     fn schema_types_keep_exact_temporal_and_refuse_explicit_array_facts() {
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
         use novarocks_sql_parser::{SYNTHETIC, ast, build};
-        use novarocks_type_contract::{TemporalPrecision, TemporalType};
         for kind in [ast::DateTimeType::Time, ast::DateTimeType::Timestamp] {
             for digits in [None, Some(0), Some(6), Some(9), Some(12), Some(13)] {
                 for with_time_zone in [false, true] {
@@ -475,7 +476,7 @@ mod tests {
                     };
                     assert_eq!(
                         actual.unwrap(),
-                        novarocks_types::schema::SqlType::Temporal(declaration)
+                        novarocks_catalog_types::schema::SqlType::Temporal(declaration)
                     );
                 }
             }

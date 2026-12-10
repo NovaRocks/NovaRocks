@@ -31,8 +31,8 @@ use novarocks_control_runtime_core::{
     scope::{ScopeError, WorkKind},
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureProjection};
-use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity};
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
+use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
 use std::{
     any::Any,
     fmt,
@@ -1015,7 +1015,7 @@ mod host_handoff_tests {
     }
     #[derive(Debug)]
     struct EmptyInput;
-    impl novarocks_execution_contract::CreationContent for EmptyInput {
+    impl novarocks_execution_types::CreationContent for EmptyInput {
         fn encoded_len(&self) -> usize {
             0
         }
@@ -1031,14 +1031,13 @@ mod host_handoff_tests {
         use crate::control_runtime::preparation::{
             PREPARATION_STORAGE, PreparationBinding, PreparationCustody,
         };
+        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_control_runtime::{completion::ReportSlot, transaction::RuntimeLedger};
         use novarocks_control_runtime_core::{
             capacity::ResourceVector, completion::ConsumerKind, identity::Generation,
             scope::WorkAdmission,
         };
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-        };
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(9301, 9302), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
@@ -1091,8 +1090,8 @@ mod host_handoff_tests {
             work,
             capacity,
             reports,
-            novarocks_execution_contract::TaskCreationInput::new(
-                novarocks_execution_contract::FrozenBytes::freeze(bytes::Bytes::new()),
+            novarocks_execution_types::TaskCreationInput::new(
+                novarocks_execution_types::FrozenBytes::freeze(bytes::Bytes::new()),
                 Box::new(EmptyInput),
             ),
         );

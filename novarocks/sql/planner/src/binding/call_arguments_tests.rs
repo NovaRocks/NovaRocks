@@ -20,9 +20,9 @@ use arrow::{
     array::{Array, Float32Array},
     datatypes::{DataType, Field},
 };
-use novarocks_constant_contract::ConstantPool;
+use novarocks_constant_types::ConstantPool;
 use novarocks_functions::{FunctionArgumentType, FunctionVolatility};
-use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, ValueLogicalType};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -250,8 +250,8 @@ fn logical_capture_cv_keeps_nonzero_ordinal_raw_bits_field_and_backing_without_r
         value_type: full_type.clone(),
     });
     let selected = binding(&args, ty(DataType::Boolean, false), 3);
-    let zero = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let zero = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 0,
             ..crate::constant::test_constant_fixture()
         },
@@ -437,7 +437,7 @@ fn logical_capture_small_success_and_ordinary_tails_keep_every_original_control_
     assert!(matches!(
         capture_logical_call_arguments(&invalid_binding, 1, &invalid, policy(), &control),
         Err(LogicalCallArgumentCaptureError::Binding(
-            FunctionBindingError::Constant(novarocks_constant_contract::ConstantError::Invalid(
+            FunctionBindingError::Constant(novarocks_constant_types::ConstantError::Invalid(
                 "SQL integer syntax exceeds its declared carrier"
             ))
         ))
@@ -455,18 +455,16 @@ fn logical_capture_small_success_and_ordinary_tails_keep_every_original_control_
         assert!(matches!(
             capture_logical_call_arguments(&invalid_binding, 1, &invalid, policy(), &late),
             Err(LogicalCallArgumentCaptureError::Binding(
-                FunctionBindingError::Constant(
-                    novarocks_constant_contract::ConstantError::Invalid(
-                        "SQL integer syntax exceeds its declared carrier"
-                    )
-                )
+                FunctionBindingError::Constant(novarocks_constant_types::ConstantError::Invalid(
+                    "SQL integer syntax exceeds its declared carrier"
+                ))
             ))
         ));
         assert_eq!(late.trace(), trace);
     }
     prefixes(&invalid_binding, 1, &invalid, false);
-    let zero = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let zero = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 0,
             ..crate::constant::test_constant_fixture()
         },
@@ -474,7 +472,7 @@ fn logical_capture_small_success_and_ordinary_tails_keep_every_original_control_
     assert!(matches!(
         capture_logical_call_arguments(&selected, 1, &args, zero, &Control::default()),
         Err(LogicalCallArgumentCaptureError::Binding(
-            FunctionBindingError::Constant(novarocks_constant_contract::ConstantError::Limit(
+            FunctionBindingError::Constant(novarocks_constant_types::ConstantError::Limit(
                 "constant factory row limit exceeded"
             ))
         ))
@@ -553,8 +551,8 @@ fn authored_move_keeps_actual_none_and_original_binding_without_constant_admissi
         value_type: args[0].value_type.clone(),
         constant: None,
     };
-    let zero = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let zero = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 0,
             ..crate::constant::test_constant_fixture()
         },
@@ -720,8 +718,8 @@ fn authored_move_preserves_original_cv_ordinal_field_and_backing_under_zero_admi
     let original = pool.value(1).unwrap();
     let args = [column(full_type.clone())];
     let selected = binding(&args, ty(DataType::Boolean, false), 1);
-    let zero = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let zero = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 0,
             ..crate::constant::test_constant_fixture()
         },

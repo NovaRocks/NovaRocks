@@ -17,7 +17,7 @@
 
 use arrow::datatypes::DataType;
 use novarocks_expression::*;
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 struct TestControl {
     trace: std::sync::Mutex<Vec<u32>>,
     stop: Option<(usize, CompileControlError)>,

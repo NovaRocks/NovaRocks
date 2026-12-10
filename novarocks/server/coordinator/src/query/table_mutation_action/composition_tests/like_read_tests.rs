@@ -20,9 +20,9 @@
 use super::*;
 use crate::query::table_property_computation::LikeColumnsCpuInput;
 use crate::query_execution::like_source_read::LikeSourceRead;
+use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
 use novarocks_query::api::CatalogTableReadBinding;
 use novarocks_sql::semantic::TableColumnDef;
-use novarocks_types::schema::{ColumnDefault, SqlType};
 use std::{future::poll_fn, pin::pin};
 
 const WAIT: Duration = Duration::from_secs(10);

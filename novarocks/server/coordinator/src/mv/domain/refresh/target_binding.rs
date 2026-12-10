@@ -42,7 +42,7 @@ use novarocks_spi::connector::{
     ConnectorTableIdentity, ConnectorTableMetadata, ConnectorTablePlanningFacts,
 };
 
-use novarocks_types::naming::TableIdentity;
+use novarocks_catalog_types::naming::TableIdentity;
 
 use crate::mv::domain::storage_observation::MvRefreshTargetObservation;
 use novarocks_mv::persistence::schema::MvPartitionContract;
@@ -320,10 +320,7 @@ mod tests {
                             .field(1)
                             .clone()
                             .with_data_type(DataType::LargeBinary),
-                        novarocks_type_contract::FunctionValueType::new(
-                            DataType::LargeBinary,
-                            true,
-                        ),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::LargeBinary, true),
                     )
                     .unwrap(),
                 )),

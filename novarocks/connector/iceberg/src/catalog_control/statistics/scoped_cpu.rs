@@ -807,7 +807,7 @@ pub(super) async fn run_evidence(
     run(cpu, Some(StatisticsCpuInput::Evidence(source.clone()))).await
 }
 pub(super) fn known_source_bytes() -> Result<usize, ConnectorError> {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     use std::alloc::Layout;
     let arc = |layout| {
         arc_layout(layout)
@@ -892,7 +892,7 @@ impl novarocks_spi::connector::ProviderMetadataCpuSource for IcebergMetadataCpuO
 /// Two exact original phase headers coexist: parent read and its snapshot
 /// continuation. Existing Statistics phase replacement has the same peak.
 pub(crate) fn metadata_cpu_source_bytes() -> Result<usize, ConnectorError> {
-    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let header = arc_layout(std::alloc::Layout::new::<IcebergMetadataCpuOriginal>())
         .map_err(|_| internal("metadata source layout overflow"))?
         .size()

@@ -174,10 +174,10 @@ struct RequestBodyDropFailure {
 /// Shared protocol/runtime connection backing remains process-owned.
 pub fn rpc_request_custody_layouts() -> Result<
     (std::alloc::Layout, std::alloc::Layout, std::alloc::Layout),
-    novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+    novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
 > {
     let tail =
-        novarocks_type_contract::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
+        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
             TailData,
         >())?;
     let frame = std::alloc::Layout::new::<RetainedFrame>();

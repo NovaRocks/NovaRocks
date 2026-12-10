@@ -29,7 +29,7 @@ use novarocks_expression::{
 };
 use novarocks_expression_types::RootScope;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramUnitId};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, ExpressionUseId, ValueSchemaCreation, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueSchemaScopeBeginFailure, ValueTypeStorageLifetime,
     owned_resources::layout::arc_layout,
@@ -121,7 +121,7 @@ fn actual_in_sites(program: &LocalProgram) -> Vec<InSite> {
             let Some(node) = unit.definitions().node(invocation.definition) else {
                 panic!("real definition");
             };
-            if invocation.control != novarocks_type_contract::ControlShape::CandidateGroup {
+            if invocation.control != novarocks_scalar_types::ControlShape::CandidateGroup {
                 continue;
             }
             let StaticExprKind::BoundCall { args, .. } = node.kind() else {

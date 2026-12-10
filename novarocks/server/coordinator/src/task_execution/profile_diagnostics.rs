@@ -26,11 +26,11 @@ use novarocks_spi::connector::read_stack::SplitSourceProfile;
 use super::graph::{TaskGraph, TaskNode};
 use crate::rpc::task_result_transport::TaskResultTransport;
 use crate::wake::StatusIntakeWake;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_contract::{FinalTaskInfo, OperationOutcome, TaskIdentity};
+use novarocks_execution_types::{FinalTaskInfo, OperationOutcome, TaskIdentity};
 use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_query::api::ComputationReadyToken;
-use novarocks_types::WorkerProcessId;
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,7 +189,7 @@ pub(crate) struct TaskFinalInfoCollector {
     pub(crate) collected: Vec<Arc<FinalTaskInfo>>,
     expected: Arc<[TaskIdentity]>,
     expected_fragments: Arc<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
-    expected_participations: Arc<[novarocks_execution_contract::ParticipationRef]>,
+    expected_participations: Arc<[novarocks_execution_types::ParticipationRef]>,
     root: TaskIdentity,
     publication: Option<ProfileDiagnosticPublication>,
     enabled: bool,
@@ -198,7 +198,7 @@ pub(crate) struct TaskFinalInfoCollector {
 /// source access, publication authority, capacity or new selection policy.
 struct DiagnosticSelectionBinding<'a> {
     tasks: &'a [TaskIdentity],
-    participations: &'a [novarocks_execution_contract::ParticipationRef],
+    participations: &'a [novarocks_execution_types::ParticipationRef],
     fragments: &'a [(TaskIdentity, crate::query_execution::artifact::FragmentId)],
 }
 

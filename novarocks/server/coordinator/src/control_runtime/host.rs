@@ -2086,8 +2086,8 @@ mod tests {
             config::DispatchLane,
             effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
         };
+        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_coordination_types::AttemptActionId;
-        use novarocks_types::WorkerProcessId;
         use std::num::NonZeroU64;
 
         let policy = CoordinatorLanePolicy::attempt(3);
@@ -2690,6 +2690,7 @@ mod tests {
             root_control::{RootControlBinding, RootControlRequests},
         };
         use novarocks_attempt::input::{AttemptInput, ExecutorFact};
+        use novarocks_cluster_types::WorkerProcessId;
         use novarocks_control_runtime::{
             completion::ReportSlot,
             header_readiness::HeaderReadyRegistration,
@@ -2709,13 +2710,11 @@ mod tests {
             ExecutionFailureInput, ExecutionFailureSite, LogicalToAttempt, LogicalToAttemptBody,
             QueryFailureReason,
         };
-        use novarocks_execution_contract::{SafeDetail, TaskIdentity, failure::FailureProjection};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+        use novarocks_execution_types::{SafeDetail, TaskIdentity, failure::FailureProjection};
         use novarocks_logical_execution::{
             LogicalActionId,
             effect::{LogicalEffect, LogicalEffectBody},
-        };
-        use novarocks_types::{
-            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         use std::{mem::ManuallyDrop, num::NonZeroU64};
 
@@ -3460,13 +3459,12 @@ mod tests {
             task_execution::host::startup::{AttemptStartupSource, StartupInput},
         };
         use novarocks_attempt::input::{MembershipObservation, MembershipView};
+        use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
         use novarocks_control_runtime::coalescing_input::CoalescingInput;
-        use novarocks_execution_contract::{ParticipationRef, RuntimeEndpoint};
+        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+        use novarocks_execution_types::{ParticipationRef, RuntimeEndpoint};
         use novarocks_query::api::{
             WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
-        };
-        use novarocks_types::{
-            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
         };
 
         struct Probe(Arc<Mutex<Vec<MembershipView>>>);
@@ -4431,8 +4429,8 @@ mod tests {
         }
         fn observe_process_at_endpoint(
             &self,
-            _: novarocks_types::WorkerProcessId,
-            _: &novarocks_execution_contract::RuntimeEndpoint,
+            _: novarocks_cluster_types::WorkerProcessId,
+            _: &novarocks_execution_types::RuntimeEndpoint,
         ) -> Result<
             novarocks_query::api::WorkerProcessObservation,
             novarocks_query::api::WorkerTopologyError,
@@ -4518,7 +4516,7 @@ mod tests {
         let mut resources = attempts
             .transport_capacity()
             .queue_resources(
-                novarocks_types::WorkerProcessId::new_v7(),
+                novarocks_cluster_types::WorkerProcessId::new_v7(),
                 crate::rpc::transport_capacity::TransportCapacityLane::Ordinary,
                 1,
                 256,

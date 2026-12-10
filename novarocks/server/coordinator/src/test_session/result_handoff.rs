@@ -157,7 +157,9 @@ impl ResultHandoffControl {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::failure::FailureProjection;
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_failpoint::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
@@ -167,9 +169,6 @@ mod tests {
         execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
         session_control::SessionToken,
         test_support::ResultStreamTestProducer,
-    };
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
     };
     use novarocks_workload_control::ResourceConfig;
     use std::{
@@ -321,7 +320,7 @@ mod tests {
     fn original() -> QueryExecutionError {
         QueryExecutionError::from_execution(ExecutionFailureInput::new(
             QueryFailureReason::ResultProtocol.failure_fact(),
-            novarocks_execution_contract::SafeDetail::truncating(
+            novarocks_execution_types::SafeDetail::truncating(
                 "original query-owner result failure",
             ),
             ExecutionFailureSite::Coordinator,

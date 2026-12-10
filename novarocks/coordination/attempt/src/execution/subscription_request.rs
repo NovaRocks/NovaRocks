@@ -19,7 +19,7 @@
 
 use super::QueryTaskExecution;
 use crate::{error::TaskExecutionError, observation::SubscriptionRequest};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::num::NonZeroU64;
 
 impl QueryTaskExecution {

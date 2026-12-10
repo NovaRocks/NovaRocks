@@ -21,7 +21,7 @@ use std::sync::Arc;
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, ListArray};
 use arrow_schema::{DataType, FieldRef};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, ValueKind, ValueTypeRef, arrow_data_types_exact_observed,
 };
 
@@ -446,7 +446,7 @@ mod tests {
             FunctionBindingRequest, FunctionKind, PreparedPureKernel, PureCallPreparation,
             ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
         };
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
             ExpressionEffectContext, ExpressionUseId, SemanticParameters,
         };

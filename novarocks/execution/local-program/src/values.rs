@@ -27,13 +27,13 @@ use std::sync::Arc;
 use std::{alloc::Layout, fmt};
 
 use arrow_array::{ArrayRef, RecordBatch};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
     ValueTypeStorageLifetime,
 };
 
 use crate::{ProgramRootRef, StaticLayout};
-use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 
 #[derive(Clone, Debug)]
 pub struct StaticValues {
@@ -556,9 +556,9 @@ impl StaticValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SlotId;
     use arrow_array::Int64Array;
     use arrow_schema::{DataType, Field, Schema};
-    use novarocks_types::SlotId;
 
     struct UninterruptedControl;
     impl PureCompileControl for UninterruptedControl {
@@ -567,7 +567,7 @@ mod tests {
         }
     }
     struct Hold(Arc<std::sync::atomic::AtomicUsize>);
-    impl novarocks_type_contract::ValueTypeStorageHold for Hold {}
+    impl novarocks_scalar_types::ValueTypeStorageHold for Hold {}
     impl Drop for Hold {
         fn drop(&mut self) {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

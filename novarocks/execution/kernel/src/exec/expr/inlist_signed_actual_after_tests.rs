@@ -19,14 +19,12 @@
 //! Formal host MEM grants and the Utf8 Variant environment remain separate gates.
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression::StaticExprKind;
+use novarocks_scalar_types::{CompileControlError, CompilePhase, ControlShape, PureCompileControl};
 use novarocks_sql_testkit::{
     installed_builtin_owner_catalogue, signed_inlist_source,
     sql_source_with_single_field_and_core_residuals,
 };
 use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
-use novarocks_type_contract::{
-    CompileControlError, CompilePhase, ControlShape, PureCompileControl,
-};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -67,11 +65,11 @@ fn inlist_signed_actual_source_definitions_ordered_uses_guards_and_exact_recipe(
         let child = &flow.uses()[&occurrence.arguments[ordinal]];
         assert_eq!(
             child.context.demand,
-            novarocks_type_contract::EvaluationDemand::Value
+            novarocks_scalar_types::EvaluationDemand::Value
         );
         assert_eq!(
             flow.regions()[&child.context.region].guard.unwrap().kind,
-            novarocks_type_contract::GuardKind::CandidateAfterSource {
+            novarocks_scalar_types::GuardKind::CandidateAfterSource {
                 ordinal: (ordinal - 1) as u32
             }
         );

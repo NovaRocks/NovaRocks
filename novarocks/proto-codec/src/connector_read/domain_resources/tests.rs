@@ -16,8 +16,8 @@
 // under the License.
 
 use super::*;
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_spi::connector::read_stack::{ConnectorValueType, ValueSet};
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
 use std::{
     cell::Cell,
     sync::{Arc, Mutex},
@@ -274,7 +274,7 @@ fn original_scalar_and_type_paths_have_independent_requests_and_error_oracles() 
         value: Some(dto::value::Value::Varbinary(vec![0, 255, 7])),
     };
     let value_facts = value_decode_resource_facts(&raw).unwrap();
-    let arc = novarocks_type_contract::owned_resources::layout::arc_layout(
+    let arc = novarocks_scalar_types::owned_resources::layout::arc_layout(
         Layout::array::<u8>(3).unwrap(),
     )
     .unwrap()
@@ -371,7 +371,7 @@ fn admitted_count_matches_pure_author_and_gates_each_real_scalar_prefix() {
         let bytes = if encode {
             3
         } else {
-            novarocks_type_contract::owned_resources::layout::arc_layout(
+            novarocks_scalar_types::owned_resources::layout::arc_layout(
                 Layout::array::<u8>(3).unwrap(),
             )
             .unwrap()

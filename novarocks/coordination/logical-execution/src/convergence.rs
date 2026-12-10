@@ -80,9 +80,9 @@ impl fmt::Display for ConvergenceError {
 
 impl std::error::Error for ConvergenceError {}
 
-impl novarocks_execution_contract::failure::FailureProjection for ConvergenceError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for ConvergenceError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let (class, code) = match self {

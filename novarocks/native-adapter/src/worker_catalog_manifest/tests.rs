@@ -18,15 +18,15 @@
 use super::*;
 use std::num::NonZeroUsize;
 
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_connector_contract::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifestCommitment, RuntimeEndpoint,
 };
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_types::CoordinatorProcessId;
 use prost::Message;
 use tonic::Code;
 
@@ -60,9 +60,9 @@ fn descriptor(process_id: WorkerProcessId) -> WorkerProcessDescriptor {
         RuntimeEndpoint::new("be-control.test", 9101).unwrap(),
         "manifest-fixture",
         "fixture-build",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap()
 }

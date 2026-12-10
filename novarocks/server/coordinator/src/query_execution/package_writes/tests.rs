@@ -32,6 +32,9 @@ use arrow::array::{Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan as p;
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType,
+};
 use novarocks_spi::connector::write_stack::{
     ConnectorWriteTargetPlan, ProviderWriteRuntime, WriteRuntimeAdapter,
 };
@@ -41,9 +44,6 @@ use novarocks_spi::connector::{
     ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
 };
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_type_contract::{
-    CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType,
-};
 
 use super::*;
 

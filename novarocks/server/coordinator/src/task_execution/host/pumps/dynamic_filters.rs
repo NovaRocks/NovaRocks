@@ -33,7 +33,7 @@ use novarocks_attempt::{
 };
 use novarocks_control_runtime::exit_custody::ExitCustody;
 use novarocks_coordination_types::AttemptRequestToken;
-use novarocks_execution_contract::{DomainVersion, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{DomainVersion, TaskIdentity, TaskOperationId};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -376,6 +376,7 @@ mod tests {
         runtime_filter::install_encoder::CoordinatorRuntimeFilterFeedbackDeclaration,
     };
     use novarocks_attempt::failure::AttemptFailure;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::{
         completion::ReportSlot,
         exit_work::{PanicSink, run_future_in_generation},
@@ -389,7 +390,7 @@ mod tests {
         owned_storage::OwnedSlotNeed,
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::{num::NonZeroU64, time::Duration};
 
     #[tokio::test]

@@ -29,7 +29,7 @@ mod router_runtime_tests {
     use novarocks_spi::connector::{
         ConnectorRowMutationEffect as Effect, ConnectorWriteFieldToken, ConnectorWriteRouteId,
     };
-    use novarocks_type_contract::EvaluationDemand;
+    use novarocks_scalar_types::EvaluationDemand;
 
     const SOURCE: UniqueId = UniqueId::new(0x761, 1);
     const UPSTREAM: UniqueId = UniqueId::new(0x760, 1);
@@ -325,7 +325,7 @@ mod router_runtime_tests {
                     ..p::FragmentCuts::default()
                 },
                 result: None,
-                parameters: novarocks_type_contract::SemanticParameters::default(),
+                parameters: novarocks_scalar_types::SemanticParameters::default(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
                 annotations: Box::default(),
@@ -467,7 +467,7 @@ mod router_runtime_tests {
                     ..p::FragmentCuts::default()
                 },
                 result: None,
-                parameters: novarocks_type_contract::SemanticParameters::default(),
+                parameters: novarocks_scalar_types::SemanticParameters::default(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
                 annotations: Box::default(),
@@ -484,13 +484,13 @@ mod router_runtime_tests {
     /// numerical invoice is not a runtime capacity grant or a schema rebuild.
     fn receiver_projection(
         source: &novarocks_local_program::StaticLayout,
-        slots: &[novarocks_types::SlotId],
+        slots: &[novarocks_local_program::SlotId],
     ) -> novarocks_local_program::StaticLayout {
         let mut requested_bytes = 0_usize;
         let projected = source
             .project_by_slots_typed_for_compile(
                 slots,
-                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 |layout| {
                     requested_bytes = requested_bytes
                         .checked_add(layout.size())
@@ -543,7 +543,7 @@ mod router_runtime_tests {
             );
             assert_eq!(
                 input.delivery,
-                novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             );
             assert_eq!(
                 input.routing,
@@ -679,7 +679,7 @@ mod router_runtime_tests {
             assert!(
                 matches!(
                     port.stream_close_facts(input_key, &[stream]).unwrap()[0].disposition,
-                    novarocks_execution_contract::ExchangeCloseDisposition::Withdrawn,
+                    novarocks_execution_types::ExchangeCloseDisposition::Withdrawn,
                 ),
                 "admitted DATA/EOS without the real source is not Consumed"
             );
@@ -747,7 +747,7 @@ mod router_runtime_tests {
             // have consumed DATA and End and authored its original fact.
             assert!(matches!(
                 port.stream_close_facts(key, &[stream]).unwrap()[0].disposition,
-                novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. },
+                novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. },
             ));
         }
         let mut outputs = Vec::new();
@@ -756,7 +756,7 @@ mod router_runtime_tests {
             assert!(
                 matches!(
                     port.stream_close_facts(*key, &[stream]).unwrap()[0].disposition,
-                    novarocks_execution_contract::ExchangeCloseDisposition::Withdrawn,
+                    novarocks_execution_types::ExchangeCloseDisposition::Withdrawn,
                 ),
                 "the source Task join does not consume downstream output"
             );
@@ -772,7 +772,7 @@ mod router_runtime_tests {
             assert!(
                 matches!(
                     port.stream_close_facts(*key, &[stream]).unwrap()[0].disposition,
-                    novarocks_execution_contract::ExchangeCloseDisposition::Withdrawn,
+                    novarocks_execution_types::ExchangeCloseDisposition::Withdrawn,
                 ),
                 "reading DATA and End alone does not forge the input owner's completion"
             );
@@ -780,7 +780,7 @@ mod router_runtime_tests {
             let close = port.stream_close_facts(*key, &[stream]).unwrap();
             assert!(matches!(
                 close[0].disposition,
-                novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+                novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
             ));
             outputs.push(chunks);
         }

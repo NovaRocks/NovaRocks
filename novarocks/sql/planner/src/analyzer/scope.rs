@@ -25,10 +25,10 @@ use novarocks_sql_parser::{Span, ast};
 use crate::analysis::{ExprKind, LambdaParam, TypedExpr};
 use crate::analyze_error::AnalyzeError;
 use crate::column_id::{ColumnId, ColumnRefFactory};
-use novarocks_type_contract::{
+use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_scalar_types::{
     CompileControlError, FunctionParameterTypes, FunctionValueType, PureCompileControl,
 };
-use novarocks_types::schema::ColumnDef;
 
 type ScopedField = (
     Option<String>,
@@ -162,7 +162,7 @@ impl AnalyzerScope {
     pub(super) fn logical_type_of_expr(
         &self,
         expr: &crate::analysis::TypedExpr,
-    ) -> Option<novarocks_types::schema::SqlType> {
+    ) -> Option<novarocks_catalog_types::schema::SqlType> {
         if let crate::analysis::ExprKind::ColumnRef { column_id, .. } = &expr.kind {
             self.factory.borrow().logical_type(*column_id)
         } else {
@@ -297,8 +297,8 @@ impl AnalyzerScope {
         declared: &FunctionValueType,
     ) {
         let json_list = matches!(declared.value_type().kind(),
-            novarocks_type_contract::ValueKind::List(item)
-                if item.domain() == Some(novarocks_type_contract::ValueLogicalType::Json));
+            novarocks_scalar_types::ValueKind::List(item)
+                if item.domain() == Some(novarocks_scalar_types::ValueLogicalType::Json));
         let mut factory = self.factory.borrow_mut();
         factory.set_logical_type(id, col.logical_type.clone());
         factory.set_json_list_provenance(id, json_list);
@@ -927,7 +927,7 @@ fn reserved_name_error(name: &str) -> Option<String> {
 mod tests {
     use super::*;
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     fn test_factory() -> Rc<RefCell<ColumnRefFactory>> {
         Rc::new(RefCell::new(ColumnRefFactory::new()))
@@ -945,8 +945,8 @@ mod tests {
 
     #[test]
     fn table_json_list_provenance_uses_complete_declaration_with_empty_metadata() {
-        use novarocks_type_contract::ValueLogicalType;
-        use novarocks_types::schema::SqlType;
+        use novarocks_catalog_types::schema::SqlType;
+        use novarocks_scalar_types::ValueLogicalType;
         let factory = test_factory();
         let mut scope = AnalyzerScope::new(factory.clone());
         for (name, carrier, logical, expected) in [

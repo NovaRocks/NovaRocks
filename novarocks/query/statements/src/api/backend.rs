@@ -35,7 +35,8 @@ use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::QueryExecutionId;
 pub use novarocks_workload_control::CancellationView;
 use novarocks_workload_control::WorkId;
 
@@ -209,14 +210,14 @@ pub trait LogicalExecutionBackendPort: fmt::Debug + Send + Sync + 'static {
 /// of the [`LogicalBackendOpenRequest`] that owns the exact ticket.
 ///
 /// ```compile_fail
-/// use novarocks_query::api::BackendLogicalExecutionSeed;
+/// use crate::api::BackendLogicalExecutionSeed;
 /// fn duplicate(seed: BackendLogicalExecutionSeed) {
 ///     let _copy = seed.clone();
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use novarocks_query::api::BackendLogicalExecutionSeed;
+/// use crate::api::BackendLogicalExecutionSeed;
 /// let _detached_constructor = BackendLogicalExecutionSeed::new;
 /// ```
 pub struct BackendLogicalExecutionSeed {
@@ -536,14 +537,14 @@ impl BackendExecutionContractError {
         }
     }
 
-    pub fn safe_detail(&self) -> novarocks_execution_contract::SafeDetail {
-        novarocks_execution_contract::SafeDetail::truncating(self.safe_message())
+    pub fn safe_detail(&self) -> novarocks_execution_types::SafeDetail {
+        novarocks_execution_types::SafeDetail::truncating(self.safe_message())
     }
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for BackendExecutionContractError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::{
+impl novarocks_execution_types::failure::FailureProjection for BackendExecutionContractError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
         let code = match self {
@@ -601,14 +602,14 @@ impl fmt::Debug for LogicalBackendTicket {
 /// The private ticket cannot be duplicated or manufactured by a role adapter.
 ///
 /// ```compile_fail
-/// use novarocks_query::api::LogicalBackendOpenRequest;
+/// use crate::api::LogicalBackendOpenRequest;
 /// fn duplicate(request: LogicalBackendOpenRequest) {
 ///     let _copy = request.clone();
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use novarocks_query::api::LogicalBackendOpenRequest;
+/// use crate::api::LogicalBackendOpenRequest;
 /// fn steal_ticket(request: LogicalBackendOpenRequest) {
 ///     let _ticket = request.ticket;
 /// }
@@ -1067,7 +1068,7 @@ pub enum BackendScanWork {
 /// Move-only request for one exact physical execution attempt.
 ///
 /// ```compile_fail
-/// use novarocks_query::api::AttemptPreparationRequest;
+/// use crate::api::AttemptPreparationRequest;
 /// fn duplicate(request: AttemptPreparationRequest) {
 ///     let _copy = request.clone();
 /// }
@@ -1418,7 +1419,7 @@ pub(crate) struct BackendPreparedFacts {
 /// may construct this value only by consuming the exact prepare request.
 ///
 /// ```compile_fail
-/// use novarocks_query::api::PreparedAttempt;
+/// use crate::api::PreparedAttempt;
 /// fn take_coordination_authority(prepared: PreparedAttempt) {
 ///     let _parts = prepared.into_parts();
 /// }
@@ -1554,9 +1555,10 @@ mod tests {
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
         OutputContract,
     };
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_coordination_types::ExecutionEffect;
-    use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
-    use novarocks_types::identity::{AttemptId, QueryId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryId};
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_workload_control::{
         ResourceConfig, RootWork, WorkClass, WorkRequest, WorkScope, WorkloadConfig,
         WorkloadControl,
@@ -2067,7 +2069,7 @@ mod tests {
 
     #[test]
     fn backend_contract_facts_are_authored_by_the_closed_binding_domain() {
-        use novarocks_execution_contract::failure::{FailureClass, FailureEvidence, domain};
+        use novarocks_execution_types::failure::{FailureClass, FailureEvidence, domain};
         for (error, code) in [
             (BackendExecutionContractError::ForeignLogicalSeedPlan, 110),
             (BackendExecutionContractError::ForeignLogicalOpenTicket, 111),
@@ -2214,7 +2216,7 @@ mod tests {
         assert_eq!(error.failure_fact().reason().code(), 116);
         assert_eq!(
             error.failure_fact().class(),
-            novarocks_execution_contract::failure::FailureClass::Invariant
+            novarocks_execution_types::failure::FailureClass::Invariant
         );
         assert_eq!(error.failure_fact().resource(), None);
         assert_eq!(
@@ -2359,7 +2361,7 @@ mod tests {
         );
         assert_eq!(
             retired.failure_fact().evidence(),
-            novarocks_execution_contract::failure::FailureEvidence::StopObservation
+            novarocks_execution_types::failure::FailureEvidence::StopObservation
         );
         assert_eq!(retired.failure_fact().reason().code(), 122);
         assert!(matches!(
@@ -2513,7 +2515,7 @@ mod tests {
 /// Shared typed fixture for the QA carrier, pump, and recovery boundary tests.
 #[cfg(test)]
 pub(crate) fn pre_ready_identity_refusal_test_fixture(
-    participation: novarocks_execution_contract::ParticipationRef,
+    participation: novarocks_execution_types::ParticipationRef,
 ) -> (
     crate::execution_error::ExecutionFailureInput,
     PreReadyProcessReplacementWitness,
@@ -2521,14 +2523,14 @@ pub(crate) fn pre_ready_identity_refusal_test_fixture(
 ) {
     pre_ready_identity_refusal_test_fixture_for_kind(
         participation,
-        novarocks_execution_contract::OperationKind::UpdateParticipation,
+        novarocks_execution_types::OperationKind::UpdateParticipation,
     )
 }
 
 #[cfg(test)]
 pub(crate) fn pre_ready_identity_refusal_test_fixture_for_kind(
-    participation: novarocks_execution_contract::ParticipationRef,
-    kind: novarocks_execution_contract::OperationKind,
+    participation: novarocks_execution_types::ParticipationRef,
+    kind: novarocks_execution_types::OperationKind,
 ) -> (
     crate::execution_error::ExecutionFailureInput,
     PreReadyProcessReplacementWitness,
@@ -2537,7 +2539,7 @@ pub(crate) fn pre_ready_identity_refusal_test_fixture_for_kind(
     use crate::execution_error::{
         ExecutionFailureInput, ExecutionFailureSite, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
     };
-    use novarocks_execution_contract::{SafeDetail, TaskOperationId};
+    use novarocks_execution_types::{SafeDetail, TaskOperationId};
     use novarocks_failure_types::{FailureClass, FailureFact};
     let operation_id = TaskOperationId::new_v7();
     let input = ExecutionFailureInput::new(
@@ -2574,10 +2576,9 @@ mod pre_ready_replacement_evidence_tests {
         use crate::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
-        use novarocks_execution_contract::{
-            ParticipationRef, SafeDetail, failure::FailureProjection,
-        };
-        use novarocks_types::{AttemptId, CoordinatorProcessId, QueryId};
+        use novarocks_cluster_types::CoordinatorProcessId;
+        use novarocks_execution_types::{AttemptId, QueryId};
+        use novarocks_execution_types::{ParticipationRef, SafeDetail, failure::FailureProjection};
         let execution =
             QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap();
         let participation = ParticipationRef::new(
@@ -2607,7 +2608,7 @@ mod pre_ready_replacement_evidence_tests {
             PreReadyProcessReplacementWitness::try_new(
                 &input,
                 participation,
-                novarocks_execution_contract::TaskOperationId::new_v7(),
+                novarocks_execution_types::TaskOperationId::new_v7(),
                 witness.replacement_process()
             )
             .is_err()
@@ -2645,15 +2646,15 @@ mod pre_ready_replacement_evidence_tests {
     #[test]
     fn create_replacement_witness_preserves_kind_and_rejects_cross_kind_input() {
         use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_execution_contract::{OperationKind, ParticipationRef};
+        use novarocks_execution_types::{OperationKind, ParticipationRef};
         let execution = QueryExecutionId::new(
-            novarocks_types::QueryId::new(29, 33),
-            novarocks_types::AttemptId::new(1).unwrap(),
+            novarocks_execution_types::QueryId::new(29, 33),
+            novarocks_execution_types::AttemptId::new(1).unwrap(),
         )
         .unwrap();
         let participation = ParticipationRef::new(
             execution,
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
             WorkerProcessId::new_v7(),
         );
         let (input, witness, failure) = pre_ready_identity_refusal_test_fixture_for_kind(

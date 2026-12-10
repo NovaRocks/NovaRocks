@@ -17,13 +17,13 @@
 
 //! Final-owner correspondence tests, not complete compiler/distributed acceptance.
 use super::*;
+use crate::SlotId;
 use crate::*;
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_connector_contract::*;
 use novarocks_functions::FunctionValueType;
-use novarocks_type_contract::CompilePhase;
-use novarocks_types::SlotId;
+use novarocks_scalar_types::CompilePhase;
 use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex},
@@ -93,7 +93,7 @@ fn checked_with(writer: bool, sink: bool, legacy: bool, nullable: bool) -> Fixtu
         schema.clone(),
         Arc::from([SlotId::new(1)]),
         vec![(value_type.typed_binding().clone(), None)],
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         |_| Ok(()),
         &control,
     )
@@ -120,7 +120,7 @@ fn checked_with(writer: bool, sink: bool, legacy: bool, nullable: bool) -> Fixtu
     if writer {
         units.push(crate::test_support::constant_unit(
             &[crate::test_support::integer_typed(7, value_type.clone())],
-            &[(0, novarocks_type_contract::EvaluationDemand::Value)],
+            &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
         ));
         nodes.push(node(
             1,
@@ -558,7 +558,7 @@ fn exchange_input_addresses_cover_exactly_the_actual_exchange_sources() {
         ),
         routing_layout: None,
         role: crate::ProgramOutputRole::Relational,
-        delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+        delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
         routing: crate::CompiledExchangeRouting::Unpartitioned,
         receiver_node: 3,
         edge: 5,
@@ -686,7 +686,7 @@ fn exchange_test_layout(types: &[FunctionValueType], slots: &[u32], name: &str) 
             .iter()
             .map(|ty| (ty.typed_binding().clone(), None))
             .collect(),
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         |_| Ok(()),
         &Control::default(),
     )
@@ -750,7 +750,7 @@ fn exchange_wire_rejects_nested_nullability_nominal_and_width_changes() {
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     for (source, destination) in [
@@ -831,7 +831,7 @@ fn stream_fixture(units: Vec<Arc<novarocks_expression::CompiledExprSet>>, split:
 
 #[test]
 fn final_owner_checks_sink_demand_against_its_actual_owned_unit_table() {
-    use novarocks_type_contract::EvaluationDemand::{TruthOnly, Value};
+    use novarocks_scalar_types::EvaluationDemand::{TruthOnly, Value};
     let value = crate::test_support::boolean(true);
     let actual = crate::test_support::constant_unit(
         std::slice::from_ref(&value),
@@ -874,7 +874,7 @@ fn final_owner_keeps_nonempty_split_predicates_outside_compiled_capability() {
     let source = stream_fixture(
         vec![crate::test_support::constant_unit(
             &[crate::test_support::boolean(true)],
-            &[(0, novarocks_type_contract::EvaluationDemand::Value)],
+            &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
         )],
         true,
     );
@@ -921,7 +921,7 @@ fn final_owner_definition_budget_counts_actual_unit_table_positions() {
         unit,
         crate::test_support::constant_unit(
             &[crate::test_support::integer(9)],
-            &[(0, novarocks_type_contract::EvaluationDemand::Value)],
+            &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
         ),
     ];
     let error = match finish(
@@ -974,7 +974,7 @@ fn final_owner_constant_backing_keeps_shared_and_independent_sources() {
         .map(|value| {
             crate::test_support::constant_unit(
                 std::slice::from_ref(value),
-                &[(0, novarocks_type_contract::EvaluationDemand::Value)],
+                &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
             )
         })
         .collect();
@@ -1026,7 +1026,7 @@ fn final_owner_constant_backing_keeps_shared_and_independent_sources() {
 #[test]
 fn final_owner_reference_budget_sums_individually_legal_units_at_near_exact_and_over() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_type_contract::{EvaluationDemand, MAX_CONTROL_USE_REFERENCES};
+    use novarocks_scalar_types::{EvaluationDemand, MAX_CONTROL_USE_REFERENCES};
     let root_count = MAX_CONTROL_USE_REFERENCES / 2;
     let roots = vec![(0, EvaluationDemand::Value); root_count];
     let unit = crate::test_support::constant_unit(&[crate::test_support::integer(7)], &roots);
@@ -1097,14 +1097,14 @@ fn final_owner_reference_budget_sums_individually_legal_units_at_near_exact_and_
 
 #[test]
 fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input() {
-    use novarocks_constant_contract::{ConstantPoolId, ConstantPools, ConstantReference};
+    use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantReference};
     use novarocks_expression::{
         EvaluationEnvironment, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
     };
     use novarocks_expression_types::{
         BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         EvaluationDemand, MAX_CONTROL_DEPTH, SemanticParameters, ValueTypeStorageLifetime,
     };
     let source = checked(false, true, false);
@@ -1304,7 +1304,7 @@ fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input()
 #[test]
 fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
     use novarocks_expression_types::ValueId;
-    use novarocks_type_contract::EvaluationDemand;
+    use novarocks_scalar_types::EvaluationDemand;
     let source = checked(false, true, false);
     let output = source.graph.nodes()[0].output_layout().clone();
     let ty = FunctionValueType::new(DataType::Int64, false);
@@ -1319,7 +1319,7 @@ fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
             (ty.typed_binding().clone(), None),
             (ty.typed_binding().clone(), None),
         ],
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         |_| Ok(()),
         &Control::default(),
     )
@@ -1469,7 +1469,7 @@ fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         false,
-        novarocks_type_contract::ValueLogicalType::Json,
+        novarocks_scalar_types::ValueLogicalType::Json,
     )
     .unwrap();
     assert_eq!(binary.data_type(), json.data_type());
@@ -1486,7 +1486,7 @@ fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
             (ty.typed_binding().clone(), None),
             (binary.typed_binding().clone(), None),
         ],
-        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         |_| Ok(()),
         &Control::default(),
     )

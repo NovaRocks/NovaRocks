@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use novarocks_failure_types::BoundedDetail;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 use crate::{
     CteDeliveryMode, DeliveryRequirement, Edge, EdgeId, EdgeKind, Fragment, FragmentId,
@@ -271,7 +271,7 @@ impl WaitGraph {
     ) -> Result<Self, WaitGraphError> {
         let control = TestCompileControl;
         let mut work =
-            CompileCheckpoints::try_new(&control, novarocks_type_contract::CompilePhase::Validate)?;
+            CompileCheckpoints::try_new(&control, novarocks_scalar_types::CompilePhase::Validate)?;
         let result = Self::build_observed(fragments, edges, filters, &mut work);
         work.finish_result(result, WaitGraphError::Control)
     }
@@ -586,7 +586,7 @@ impl WaitGraph {
     pub fn resolve(&mut self) -> Result<WaitResolution, WaitGraphError> {
         let control = TestCompileControl;
         let mut work =
-            CompileCheckpoints::try_new(&control, novarocks_type_contract::CompilePhase::Validate)?;
+            CompileCheckpoints::try_new(&control, novarocks_scalar_types::CompilePhase::Validate)?;
         let result = self.resolve_observed(&mut work);
         work.finish_result(result, WaitGraphError::Control)
     }
@@ -1179,10 +1179,10 @@ impl PlanView<'_> {
 #[cfg(test)]
 struct TestCompileControl;
 #[cfg(test)]
-impl novarocks_type_contract::PureCompileControl for TestCompileControl {
+impl novarocks_scalar_types::PureCompileControl for TestCompileControl {
     fn checkpoint(
         &self,
-        _phase: novarocks_type_contract::CompilePhase,
+        _phase: novarocks_scalar_types::CompilePhase,
         _work: u32,
     ) -> Result<(), CompileControlError> {
         Ok(())

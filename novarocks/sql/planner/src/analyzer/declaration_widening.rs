@@ -18,7 +18,7 @@
 //! Widen view declarations while retaining their complete value domains and layouts.
 use crate::compiler::{SqlCompileControl, SqlCompileError};
 use arrow::datatypes::{DataType, Field, FieldRef, UnionFields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, FunctionValueType, PureCompileControl, ValueField, ValueKind, ValueLayout,
     ValueTypeRef, ValueTypeStorageLifetime, ValueUnionField,
 };

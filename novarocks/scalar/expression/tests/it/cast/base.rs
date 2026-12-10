@@ -20,7 +20,7 @@ use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression::testkit::numeric_fixtures::{cast_fixture_in_mode, compiled_cast};
 use novarocks_expression::{EvaluationInput, ExprEvaluationFailure};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 #[test]
 fn truthful_nonnullable_widening_and_try_narrowing_have_different_null_contracts() {

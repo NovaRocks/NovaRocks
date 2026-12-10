@@ -44,7 +44,7 @@ use arrow_array::{
 };
 use arrow_buffer::i256;
 use arrow_schema::DataType;
-use novarocks_type_contract::DecimalOverflowPolicy;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::sync::Arc;
 
 /// Largest DECIMAL(38, s) magnitude, 10^38 - 1, as an unscaled value.
@@ -296,11 +296,11 @@ impl PreparedAggregateKernel for SumKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;

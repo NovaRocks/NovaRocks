@@ -23,7 +23,7 @@ use novarocks_physical_plan::{
     Fragment, FrozenCallError, NodeKind, PhysicalCallBinding, PhysicalCallSite, ValueDef,
     visit_relational_calls_observed,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase,
     MAX_CONTROL_USE_REFERENCES, PureCompileControl, RelationCallId, RelationEffectContext,
 };
@@ -130,7 +130,7 @@ pub(crate) fn author_physical_occurrences_observed<'a>(
                     &function.function_id,
                     function.kind,
                     &function.overload,
-                    if function.kind == novarocks_type_contract::FunctionKind::Aggregate {
+                    if function.kind == novarocks_scalar_types::FunctionKind::Aggregate {
                         ArgumentControl::Aggregate
                     } else {
                         ArgumentControl::Window
@@ -138,7 +138,7 @@ pub(crate) fn author_physical_occurrences_observed<'a>(
                 ),
                 PhysicalCallBinding::Table(function) => (
                     &function.function_id,
-                    novarocks_type_contract::FunctionKind::Table,
+                    novarocks_scalar_types::FunctionKind::Table,
                     &function.overload,
                     ArgumentControl::Table,
                 ),

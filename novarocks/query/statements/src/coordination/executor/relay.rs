@@ -29,7 +29,8 @@ use crate::{
     },
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_contract::{
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
     ResultPacketSequence,
     failure::FailureProjection,
     root_result::{RootResultEnd, RootResultRead},
@@ -39,7 +40,6 @@ use novarocks_logical_execution::{
     effect::{RelayEffect, RelayResponse},
     input::{RelayFact, RelayRequest},
 };
-use novarocks_types::QueryExecutionId;
 use novarocks_workload_control::{ResultWindowClass, WorkScope};
 use std::{
     collections::{BTreeMap, BTreeSet},

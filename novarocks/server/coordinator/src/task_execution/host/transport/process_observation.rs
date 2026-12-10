@@ -21,7 +21,7 @@ use crate::control_runtime::membership::FrozenMember;
 use novarocks_attempt::input::{ExecutorFact, MembershipObservation};
 use novarocks_control_runtime::actor_turn::Clock;
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationService, WorkerTopologyError,
 };

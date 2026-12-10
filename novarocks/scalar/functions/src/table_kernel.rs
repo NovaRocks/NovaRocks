@@ -26,7 +26,7 @@ use crate::{
     SelectedTableInput, TableCallContract, TableOutputPage, TablePageCapacity, TableParentErrors,
 };
 use arrow_array::{ArrayRef, new_empty_array};
-use novarocks_type_contract::{CallEffects, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CallEffects, CompilePhase, PureCompileControl};
 use std::{fmt, sync::Arc};
 
 #[cfg(test)]
@@ -481,7 +481,7 @@ impl<'input> TableEvaluationCursor<'input> {
                 TableCursorStep::CapacityRequired(required) => {
                     if required.parent_error
                         && self.contract.call().effects().own_row_error
-                            != novarocks_type_contract::FunctionIntrinsicRowError::MayRaise
+                            != novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
                     {
                         return Err(internal(
                             "table call declared no parent errors but requested their capacity",

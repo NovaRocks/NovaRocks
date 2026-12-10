@@ -22,7 +22,7 @@ use arrow::array::{
 };
 use arrow::datatypes::DataType;
 use novarocks_functions::{ConstantPool, ConstantValue};
-use novarocks_type_contract::{CompileControlError, FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -189,7 +189,7 @@ fn selected_field_path_and_aggregate_labels_preserve_existing_source_spelling() 
 fn selected_display_rejects_foreign_full_type_and_preserves_ordinary_failure_tail() {
     let pool = binary_source(DataType::LargeBinary);
     let mut bad = constant(pool.value(2).unwrap());
-    bad.value_type = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+    bad.value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
         bad.value_type.data_type().clone(),
         bad.value_type.nullable(),
         ValueLogicalType::Json,

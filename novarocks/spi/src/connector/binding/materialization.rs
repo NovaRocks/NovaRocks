@@ -352,7 +352,7 @@ mod tests {
     fn caller_interruption_keeps_its_real_cause_across_materialization_and_mutation() {
         use crate::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
         use novarocks_failure_types::{FailureClass, FailureProjection};
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         use std::error::Error as _;

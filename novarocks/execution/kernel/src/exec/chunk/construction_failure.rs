@@ -20,11 +20,11 @@
 use crate::runtime::task::{ExecutionReason, SharedDomainFailure};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
 use novarocks_functions::array_projection::ArrayProjectionFailure;
-use novarocks_type_contract::{
+use novarocks_local_program::SlotId;
+use novarocks_scalar_types::{
     ValueTypeError,
     owned_resources::{hashmap::HashMapResourceError, layout::LayoutResourceError},
 };
-use novarocks_types::SlotId;
 use std::{error::Error, fmt};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -247,8 +247,10 @@ impl From<ChunkConstructionFailure> for crate::runtime::task::ExecutionFailure {
     }
 }
 
-impl From<novarocks_types::arrow_metadata_owner::MetadataOwnerError> for ChunkConstructionFailure {
-    fn from(source: novarocks_types::arrow_metadata_owner::MetadataOwnerError) -> Self {
+impl From<novarocks_local_program::arrow_metadata_owner::MetadataOwnerError>
+    for ChunkConstructionFailure
+{
+    fn from(source: novarocks_local_program::arrow_metadata_owner::MetadataOwnerError) -> Self {
         Self::source(source)
     }
 }
@@ -295,8 +297,8 @@ pub(super) fn schema_contract(
     })
 }
 
-impl From<novarocks_type_contract::ExecutionValueTypeError> for ChunkConstructionFailure {
-    fn from(source: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for ChunkConstructionFailure {
+    fn from(source: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::source(source)
     }
 }

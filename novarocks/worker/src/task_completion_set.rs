@@ -32,7 +32,7 @@ use novarocks_execution::runtime::{
     execution_health::{ExecutionExitOrigin, ExecutionHealth},
     task::ExecutionFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmittedFinisher, AdmittedWorkParts, CompletionWorkCapability, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
@@ -285,9 +285,7 @@ impl TaskCompletionSet {
     #[cfg(test)]
     pub(crate) fn publish_settlement_barrier(
         &self,
-        snapshot: Option<
-            Arc<novarocks_execution_contract::AcceptedTaskConclusion<ExecutionFailure>>,
-        >,
+        snapshot: Option<Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>>,
     ) {
         self.settlement.publish_barrier(snapshot);
     }
@@ -358,6 +356,7 @@ impl TaskCompletionSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::transaction::{RuntimeLedger, ScopeHandle};
     use novarocks_control_runtime_core::{
         capacity::ResourceVector,
@@ -365,7 +364,7 @@ mod tests {
         identity::{ConsumerId, DimensionId, Generation},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::sync::{
         Barrier,
         atomic::{AtomicUsize, Ordering},

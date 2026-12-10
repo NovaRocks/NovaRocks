@@ -45,13 +45,13 @@ use novarocks_physical_plan::{
     ResultPort, SetOperationKind, SortDirection, SortExpr, SortMode, StaticFunctionArgument,
     TableFunctionOutput, ValueId, ValueOrigin, extract_fragment_packages, passthrough_requirement,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     ExpressionEffects, FunctionValueType, RelationCallId, RelationEffectContext,
     SemanticParameters, ValueTypeStorageLifetime,
 };
 
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 
 use super::super::aggregate_fixture::{
     LoopbackTransmitter, destination, edge, hash, receive, register, result_sink, stream_sink,
@@ -389,7 +389,7 @@ fn faulty_argument(
     );
     let sum = builder.operator(
         node,
-        novarocks_type_contract::OperatorFunction::Add,
+        novarocks_scalar_types::OperatorFunction::Add,
         [left, right],
     );
     let condition = builder

@@ -21,9 +21,9 @@ use super::*;
 use crate::session_effects::SessionEffects;
 use crate::sql::session::session_property_error;
 use crate::sql::session_admit::SessionAdmitError;
-use novarocks_constant_contract::ConstantValue;
+use novarocks_constant_types::ConstantValue;
+use novarocks_scalar_types::PureCompileControl;
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::PureCompileControl;
 use std::collections::BTreeSet;
 
 /// The declaration plus the catalog attachment that admitted this SQL name.
@@ -98,7 +98,7 @@ impl SessionPropertyRegistry {
     /// or clear the same system override for LOCAL.
     pub fn prepare_trino_time_zone(
         &self,
-        zone: Option<novarocks_type_contract::TimeZoneKey>,
+        zone: Option<novarocks_scalar_types::TimeZoneKey>,
     ) -> Result<SessionEffects, SessionPropertyError> {
         match zone {
             Some(zone) => self

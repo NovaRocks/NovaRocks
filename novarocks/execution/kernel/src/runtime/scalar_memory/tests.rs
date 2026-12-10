@@ -18,11 +18,8 @@
 use super::*;
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
 
 mod custody;
 mod invocation;

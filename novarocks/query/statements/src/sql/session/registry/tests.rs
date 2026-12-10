@@ -331,7 +331,7 @@ fn configured_session_metadata_distinguishes_tuning_and_unsupported_requirements
 #[test]
 fn schema_array_validates_the_selected_sql_constant_and_json_elements() {
     use arrow::array::{Array, ListBuilder, StringBuilder};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let baseline = SessionPropertyBaseline::new(parse_duration("100d").unwrap(), 10, true).unwrap();
     let iceberg = ConnectorProviderId::parse("iceberg").unwrap();
@@ -838,20 +838,20 @@ fn duplicate_declarations_are_scoped_and_hidden_metadata_stays_hidden() {
     ));
 }
 
-struct ConstantControl(Option<novarocks_type_contract::CompileControlError>);
-impl novarocks_type_contract::PureCompileControl for ConstantControl {
+struct ConstantControl(Option<novarocks_scalar_types::CompileControlError>);
+impl novarocks_scalar_types::PureCompileControl for ConstantControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         self.0.clone().map_or(Ok(()), Err)
     }
 }
 fn constant_pool(
     array: arrow::array::ArrayRef,
-    ty: novarocks_type_contract::FunctionValueType,
-) -> novarocks_constant_contract::ConstantPool {
+    ty: novarocks_scalar_types::FunctionValueType,
+) -> novarocks_constant_types::ConstantPool {
     let field = Arc::new(
         ty.try_to_field("original_source_field")
             .unwrap()
@@ -862,8 +862,8 @@ fn constant_pool(
     );
     // The test owns three tiny rows. These are test construction bounds, not
     // production session limits or an alternative constant factory.
-    let policy = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let policy = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 3,
             max_array_nodes: 4,
             // Each of the three list slots can reach both stored child values.
@@ -877,12 +877,12 @@ fn constant_pool(
             max_library_validation_bytes: 65536,
         },
     );
-    novarocks_constant_contract::ConstantPool::try_new(
+    novarocks_constant_types::ConstantPool::try_new(
         field,
         ty,
         array.to_data(),
         policy,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
         &ConstantControl(None),
     )
     .unwrap()
@@ -894,7 +894,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
         array::{ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray},
         datatypes::DataType,
     };
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let registry = registry();
     let cases: Vec<(&str, ArrayRef, SessionPropertyValue)> = vec![
         (
@@ -985,7 +985,7 @@ fn checked_sql_constants_reject_actual_null_and_nominal_lookalikes() {
         array::{Int32Array, LargeBinaryArray},
         datatypes::DataType,
     };
-    use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     let registry = registry();
     let pool = constant_pool(
         Arc::new(Int32Array::from(vec![Some(4), None, Some(7)])),
@@ -1029,7 +1029,7 @@ fn checked_sql_constants_reject_actual_null_and_nominal_lookalikes() {
 #[test]
 fn catalog_sql_constant_keeps_the_bound_generation_and_qualified_errors() {
     use arrow::{array::Int32Array, datatypes::DataType};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let registry = catalog_registry();
     let catalog = registry
@@ -1072,7 +1072,7 @@ fn catalog_sql_constant_keeps_the_bound_generation_and_qualified_errors() {
 #[test]
 fn checked_sql_constant_control_refusals_remain_typed() {
     use arrow::{array::Int32Array, datatypes::DataType};
-    use novarocks_type_contract::{CompileControlError, FunctionValueType};
+    use novarocks_scalar_types::{CompileControlError, FunctionValueType};
     let registry = registry();
     let pool = constant_pool(
         Arc::new(Int32Array::from(vec![1, 2, 3])),
@@ -1091,7 +1091,7 @@ fn checked_sql_constant_control_refusals_remain_typed() {
             )
             .unwrap_err();
         assert!(
-            matches!(error, SessionPropertyError::Constant(novarocks_constant_contract::ConstantError::Control(actual)) if actual == original)
+            matches!(error, SessionPropertyError::Constant(novarocks_constant_types::ConstantError::Control(actual)) if actual == original)
         );
     }
 }
@@ -1378,7 +1378,7 @@ fn catalog_composition_rejects_cross_source_names_and_requires_its_primary_provi
 fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() {
     use crate::session_effects::SessionEffects;
     use arrow::{array::Int32Array, datatypes::DataType};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     struct Catalog(Arc<CatalogPropertyMetadata>, AtomicUsize);
     impl SessionCatalogPropertyPort for Catalog {
@@ -1535,7 +1535,7 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
 #[test]
 fn sql_query_property_errors_keep_order_and_real_name_parts() {
     use arrow::{array::Int32Array, datatypes::DataType};
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let registry = registry();
     let catalogs = NoCatalog {

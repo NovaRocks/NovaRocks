@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     IntervalField, IntervalQualifier, PICOS_PER_DAY, PICOS_PER_MINUTE, PICOS_PER_SECOND,
     TemporalValue, TimeZoneKey,
 };
@@ -171,7 +171,7 @@ impl Parts {
     }
 
     fn zoned(
-        instant: novarocks_type_contract::TemporalMicros,
+        instant: novarocks_scalar_types::TemporalMicros,
         zone: TimeZoneKey,
     ) -> Result<Self, ShiftError> {
         let source = TemporalZoneSource::Joda;

@@ -31,6 +31,7 @@ use std::time::Duration;
 use arrow::array::{Array, BinaryArray, Int8Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use novarocks_cluster_types::UniqueId;
 use novarocks_connector_contract::{
     ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
     ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
@@ -53,15 +54,14 @@ use novarocks_physical_plan::{
     WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
     WriterTargetField, extract_fragment_packages,
 };
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
+};
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution, root_write_result_schema, writer_output_schema,
 };
 use novarocks_spi::connector::{CatalogHandle, ConnectorErrorKind};
-use novarocks_type_contract::{
-    CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
-};
-use novarocks_types::UniqueId;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::fragment::program::FragmentNodeId;
@@ -739,7 +739,7 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
     }
     fn exchange_backlog_fits(
         &self,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
     ) -> bool {
         self.unit.exchange_backlog_fits(stream, backlog)
@@ -767,12 +767,12 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,
-        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
     ) -> Result<(), novarocks_failure_types::FailureFact> {
         self.unit.watch_unit_facts(destination, stream, wake)
     }
-    fn forget_unit_facts(&self, stream: novarocks_execution_contract::ExchangeStreamIdentity) {
+    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
         self.unit.forget_unit_facts(stream)
     }
     fn schedule_unit_retry(
@@ -1456,12 +1456,12 @@ mod statistics {
         ConstantReference, PhysicalCallSite, StaticFunctionArgument, UnpivotConstant,
         WriterAggregateCall, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
     };
+    use novarocks_scalar_types::SemanticParameters;
     use novarocks_spi::connector::write_stack::{
         ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
         ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
         WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
     };
-    use novarocks_type_contract::SemanticParameters;
 
     use crate::exec::chunk::ChunkSchema;
     use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
@@ -1618,7 +1618,7 @@ mod statistics {
     }
 
     fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
-        let [novarocks_type_contract::FunctionArgumentType::Value(input)] =
+        let [novarocks_scalar_types::FunctionArgumentType::Value(input)] =
             binding.function.argument_types.as_ref()
         else {
             panic!("Theta has one value argument")
@@ -1753,7 +1753,7 @@ mod statistics {
             &fragment,
             catalog,
             parameters,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
             &FixtureControl,
         );
         let fragment = fragment
@@ -2590,7 +2590,7 @@ mod statistics {
                 actual
                     .fits_value_type_observed(selected, || Ok::<
                         (),
-                        novarocks_type_contract::ValueTypeError,
+                        novarocks_scalar_types::ValueTypeError,
                     >(()))
                     .unwrap(),
                 "real compiled projection must fit its exact selected origin: actual={actual:?}, selected={selected:?}"

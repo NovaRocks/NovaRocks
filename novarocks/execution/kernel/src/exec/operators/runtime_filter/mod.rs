@@ -924,7 +924,7 @@ mod tests {
         ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
         ProgramRootRef, ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
         PureCompileControl,
     };
@@ -1243,7 +1243,7 @@ mod tests {
 
     use crate::exec::chunk::{Chunk, ChunkSchema};
     use crate::runtime::runtime_state::RuntimeState;
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     struct Int32MembershipQuery {
         accepted: i32,
@@ -1465,7 +1465,7 @@ mod tests {
         };
         let contract = StaticFilterContract::Ordered {
             keys: FilterOrderKeys::from_legacy(Arc::from([FilterOrderKey {
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
                 direction: FilterSortDirection::Ascending,
                 null_order: FilterNullOrder::First,
             }])),
@@ -1730,7 +1730,7 @@ mod tests {
         crate::exec::chunk::typed_fixture::chunk(
             batch,
             &[SlotId::new(1)],
-            &[novarocks_type_contract::FunctionValueType::new(
+            &[novarocks_scalar_types::FunctionValueType::new(
                 DataType::Int32,
                 false,
             )],

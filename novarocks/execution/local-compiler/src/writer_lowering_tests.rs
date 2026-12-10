@@ -39,7 +39,7 @@ use novarocks_local_program::{
     ProgramChannelSite, ProgramNodeKind, ProgramRootRef, StaticSinkProgram,
 };
 use novarocks_physical_plan::*;
-use novarocks_type_contract::{RelationCallId, RelationEffectContext};
+use novarocks_scalar_types::{RelationCallId, RelationEffectContext};
 use std::num::NonZeroUsize;
 
 const WRITER_FRAGMENT: FragmentId = FragmentId::new(1);
@@ -682,7 +682,7 @@ fn root_input_slot(
     program: &LocalProgram,
     reference: ProgramRootRef,
     layout: &novarocks_local_program::StaticLayout,
-) -> novarocks_types::SlotId {
+) -> novarocks_local_program::SlotId {
     layout.slots()[root_input_ordinal(program, reference) as usize]
 }
 
@@ -1149,7 +1149,7 @@ use novarocks_iceberg_functions::{
 use novarocks_local_program::{
     ProgramCallSite, ProgramStateTemplate, UnpivotConstant as LocalConstant,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, DecimalOverflowPolicy, EvaluationDemand, ExpressionEffects, SemanticParameters,
 };
 
@@ -1268,7 +1268,7 @@ fn selection(binding: &AggregateBinding) -> Arc<FunctionBindingSelection> {
 
 /// The original logical request of one writer call: its one value argument.
 fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
-    let [novarocks_type_contract::FunctionArgumentType::Value(input)] =
+    let [novarocks_scalar_types::FunctionArgumentType::Value(input)] =
         binding.function.argument_types.as_ref()
     else {
         panic!("Theta has one value argument")
@@ -2290,7 +2290,7 @@ fn unsupported_writer_statistics_shapes_are_refused_by_name() {
 
 #[test]
 fn actual_writer_compilation_keeps_source_types_and_checks_only_null_differences_at_output() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };
@@ -2399,7 +2399,7 @@ fn actual_writer_compilation_keeps_source_types_and_checks_only_null_differences
         let reference = projection.expressions[1];
         let unit = program.unit(reference.unit).unwrap();
         let definition = unit.root(reference.root).unwrap().definition;
-        let Some(novarocks_type_contract::FunctionArgumentType::Value(original)) =
+        let Some(novarocks_scalar_types::FunctionArgumentType::Value(original)) =
             unit.types().get(definition.index())
         else {
             panic!("the original projection expression remains typed")

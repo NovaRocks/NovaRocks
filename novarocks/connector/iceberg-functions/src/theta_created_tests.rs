@@ -22,7 +22,7 @@ use novarocks_functions::{
     FunctionBindingError, FunctionBindingRequest, FunctionKind, FunctionOverloadId,
     FunctionResultType,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreationScope,
     ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
@@ -220,7 +220,7 @@ fn theta_created_validation_keeps_original_loan_full_domains_state_law_and_tempo
                 let events = facts.events.lock().unwrap().clone();
                 assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==original.identity.as_str().len())));
                 assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==std::mem::size_of::<DataType>())));
-                assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==novarocks_type_contract::FunctionArgumentTypes::storage_allocation_layout().unwrap().size())));
+                assert!(events.iter().any(|event| matches!(event,Event::Exact(bytes,_) if *bytes==novarocks_scalar_types::FunctionArgumentTypes::storage_allocation_layout().unwrap().size())));
                 assert!(facts.held.load(Ordering::SeqCst) > 0);
                 drop(scope);
                 assert_eq!(facts.held.load(Ordering::SeqCst), 0);
@@ -321,7 +321,7 @@ fn theta_created_validation_rejects_exact_identity_arity_state_and_same_carrier_
             0 => wrong.selected.overload = FunctionOverloadId::try_new("foreign/theta/v1").unwrap(),
             1 => {
                 wrong.selected.argument_types =
-                    novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(Box::new([]))
+                    novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(Box::new([]))
             }
             2 => {
                 wrong.selected.aggregate.as_mut().unwrap().state_format =
@@ -329,7 +329,7 @@ fn theta_created_validation_rejects_exact_identity_arity_state_and_same_carrier_
             }
             3 => {
                 wrong.selected.argument_types =
-                    novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+                    novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                         vec![FunctionArgumentType::Value(FunctionValueType::new(
                             DataType::FixedSizeBinary(16),
                             false,
@@ -397,15 +397,15 @@ struct WriterFixture {
     selected: Arc<novarocks_functions::FunctionBindingSelection>,
     arguments: [FunctionArgument; 1],
     value_type: FunctionValueType,
-    call: novarocks_type_contract::RelationEffectContext,
-    input: novarocks_type_contract::RelationEffectContext,
-    parameters: novarocks_type_contract::SemanticParameters,
-    frozen: novarocks_type_contract::CallEffects,
+    call: novarocks_scalar_types::RelationEffectContext,
+    input: novarocks_scalar_types::RelationEffectContext,
+    parameters: novarocks_scalar_types::SemanticParameters,
+    frozen: novarocks_scalar_types::CallEffects,
 }
 impl WriterFixture {
     fn new(value_type: FunctionValueType) -> Self {
         use novarocks_functions::*;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CallProofScope, DecimalOverflowPolicy, RelationCallId, RelationEffectContext,
             SemanticParameters,
         };
@@ -484,7 +484,7 @@ impl WriterFixture {
             call_context: self.call,
             materialized_input_context: self.input,
             frozen_effects: &self.frozen,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             parameters: &self.parameters,
             actual_input_type: if phase.consumes_logical_arguments() {
                 &self.value_type
@@ -563,7 +563,7 @@ fn theta_created_writer_uses_original_full_uuid_phase_null_and_namespace_contrac
         assert_eq!(handle.contract().phase(), phase);
         assert_eq!(
             handle.contract().call().context(),
-            novarocks_type_contract::CallEffectContext::Relation(source.call)
+            novarocks_scalar_types::CallEffectContext::Relation(source.call)
         );
         assert_eq!(handle.contract().call().effects(), &source.frozen);
         assert_eq!(
@@ -723,7 +723,7 @@ fn theta_created_validation_keeps_original_loan_through_sealed_partial_preparati
         AggregateKernelPhase, AggregatePreparationOptions, CallArgumentUses, CallEffectInput,
         PreparedPureKernel, PureCallPreparation, PureKernelAbi, ScopedRelationalEffects,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CallProofScope, DecimalOverflowPolicy, ExpressionUseId, RelationCallId,
         RelationEffectContext, SemanticParameters,
     };

@@ -26,13 +26,13 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_spi::connector::{
     CatalogCredentialBinding, CatalogHandle, CatalogNonSecretProperty, CatalogProperties,
     CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
     MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes,
     canonicalize_catalog_credential_bindings,
 };
-use novarocks_types::CoordinatorProcessId;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -447,7 +447,7 @@ impl CatalogDesiredStateSnapshot {
                 .config()
                 .instance_id()
                 .as_str()
-                .eq_ignore_ascii_case(novarocks_types::naming::SYSTEM_CATALOG)
+                .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
             {
                 return Err(untrustworthy_enumeration(
                     mode,

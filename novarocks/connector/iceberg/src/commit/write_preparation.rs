@@ -542,7 +542,7 @@ pub(crate) fn validate_session_write_input_request(
                     "Iceberg session role name index extent is unrepresentable",
                 )
             };
-            let table = novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<
+            let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
                 String,
                 &ConnectorWriteFieldRequest,
             >(authored.len())
@@ -581,7 +581,7 @@ pub(crate) fn validate_session_write_input_request(
                 name.make_ascii_lowercase();
                 creation
                     .work(
-                        novarocks_type_contract::owned_resources::hashmap::string_operations_work_upper_bound(
+                        novarocks_scalar_types::owned_resources::hashmap::string_operations_work_upper_bound(
                             table.buckets, 1, name.len(), max_key_bytes,
                         )
                         .map_err(|_| resource())?,
@@ -604,7 +604,7 @@ pub(crate) fn validate_session_write_input_request(
                 name.make_ascii_lowercase();
                 creation
                     .work(
-                        novarocks_type_contract::owned_resources::hashmap::string_operations_work_upper_bound(
+                        novarocks_scalar_types::owned_resources::hashmap::string_operations_work_upper_bound(
                             table.buckets, 1, name.len(), max_key_bytes.max(name.len()),
                         )
                         .map_err(|_| resource())?,
@@ -658,9 +658,7 @@ pub(crate) fn validate_session_write_input_request(
                     // comparing its real complete provider declaration.
                     let narrow = matches!(
                         expected.value_type().kind(),
-                        novarocks_type_contract::ValueKind::Scalar(
-                            DataType::Int8 | DataType::Int16
-                        )
+                        novarocks_scalar_types::ValueKind::Scalar(DataType::Int8 | DataType::Int16)
                     );
                     return Err(invalid_write_activation(
                         if narrow && actual.data_type() != expected.data_type() {
@@ -2033,12 +2031,12 @@ mod tests {
         let alias = aliases[0].execution_type().unwrap();
         assert_eq!(
             data_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Uuid
+            novarocks_scalar_types::ValueLogicalType::Uuid
         );
         assert_eq!(data_type.data_type(), &DataType::FixedSizeBinary(16));
         assert_eq!(
             alias.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical
+            novarocks_scalar_types::ValueLogicalType::Physical
         );
         assert_eq!(alias.data_type(), &DataType::Utf8);
         assert!(data_type.nullable());
@@ -2067,7 +2065,7 @@ mod tests {
         );
     }
     fn declared_session_field(
-        value: novarocks_type_contract::FunctionValueType,
+        value: novarocks_scalar_types::FunctionValueType,
     ) -> ConnectorWriteFieldRequest {
         ConnectorWriteFieldRequest::try_new_typed(
             Field::new("v", value.data_type().clone(), value.nullable()),
@@ -2078,7 +2076,7 @@ mod tests {
 
     #[test]
     fn session_complete_input_allows_only_root_null_widening_and_exact_role() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let source = ConnectorWriteInputRequest::Data {
             fields: vec![declared_session_field(FunctionValueType::new(
                 DataType::Int64,
@@ -2127,7 +2125,7 @@ mod tests {
 
     #[test]
     fn canonical_session_requires_exact_storage_and_tokens_bind_its_width() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let request = |width: Option<i32>| {
             let input = declared_session_field(FunctionValueType::new(DataType::Binary, false));
             match width {
@@ -2178,7 +2176,7 @@ mod tests {
 
     #[test]
     fn session_role_index_preserves_reordering_subsets_ascii_first_match_and_empty_partition() {
-        use novarocks_type_contract::FunctionValueType;
+        use novarocks_scalar_types::FunctionValueType;
         let field = |name: &str, data_type: DataType| {
             ConnectorWriteFieldRequest::try_new_typed(
                 Field::new(name, data_type.clone(), false),
@@ -2227,7 +2225,7 @@ mod tests {
 
     #[test]
     fn session_complete_input_rejects_same_carrier_nominal_and_child_null_drift() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
             ValueTypeStorageLifetime,
         };

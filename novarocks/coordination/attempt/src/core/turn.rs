@@ -45,7 +45,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptConvergenceMode, AttemptRequestToken, AttemptRootProjection,
     AttemptStopReason, LogicalToAttemptBody, MonotonicInstant,
 };
-use novarocks_execution_contract::{TaskIdentity, TaskOperationId, TaskStatusVersion};
+use novarocks_execution_types::{TaskIdentity, TaskOperationId, TaskStatusVersion};
 use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -182,7 +182,7 @@ impl AttemptCore for Core {
                 .ok_or_else(|| schedule("withdrawal input work quote overflow"))?,
             AttemptInput::Executor(ExecutorFact::Operation(observation))
                 if observation.reply.kind()
-                    == novarocks_execution_contract::OperationKind::AbortParticipation =>
+                    == novarocks_execution_types::OperationKind::AbortParticipation =>
             {
                 3
             }
@@ -1149,7 +1149,7 @@ impl Core {
         };
         self.verify_source(claim.source, self.sources.backend_source)?;
         let action = if matches!(&fact, ExecutorFact::Operation(observation)
-            if observation.reply.kind() == novarocks_execution_contract::OperationKind::AbortParticipation)
+            if observation.reply.kind() == novarocks_execution_types::OperationKind::AbortParticipation)
         {
             let mut settlement = None;
             let mut cleanup = None;

@@ -22,7 +22,7 @@ use novarocks_physical_plan::{
     OutputPort, PipelineDopDomain, PlanBuilder, PlanVersionId, ResultField, ResultPort,
     ResultValueDomain, ValueOrigin, ValueType,
 };
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 fn base() -> (FragmentBuilder, NodeId, ValueId, ValueType) {
     let mut builder = FragmentBuilder::new(FragmentId::new(0));
@@ -212,20 +212,20 @@ fn large_borrowed_alias_and_literal_are_refused_by_the_streamed_line_budget() {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let diagnostic = RenderDiagnostic::new(&control);
     // Admit the genuine source before checking the independent output bound.
-    let policy = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let policy = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_logical_elements: 16 << 20,
             max_retained_buffer_bytes: 32 << 20,
             ..checked::policy_fixture()
         },
     );
     let ty = ValueType::new(DataType::Utf8, false);
-    let literal = novarocks_constant_contract::ConstantValue::from_utf8(
+    let literal = novarocks_constant_types::ConstantValue::from_utf8(
         std::sync::Arc::new(ty.try_to_field("large-source").unwrap()),
         ty,
         &"x".repeat(8 * 1024 * 1024 + 1),
         policy,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
         &control,
     )
     .unwrap();
@@ -240,12 +240,12 @@ fn large_borrowed_alias_and_literal_are_refused_by_the_streamed_line_budget() {
     );
     // Hex expansion is admitted against output bytes, not borrowed input size.
     let ty = ValueType::new(DataType::Binary, false);
-    let literal = novarocks_constant_contract::ConstantValue::from_binary(
+    let literal = novarocks_constant_types::ConstantValue::from_binary(
         std::sync::Arc::new(ty.try_to_field("binary-source").unwrap()),
         ty,
         &[255; 256],
         checked::policy(),
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
         &control,
     )
     .unwrap();

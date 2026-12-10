@@ -197,7 +197,7 @@ pub use novarocks_control_runtime::history::{
 };
 pub use novarocks_control_runtime_core::history::EffectHistoryPhase as WorkerEffectHistoryPhase;
 pub use novarocks_control_runtime_core::history::HistoryFact as WorkerHistoryFact;
-pub use novarocks_execution_contract::AdmissionEpochCapability;
+pub use novarocks_execution_types::AdmissionEpochCapability;
 pub use novarocks_worker_decisions::admission::AdmissionTicketObservation as NodeAdmissionTicketObservation;
 pub use novarocks_worker_decisions::observation::{
     CoveredObservationBookmark as NodeCoveredObservationBookmark,
@@ -295,10 +295,10 @@ impl std::fmt::Display for ResultRetainedPolicyError {
     }
 }
 impl std::error::Error for ResultRetainedPolicyError {}
-impl novarocks_execution_contract::failure::FailureProjection for ResultRetainedPolicyError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for ResultRetainedPolicyError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Invariant,
             match self {
@@ -359,7 +359,7 @@ pub use control_runtime::dynamic_filters::{
 #[cfg(test)]
 mod result_policy_failure_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     #[test]
     fn immutable_policy_refusal_is_not_a_live_capacity_denial() {
         let cases = [

@@ -46,9 +46,9 @@ use novarocks_connector_contract::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
 };
-use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     AggregateStateArgumentContract, AggregateStateFormatId, BucketLayoutAlgorithm,
     CompileControlError, FunctionArgumentType, FunctionId, FunctionKind, FunctionOverloadId,
     FunctionValueType, PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId,
@@ -242,7 +242,7 @@ fn aggregate(phase: p::AggregatePhase) -> p::AggregateBinding {
             FunctionId::try_new("test/f").unwrap(),
             FunctionOverloadId::try_new("test/o").unwrap(),
             FunctionKind::Aggregate,
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(dictionary()),
             ])),
             nested(),
@@ -751,7 +751,7 @@ impl Fixture {
             .iter()
             .map(|node| novarocks_expression_types::ExprRoot {
                 definition: node.id,
-                demand: novarocks_type_contract::EvaluationDemand::Value,
+                demand: novarocks_scalar_types::EvaluationDemand::Value,
                 scope: novarocks_expression_types::RootScope::AllPorts,
             })
             .collect::<Vec<_>>()
@@ -1259,9 +1259,9 @@ fn table_write_inline_aggregate_copies_preserve_four_phases_lambda_dictionary_an
         let t = target(&mut n);
         t.partial_aggregates[0].binding.phase = phase;
         t.partial_aggregates[0].binding.function.argument_types =
-            novarocks_type_contract::TypedFactSlice::from_pure_boxed(Box::from([
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Lambda {
-                    parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                         Box::from([nested(), FunctionValueType::new(DataType::Int64, true)]),
                     ),
                     result_type: nominal(),

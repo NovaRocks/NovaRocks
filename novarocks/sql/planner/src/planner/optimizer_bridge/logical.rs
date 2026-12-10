@@ -47,11 +47,11 @@ use crate::planner::payload::{
 pub(crate) fn try_to_optimizer_expr(
     plan: &LogicalPlanNode,
     scalars: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<OptExpr, crate::compiler::SqlCompileError> {
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::LowerProgram,
+        novarocks_scalar_types::CompilePhase::LowerProgram,
     )?;
     let expression = to_optimizer_expr_unchecked(plan, scalars, &mut work)?;
     work.finish()?;
@@ -108,7 +108,7 @@ fn aggregate_output_layout_from_plan(
 fn to_optimizer_expr_unchecked(
     plan: &LogicalPlanNode,
     scalars: &mut ScalarArena,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<OptExpr, crate::compiler::SqlCompileError> {
     work.step()?;
     let control = work.control();
@@ -521,7 +521,7 @@ fn to_optimizer_expr_unchecked(
 fn flatten_homogeneous_union_all(
     plan: &LogicalPlanNode,
     scalars: &mut ScalarArena,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<Option<OptExpr>, crate::compiler::SqlCompileError> {
     work.step()?;
     let control = work.control();
@@ -559,7 +559,7 @@ fn flatten_homogeneous_union_all(
         // this does not claim its internal allocations are governed here.
         work.flush()?;
         let columns = crate::planner::plan_output_columns(leaf);
-        control.checkpoint(novarocks_type_contract::CompilePhase::LowerProgram, 0)?;
+        control.checkpoint(novarocks_scalar_types::CompilePhase::LowerProgram, 0)?;
         let Ok(columns) = columns else {
             return Ok(None);
         };
@@ -794,7 +794,7 @@ mod tests {
     use crate::planner::physical::PhysicalPlanKind;
     use crate::planner::table::{ScanSource, SqlScanKind, TableDef};
     use arrow::datatypes::DataType;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
     use std::sync::Arc;
 
     fn logical_plan_to_memo_for_test(plan: &LogicalPlanNode, memo: &mut Memo) -> GroupId {
@@ -826,7 +826,7 @@ mod tests {
         vec![OutputColumn {
             column_id: ColumnId::UNSET,
             name: "id".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
 
             is_internal: false,
         }]
@@ -836,7 +836,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId::new_for_test(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -1109,7 +1109,7 @@ mod tests {
 
         let predicate = TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Bool(true)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
 
         let filter = LogicalPlanNode::new(
@@ -1197,7 +1197,7 @@ mod tests {
 
     #[test]
     fn actual_logical_bridge_observes_entry_wide_rows_and_final_tail() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::Mutex;
         struct Stop {
             reason: CompileControlError,
@@ -1258,7 +1258,7 @@ mod tests {
     }
     #[test]
     fn actual_typed_filter_bridge_preserves_interner_control_errors() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::Mutex;
         struct StopInterner {
             reason: CompileControlError,
@@ -1294,7 +1294,7 @@ mod tests {
             value_type: output.value_type.clone(),
         };
         let predicate = crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::InList,
+            novarocks_scalar_types::OperatorFunction::InList,
             std::iter::once(child.clone())
                 .chain(vec![child; 320])
                 .collect(),

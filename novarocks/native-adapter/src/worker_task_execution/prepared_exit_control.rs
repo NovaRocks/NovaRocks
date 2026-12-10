@@ -19,7 +19,7 @@
 
 use crate::test_controls::{RpcHoldClaim, RpcTestControls};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 use std::{
     future::Future,
     io::{Read, Write},

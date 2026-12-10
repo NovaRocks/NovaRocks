@@ -16,10 +16,10 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
-use novarocks_execution_contract::{ExchangeSource, FragmentNodeId, TaskIdentity};
+use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
 use novarocks_proto_codec::ProtocolErrorKind;
-use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use prost::Message;
 use std::num::NonZeroU16;
 

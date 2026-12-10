@@ -31,10 +31,10 @@ use novarocks_plan_codec::{
     },
     physical_type_v2::{EncodedTypeTable, TypeProjectionLimits, encode_type_table_sources},
 };
-use novarocks_sql::compiler::SessionOptimizerSettings;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
+use novarocks_sql::compiler::SessionOptimizerSettings;
 use novarocks_workload_control::{
     Reservation, ResourceClass, ResourceConfig, WorkClass, WorkError, WorkRequest, WorkloadConfig,
     WorkloadControl,

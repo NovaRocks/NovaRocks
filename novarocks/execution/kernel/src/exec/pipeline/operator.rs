@@ -37,7 +37,7 @@ use crate::runtime::profile::OperatorProfiles;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::TaskEventSink;
 use arrow::datatypes::DataType;
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -439,7 +439,7 @@ mod typed_input_construction_tests {
         Array, ArrayRef, DictionaryArray, Int32Array, LargeBinaryArray, StringArray, StructArray,
     };
     use arrow::datatypes::{Field, Int32Type};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TypedValueBinding, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageHold, ValueTypeStorageLifetime,
     };
@@ -499,7 +499,7 @@ mod typed_input_construction_tests {
         requests: Arc<AtomicUsize>,
         inspected: Arc<AtomicUsize>,
         reject_requests: bool,
-        control_error: Option<novarocks_type_contract::CompileControlError>,
+        control_error: Option<novarocks_scalar_types::CompileControlError>,
     }
     impl InputConstructionFactory for Factory {
         fn observe_input_work(&self, _: usize) -> Result<(), ConstructionFailure> {
@@ -531,7 +531,7 @@ mod typed_input_construction_tests {
             &self,
         ) -> Result<Box<dyn InputConstructionOwner>, ConstructionFailure> {
             self.begins.fetch_add(1, Ordering::SeqCst);
-            let _hold_request = novarocks_type_contract::owned_resources::layout::arc_layout(
+            let _hold_request = novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<Hold>(),
             )
             .map_err(|error| {
@@ -819,7 +819,7 @@ mod typed_input_construction_tests {
     }
     #[test]
     fn demand_probe_preserves_control_refusal_before_creating_a_scope() {
-        use novarocks_type_contract::CompileControlError;
+        use novarocks_scalar_types::CompileControlError;
         let source = source();
         for cause in [
             CompileControlError::Cancelled,
@@ -853,7 +853,7 @@ mod tests {
     use crate::exec::pipeline::schedule::observer::Observable;
     use arrow::array::{Array, ArrayRef, DictionaryArray, StringArray};
     use arrow::datatypes::{DataType, Int32Type};
-    use novarocks_types::SlotId;
+    use novarocks_local_program::SlotId;
 
     struct StubOp;
 
@@ -883,7 +883,7 @@ mod tests {
 
     fn two_dictionary_column_chunk() -> Chunk {
         use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         let columns = vec![
             dict_utf8_with_nulls_and_empty(),
             dict_utf8_with_nulls_and_empty(),

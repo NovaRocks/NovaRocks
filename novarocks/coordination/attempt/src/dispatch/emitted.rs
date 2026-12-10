@@ -23,7 +23,7 @@ use crate::{
     error::TaskExecutionError,
     input::{QueuedInputGrantRef, SendGeneration, WithdrawalOutcome},
 };
-use novarocks_execution_contract::{OperationKind, OperationShape, TaskOperationId};
+use novarocks_execution_types::{OperationKind, OperationShape, TaskOperationId};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EmittedMember {

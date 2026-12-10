@@ -28,12 +28,12 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_local_program::ProgramNodeKind;
+use novarocks_scalar_types::OperatorFunction;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_sql_testkit::{sql_source, try_sql_source_with_declared_fields};
 use novarocks_test_compile_to_execute::programs::{
     producer_root, programs_with_catalogue_and_original_scan_residuals,
 };
-use novarocks_type_contract::OperatorFunction;
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {

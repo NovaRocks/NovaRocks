@@ -23,7 +23,7 @@ use novarocks_functions::{
     PreparedPureKernel, PureCallPreparation, ResolvedFunctionBinding, ScalarEvaluationInstance,
     ScopedExpressionEffects, builtin::catalogue::build_builtin_engine_function_catalog,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -111,7 +111,7 @@ fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
     use novarocks_functions::{
         DataFailureReason, EvaluatedArgument, FunctionIntrinsicRowError, Selection,
     };
-    use novarocks_type_contract::{FunctionValueType, OperatorFunction};
+    use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 
     let values: ArrayRef = Arc::new(StringArray::from(vec![
         Some(r#""first""#),

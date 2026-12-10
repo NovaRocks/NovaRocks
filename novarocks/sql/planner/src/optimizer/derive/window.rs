@@ -127,7 +127,7 @@ mod tests {
                 qualifier: None,
                 column: name.into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -167,7 +167,7 @@ mod tests {
             .map(|expr| OutputColumn {
                 column_id: expr.output_column_id,
                 name: expr.output_name.clone(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     expr.result_type.clone(),
                     true,
                 ),
@@ -192,7 +192,7 @@ mod tests {
                 qualifier: None,
                 column: "c0".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -344,7 +344,7 @@ mod tests {
                 qualifier: None,
                 column: "k".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -406,7 +406,7 @@ mod tests {
                 qualifier: None,
                 column: "k".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -467,7 +467,7 @@ mod tests {
                 qualifier: None,
                 column: "k".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -478,7 +478,7 @@ mod tests {
                 qualifier: None,
                 column: "ts".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),

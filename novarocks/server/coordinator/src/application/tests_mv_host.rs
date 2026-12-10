@@ -75,8 +75,8 @@ async fn open_host(
 
 fn worker_config() -> ClusterWorkerOpenConfig {
     ClusterWorkerOpenConfig::new(
-        novarocks_types::ClusterRole::Coordinator,
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::ClusterRole::Coordinator,
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         Duration::from_secs(1),
         1,
     )

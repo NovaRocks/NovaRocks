@@ -106,7 +106,7 @@ impl LogicalRewriteRule for RewriteUnionAggregateDeltaRule {
                 None => allocate_imv_column(
                     ctx,
                     ImvActionColumn::NAME,
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
                 )?,
             };
             let action_output = ImvActionColumn::output_column(action_column);
@@ -302,7 +302,7 @@ impl LogicalRewriteRule for RewriteTopLevelUnionDeltaRule {
                 None => allocate_imv_column(
                     ctx,
                     ImvActionColumn::NAME,
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int8, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int8, false),
                 )?,
             };
             let action_output = ImvActionColumn::output_column(action_column);
@@ -437,7 +437,7 @@ mod tests {
     use crate::planner::optimizer_bridge::logical::to_optimizer_expr;
     use crate::planner::payload::{PlanFilterNode, PlanProjectNode, PlanScanNode};
     use crate::planner::table::TableDef;
-    use novarocks_types::schema::ColumnDef;
+    use novarocks_catalog_types::schema::ColumnDef;
 
     #[test]
     fn matches_root_delta_over_aggregate_over_source_union() {
@@ -794,7 +794,7 @@ mod tests {
                     BinOp::Eq,
                     col_expr(20, "k"),
                     col_expr(30, "k"),
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 )),
             }),
             vec![scan("j1", 20), scan("j2", 30)],
@@ -810,12 +810,12 @@ mod tests {
                     col_expr(column_id, column),
                     TypedExpr {
                         kind: ExprKind::Literal(LiteralValue::Int(0)),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             DataType::Int32,
                             false,
                         ),
                     },
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
             }),
             vec![input],
@@ -888,7 +888,7 @@ mod tests {
         OutputColumn {
             column_id: ColumnId(id),
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -901,7 +901,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 

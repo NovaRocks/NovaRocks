@@ -28,7 +28,7 @@ use crate::{
     operation::OperationDispatchResult,
 };
 use novarocks_coordination_types::{ABORT_RETRY_BACKOFF, AttemptActionId, MonotonicInstant};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AbortCause, AbortParticipation, OperationKind, OperationOutcome, ParticipationRef,
     ParticipationState, TaskOperationId,
 };
@@ -605,10 +605,8 @@ mod tests {
         failure::AttemptFailure,
         input::{LocalDispatchResult, OperationReply, OperationReplyResult},
     };
-    use novarocks_execution_contract::{
-        AbortCause, ParticipationReceipt, operation::OperationResult,
-    };
-    use novarocks_types::WorkerProcessId;
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{AbortCause, ParticipationReceipt, operation::OperationResult};
     use std::num::NonZeroU64;
 
     fn id(value: u64) -> NonZeroU64 {

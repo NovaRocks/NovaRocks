@@ -18,7 +18,7 @@
 use super::*;
 use crate::compiler::SqlFunctionCatalog;
 use novarocks_functions::{FunctionSpecializationFailure, PureKernelAbi};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileControlError, CompilePhase, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, PureCompileControl,
 };

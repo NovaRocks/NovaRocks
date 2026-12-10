@@ -23,10 +23,10 @@ use crate::runtime::task::ExecutionResult;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
-use novarocks_execution_contract::{ExchangeSource, ExchangeStreamIdentity};
+use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
+use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
-use novarocks_type_contract::ValueTypeStorageLifetime;
 
 use crate::exec::chunk::{
     Chunk,
@@ -44,7 +44,7 @@ use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::ExchangeReceiverKey;
-use novarocks_types::UniqueId;
+use novarocks_cluster_types::UniqueId;
 use tracing::debug;
 
 struct ExchangeReceiverProgressState {
@@ -298,12 +298,12 @@ struct ExchangeSourceOperator {
     #[cfg(novarocks_dev_controls)]
     test_observer: Option<Arc<dyn exchange::TestEventObserver>>,
     #[cfg(novarocks_dev_controls)]
-    destination_task: Option<novarocks_execution_contract::TaskIdentity>,
+    destination_task: Option<novarocks_execution_types::TaskIdentity>,
     #[cfg(novarocks_dev_controls)]
     observed_edge: Option<(u32, u32)>,
     #[cfg(novarocks_dev_controls)]
     witnessed_data_sources:
-        Arc<Mutex<std::collections::BTreeSet<novarocks_execution_contract::TaskIdentity>>>,
+        Arc<Mutex<std::collections::BTreeSet<novarocks_execution_types::TaskIdentity>>>,
 }
 
 struct PendingUnit {
@@ -616,7 +616,7 @@ impl PreparedPublicationMetadata {
         memory: Option<&QueryMemoryBinding>,
     ) -> ExecutionResult<Option<Self>> {
         use crate::exec::pipeline::operator::ConstructionFailure;
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         use std::alloc::Layout;
         let arithmetic = || ConstructionFailure::from(LayoutResourceError::Arithmetic);
         let count = contributions.len().checked_add(1).ok_or_else(arithmetic)?;

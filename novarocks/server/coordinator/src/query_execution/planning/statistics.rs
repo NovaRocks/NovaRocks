@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::{
@@ -223,7 +224,7 @@ async fn project_binding_statistics_for_metrics_async(
     resolver: &UnifiedStatisticsResolver,
     binding_id: novarocks_sql::binding::SqlTableBindingId,
     label: &str,
-    columns: &[novarocks_types::schema::ColumnDef],
+    columns: &[novarocks_catalog_types::schema::ColumnDef],
     binding: &QueryTableBinding,
     requested_metrics: &[StatisticsMetric],
     connector_context: &novarocks_spi::connector::ConnectorRequestContext,
@@ -440,11 +441,11 @@ fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
             | DataType::UInt64
             | DataType::Float32
             | DataType::Float64
-    ) || novarocks_type_contract::is_largeint_data_type(data_type)
+    ) || novarocks_scalar_types::is_largeint_data_type(data_type)
 }
 
 fn metric_request(
-    columns: &[novarocks_types::schema::ColumnDef],
+    columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> Result<StatisticsMetricRequest, novarocks_spi::connector::ConnectorError> {
     visible_row_metric_request(
         columns
@@ -464,6 +465,7 @@ mod unified_tests {
 
     use arrow::datatypes::DataType;
     use bytes::Bytes;
+    use novarocks_catalog_types::schema::ColumnDef;
     use novarocks_spi::connector::{
         ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
         ConnectorExecutionDistribution, ConnectorInstanceDescriptor, ConnectorInstanceId,
@@ -473,14 +475,13 @@ mod unified_tests {
         StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsReadRequest,
         StatisticsReader,
     };
-    use novarocks_types::schema::ColumnDef;
 
     use super::*;
 
     fn column(name: &str) -> ColumnDef {
         ColumnDef::from_value_type(
             name.into(),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             None,
         )
         .expect("declared statistics fixture column")

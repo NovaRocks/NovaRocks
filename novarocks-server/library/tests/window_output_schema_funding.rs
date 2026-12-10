@@ -27,6 +27,7 @@ use novarocks_execution::{
     runtime::function_set::ExecutionFunctionSetBuilder,
     runtime::{preparation_metadata::CompiledSchemaSite, query_memory::QueryMemoryBinding},
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_expression_types::{BoundFunction, LegacyBindingMetadata, PhysicalCallRequest};
 use novarocks_functions::{
     CallArgumentUses, CallEffectInput, EngineFunctionCatalogBuilder, FunctionBindingRequest,
@@ -49,11 +50,7 @@ use novarocks_plan_codec::{
     physical_package_v2::{encode_fragment_package, test_support::decode_limits},
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
-use novarocks_type_contract::*;
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
+use novarocks_scalar_types::*;
 use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -631,10 +628,11 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
 }
 
 fn preparation_identity(
-    execution: novarocks_types::identity::QueryExecutionId,
-) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
-    novarocks_execution_contract::TaskIdentity::new(
+    execution: novarocks_execution_types::QueryExecutionId,
+) -> novarocks_execution_types::TaskIdentity {
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{StageId, TaskId};
+    novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),

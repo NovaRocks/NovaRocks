@@ -33,7 +33,7 @@ use novarocks_physical_plan::{
     ConstantPools, FragmentCallRequests, PhysicalCallSite, StaticFunctionArgument as Argument,
 };
 use novarocks_proto::physical_package_v2 as wire;
-use novarocks_type_contract::{CompilePhase, FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType, PureCompileControl};
 use std::{collections::BTreeMap, mem::size_of};
 
 type Error = CallRequestCodecError;
@@ -353,7 +353,7 @@ fn validate_constant<H>(
     if !model.compare(expected, selected.value_type(), limits, w)? {
         return Err(
             (Error::Constant(novarocks_physical_plan::ConstantReferenceError::Table(
-                novarocks_constant_contract::ConstantTableError::SourceTypeMismatch(reference),
+                novarocks_constant_types::ConstantTableError::SourceTypeMismatch(reference),
             )))
             .into(),
         );

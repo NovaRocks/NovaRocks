@@ -119,7 +119,7 @@ fn scalar_expression() -> crate::analysis::TypedExpr {
             target: arrow::datatypes::DataType::Utf8,
             decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
         },
-        value_type: novarocks_type_contract::FunctionValueType::new(
+        value_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Utf8,
             false,
         ),

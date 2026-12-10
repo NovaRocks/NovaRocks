@@ -22,7 +22,7 @@ use novarocks_physical_plan::{
     SetOperationKind, StagePlacementPolicy,
     wait_graph::{WaitGraph, WaitResolution},
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::collections::BTreeMap;

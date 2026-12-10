@@ -27,7 +27,7 @@ use crate::{
     ScopedExpressionEffects, Selection, specialize_frozen_scalar, specialize_scalar,
 };
 use arrow_schema::Field;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
     FunctionNullBehavior, FunctionVolatility, PureCompileControl, SemanticParameters,
@@ -569,7 +569,7 @@ fn string_concat_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
         );
         assert_eq!(
             canonical.effects().argument_control,
-            novarocks_type_contract::ArgumentControl::OrderedNull
+            novarocks_scalar_types::ArgumentControl::OrderedNull
         );
         assert_eq!(
             canonical.effects().failure_behavior,
@@ -667,7 +667,7 @@ fn string_concat_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
                 .is_err()
         );
         stale = input;
-        stale.context = novarocks_type_contract::ExpressionEffectContext {
+        stale.context = novarocks_scalar_types::ExpressionEffectContext {
             use_id: ExpressionUseId::new(999),
             ..stale.context.expression().unwrap()
         }

@@ -61,7 +61,7 @@ fn complete_fixture_with_types(
     payload: FunctionValueType,
 ) -> CompleteFixture {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+    let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     assert!(matches!(mode, CompleteMode::ZeroCalls) || payload == int64(true));
     let catalog = aggregate_catalog(&[
@@ -181,7 +181,7 @@ fn complete_fixture_with_types(
             .unwrap()
             .root(
                 definition,
-                novarocks_type_contract::EvaluationDemand::Value,
+                novarocks_scalar_types::EvaluationDemand::Value,
                 novarocks_expression_types::RootScope::Port(0),
             )
             .unwrap()

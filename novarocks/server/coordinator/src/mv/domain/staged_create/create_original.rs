@@ -70,6 +70,7 @@ use novarocks_spi::connector::{
     ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
     LakePublicationId, MV_RESULT_DOCUMENT_OWNER,
 };
+use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_state_store::StateStoreExecutionRequests;
 use std::{
     future::{Future, poll_fn},
@@ -2311,9 +2312,9 @@ mod original_stage_tests {
             namespace: current_database.into(),
             table: "orders".into(),
             columns: vec![
-                novarocks_types::schema::ColumnDef::from_value_type(
+                novarocks_catalog_types::schema::ColumnDef::from_value_type(
                     "id".into(),
-                    novarocks_type_contract::FunctionValueType::new(carrier.clone(), true),
+                    novarocks_scalar_types::FunctionValueType::new(carrier.clone(), true),
                     None,
                 )
                 .unwrap(),
@@ -2581,9 +2582,9 @@ mod original_stage_tests {
                 .enumerate()
                 .map(|(ordinal, column)| {
                     let signature = match column.data_type {
-                        novarocks_types::schema::SqlType::String => "string",
-                        novarocks_types::schema::SqlType::BigInt => "long",
-                        novarocks_types::schema::SqlType::Binary => "binary",
+                        novarocks_catalog_types::schema::SqlType::String => "string",
+                        novarocks_catalog_types::schema::SqlType::BigInt => "long",
+                        novarocks_catalog_types::schema::SqlType::Binary => "binary",
                         ref other => panic!("unexpected CREATE fixture type: {other:?}"),
                     };
                     ConnectorPreparedCreateFieldBinding::try_new(
@@ -2797,7 +2798,7 @@ mod original_stage_tests {
             reloaded.query.resolution.default_namespace,
             plan.target.namespace
         );
-        let identity = novarocks_types::naming::TableIdentity::new(
+        let identity = novarocks_catalog_types::naming::TableIdentity::new(
             &plan.target.catalog,
             &plan.target.namespace,
             &plan.target.table,

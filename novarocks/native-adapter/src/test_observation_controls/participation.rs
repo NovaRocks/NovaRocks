@@ -18,9 +18,9 @@
 //! Development session output for Worker-authored Participation facts.
 
 use super::{Action, Authorized, WorkerObservationControls};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_failpoint::scope::ProcessBinding;
 use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-use novarocks_types::WorkerProcessId;
 use novarocks_worker::{
     ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
     ParticipationLifecycleObserver,
@@ -269,8 +269,9 @@ fn marker_line(kind: ParticipationObservationRecord, event: ParticipationLifecyc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution_contract::task_execution::identity::ParticipationRef;
-    use novarocks_types::{AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId};
+    use novarocks_cluster_types::CoordinatorProcessId;
+    use novarocks_execution_types::task_execution::identity::ParticipationRef;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
     #[test]
     fn full_participation_observation_queue_does_not_wait_for_the_reader() {

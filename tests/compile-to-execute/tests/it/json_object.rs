@@ -33,7 +33,7 @@ use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, OperatorFunction, TrinoCastMode, ValueLogicalType,
 };
 
@@ -242,15 +242,15 @@ fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_ro
                     assert_eq!(call.call_contract().logical_argument_count(), 2);
                     assert_eq!(
                         call.call_contract().effects().argument_control,
-                        novarocks_type_contract::ArgumentControl::OrderedNull
+                        novarocks_scalar_types::ArgumentControl::OrderedNull
                     );
                     assert_eq!(
                         call.call_contract().effects().null_behavior,
-                        novarocks_type_contract::FunctionNullBehavior::CalledOnNull
+                        novarocks_scalar_types::FunctionNullBehavior::CalledOnNull
                     );
                     assert_eq!(
                         call.call_contract().effects().own_row_error,
-                        novarocks_type_contract::FunctionIntrinsicRowError::MayRaise
+                        novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
                     );
                     assert_eq!(unit.control_flow().uses()[use_id].arguments.len(), 2);
                     let flow = unit.control_flow();

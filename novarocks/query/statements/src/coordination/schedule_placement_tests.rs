@@ -223,7 +223,7 @@ fn catalog_backend(
     verified: bool,
 ) -> crate::api::LiveWorkerTarget {
     use crate::api::LiveWorkerTarget;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         AdmissionEpochCapability, CatalogManifest, CatalogManifestCommitment,
         CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint, WorkerProcessDescriptor,
     };
@@ -235,9 +235,9 @@ fn catalog_backend(
         RuntimeEndpoint::new("control.test.invalid", 7901).unwrap(),
         "deployment",
         "build",
-        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
         4,
-        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
+        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     let epoch = AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap();

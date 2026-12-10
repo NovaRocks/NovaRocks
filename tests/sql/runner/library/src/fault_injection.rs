@@ -617,7 +617,7 @@ where
         BackendInit {
             index: usize,
             token: String,
-            process_id: novarocks_types::WorkerProcessId,
+            process_id: novarocks_cluster_types::WorkerProcessId,
             /// The token-scoped rendezvous marker of this fault's protocol.
             marker: &'static str,
         },
@@ -1215,7 +1215,7 @@ fn restart_backend_and_prove_no_restore(
     server: &mut dyn TestClusterOwner,
     index: usize,
     token: &str,
-    process_id: novarocks_types::WorkerProcessId,
+    process_id: novarocks_cluster_types::WorkerProcessId,
     marker: &'static str,
     rendezvous: &str,
     contract: RestartNonRestoreContract,
@@ -1228,7 +1228,7 @@ fn restart_backend_and_prove_no_restore(
         .context("restart marker is missing execution_id")?;
     let observed_process_id = marker_field(rendezvous, "process_id")
         .context("restart marker is missing process_id")?
-        .parse::<novarocks_types::WorkerProcessId>()
+        .parse::<novarocks_cluster_types::WorkerProcessId>()
         .context("restart marker has invalid process_id")?;
     if observed_process_id != process_id {
         bail!(
@@ -1263,8 +1263,8 @@ fn restart_backend_and_prove_no_restore(
 fn validate_restarted_process_has_no_attempt_evidence(
     new_log: &str,
     old_execution: &str,
-    old_process_id: novarocks_types::WorkerProcessId,
-    new_process_id: novarocks_types::WorkerProcessId,
+    old_process_id: novarocks_cluster_types::WorkerProcessId,
+    new_process_id: novarocks_cluster_types::WorkerProcessId,
     contract: RestartNonRestoreContract,
 ) -> Result<()> {
     if old_process_id == new_process_id {
@@ -2129,7 +2129,7 @@ mod tests {
         );
     }
 
-    fn restart_process_id(seed: &str) -> novarocks_types::WorkerProcessId {
+    fn restart_process_id(seed: &str) -> novarocks_cluster_types::WorkerProcessId {
         seed.parse().expect("fixture UUIDv7 backend process id")
     }
 
@@ -2166,7 +2166,10 @@ mod tests {
             self.restarts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn worker_process_id(&self, _index: usize) -> Result<novarocks_types::WorkerProcessId> {
+        fn worker_process_id(
+            &self,
+            _index: usize,
+        ) -> Result<novarocks_cluster_types::WorkerProcessId> {
             Ok(restart_process_id("018f3d8a-2b4c-7d6f-8f90-123456789abc"))
         }
         fn be_current_log_contents(&self, _index: usize) -> Result<String> {
@@ -2197,7 +2200,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("be.log");
         std::fs::write(&log, "").unwrap();
-        let token = format!("durable-{}", novarocks_types::WorkerProcessId::new_v7());
+        let token = format!(
+            "durable-{}",
+            novarocks_cluster_types::WorkerProcessId::new_v7()
+        );
         let rendezvous = RestartAfterEstablishRendezvous::bind(&token).unwrap();
         let path = rendezvous.path.clone();
         let original = restart_process_id("018f3d8a-2b4c-7d6e-8f90-123456789abc");

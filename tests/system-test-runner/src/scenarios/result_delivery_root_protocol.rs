@@ -30,14 +30,12 @@ use bytes::Bytes;
 use h2::client;
 use http::{HeaderMap, Request, header};
 use novarocks_cluster_harness::RpcTrustFixtureMode;
-use novarocks_execution_contract::root_result::{
-    RootReadOutcome, RootReadResponse, RootResultReply,
-};
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
+use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultReply};
 use novarocks_proto::{common, novarocks as proto};
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::identity::decode_task_identity;
 use novarocks_task_codec::root_result::{decode_read, decode_response};
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -427,7 +425,7 @@ pub(super) fn probe_candidate(
     Ok((Some(reply), observation))
 }
 
-fn identity_observation(identity: novarocks_execution_contract::TaskIdentity) -> serde_json::Value {
+fn identity_observation(identity: novarocks_execution_types::TaskIdentity) -> serde_json::Value {
     let execution = identity.query_execution_id();
     serde_json::json!({"query_hi": execution.query_id().high(), "query_lo": execution.query_id().low(),
         "attempt": execution.attempt_id().get(), "stage": identity.stage_id().get(),
@@ -511,7 +509,7 @@ fn response_status(
 // This wire probe uses the stable producer reason as an independent oracle.
 // It does not classify query failures or supply replacement authority.
 fn discovery_reply(response: RootReadResponse) -> Result<Option<RootResultReply>> {
-    use novarocks_execution_contract::failure::{FailureClass, FailureFact, FailureReason, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
     match response {
         RootReadResponse::Reply(reply) => Ok(Some(reply)),
         RootReadResponse::Refused(refusal) => {
@@ -723,10 +721,10 @@ mod tests {
 
     #[test]
     fn discovery_accepts_only_the_exact_typed_unknown_root_fact() {
-        use novarocks_execution_contract::failure::{
+        use novarocks_execution_types::failure::{
             FailureClass, FailureFact, FailureReason, domain,
         };
-        use novarocks_execution_contract::{
+        use novarocks_execution_types::{
             SafeDetail,
             root_result::{RootReadDeferral, RootReadDeferred, RootReadRefusal},
         };

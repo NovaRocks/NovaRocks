@@ -20,7 +20,7 @@ use novarocks_functions::builtin::catalogue::builtin_engine_function_catalog;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType,
 };
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 struct Control;
 impl PureCompileControl for Control {

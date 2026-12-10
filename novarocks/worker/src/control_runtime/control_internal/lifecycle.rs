@@ -24,7 +24,7 @@ use crate::control_runtime::actors::WorkerActor;
 use crate::control_runtime::participation_ready::ParticipationReadyNotice;
 use novarocks_control_runtime::actor_turn::{ActorRegistration, ActorRuntime};
 use novarocks_control_runtime_core::identity::{InputId, ScopedWorkRef};
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::retention::ParticipationRetirementIdentity;
 use std::sync::{Arc, Mutex};
 

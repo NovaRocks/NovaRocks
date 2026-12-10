@@ -39,8 +39,8 @@ use novarocks_execution::runtime::task::io::{
     RootProducerState, RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoError,
     TaskIoErrorKind, TaskIoOperation,
 };
-use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_execution_contract::root_lifetime::RootRetentionClose;
+use novarocks_execution_types::result_support::ResultSupportGeometry;
+use novarocks_execution_types::root_lifetime::RootRetentionClose;
 use novarocks_memory::LaneShards;
 use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderTurn, RenderTurnStatus,
@@ -132,9 +132,9 @@ impl std::error::Error for RootSessionFailure {
         }
     }
 }
-impl novarocks_execution_contract::failure::FailureProjection for RootSessionFailure {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RootSessionFailure {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::StatePoisoned => (FailureClass::Unexpected, 500),
             Self::StatisticsScratch => (FailureClass::Invariant, 501),
@@ -646,8 +646,8 @@ struct RpcRootWork {
 struct RootAsyncCompletion<'a> {
     observer: &'a dyn TestEventObserver,
     work: &'a novarocks_memory::Account,
-    task: novarocks_execution_contract::TaskIdentity,
-    stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
+    task: novarocks_execution_types::TaskIdentity,
+    stream: novarocks_execution_types::ordered_retained_stream::RetainedStreamSnapshot,
     before_committed: u64,
 }
 
@@ -655,7 +655,7 @@ struct RootAsyncCompletion<'a> {
 impl RootAsyncCompletion<'_> {
     fn emit(
         self,
-        stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
+        stream: novarocks_execution_types::ordered_retained_stream::RetainedStreamSnapshot,
         after_committed: u64,
     ) {
         use std::fmt::Write;
@@ -842,7 +842,7 @@ impl RpcRootResultSession {
             + weak_core_backing_bytes()
             // Two persistent summaries plus one serial freeze action's
             // bounded rendering/normalization temporaries, never a source.
-            + 4 * novarocks_execution_contract::status::SAFE_DETAIL_MAX_BYTES;
+            + 4 * novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
         #[cfg(target_vendor = "apple")]
         let metadata_bytes = metadata_bytes + 3 * Layout::new::<(isize, [u8; 56])>().size();
         let metadata = channel
@@ -989,8 +989,8 @@ impl RpcRootResultSession {
     #[cfg(test)]
     pub(crate) fn assert_scalar_origin_handoff_at_cleanup(
         &self,
-    ) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::FailureProjection;
+    ) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::FailureProjection;
         let state = self
             .shared
             .state
@@ -1025,7 +1025,7 @@ impl RpcRootResultSession {
     }
     #[cfg(test)]
     pub(crate) fn assert_scalar_origin_stop_reentry(&self, origin: &ExecutionFailure) {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         // Source projection and error-chain inspection also stay outside the
         // two real Root locks whose reentry the observer is verifying.
         let fact = origin.failure_fact();
@@ -1450,7 +1450,7 @@ impl RootSessionState {
                 Ok(encoder)
             }
             FrozenRootOutput::ClientRows(_) => {
-                let types: Arc<dyn novarocks_type_contract::ClientInputTypeBindings> =
+                let types: Arc<dyn novarocks_scalar_types::ClientInputTypeBindings> =
                     input.chunk().chunk_schema_ref();
                 if !client_types
                     .as_ref()
@@ -1463,7 +1463,7 @@ impl RootSessionState {
                         Ok(match shared {
                             Some(proof) => proof,
                             None => novarocks_result_render::ValidatedClientInput::try_new(
-                                novarocks_type_contract::ValidatedClientInputTypes::try_new(
+                                novarocks_scalar_types::ValidatedClientInputTypes::try_new(
                                     Arc::clone(&self.spec().contract),
                                     types,
                                 )
@@ -2053,7 +2053,7 @@ fn join_root_exit_progress(
 fn io_error<E>(source: E) -> TaskIoError
 where
     E: std::error::Error
-        + novarocks_execution_contract::failure::FailureProjection
+        + novarocks_execution_types::failure::FailureProjection
         + Send
         + Sync
         + 'static,
@@ -2074,15 +2074,15 @@ pub(crate) mod terminal_observation_tests {
 
     use arrow::array::Int64Array;
     use arrow::datatypes::DataType;
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use novarocks_execution_contract::TaskIdentity;
-    use novarocks_result_types::{RootOutputContract, RootProfileId};
-    use novarocks_types::arrow_metadata_owner::{
+    use novarocks_execution_types::TaskIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_local_program::SlotId;
+    use novarocks_local_program::arrow_metadata_owner::{
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
     };
-    use novarocks_types::{
-        AttemptId, QueryExecutionId, QueryId, SlotId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_result_types::{RootOutputContract, RootProfileId};
     use novarocks_worker::WorkerResultRetainedLimits;
     use novarocks_worker::result_buffer::ResultRetainedBudget;
 
@@ -2092,7 +2092,7 @@ pub(crate) mod terminal_observation_tests {
         RpcNodeFixture, await_original, factory_from_host,
     };
     use novarocks_execution::runtime::task_control::TaskExecutionControl;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{
         CreateTask, CreationContent, ExchangeTopology, FrozenBytes, OperationOutcome,
         ParticipationRef, TaskCreationInput, TaskDescriptor, TaskOperationId,
     };
@@ -2114,7 +2114,7 @@ pub(crate) mod terminal_observation_tests {
         fn advance_shared_domain(
             &self,
             _: ParticipationRef,
-            _: &novarocks_execution_contract::ParticipationDomainUpdate,
+            _: &novarocks_execution_types::ParticipationDomainUpdate,
         ) -> Result<(), HostRejection> {
             unreachable!("Root fixture has no shared-domain updates")
         }
@@ -2127,9 +2127,9 @@ pub(crate) mod terminal_observation_tests {
         }
     }
     impl std::error::Error for RootPreparationReturned {}
-    impl novarocks_execution_contract::failure::FailureProjection for RootPreparationReturned {
-        fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-            use novarocks_execution_contract::failure::*;
+    impl novarocks_execution_types::failure::FailureProjection for RootPreparationReturned {
+        fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+            use novarocks_execution_types::failure::*;
             FailureFact::new(
                 FailureClass::Control,
                 FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60046).unwrap()),
@@ -2169,7 +2169,7 @@ pub(crate) mod terminal_observation_tests {
                 .expect("one original preparation callback");
             callback(preparation);
             Err(HostRejection::from_domain(
-                novarocks_execution_contract::TaskFailureCategory::Execution,
+                novarocks_execution_types::TaskFailureCategory::Execution,
                 RootPreparationReturned,
             ))
         }
@@ -2195,7 +2195,7 @@ pub(crate) mod terminal_observation_tests {
         fn apply_task_domain(
             &self,
             _: &TaskDescriptor,
-            _: &novarocks_execution_contract::TaskDomainUpdate,
+            _: &novarocks_execution_types::TaskDomainUpdate,
             _: TaskOperationId,
         ) -> Result<Option<u64>, HostRejection> {
             unreachable!("no task domains")
@@ -2278,7 +2278,7 @@ pub(crate) mod terminal_observation_tests {
         )))));
         let participation = ParticipationRef::new(
             task.query_execution_id(),
-            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_cluster_types::CoordinatorProcessId::new_v7(),
             task.worker_process_id(),
         );
         let node = RpcNodeFixture::start(
@@ -2291,7 +2291,7 @@ pub(crate) mod terminal_observation_tests {
         node.establish(participation);
         let descriptor = TaskDescriptor::try_new(
             task,
-            novarocks_types::UniqueId::new(907, 908),
+            novarocks_cluster_types::UniqueId::new(907, 908),
             NonZeroUsize::new(1).unwrap(),
             vec![],
             ExchangeTopology::default(),
@@ -2416,7 +2416,7 @@ pub(crate) mod terminal_observation_tests {
         fn status(&self) -> &Arc<TaskExecutionControl> {
             &self.probe
         }
-        fn abort(&self, cause: novarocks_execution_contract::AbortCause) {
+        fn abort(&self, cause: novarocks_execution_types::AbortCause) {
             let (control, deadline) = {
                 let held = self.node.node.lock().unwrap();
                 let node = held.as_ref().unwrap();
@@ -2424,7 +2424,7 @@ pub(crate) mod terminal_observation_tests {
             };
             drop(
                 await_original(control.abort(
-                    novarocks_execution_contract::AbortParticipation::new(
+                    novarocks_execution_types::AbortParticipation::new(
                         TaskOperationId::new_v7(),
                         self.node.participation,
                         cause,
@@ -2442,14 +2442,14 @@ pub(crate) mod terminal_observation_tests {
                 std::thread::yield_now();
             }
         }
-        fn cancel(&self, reason: novarocks_execution_contract::CancelReason) {
+        fn cancel(&self, reason: novarocks_execution_types::CancelReason) {
             let (control, deadline) = {
                 let held = self.node.node.lock().unwrap();
                 let node = held.as_ref().unwrap();
                 (node.control.clone(), node.deadline())
             };
             let receipt = await_original(control.cancel(
-                novarocks_execution_contract::CancelTask::new(
+                novarocks_execution_types::CancelTask::new(
                     TaskOperationId::new_v7(),
                     self.node.task,
                     reason,
@@ -2721,7 +2721,7 @@ pub(crate) mod terminal_observation_tests {
 
     #[test]
     fn cold_root_cancellation_and_rollback_do_not_claim_exit_while_real_cleanup_is_queued() {
-        use novarocks_execution_contract::{CancelReason, TaskFailurePhase};
+        use novarocks_execution_types::{CancelReason, TaskFailurePhase};
         let mut observed = Vec::new();
         for reason in [
             ResultAbort::PrepareRollback,
@@ -2814,7 +2814,7 @@ pub(crate) mod terminal_observation_tests {
 
     #[test]
     fn root_refuses_foreign_actual_task_control_before_creating_a_session() {
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         let fixture = Fixture::new(false);
         let channel = fixture.session.channel().clone();
         let health = fixture.health.clone();
@@ -2851,7 +2851,7 @@ pub(crate) mod terminal_observation_tests {
 
     #[test]
     fn root_closed_sources_are_observations_while_real_producer_faults_originate() {
-        use novarocks_execution_contract::failure::{FailureEvidence, FailureProjection};
+        use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
         for (source, reason) in [
             (RootSessionFailure::InputClosed, 512),
             (RootSessionFailure::ProducerClosed, 515),
@@ -2869,7 +2869,7 @@ pub(crate) mod terminal_observation_tests {
 
     #[test]
     fn root_refusal_observes_stop_until_original_failure_reaches_task_owner() {
-        use novarocks_execution_contract::failure::{FailureEvidence, FailureProjection};
+        use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
         let (fixture, task, _) = actual_task_fixture_with_gate(true);
         fixture.submit();
         fixture.session.shared.channel.note_rows(u64::MAX).unwrap();
@@ -3049,11 +3049,11 @@ pub(crate) mod terminal_observation_tests {
             }
         }));
         let error = fixture.session.finish_input().unwrap_err();
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         assert_eq!(error.failure_fact().class(), FailureClass::Control);
         assert_eq!(
             error.failure_fact().reason().domain(),
-            novarocks_execution_contract::failure::domain::RPC.get()
+            novarocks_execution_types::failure::domain::RPC.get()
         );
         assert_eq!(error.failure_fact().reason().code(), 601);
         let mut source = std::error::Error::source(&error);
@@ -3183,7 +3183,7 @@ pub(crate) mod terminal_observation_tests {
             fixture.session.shared.authority.input_exit_progress(),
             RootWorkExitProgress::Exited
         );
-        use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
+        use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
         let original = fixture
             .health
             .failure()
@@ -3192,7 +3192,7 @@ pub(crate) mod terminal_observation_tests {
             original.origin(),
             novarocks_execution::runtime::execution_health::ExecutionExitOrigin::Task {
                 identity: fixture.session.spec().task,
-                phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                phase: novarocks_execution_types::TaskFailurePhase::Execution,
             }
         );
         assert_eq!(original.fact().class(), FailureClass::Unexpected);
@@ -3407,7 +3407,7 @@ pub(crate) mod terminal_observation_tests {
 
     fn assert_unresolved_health(fixture: &Fixture) {
         use novarocks_execution::runtime::execution_health::ExecutionExitOrigin;
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         assert_eq!(
             fixture.session.producer_exit_progress(),
             RootWorkExitProgress::Unresolved
@@ -3584,7 +3584,7 @@ pub(crate) mod terminal_observation_tests {
     fn actual_foreign_input() -> (Chunk, InputAllocationProbe) {
         use arrow::buffer::{Buffer, ScalarBuffer};
         use arrow::datatypes::Field;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let armed = Arc::new(AtomicBool::new(false));
@@ -3784,7 +3784,7 @@ pub(crate) mod terminal_observation_tests {
 
     #[tokio::test]
     async fn rpc_client_root_preserves_the_explicit_frozen_trino_presentation() {
-        use novarocks_execution_contract::root_result::{RootReadOutcome, RootResultRead};
+        use novarocks_execution_types::root_result::{RootReadOutcome, RootResultRead};
         use novarocks_result_types::{
             ClientPresentationFamily, ClientRenderSchema, RenderColumn, RenderField,
             RenderPresentation, RenderType,
@@ -4000,7 +4000,7 @@ pub(crate) mod terminal_observation_tests {
 
     #[test]
     fn rpc_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants() {
-        use novarocks_execution_contract::failure::{FailureFact, FailureProjection};
+        use novarocks_execution_types::failure::{FailureFact, FailureProjection};
         enum Reentry {
             Blocked(bool),
             Granted(bool),
@@ -4281,7 +4281,7 @@ pub(crate) mod terminal_observation_tests {
             return;
         }
 
-        use novarocks_execution_contract::AbortCause;
+        use novarocks_execution_types::AbortCause;
         let (fixture, task, _) = actual_task_fixture_with_gate(true);
         let health = fixture.health.clone();
         let baseline = reserve_all_actual_spare(&fixture.budget, 1024 << 20);
@@ -4385,7 +4385,7 @@ pub(crate) mod terminal_observation_tests {
         assert_eq!(payload_drops.load(Ordering::SeqCst), 1);
         assert_eq!(weak.upgrade().unwrap().as_slice(), &[97_u8; 8192]);
         let first = health.failure().unwrap();
-        use novarocks_execution_contract::failure::{FailureClass, FailureReason, domain};
+        use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
         assert_eq!(first.fact().class(), FailureClass::Unexpected);
         assert_eq!(
             first.fact().reason(),
@@ -4395,7 +4395,7 @@ pub(crate) mod terminal_observation_tests {
             first.origin(),
             novarocks_execution::runtime::execution_health::ExecutionExitOrigin::Task {
                 identity: fixture.session.spec().task,
-                phase: novarocks_execution_contract::TaskFailurePhase::Execution
+                phase: novarocks_execution_types::TaskFailurePhase::Execution
             }
         );
         fixture
@@ -4416,7 +4416,7 @@ pub(crate) mod terminal_observation_tests {
 #[cfg(test)]
 mod failure_record_tests {
     use super::*;
-    use novarocks_execution_contract::{SourceRetentionCapability, failure::FailureProjection};
+    use novarocks_execution_types::{SourceRetentionCapability, failure::FailureProjection};
 
     #[derive(Debug)]
     struct SourceExit {

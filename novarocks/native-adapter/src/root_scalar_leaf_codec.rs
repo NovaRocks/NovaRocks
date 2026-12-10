@@ -45,9 +45,9 @@ use novarocks_result_types::{
     BorrowedScalarLeaf, FrozenRootOutput, RootOutputContract, ScalarField, ScalarLeafCursor,
     ScalarLeafError, ScalarOpaqueType, ScalarSchema, ScalarTimestampUnit, ScalarValueType,
 };
-use novarocks_type_contract::ValueLogicalType;
-use novarocks_type_contract::result_scalar_type::scalar_field_matches_storage;
-use novarocks_types::logical::NR_LOGICAL_TYPE_KEY;
+use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
+use novarocks_scalar_types::ValueLogicalType;
+use novarocks_scalar_types::result_scalar_type::scalar_field_matches_storage;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcScalarLeafError {
@@ -756,9 +756,9 @@ pub(crate) fn borrow_leaf_at<'a>(
     })
 }
 
-impl novarocks_execution_contract::failure::FailureProjection for RpcScalarLeafError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
-        use novarocks_execution_contract::failure::*;
+impl novarocks_execution_types::failure::FailureProjection for RpcScalarLeafError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::Shape => (FailureClass::Invariant, 400),
             Self::EmptyInput => (FailureClass::Invariant, 401),
@@ -784,8 +784,8 @@ mod tests {
     use super::*;
     use arrow::datatypes::i256;
     use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+    use novarocks_local_program::SlotId;
     use novarocks_result_types::SCALAR_LEAF_HEADER_BYTES;
-    use novarocks_types::SlotId;
 
     fn schema(value_type: ScalarValueType, nullable: bool) -> Arc<ScalarSchema> {
         Arc::new(
@@ -867,7 +867,7 @@ mod tests {
         source_annotation: Option<&str>,
     ) -> Result<Chunk, Box<dyn std::error::Error>> {
         use novarocks_execution::exec::pipeline::operator::input_construction::ConstructionFailure;
-        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
         let value = FunctionValueType::try_with_logical_type(
             array.data_type().clone(),
             true,
@@ -1435,7 +1435,7 @@ mod tests {
         )
         .unwrap();
         let error = try_chunk(Arc::new(wrong), None, None).unwrap_err();
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         use novarocks_value_arrays::{ValueError, ValueViolation};
         let mut cause = Some(error.as_ref() as &dyn std::error::Error);
         let original = loop {

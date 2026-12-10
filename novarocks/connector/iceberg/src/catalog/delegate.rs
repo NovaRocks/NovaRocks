@@ -24,10 +24,10 @@
 //!
 use std::sync::Arc;
 
+use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorListingCollector, ConnectorListingPageSize,
 };
-use novarocks_types::naming::normalize_identifier;
 
 use crate::iceberg::{Catalog, NamespaceIdent, TableIdent};
 

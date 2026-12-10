@@ -78,8 +78,8 @@ impl PreparedPipelineExecution {
 
     pub(crate) fn admit_completion_work(
         &self,
-        finisher: novarocks_execution_contract::CompletionWork,
-        wall_time: novarocks_execution_contract::CompletionWork,
+        finisher: novarocks_execution_types::CompletionWork,
+        wall_time: novarocks_execution_types::CompletionWork,
     ) {
         self.completion.admit_completion_work(finisher, wall_time);
     }
@@ -532,7 +532,7 @@ fn prepare_pipeline_execution_from_graph(
     profiler: Option<Profiler>,
     pipeline_dop: i32,
     runtime_state: Arc<RuntimeState>,
-    query_id: Option<novarocks_types::QueryId>,
+    query_id: Option<novarocks_execution_types::QueryId>,
     fe_addr: Option<RuntimeEndpoint>,
     instance_ordinal: Option<i32>,
     event_sink: Arc<dyn TaskEventSink>,
@@ -699,7 +699,7 @@ pub fn run_compiled_write_layout_component_for_test(
     use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::CompiledWriterBindings;
     use crate::runtime::task::instance::TaskSinkAssignment;
-    use novarocks_types::UniqueId;
+    use novarocks_cluster_types::UniqueId;
 
     struct Evaluator<F>(F);
     impl<F> novarocks_spi::connector::binding::ConnectorPartitionKeyEvaluator for Evaluator<F>
@@ -839,8 +839,8 @@ mod tests {
     use crate::runtime::query_options::QueryOptions;
     use crate::runtime::runtime_state::RuntimeState;
     use crate::runtime::{ExecutionRuntime, ExecutionRuntimeConfig};
-    use novarocks_types::QueryId;
-    use novarocks_types::SlotId;
+    use novarocks_execution_types::QueryId;
+    use novarocks_local_program::SlotId;
 
     use super::{
         PreparedPipelineExecution, prepare_compiled_program_pipeline_execution_with_profiler,
@@ -1100,7 +1100,7 @@ mod tests {
     }
     #[test]
     fn initial_failure_start_does_not_read_its_own_submission() {
-        use novarocks_execution_contract::{TaskConclusionPort, TaskFailurePhase};
+        use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
         let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
         let runtime_state = Arc::new(RuntimeState::new(
@@ -1626,12 +1626,12 @@ mod tests {
             BTreeMap::from([(scan, source as Arc<dyn crate::exec::node::scan::ScanSource>)]);
         let owner = crate::runtime::task_control::test_support::Owner::new();
         let control =
-            Arc::new(owner.view(novarocks_execution_contract::TaskFailurePhase::Preparation));
+            Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Preparation));
         let identity = control.identity();
         let instance = TaskInstanceSpec::new(
             FragmentContractVersion::CURRENT,
             identity.query_execution_id().query_id(),
-            TaskKey::new(novarocks_types::UniqueId::new(98_711, 1)),
+            TaskKey::new(novarocks_cluster_types::UniqueId::new(98_711, 1)),
             ScanAssignments::try_new(BTreeMap::from([(
                 FragmentNodeId::new(physical_scan),
                 crate::exec::node::scan::BoundScanRanges::None,

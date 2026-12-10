@@ -238,8 +238,8 @@ fn query_scope() -> (RootWork, WorkScope) {
 }
 
 pub(crate) fn test_constant_policy() -> novarocks_sql::compiler::ConstantValidation {
-    novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 1 << 20,
             max_array_nodes: 1 << 20,
             max_logical_elements: 1 << 24,

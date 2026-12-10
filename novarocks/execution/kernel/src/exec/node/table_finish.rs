@@ -50,7 +50,7 @@ pub struct TableFinishRuntimeBinding {
 #[derive(Clone, Debug)]
 pub(crate) struct SummaryRuntimeBinding {
     pub(crate) receiver_node: i32,
-    pub(crate) sources: Arc<[novarocks_execution_contract::ExchangeSource]>,
+    pub(crate) sources: Arc<[novarocks_execution_types::ExchangeSource]>,
 }
 
 impl TableFinishRuntimeBinding {
@@ -69,7 +69,7 @@ impl TableFinishRuntimeBinding {
         mut self,
         kind: novarocks_result_types::SummaryKind,
         receiver_node: i32,
-        sources: Arc<[novarocks_execution_contract::ExchangeSource]>,
+        sources: Arc<[novarocks_execution_types::ExchangeSource]>,
     ) -> crate::runtime::task::ExecutionResult<Self> {
         let unique = sources
             .iter()

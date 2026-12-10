@@ -34,7 +34,7 @@ use novarocks_control_runtime_core::{
     fair_queue::{FairQueueError, FairWorkQueue},
     identity::{ActorId, Generation, InputId},
 };
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -333,7 +333,7 @@ pub(super) struct TaskIoState {
     notices: BTreeMap<TaskIdentity, Arc<TaskIoPending>>,
     admission_closed: bool,
     roots_sealed: bool,
-    root_close_reason: Option<novarocks_execution_contract::root_lifetime::RootRetentionClose>,
+    root_close_reason: Option<novarocks_execution_types::root_lifetime::RootRetentionClose>,
     root_seal_cursor: Option<TaskIdentity>,
     root_seal_finished: bool,
     retained_seal_cursor: Option<TaskIdentity>,
@@ -1695,7 +1695,7 @@ impl ParticipationHostRecord {
         &mut self,
         participation: ParticipationRef,
         _generation: Generation,
-        reason: novarocks_execution_contract::root_lifetime::RootRetentionClose,
+        reason: novarocks_execution_types::root_lifetime::RootRetentionClose,
         seal_work: novarocks_control_runtime_core::identity::ScopedWorkRef,
         ports: &TaskIoPorts,
     ) -> Result<bool, TaskIoError> {
@@ -1782,7 +1782,7 @@ impl ParticipationHostRecord {
     fn seal_retained_roots(
         &mut self,
         work: novarocks_control_runtime_core::identity::ScopedWorkRef,
-        reason: novarocks_execution_contract::root_lifetime::RootRetentionClose,
+        reason: novarocks_execution_types::root_lifetime::RootRetentionClose,
         ports: &TaskIoPorts,
     ) -> Result<bool, TaskIoError> {
         use crate::control_runtime::task::RetainedRootSealPreparation;
@@ -1882,7 +1882,7 @@ pub(crate) enum TaskIoHostJob {
         ticket: std::mem::ManuallyDrop<EffectTicket<WorkerAction>>,
         source: Box<
             std::mem::ManuallyDrop<
-                novarocks_execution_contract::RetainedTaskSource<
+                novarocks_execution_types::RetainedTaskSource<
                     novarocks_execution::runtime::task::ExecutionFailure,
                 >,
             >,
@@ -1948,8 +1948,8 @@ pub(crate) enum TaskIoHostJob {
         job: crate::control_runtime::task::TaskPreparationJob,
         host: Arc<dyn crate::TaskExecutionHost>,
         reporter: crate::TaskStatusReporter,
-        plan: Arc<Vec<novarocks_execution_contract::DomainProgression>>,
-        initial_refusal: Option<novarocks_execution_contract::DomainConflict>,
+        plan: Arc<Vec<novarocks_execution_types::DomainProgression>>,
+        initial_refusal: Option<novarocks_execution_types::DomainConflict>,
         initial_pending: bool,
         installed: crate::control_runtime::causal_input::InputAuthor,
         owner: Arc<crate::control_runtime::task::ProductionPreparation>,

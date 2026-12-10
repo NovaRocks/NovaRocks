@@ -34,14 +34,14 @@
 use crate::query_execution::completion_facts::test_support::FinalPlanCompletionDriverTestExt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use novarocks_execution_contract::ExchangeEdgeId;
+use novarocks_execution_types::ExchangeEdgeId;
 use novarocks_physical_plan::{
     Distribution, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
     ProviderReadOccurrenceId, WriteTargetOrdinal,
 };
 use novarocks_physical_plan::{FragmentPackage, PlanVersionId};
 use novarocks_query::preparation::CompletedPlanWithAccess;
-use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
 mod catalog_requirements;
 mod statement_detail;
@@ -85,7 +85,7 @@ pub(crate) fn encoding_capacity(
 > {
     execution.result_capacity().ok_or_else(|| {
         novarocks_plan_codec::PhysicalEncodeError::Control(
-            novarocks_type_contract::CompileControlError::Source(
+            novarocks_scalar_types::CompileControlError::Source(
                 novarocks_failure_types::SharedFailureCause::new(
                     novarocks_workload_control::WorkError::NotReady,
                 ),
@@ -168,7 +168,7 @@ pub(crate) fn encode_completed_plan(
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_completed_plan_authored(
@@ -186,7 +186,7 @@ pub(crate) fn encode_completed_plan_for_test(
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_completed_plan_authored(
         paired,
@@ -205,10 +205,10 @@ pub(crate) fn encode_completed_plan_for_test(
 pub(crate) fn encode_empty_values_exchange_program_for_test(
     paired: CompletedPlanWithAccess<FrozenProviderRead>,
     carrier: &CompiledPackageCarrier,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
     use novarocks_physical_plan as p;
-    use novarocks_type_contract::CompilePhase;
+    use novarocks_scalar_types::CompilePhase;
     let (candidate, reads) = paired.into_parts();
     let plan = candidate.plan();
     control.checkpoint(CompilePhase::Encode, 0)?;
@@ -336,10 +336,10 @@ fn encode_completed_plan_authored(
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Encode, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Encode, 0)?;
     let result = encode_completed_packages(paired, carrier, write_targets, control, author);
     if matches!(
         &result,
@@ -351,7 +351,7 @@ fn encode_completed_plan_authored(
     {
         return result;
     }
-    control.checkpoint(novarocks_type_contract::CompilePhase::Encode, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Encode, 0)?;
     result
 }
 
@@ -406,7 +406,7 @@ fn encode_completed_packages(
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
     let (candidate, reads) = paired.into_parts();
@@ -570,7 +570,7 @@ pub(crate) fn encode_completed_plan_borrowed(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
     access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
     carrier: &CompiledPackageCarrier,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_completed_plan_borrowed_authored(
@@ -586,7 +586,7 @@ fn encode_completed_plan_borrowed_authored(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
     access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
     carrier: &CompiledPackageCarrier,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_borrowed_original(candidate, access, carrier, None, control, author)
@@ -597,7 +597,7 @@ pub(crate) fn encode_completed_write_plan_borrowed(
     access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
     carrier: &CompiledPackageCarrier,
     write_targets: &WriteTargetFacts<'_>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_completed_write_plan_borrowed_authored(
@@ -615,7 +615,7 @@ fn encode_completed_write_plan_borrowed_authored(
     access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
     carrier: &CompiledPackageCarrier,
     write_targets: &WriteTargetFacts<'_>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     encode_borrowed_original(
@@ -633,10 +633,10 @@ fn encode_borrowed_original(
     access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
     carrier: &CompiledPackageCarrier,
     write_targets: Option<&WriteTargetFacts<'_>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Encode, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Encode, 0)?;
     let mut encodings = BTreeMap::new();
     for fragment in candidate.plan().fragments().values() {
         for node in fragment.nodes().values() {
@@ -675,7 +675,7 @@ fn encode_borrowed_original(
     {
         return result;
     }
-    control.checkpoint(novarocks_type_contract::CompilePhase::Encode, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Encode, 0)?;
     result
 }
 
@@ -686,7 +686,7 @@ fn encode_static_packages(
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
 ) -> Result<EncodedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
     let plan = candidate.plan();
@@ -941,7 +941,7 @@ fn completed_plan_scheduling_facts(
     packages: &BTreeMap<FragmentId, FragmentPackage>,
     topology: &CompletedPlanTopology,
     handoff_id: u64,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<FragmentSchedulingFacts, novarocks_plan_codec::PhysicalEncodeError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)?;
     let mut fragments = BTreeMap::new();
@@ -1122,10 +1122,10 @@ fn completed_plan_edge_facts(plan: &PhysicalPlan) -> Result<Vec<AttemptEdgeFacts
                 partition_kind: completed_edge_partition_kind(&edge.partitioning.destination),
                 delivery: match edge.delivery {
                     novarocks_physical_plan::DeliveryRequirement::DemandDriven => {
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
+                        novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
                     }
                     novarocks_physical_plan::DeliveryRequirement::MustDrain => {
-                        novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                        novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                     }
                 },
             })
@@ -1431,9 +1431,11 @@ mod tests {
                         ("receiver output", received),
                     ] {
                         assert!(
-                            sent.exactly_equals_observed::<novarocks_type_contract::ValueTypeError>(
-                                peer, || Ok(())
-                            ).unwrap(),
+                            sent.exactly_equals_observed::<novarocks_scalar_types::ValueTypeError>(
+                                peer,
+                                || Ok(())
+                            )
+                            .unwrap(),
                             "edge {:?} ordinal {ordinal} {role} differs: sender={sent:?}, peer={peer:?}",
                             outbound.edge,
                         );
@@ -1548,7 +1550,7 @@ mod tests {
                                 == "builtin.scalar/__json_canonical_key/v1"
                                 && expression.ty.data_type() == &arrow::datatypes::DataType::Binary
                                 && expression.ty.logical_type()
-                                    == novarocks_type_contract::ValueLogicalType::Physical
+                                    == novarocks_scalar_types::ValueLogicalType::Physical
                     )
                 });
         }
@@ -2116,20 +2118,20 @@ mod tests {
         struct TailRefusal {
             decoded: std::sync::atomic::AtomicBool,
         }
-        impl novarocks_type_contract::PureCompileControl for TailRefusal {
+        impl novarocks_scalar_types::PureCompileControl for TailRefusal {
             fn checkpoint(
                 &self,
-                phase: novarocks_type_contract::CompilePhase,
+                phase: novarocks_scalar_types::CompilePhase,
                 _: u32,
-            ) -> Result<(), novarocks_type_contract::CompileControlError> {
+            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
                 use std::sync::atomic::Ordering;
-                if phase == novarocks_type_contract::CompilePhase::Decode {
+                if phase == novarocks_scalar_types::CompilePhase::Decode {
                     self.decoded.store(true, Ordering::SeqCst);
                 }
-                if phase == novarocks_type_contract::CompilePhase::Encode
+                if phase == novarocks_scalar_types::CompilePhase::Encode
                     && self.decoded.load(Ordering::SeqCst)
                 {
-                    return Err(novarocks_type_contract::CompileControlError::Cancelled);
+                    return Err(novarocks_scalar_types::CompileControlError::Cancelled);
                 }
                 Ok(())
             }
@@ -2164,7 +2166,7 @@ mod tests {
     #[test]
     fn final_package_preflight_keeps_every_original_fe_control_cause() {
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         struct Reject {
             cause: CompileControlError,
         }
@@ -2482,6 +2484,7 @@ mod tests {
     #[test]
     fn wide_statistics_insert_plan_freezes_with_production_limits() {
         use arrow::datatypes::{DataType, Field};
+        use novarocks_catalog_types::schema::ColumnDef;
         use novarocks_connector_contract::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
         use novarocks_plan_codec::physical_package_v2::{
             CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
@@ -2489,6 +2492,7 @@ mod tests {
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
+        use novarocks_scalar_types::FunctionValueType;
         use novarocks_spi::connector::{
             CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
             ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
@@ -2507,8 +2511,6 @@ mod tests {
             DmlStatisticsSnapshot, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
             DmlWriteTargetField, compile_final_connector_write_plan,
         };
-        use novarocks_type_contract::FunctionValueType;
-        use novarocks_types::schema::ColumnDef;
 
         let projection = (0..1024)
             .map(|index| format!("sequential_number + {}", index * 1_000_000))
@@ -2760,7 +2762,7 @@ mod tests {
     #[test]
     fn floating_membership_preserves_grouping_while_join_on_keeps_ieee_equality() {
         use novarocks_physical_plan::JoinKind;
-        use novarocks_type_contract::JoinKeyMatch;
+        use novarocks_scalar_types::JoinKeyMatch;
 
         let source = "WITH l(x) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE)), \
             r(y) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE))";
@@ -2807,7 +2809,7 @@ mod tests {
 
     #[test]
     fn completed_encoding_observes_tail_after_freezing_and_preserves_first_control_failure() {
-        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+        use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3174,7 +3176,7 @@ mod tests {
 
     #[test]
     fn m07_completed_result_occurrences_supply_exact_attempt_domains() {
-        use novarocks_type_contract::ValueLogicalType as D;
+        use novarocks_scalar_types::ValueLogicalType as D;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

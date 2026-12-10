@@ -24,13 +24,13 @@ use crate::iceberg::spec::{
 };
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_scalar_types::{
+    CharacterKind, FunctionValueType, TemporalPrecision, TemporalType, ValueField, ValueKind,
+    ValueLayout, ValueLogicalType, ValueTypeRef,
+};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorViewColumn, ConnectorViewDefinition,
     read_stack::ConnectorReadSchemaCreation,
-};
-use novarocks_type_contract::{
-    CharacterKind, FunctionValueType, TemporalPrecision, TemporalType, ValueField, ValueKind,
-    ValueLayout, ValueLogicalType, ValueTypeRef,
 };
 use std::sync::Arc;
 
@@ -55,7 +55,7 @@ fn arc_text(
 ) -> Result<Arc<str>, Failure> {
     let text = creation.text(source)?;
     creation.request(
-        novarocks_type_contract::owned_resources::layout::arc_layout(
+        novarocks_scalar_types::owned_resources::layout::arc_layout(
             std::alloc::Layout::array::<u8>(text.len()).map_err(|_| resource())?,
         )
         .map_err(|_| resource())?,
@@ -77,10 +77,10 @@ fn visit(
 ) -> Result<(), Failure> {
     creation.work(1)?;
     *nodes = nodes.checked_add(1).ok_or_else(resource)?;
-    if depth > novarocks_type_contract::MAX_VALUE_TYPE_DEPTH {
+    if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            novarocks_type_contract::ValueTypeError::TooDeep.to_string(),
+            novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
         )
         .into());
     }
@@ -380,8 +380,8 @@ enum LayoutFailure {
     Caller(Failure),
     Source,
 }
-impl From<novarocks_type_contract::ExecutionValueTypeError> for LayoutFailure {
-    fn from(_: novarocks_type_contract::ExecutionValueTypeError) -> Self {
+impl From<novarocks_scalar_types::ExecutionValueTypeError> for LayoutFailure {
+    fn from(_: novarocks_scalar_types::ExecutionValueTypeError) -> Self {
         Self::Source
     }
 }

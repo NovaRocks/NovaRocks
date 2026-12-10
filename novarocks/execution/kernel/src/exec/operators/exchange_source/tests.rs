@@ -35,8 +35,8 @@ use crate::exec::pipeline::task_context::TaskContext;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::ExchangeReceiverPort;
 use crate::runtime::task::io::exchange::test_support::Fixture;
-use novarocks_execution_contract::ExchangeInputOrder;
-use novarocks_types::SlotId;
+use novarocks_execution_types::ExchangeInputOrder;
+use novarocks_local_program::SlotId;
 
 fn int32_chunk(values: Vec<i32>) -> Chunk {
     let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
@@ -45,7 +45,7 @@ fn int32_chunk(values: Vec<i32>) -> Chunk {
     crate::exec::chunk::typed_fixture::chunk(
         batch,
         &[SlotId::new(1)],
-        &[novarocks_type_contract::FunctionValueType::new(
+        &[novarocks_scalar_types::FunctionValueType::new(
             DataType::Int32,
             false,
         )],
@@ -57,7 +57,7 @@ fn int32_wire_layout() -> novarocks_local_program::StaticLayout {
     crate::exec::chunk::typed_fixture::layout(
         schema,
         &[SlotId::new(1)],
-        &[novarocks_type_contract::FunctionValueType::new(
+        &[novarocks_scalar_types::FunctionValueType::new(
             DataType::Int32,
             false,
         )],
@@ -103,7 +103,7 @@ fn register_int32_receiver_with_order(
             binding.key,
             streams,
             fixture.state(key.task_key).error_state().clone(),
-            novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
+            novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES as u64,
             None,
             order,
         )
@@ -347,7 +347,7 @@ fn assert_input_consumed(fixture: &Fixture, binding: &ExchangeBinding, sources: 
     assert_eq!(facts.len(), sources.len());
     assert!(facts.iter().all(|fact| matches!(
         fact.disposition,
-        novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+        novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
     )));
 }
 
@@ -710,7 +710,7 @@ fn original_task_failure_wakes_a_parked_source_without_input_or_idle_deadline() 
             .iter()
             .all(|fact| !matches!(
                 fact.disposition,
-                novarocks_execution_contract::ExchangeCloseDisposition::Consumed { .. }
+                novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
             ))
     );
     binding
@@ -1124,9 +1124,9 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         .unwrap();
     assert_eq!(
         facts,
-        [novarocks_execution_contract::ExchangeStreamClose {
+        [novarocks_execution_types::ExchangeStreamClose {
             stream,
-            disposition: novarocks_execution_contract::ExchangeCloseDisposition::Consumed {
+            disposition: novarocks_execution_types::ExchangeCloseDisposition::Consumed {
                 final_sequence: ExchangeUnitSequence::try_new(4).unwrap(),
             },
         }]

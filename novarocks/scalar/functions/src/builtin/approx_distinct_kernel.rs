@@ -37,8 +37,8 @@ use arrow_array::{
 };
 use arrow_schema::DataType;
 use hash::HashProfile;
-use novarocks_constant_contract::ConstantError;
-use novarocks_type_contract::{
+use novarocks_constant_types::ConstantError;
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use sketch::Sketch;

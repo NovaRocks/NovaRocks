@@ -22,8 +22,8 @@ use crate::analyze_error::AnalyzeErrorKind;
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
 use crate::compiler::SqlCompileControl;
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 use novarocks_sql_parser::{Span, ast, build};
-use novarocks_type_contract::{FunctionValueType, OperatorFunction};
 
 struct NoTables;
 impl PlannerTableProvider for NoTables {
@@ -305,7 +305,7 @@ fn admitted_predicates_keep_original_child_bindings_and_three_valued_declaration
     assert!(matches!(
         typed.kind,
         ExprKind::FunctionCall { binding, args, .. }
-            if binding.function_id == novarocks_type_contract::OperatorFunction::Like.function_id()
+            if binding.function_id == novarocks_scalar_types::OperatorFunction::Like.function_id()
                 && args.len() == 2
     ));
 }

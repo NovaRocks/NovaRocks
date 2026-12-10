@@ -23,6 +23,7 @@
 //! physical planner tree to Core: callers retain only an opaque scan program
 //! until a SQL-owned terminal-planning entry consumes it.
 
+use crate::column_value_type::ColumnValueType;
 use std::collections::HashMap;
 
 use arrow::datatypes::SchemaRef;
@@ -34,11 +35,11 @@ use crate::column_id::ColumnRefFactory;
 use crate::planner::payload::PlanScanNode;
 pub use crate::planner::payload::SqlScanOccurrence;
 
-fn column_defs(input_schema: &SchemaRef) -> Vec<novarocks_types::schema::ColumnDef> {
+fn column_defs(input_schema: &SchemaRef) -> Vec<novarocks_catalog_types::schema::ColumnDef> {
     input_schema
         .fields()
         .iter()
-        .map(|field| novarocks_types::schema::ColumnDef {
+        .map(|field| novarocks_catalog_types::schema::ColumnDef {
             name: field.name().to_string(),
             data_type: field.data_type().clone(),
             nullable: field.is_nullable(),
@@ -197,7 +198,7 @@ pub fn pinned_version_resolved_analyzer_table(
 /// schema as any synthetic source; the file set itself never enters SQL.
 pub fn pinned_file_set_resolved_analyzer_table(
     identity: &FrozenConnectorScanIdentity,
-    columns: Vec<novarocks_types::schema::ColumnDef>,
+    columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     binding: SqlTableBindingId,
 ) -> ResolvedAnalyzerTable {
     synthetic_resolved_analyzer_table_from_columns(
@@ -220,7 +221,7 @@ fn synthetic_resolved_analyzer_table(
 
 fn synthetic_resolved_analyzer_table_from_columns(
     identity: &FrozenConnectorScanIdentity,
-    columns: Vec<novarocks_types::schema::ColumnDef>,
+    columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     binding: SqlTableBindingId,
     kind: crate::planner::table::SqlScanKind,
 ) -> ResolvedAnalyzerTable {
@@ -290,7 +291,7 @@ pub fn build_frozen_connector_scan_plan(
 /// a pinned file set.  The physical tree stays opaque outside SQL.
 pub fn build_pinned_file_set_scan_plan(
     identity: &FrozenConnectorScanIdentity,
-    input_columns: &[novarocks_types::schema::ColumnDef],
+    input_columns: &[novarocks_catalog_types::schema::ColumnDef],
     binding: SqlTableBindingId,
 ) -> Result<FrozenConnectorScanPlan, String> {
     build_synthetic_scan_plan_from_columns(
@@ -312,7 +313,7 @@ fn build_synthetic_scan_plan(
         .fields()
         .iter()
         .map(|field| {
-            let value_type = novarocks_type_contract::FunctionValueType::new(
+            let value_type = novarocks_scalar_types::FunctionValueType::new(
                 field.data_type().clone(),
                 field.is_nullable(),
             );
@@ -335,7 +336,7 @@ fn build_synthetic_scan_plan(
 
 fn build_synthetic_scan_plan_from_columns(
     identity: &FrozenConnectorScanIdentity,
-    input_columns: &[novarocks_types::schema::ColumnDef],
+    input_columns: &[novarocks_catalog_types::schema::ColumnDef],
     binding: SqlTableBindingId,
     kind: crate::planner::table::SqlScanKind,
 ) -> Result<FrozenConnectorScanPlan, String> {
@@ -363,7 +364,7 @@ fn build_synthetic_scan_plan_from_columns(
 
 fn finish_synthetic_scan_plan(
     identity: &FrozenConnectorScanIdentity,
-    columns: Vec<novarocks_types::schema::ColumnDef>,
+    columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     output_columns: Vec<OutputColumn>,
     binding: SqlTableBindingId,
     kind: crate::planner::table::SqlScanKind,

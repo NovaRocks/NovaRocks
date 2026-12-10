@@ -18,16 +18,15 @@
 //! Pure Participation owner decisions after an admitted M returns without invoking
 //! materialization I/O. Host exit itself remains an explicit world fact.
 
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     AdmissionTicketId, ContentFingerprint, CredentialDomainId, CredentialEpoch, LeaseValidFor,
     OperationOutcome, ParticipationRef, ParticipationState, TaskOperationId,
 };
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
     creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, PayloadId, RequestReplyTag},

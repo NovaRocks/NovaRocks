@@ -26,7 +26,7 @@ use super::{
 use crate::ipc_flat_stream_v2::resource_work::ResourceWork;
 use crate::physical_type_v2::TypeCodecError;
 use arrow::datatypes::DataType;
-use novarocks_type_contract::NR_LOGICAL_TYPE_KEY;
+use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
 
 fn invalid() -> FlatPoolResourceError {
     TypeCodecError::InvalidShape("flat reader cumulative work is not representable").into()

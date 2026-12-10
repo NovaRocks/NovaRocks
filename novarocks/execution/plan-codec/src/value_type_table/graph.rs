@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::{ExecutionValueTypeError, MAX_VALUE_TYPE_DEPTH};
+use novarocks_scalar_types::{ExecutionValueTypeError, MAX_VALUE_TYPE_DEPTH};
 
 use super::{
     Failure, LogicalTypeTableLimits,

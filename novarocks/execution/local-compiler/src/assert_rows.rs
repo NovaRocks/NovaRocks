@@ -19,14 +19,14 @@
 //! Keys are supplied by the sole channel author, after complete source proof.
 
 use crate::lowering::FragmentCompileError;
+use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     AssertRowsMode, ProgramNodeId, ProgramNodeKind, RowAssertion, StaticLayout,
 };
 use novarocks_physical_plan::{NodeKind, PhysicalNode, RowCountAssertion, RowCountAssertionSpec};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::{alloc::Layout, sync::Arc};
 
 pub(crate) fn lower_assert_rows(

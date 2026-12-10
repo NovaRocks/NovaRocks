@@ -32,8 +32,8 @@ use crate::{
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, AttemptRequestToken, MonotonicInstant,
 };
-use novarocks_execution_contract::{FinalTaskInfoKey, TaskConvergenceReceipt, TaskIdentity};
-use novarocks_types::TaskId;
+use novarocks_execution_types::TaskId;
+use novarocks_execution_types::{FinalTaskInfoKey, TaskConvergenceReceipt, TaskIdentity};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Debug)]
@@ -568,11 +568,11 @@ mod tests {
         capacity::QueueStage, config::DispatchLane, failure::HostFailureRef,
         publication::SplitDiagnosticObservation, start::PayloadRef,
     };
-    use novarocks_execution_contract::{
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::{
         OperationOutcome, ParticipationRef, TaskConvergenceVersion, TaskExecutionCounters,
         root_result::RootResultEnd,
     };
-    use novarocks_types::WorkerProcessId;
     use std::{num::NonZeroU64, time::Duration};
     struct Turn(usize);
     impl StepContext for Turn {
@@ -970,7 +970,7 @@ mod tests {
             .map(|(index, task)| {
                 TaskIdentity::new(
                     task.query_execution_id(),
-                    novarocks_types::StageId::new(2 - index as u32).unwrap(),
+                    novarocks_execution_types::StageId::new(2 - index as u32).unwrap(),
                     task.task_id(),
                     task.worker_process_id(),
                 )

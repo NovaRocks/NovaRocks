@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 
 use arrow::datatypes::DataType;
-use novarocks_constant_contract::{ConstantPools, ConstantValidation};
+use novarocks_constant_types::{ConstantPools, ConstantValidation};
 use novarocks_expression::{
     CallAuthorInputs, EvaluationEnvironment, author_call_controls, author_unit_calls,
     testkit::{ClaimAuthor, HarnessControl, add_call, register_call_requests},
@@ -29,13 +29,13 @@ use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
 };
 use novarocks_functions::FunctionArgument;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, SemanticParameters,
 };
 
-const POLICY: ConstantValidation = novarocks_constant_contract::ConstantValidation::bounded(
-    novarocks_constant_contract::ConstantPolicy {
+const POLICY: ConstantValidation = novarocks_constant_types::ConstantValidation::bounded(
+    novarocks_constant_types::ConstantPolicy {
         max_rows: 16,
         max_array_nodes: 128,
         max_logical_elements: 1024,
@@ -284,7 +284,7 @@ impl AuthorFixture {
         &self,
         unit: &novarocks_expression_types::SealedUnit,
         parameters: &SemanticParameters,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<novarocks_expression::UnitCallAuthorship, novarocks_expression::CallAuthorError>
     {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
@@ -304,7 +304,7 @@ impl AuthorFixture {
 #[test]
 fn shared_if_authors_exact_guarded_claims_for_value_and_truth_demands() {
     use arrow::array::BooleanArray;
-    use novarocks_type_contract::{CallProofScope, ExpressionEffects, GuardKind, RegionGuard};
+    use novarocks_scalar_types::{CallProofScope, ExpressionEffects, GuardKind, RegionGuard};
     use std::sync::Arc;
 
     let mut fixture = AuthorFixture::new();
@@ -316,9 +316,9 @@ fn shared_if_authors_exact_guarded_claims_for_value_and_truth_demands() {
     fixture.root(root, EvaluationDemand::Value);
     let sealed = fixture.seal();
     let parameters = SemanticParameters::try_new([(
-        novarocks_type_contract::SemanticParameterId::new(91),
-        novarocks_type_contract::SemanticParameterValue::TimeZone(
-            novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+        novarocks_scalar_types::SemanticParameterId::new(91),
+        novarocks_scalar_types::SemanticParameterValue::TimeZone(
+            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
         ),
     )])
     .unwrap();
@@ -373,7 +373,7 @@ fn shared_if_authors_exact_guarded_claims_for_value_and_truth_demands() {
 #[test]
 fn guarded_parents_preserve_shared_definition_state_and_frozen_decimal_policies() {
     use arrow::array::Decimal128Array;
-    use novarocks_type_contract::{FunctionIntrinsicRowError, FunctionVolatility};
+    use novarocks_scalar_types::{FunctionIntrinsicRowError, FunctionVolatility};
     use std::sync::Arc;
 
     let mut fixture = AuthorFixture::new();
@@ -450,18 +450,18 @@ fn guarded_parents_preserve_shared_definition_state_and_frozen_decimal_policies(
 #[derive(Default)]
 struct RecordingAuthorControl {
     trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
-    stop: Option<(usize, novarocks_type_contract::CompileControlError)>,
+    stop: Option<(usize, novarocks_scalar_types::CompileControlError)>,
 }
 
-impl novarocks_type_contract::PureCompileControl for RecordingAuthorControl {
+impl novarocks_scalar_types::PureCompileControl for RecordingAuthorControl {
     fn checkpoint(
         &self,
         phase: CompilePhase,
         units: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         let mut trace = self.trace.lock().unwrap();
         let position = trace.len();
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         trace.push((phase, units));
         if let Some((stop, cause)) = &self.stop {
             assert!(position <= *stop, "callback after the original refusal");
@@ -477,7 +477,7 @@ impl novarocks_type_contract::PureCompileControl for RecordingAuthorControl {
 fn call_author_preserves_first_control_and_actual_wide_edge_order() {
     use arrow::array::{BooleanArray, StringArray};
     use novarocks_expression::CallAuthorError;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, ExpressionEffects, MAX_UNOBSERVED_COMPILE_WORK,
     };
     use std::sync::Arc;
@@ -568,7 +568,7 @@ fn primitive_cast_summaries_preserve_null_and_error_semantics_and_typed_refusals
     };
     use novarocks_expression::{CallAuthorError, CapabilityRefusal};
     use novarocks_functions::CastPrepareError;
-    use novarocks_type_contract::{ExpressionEffects, TrinoCastMode};
+    use novarocks_scalar_types::{ExpressionEffects, TrinoCastMode};
     use std::sync::Arc;
 
     let mut fixture = AuthorFixture::new();
@@ -655,7 +655,7 @@ fn primitive_cast_summaries_preserve_null_and_error_semantics_and_typed_refusals
 #[test]
 fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
     use novarocks_expression::testkit::expression_text::{TextContext, type_expression_text};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, FunctionIntrinsicRowError, GuardKind, RegionGuard,
     };
 
@@ -717,8 +717,8 @@ fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
 #[test]
 fn case_inside_boolean_guard_keeps_inactive_error_and_random_state_summaries() {
     use arrow::array::{BooleanArray, Decimal128Array, Float64Array};
-    use novarocks_type_contract::OperatorFunction;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::OperatorFunction;
+    use novarocks_scalar_types::{
         FunctionIntrinsicRowError, FunctionVolatility, GuardKind, RegionGuard,
     };
     use std::sync::Arc;

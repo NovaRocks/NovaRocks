@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use novarocks_types::RpcEndpoint;
+use novarocks_cluster_types::RpcEndpoint;
 
 use crate::WorkerDataRuntime;
 

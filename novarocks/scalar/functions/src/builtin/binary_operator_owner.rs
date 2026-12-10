@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, AssignmentCommonTypeError, CallEffects, CallProofScope, CompileCheckpoints,
     CompilePhase, DecimalOverflowPolicy, FunctionEffectDeclaration, FunctionInstanceState,
     FunctionNullBehavior, ObservableEffects, OperatorFunction, PureCompileControl,
@@ -382,7 +382,7 @@ impl BinaryOperatorOwner {
         work.step()?;
         Ok(FunctionBindingSelection {
             overload: overload.clone(),
-            argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+            argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
                 Box::new(types.arguments.map(FunctionArgumentType::Value)),
             ),
             result_type: FunctionResultType::Scalar(types.result),
@@ -470,7 +470,7 @@ impl BinaryOperatorOwner {
             .map_err(compile_failure)?;
         if contract.function_id() != input.function_id
             || !std::ptr::eq(contract.selected(), input.selected)
-            || novarocks_type_contract::CallEffectContext::from(contract.context()) != input.context
+            || novarocks_scalar_types::CallEffectContext::from(contract.context()) != input.context
             || contract.decimal_overflow_policy() != input.decimal_overflow_policy
             || contract.effects()
                 != &self.effects(input, control).map_err(|error| match error {

@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 use super::*;
+use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_memory::{AuthorityConfig, CapacityError};
-use novarocks_types::{QueryId, identity::AttemptId};
 
 fn authority(max_accounts: u32) -> Arc<MemoryAuthority> {
     let mut cfg = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);

@@ -3619,7 +3619,7 @@ async fn async_keyed_failure_preserves_the_original_shared_cause_and_fact() {
     let id = ManagementObservationRequestId::from_bytes([104; 16]);
     let pending = state.begin_current_observation(id).unwrap();
     let error = ConnectorError::compile_interruption(
-        novarocks_type_contract::CompileControlError::Cancelled,
+        novarocks_scalar_types::CompileControlError::Cancelled,
     );
     let original = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<SharedFailureCause>())

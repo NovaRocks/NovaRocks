@@ -15,16 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_contract::task_execution::operation::QuiesceParticipationReceipt;
-use novarocks_execution_contract::task_execution::participation_convergence::{
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::operation::QuiesceParticipationReceipt;
+use novarocks_execution_types::task_execution::participation_convergence::{
     ParticipationConvergenceReceipt, ParticipationConvergenceState, ParticipationConvergenceVersion,
 };
-use novarocks_execution_contract::task_execution::task_convergence::{
+use novarocks_execution_types::task_execution::task_convergence::{
     TaskConvergenceReceipt, TaskConvergenceVersion,
 };
-use novarocks_execution_contract::task_execution::transition::ParticipationState;
-use novarocks_execution_contract::{
+use novarocks_execution_types::task_execution::transition::ParticipationState;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     FinalTaskInfo, OperatorCounter, OperatorStatistics, SafeDetail, TaskExecutionCounters,
     TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
@@ -37,9 +39,6 @@ use novarocks_task_codec::operation::{
     encode_revision_status_subscription,
 };
 use novarocks_task_codec::status::{decode_final_task_info, encode_final_task_info};
-use novarocks_types::identity::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
 use prost::Message;
 use std::num::NonZeroU64;
 
@@ -165,7 +164,7 @@ fn covered_frame_roundtrip_and_nonzero_rejections() {
             fact: CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 task,
                 TaskConvergenceVersion::FIRST,
-                novarocks_execution_contract::TaskExecutionCounters::default(),
+                novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             source_revision: Some(2),
         },

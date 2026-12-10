@@ -416,8 +416,8 @@ fn write_namespace_near_over_requests_work_and_all_control_prefixes() {
 
 #[test]
 fn input_derived_namespace_materializes_records_past_old_volume_limits() {
-    use novarocks_constant_contract::ConstantValidation;
-    use novarocks_type_contract::{
+    use novarocks_constant_types::ConstantValidation;
+    use novarocks_scalar_types::{
         ValueSchemaCreation, ValueTypeStorageLifetime,
         owned_resources::metadata_materialization::MaterializedFieldNamespace,
     };
@@ -542,7 +542,7 @@ fn input_derived_namespace_materializes_records_past_old_volume_limits() {
 
 #[test]
 fn input_derived_namespace_writer_preserves_first_stream_layout_refusal() {
-    use novarocks_constant_contract::ConstantValidation;
+    use novarocks_constant_types::ConstantValidation;
 
     let control = Control::good(CompilePhase::Encode);
     let array = BinaryArray::from(vec![Some(&vec![5; 1024 * 1024][..])]);
@@ -590,7 +590,7 @@ fn input_derived_namespace_writer_preserves_first_stream_layout_refusal() {
 
 #[test]
 fn input_derived_namespace_factory_retains_only_live_array_aliases() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
         ValueTypeStorageHold, ValueTypeStorageLifetime,
         owned_resources::{

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageHold,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};

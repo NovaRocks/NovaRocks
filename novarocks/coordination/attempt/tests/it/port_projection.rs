@@ -25,17 +25,16 @@ use novarocks_attempt::{
         replacement_refusal,
     },
 };
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, IdSeed, OperationIds, QueryFailureReason,
     TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{
     OperationKind, OperationOutcome, ParticipationRef, SafeDetail, TaskIdentity, TaskOperationId,
     failure::{FailureClass, FailureProjection},
     operation::OperationResult,
-};
-use novarocks_types::{
-    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use std::num::NonZeroU64;
 

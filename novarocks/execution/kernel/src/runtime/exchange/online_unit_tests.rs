@@ -182,8 +182,8 @@ fn independent_units_let_a_binary_value_slice_outlive_transport_and_decoding() {
 #[test]
 fn wire_prepayment_refuses_atomically_and_cannot_cover_a_different_extent() {
     use crate::runtime::query_memory::QueryMemoryBinding;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
     use std::num::NonZeroU64;
 
     let mut config = AuthorityConfig::new(65_536, 65_536, 0);

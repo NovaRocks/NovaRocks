@@ -22,7 +22,7 @@ use arrow_schema::DataType;
 
 fn stream(key_type: DataType, conditional: bool) -> Result<StaticSinkProgram, StaticSinkError> {
     use novarocks_expression_types::ValueId;
-    use novarocks_type_contract::{EvaluationDemand, FunctionValueType};
+    use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
     let mut fields = vec![arrow_schema::Field::new("key", key_type.clone(), false)];
     let mut values = vec![(ValueId::new(1), FunctionValueType::new(key_type, false))];
     let mut roots = vec![(0, EvaluationDemand::Value)];
@@ -62,7 +62,7 @@ fn stream(key_type: DataType, conditional: bool) -> Result<StaticSinkProgram, St
         vec![SlotId::new(1)],
         StaticStreamContract {
             role: ProgramOutputRole::Relational,
-            delivery: novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
             routing,
         },
     )

@@ -156,7 +156,7 @@ pub(super) fn rebuild_lambda_body_output<'a>(
     allocator: &Arc<dyn novarocks_functions::AggregateStateAllocator>,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
-    if novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+    if novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
         output.values().data_type(),
         result.data_type(),
         || work.step(),
@@ -257,7 +257,7 @@ pub(super) fn project(
             "canonical constant view changed original pool shape",
         ));
     }
-    if !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
+    if !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
         values.data_type(),
         result.data_type(),
         || work.step(),

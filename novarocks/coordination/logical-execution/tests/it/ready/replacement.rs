@@ -21,7 +21,7 @@ use novarocks_coordination_types::{
     AttemptIssueSettlement, AttemptRootFailure, AttemptRootProjection, ExecutionFailure,
     ExecutionFailureInput, QueryFailureReason, SelectedTaskTermination,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
 };
 use std::num::NonZeroU64;

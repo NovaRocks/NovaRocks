@@ -69,11 +69,11 @@ impl SqlMode {
         self.consumed_bits & ERROR_IF_OVERFLOW != 0
     }
 
-    pub const fn decimal_overflow_policy(&self) -> novarocks_type_contract::DecimalOverflowPolicy {
+    pub const fn decimal_overflow_policy(&self) -> novarocks_scalar_types::DecimalOverflowPolicy {
         if self.error_if_overflow() {
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError
         } else {
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull
         }
     }
 
@@ -145,7 +145,7 @@ pub struct SqlSemanticSettings {
     sql_mode: SqlMode,
     recursive_cte_max_depth: Option<i32>,
     // Statement environment.
-    statement_time: Option<novarocks_type_contract::StatementTimeEnvironment>,
+    statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
     statement_session: Option<Arc<StatementSessionEnvironment>>,
 }
 
@@ -187,15 +187,13 @@ impl SqlSemanticSettings {
         self
     }
 
-    pub const fn statement_time(
-        &self,
-    ) -> Option<novarocks_type_contract::StatementTimeEnvironment> {
+    pub const fn statement_time(&self) -> Option<novarocks_scalar_types::StatementTimeEnvironment> {
         self.statement_time
     }
 
     pub fn with_statement_time(
         mut self,
-        value: novarocks_type_contract::StatementTimeEnvironment,
+        value: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Self {
         self.statement_time = Some(value);
         self
@@ -434,7 +432,7 @@ mod tests {
 
     #[test]
     fn mv_default_computation_preserves_admitted_statement_environment() {
-        use novarocks_type_contract::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
+        use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 
         let session = StatementSessionEnvironment::new(
             Arc::from("mv-reader"),
@@ -475,7 +473,7 @@ mod tests {
 
     #[test]
     fn overflow_error_policy_ignores_retired_session_token() {
-        use novarocks_type_contract::DecimalOverflowPolicy;
+        use novarocks_scalar_types::DecimalOverflowPolicy;
         let report = SqlMode::from_assignment("ERROR_IF_OVERFLOW");
         assert!(report.error_if_overflow());
         assert_eq!(

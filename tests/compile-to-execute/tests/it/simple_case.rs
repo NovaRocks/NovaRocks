@@ -25,9 +25,9 @@ use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection,
 };
+use novarocks_scalar_types::ControlShape;
 use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source_with_single_field};
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_nullable_source;
-use novarocks_type_contract::ControlShape;
 use std::sync::Arc;
 use std::time::Duration;
 

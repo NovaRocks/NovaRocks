@@ -36,11 +36,11 @@
 
 use std::collections::HashSet;
 
+use novarocks_catalog_types::naming::TableIdentity;
 #[cfg(test)]
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_spi::connector::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
-use novarocks_types::naming::TableIdentity;
 
 /// One persisted D relation occurrence and the exact provider facts captured
 /// for it at refresh entry.

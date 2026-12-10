@@ -18,17 +18,17 @@
 //! Exact branch-local stream projection through compiled input-reading units.
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
+use novarocks_local_program::SlotId;
 use novarocks_local_program::*;
 use novarocks_physical_plan::{
     CteDeliveryMode, CteRootOccurrences, DeliveryRequirement, Distribution, EdgeId, EdgeKind,
     EdgePartitioning, ExchangePayloadContract, FragmentOutputPort, FragmentPackage, FragmentSink,
     OutboundFragmentCut, ValueId,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     BucketLayoutAlgorithm, CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand,
     PartitionHashAlgorithm, PureCompileControl,
 };
-use novarocks_types::SlotId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -114,7 +114,7 @@ pub(crate) fn admit_multicast_cut(
 pub(crate) fn plan_multicast_output<'a, H>(
     package: &'a FragmentPackage,
     edges: &[EdgeId],
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<MulticastOutput<'a>, crate::FragmentCreationError<H>> {
     use crate::creation::{before_tree_insert, before_vec_push, borrow_scope, reserve_vec};
@@ -231,7 +231,7 @@ pub(crate) fn plan_multicast_output<'a, H>(
                     .len()
                     .checked_add(result.alias_sources.len())
                     .ok_or(CompileControlError::ResourceExhausted)?;
-                if alias_ordinal >= novarocks_type_contract::MAX_CONTROL_DEFINITIONS {
+                if alias_ordinal >= novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
                     return Err(CompileControlError::ResourceExhausted.into());
                 }
                 before_vec_push(&result.alias_sources, borrow_scope(&mut temporary), work)?;
@@ -295,7 +295,7 @@ pub(crate) fn plan_multicast_output<'a, H>(
 )]
 pub(crate) fn lower_stream_sink_with_creation<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &FragmentPackage,
     cut: &OutboundFragmentCut,
@@ -303,10 +303,10 @@ pub(crate) fn lower_stream_sink_with_creation<
     root_layout: &StaticLayout,
     expressions: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
 ) -> Result<LoweredStreamSink, crate::FragmentCreationError<H>> {
     lower_selected(
@@ -330,7 +330,7 @@ pub(crate) fn lower_stream_sink_with_creation<
 )]
 pub(crate) fn lower_multicast_sink_with_creation<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &FragmentPackage,
     multicast: &MulticastOutput<'_>,
@@ -338,10 +338,10 @@ pub(crate) fn lower_multicast_sink_with_creation<
     root_layout: &StaticLayout,
     expressions: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
 ) -> Result<LoweredStreamSink, crate::FragmentCreationError<H>> {
     lower_selected(
@@ -364,18 +364,18 @@ pub(crate) fn lower_multicast_sink_with_creation<
 )]
 pub(crate) fn lower_router_sink_with_creation<
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     package: &FragmentPackage,
     root: ProgramNodeId,
     root_layout: &StaticLayout,
     expressions: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     aliases: &BTreeMap<EdgeId, Arc<[SlotId]>>,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
 ) -> Result<LoweredStreamSink, crate::FragmentCreationError<H>> {
     lower_selected(
@@ -396,17 +396,17 @@ pub(crate) fn lower_router_sink_with_creation<
     clippy::too_many_arguments,
     reason = "Sink routes, immutable expression facts and original creator ports retain separate responsibilities"
 )]
-fn lower_selected<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn lower_selected<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     selection: OutputSelection<'_>,
     root: ProgramNodeId,
     root_layout: &StaticLayout,
     expressions: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
 ) -> Result<LoweredStreamSink, crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
@@ -429,17 +429,17 @@ fn lower_selected<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
     clippy::too_many_arguments,
     reason = "Sink routes, immutable expression facts and original creator ports retain separate responsibilities"
 )]
-fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
+fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
     selection: OutputSelection<'_>,
     _root: ProgramNodeId,
     root_layout: &StaticLayout,
     expressions: &mut crate::expressions::LoweredExpressions,
     functions: &novarocks_functions::PureEngineFunctionCatalog,
-    policy: novarocks_constant_contract::ConstantValidation,
+    policy: novarocks_constant_types::ConstantValidation,
     work: &mut CompileCheckpoints<'_>,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
-    mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
+    mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
 ) -> Result<LoweredStreamSink, crate::FragmentCreationError<H>> {
     let fragment = package.fragment();
@@ -936,10 +936,10 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
 
 fn retain_static_slice<T: Copy, H>(
     values: &[T],
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Arc<[T]>, crate::FragmentCreationError<H>> {
-    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
     let payload = std::alloc::Layout::array::<T>(values.len())
         .map_err(|_| LayoutResourceError::Arithmetic)?;
     crate::creation::request(arc_layout(payload)?, creation, work)?;
@@ -1018,7 +1018,7 @@ pub(crate) fn lower_summary_outputs_with_creation<H>(
     local_ids: &BTreeMap<novarocks_physical_plan::NodeId, ProgramNodeId>,
     first_branch: usize,
     control: &dyn PureCompileControl,
-    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(Vec<StaticSummaryBranch>, Vec<BindingRequirement>), crate::FragmentCreationError<H>> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = (|| {

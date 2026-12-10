@@ -25,7 +25,7 @@ use crate::task_execution::host::transport::{
     OriginalSendHandoff, OriginalSendHandoffFixture, OriginalSendTarget,
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OriginalEstablishFixtureRefusal {
@@ -36,7 +36,7 @@ pub(crate) enum OriginalEstablishFixtureRefusal {
 
 #[derive(Default)]
 pub(crate) struct OriginalInstallProbe {
-    isolation_finished: Mutex<Vec<novarocks_types::QueryExecutionId>>,
+    isolation_finished: Mutex<Vec<novarocks_execution_types::QueryExecutionId>>,
     rows: Mutex<Vec<Arc<OriginalInstallRow>>>,
     qualifications: Mutex<Vec<OriginalQualificationObservation>>,
     candidates: Mutex<Vec<Arc<OriginalCandidateObservation>>>,
@@ -53,7 +53,7 @@ pub(crate) struct OriginalInstallRow {
     changed: tokio::sync::Notify,
     pub(crate) admissions: Vec<(
         ParticipationRef,
-        novarocks_execution_contract::ParticipationAdmissionTicketReceipt,
+        novarocks_execution_types::ParticipationAdmissionTicketReceipt,
     )>,
     pub(crate) closed: Vec<ParticipationRef>,
     actual_exit: Mutex<Option<watch::Receiver<bool>>>,
@@ -238,7 +238,7 @@ impl OriginalInstallProbe {
 /// The SAME already-bound dormant manifest, observed before actual qualification
 /// IO. This pause does not authorize a ticket, activation or Source install.
 pub(crate) struct OriginalCandidateObservation {
-    pub(crate) execution: novarocks_types::QueryExecutionId,
+    pub(crate) execution: novarocks_execution_types::QueryExecutionId,
     pub(crate) root: TaskIdentity,
     pub(crate) tasks: Vec<TaskIdentity>,
     pub(crate) participations: Vec<ParticipationRef>,
@@ -299,10 +299,13 @@ impl OriginalInstallProbe {
 impl OriginalInstallProbe {
     // Observation only AFTER the SAME production owner's actual finish path.
     // No fake replacement owner is introduced to count a callback.
-    pub(super) fn observe_isolation_finish(&self, execution: novarocks_types::QueryExecutionId) {
+    pub(super) fn observe_isolation_finish(
+        &self,
+        execution: novarocks_execution_types::QueryExecutionId,
+    ) {
         self.isolation_finished.lock().unwrap().push(execution);
     }
-    pub(crate) fn isolation_finished(&self) -> Vec<novarocks_types::QueryExecutionId> {
+    pub(crate) fn isolation_finished(&self) -> Vec<novarocks_execution_types::QueryExecutionId> {
         self.isolation_finished.lock().unwrap().clone()
     }
 }

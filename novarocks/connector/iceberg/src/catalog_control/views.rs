@@ -18,8 +18,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_spi::connector::{ConnectorViewColumn, ConnectorViewDefinition};
-use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 #[cfg(test)]
 use crate::catalog::CatalogNamespaceName;
@@ -888,7 +888,7 @@ mod tests {
             default_namespace: "source_namespace".into(),
             columns: vec![novarocks_spi::connector::ConnectorViewColumn {
                 name: "a".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int32,
                     true,
                 ),
@@ -1519,7 +1519,7 @@ mod tests {
             );
             assert_eq!(
                 value.definition.columns[0].value_type,
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int32,
                     true
                 )
@@ -1788,8 +1788,8 @@ mod tests {
             )
             .unwrap(),
         );
-        let original_source = novarocks_type_contract::CompileControlError::from_domain(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::SourceModel,
+        let original_source = novarocks_scalar_types::CompileControlError::from_domain(
+            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel,
         );
         let original = ConnectorError::compile_interruption(original_source.clone());
         let expected_fact = original.failure_fact();
@@ -1803,7 +1803,7 @@ mod tests {
             .unwrap()
             .downcast_ref::<novarocks_failure_types::SharedFailureCause>()
             .unwrap()
-            .downcast_ref::<novarocks_type_contract::CompileControlError>();
+            .downcast_ref::<novarocks_scalar_types::CompileControlError>();
         assert_eq!(preserved, Some(&original_source));
         let mut work = async_listing::Work::new(provider.clone(), request.clone());
         work.receive(Err(actual.clone()));
@@ -1827,11 +1827,11 @@ mod declaration_tests {
     use super::*;
     use crate::rest_protocol::view_metadata::decode_test_metadata;
     use arrow::datatypes::{DataType, Field, TimeUnit};
-    use novarocks_spi::connector::ConnectorViewColumn;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueLogicalType,
         ValueTypeRef, ValueTypeStorageLifetime,
     };
+    use novarocks_spi::connector::ConnectorViewColumn;
 
     fn definition(value: FunctionValueType) -> ConnectorViewDefinition {
         let mut result = super::tests::novarocks_definition(
@@ -2089,7 +2089,7 @@ mod declaration_tests {
 
     #[test]
     fn standard_view_types_do_not_require_an_engine_or_private_type_summary() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
             ValueTypeStorageLifetime,
         };
@@ -2287,15 +2287,15 @@ mod declaration_tests {
         assert_eq!(first.definition.columns, second.definition.columns);
         let top = first.definition.columns[0].value_type.value_type();
         assert!(top.nullable());
-        let novarocks_type_contract::ValueKind::Struct(fields) = top.kind() else {
+        let novarocks_scalar_types::ValueKind::Struct(fields) = top.kind() else {
             panic!("struct")
         };
         assert!(fields.iter().all(|f| f.value_type().nullable()));
-        let novarocks_type_contract::ValueKind::List(item) = fields[0].value_type().kind() else {
+        let novarocks_scalar_types::ValueKind::List(item) = fields[0].value_type().kind() else {
             panic!("list")
         };
         assert!(item.nullable());
-        let novarocks_type_contract::ValueKind::Map { key, value } = fields[1].value_type().kind()
+        let novarocks_scalar_types::ValueKind::Map { key, value } = fields[1].value_type().kind()
         else {
             panic!("map")
         };
@@ -2390,7 +2390,7 @@ mod declaration_tests {
     #[test]
     fn original_schema_control_and_source_refusals_survive_without_reclassification() {
         use novarocks_connector_contract::PureProviderCompileError;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let raw = metadata(prepared(FunctionValueType::new(DataType::Int32, true)), 1);
@@ -2424,14 +2424,14 @@ mod declaration_tests {
     #[test]
     fn public_column_name_arc_refusal_keeps_the_original_source_cause() {
         use novarocks_connector_contract::PureProviderCompileError;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let name = "a".repeat(277);
         let mut value = metadata_json(prepared(FunctionValueType::new(DataType::Int32, true)), 1);
         value["schemas"][0]["fields"][0]["name"] = name.clone().into();
         let raw: ViewMetadata = decode_test_metadata(value);
-        let requested = novarocks_type_contract::owned_resources::layout::arc_layout(
+        let requested = novarocks_scalar_types::owned_resources::layout::arc_layout(
             std::alloc::Layout::array::<u8>(name.len()).unwrap(),
         )
         .unwrap();
@@ -2461,7 +2461,7 @@ mod declaration_tests {
     #[test]
     fn declaration_identity_observer_preserves_the_original_source_and_stops_before_later_bytes() {
         use novarocks_connector_contract::PureProviderCompileError;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let raw = metadata(prepared(FunctionValueType::new(DataType::Int32, true)), 1);

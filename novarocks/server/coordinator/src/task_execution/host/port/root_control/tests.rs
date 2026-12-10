@@ -174,10 +174,10 @@ fn two_root_kinds_cannot_share_a_token_or_target_a_foreign_root() {
         Err(PortControlError::ConflictingRootToken)
     ));
     let foreign = RootControlCommand {
-        root: novarocks_execution_contract::TaskIdentity::new(
+        root: novarocks_execution_types::TaskIdentity::new(
             f.root.query_execution_id(),
             f.root.stage_id(),
-            novarocks_types::TaskId::new(99).unwrap(),
+            novarocks_execution_types::TaskId::new(99).unwrap(),
             f.root.worker_process_id(),
         ),
         ..command(&f, 9, RootControlKind::Terminal)

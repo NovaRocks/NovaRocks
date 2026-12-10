@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, ScopedWorkRef},
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_contract::{AbortParticipation, ParticipationRef};
+use novarocks_execution_types::{AbortParticipation, ParticipationRef};
 use std::{
     collections::BTreeSet,
     future::Future,

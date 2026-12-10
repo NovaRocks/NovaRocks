@@ -17,7 +17,7 @@
 
 use std::{alloc::Layout, cmp::Ordering, sync::Arc};
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError,
     owned_resources::{copy, layout, vec as owned_vec},
 };
@@ -239,8 +239,8 @@ pub(crate) fn find<T>(
 /// A compile-time choice for the existing unscoped adapter. This uninhabited
 /// type cannot supply an owner, scope, request callback or successful grant.
 pub(crate) enum NoFactory {}
-impl<H> novarocks_type_contract::ValueSchemaCreationScope<H> for NoFactory {
-    fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+impl<H> novarocks_scalar_types::ValueSchemaCreationScope<H> for NoFactory {
+    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         match *self {}
     }
     fn request_layout(&mut self, _: Layout) -> Result<(), H> {
@@ -250,7 +250,7 @@ impl<H> novarocks_type_contract::ValueSchemaCreationScope<H> for NoFactory {
         match *self {}
     }
 }
-impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
+impl<H> novarocks_scalar_types::ValueSchemaCreationFactory<H> for NoFactory {
     type Scope<'a> = NoFactory;
     fn begin_scope(&self) -> Result<Self::Scope<'_>, H> {
         match *self {}
@@ -258,7 +258,7 @@ impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
     fn begin_scope_observed<O>(
         &self,
         _: &mut dyn FnMut(Layout) -> Result<(), O>,
-    ) -> Result<Self::Scope<'_>, novarocks_type_contract::ValueSchemaScopeBeginFailure<O, H>> {
+    ) -> Result<Self::Scope<'_>, novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, H>> {
         match *self {}
     }
 }
@@ -268,15 +268,15 @@ impl<H> novarocks_type_contract::ValueSchemaCreationFactory<H> for NoFactory {
 /// borrowed throughout nested entity lifetimes.
 pub(crate) fn with_entity<H, F, T>(
     factory: Option<&F>,
-    original_storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+    original_storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
     context: &mut Context<'_, '_, H>,
     body: impl FnOnce(
-        novarocks_type_contract::ValueTypeStorageLifetime,
+        novarocks_scalar_types::ValueTypeStorageLifetime,
         &mut Context<'_, '_, H>,
     ) -> Result<T, Failure<H>>,
 ) -> Result<T, Failure<H>>
 where
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 {
     with_entity_core(factory, original_storage, context, false, body).map(|(value, _)| value)
 }
@@ -285,33 +285,33 @@ where
 /// payload contributions are published separately by their sole authors.
 pub(crate) fn with_entity_source_facts<H, F, T>(
     factory: Option<&F>,
-    original_storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+    original_storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
     context: &mut Context<'_, '_, H>,
     body: impl FnOnce(
-        novarocks_type_contract::ValueTypeStorageLifetime,
+        novarocks_scalar_types::ValueTypeStorageLifetime,
         &mut Context<'_, '_, H>,
     ) -> Result<T, Failure<H>>,
 ) -> Result<(T, usize), Failure<H>>
 where
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 {
     with_entity_core(factory, original_storage, context, true, body)
 }
 
 pub(crate) fn with_entity_core<H, F, T>(
     factory: Option<&F>,
-    original_storage: &novarocks_type_contract::ValueTypeStorageLifetime,
+    original_storage: &novarocks_scalar_types::ValueTypeStorageLifetime,
     context: &mut Context<'_, '_, H>,
     source_facts: bool,
     body: impl FnOnce(
-        novarocks_type_contract::ValueTypeStorageLifetime,
+        novarocks_scalar_types::ValueTypeStorageLifetime,
         &mut Context<'_, '_, H>,
     ) -> Result<T, Failure<H>>,
 ) -> Result<(T, usize), Failure<H>>
 where
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 {
-    use novarocks_type_contract::ValueSchemaCreationScope;
+    use novarocks_scalar_types::ValueSchemaCreationScope;
     match factory {
         Some(factory) => {
             let mut scope_bytes = 0usize;
@@ -328,10 +328,10 @@ where
                 factory
                     .begin_scope_observed(&mut observe)
                     .map_err(|error| match error {
-                        novarocks_type_contract::ValueSchemaScopeBeginFailure::Observer(error) => {
+                        novarocks_scalar_types::ValueSchemaScopeBeginFailure::Observer(error) => {
                             error
                         }
-                        novarocks_type_contract::ValueSchemaScopeBeginFailure::Creator(error) => {
+                        novarocks_scalar_types::ValueSchemaScopeBeginFailure::Creator(error) => {
                             Failure::Host(error)
                         }
                     })?

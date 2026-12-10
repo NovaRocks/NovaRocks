@@ -21,7 +21,7 @@ use novarocks_connector_contract::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, WriteTargetOrdinal,
 };
-use novarocks_type_contract::OrderedComparisonAlgorithm;
+use novarocks_scalar_types::OrderedComparisonAlgorithm;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum OwnerError {
@@ -196,7 +196,7 @@ fn all_sites(constants: &mut crate::tests::constant_fixture::ConstantFixture) ->
                 merge_state: Some(crate::AggregateMergeBinding {
                     state_interpretation: None,
                     state_argument_contract:
-                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
                     intermediate_type: ValueType::new(DataType::Binary, false),
                     state_format: AggregateStateFormatId::try_new("fixture/count/state-v1")
                         .unwrap(),
@@ -209,8 +209,8 @@ fn all_sites(constants: &mut crate::tests::constant_fixture::ConstantFixture) ->
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut calls = Vec::new();
     visit_relational_calls_observed::<FrozenCallError>(&fragment, &mut work, |site, binding, _| {
-        let context = novarocks_type_contract::RelationEffectContext::call(
-            novarocks_type_contract::RelationCallId::new(u32::try_from(calls.len()).unwrap()),
+        let context = novarocks_scalar_types::RelationEffectContext::call(
+            novarocks_scalar_types::RelationCallId::new(u32::try_from(calls.len()).unwrap()),
         );
         let writer = matches!(
             site,
@@ -220,12 +220,12 @@ fn all_sites(constants: &mut crate::tests::constant_fixture::ConstantFixture) ->
             site,
             context,
             materialized_writer_input: writer.then(|| {
-                novarocks_type_contract::RelationEffectContext::materialized_input(
+                novarocks_scalar_types::RelationEffectContext::materialized_input(
                     context.identity.call,
                 )
             }),
             effects: declared_effects(binding.kind(), CallProofScope::Relation(context.identity)),
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         });
         Ok(())
     })

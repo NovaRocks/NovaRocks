@@ -19,6 +19,8 @@
 //! Identity tests create no Work; statement tests use the SAME supervisor and
 //! original Root/FirstBind. Neither form is a production profile.
 
+use novarocks_cluster_types::CoordinatorProcessId;
+use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_query::{
     api::{LogicalExecutionBackendPort, QueryExecutionClient},
     coordination::{
@@ -26,7 +28,6 @@ use novarocks_query::{
         LogicalExecutionSupervisorShutdownError,
     },
 };
-use novarocks_types::identity::{CoordinatorProcessId, QueryProcessNamespace};
 use novarocks_workload_control::joint_admission::{
     JointAdmissionHandle, JointProgress, JointProgressDriver, ResponsibilityConfig,
 };

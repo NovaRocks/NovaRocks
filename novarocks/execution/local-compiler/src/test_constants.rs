@@ -19,7 +19,7 @@
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantValidation, ConstantValue, FunctionValueType};
 use novarocks_physical_plan::{ConstantPoolId, ConstantPools, ConstantReference};
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 struct Control;
 impl PureCompileControl for Control {

@@ -422,8 +422,8 @@ pub(crate) fn fixture_read_schema_for_table(table: &str) -> SchemaRef {
 /// The closed fixture provider publishes its own complete scalar declarations.
 fn fixture_read_value_types_for_table(
     table: &str,
-) -> Vec<novarocks_type_contract::FunctionValueType> {
-    use novarocks_type_contract::FunctionValueType;
+) -> Vec<novarocks_scalar_types::FunctionValueType> {
+    use novarocks_scalar_types::FunctionValueType;
     let declarations = if table == "mv_branch_target" {
         vec![
             (DataType::Int32, false),

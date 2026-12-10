@@ -26,7 +26,7 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptRootProjection, ExecutionFailureInput, MonotonicInstant,
     QueryExecutionError,
 };
-use novarocks_execution_contract::{ParticipationRef, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity, TaskOperationId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalPhase {

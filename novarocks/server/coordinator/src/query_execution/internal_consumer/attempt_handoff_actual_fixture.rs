@@ -31,12 +31,12 @@ use crate::query_execution::internal_consumer::profile::{
 };
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{ComputationReadyToken, ExecutionOutputObligation},
     coordination::LogicalExecutionSupervisor,
 };
-use novarocks_types::WorkerProcessId;
 use novarocks_workload_control::{
     BusinessPermit, ResultCapacityConfig, ResultCapacityHandle, ResultWindowClass,
     ResultWindowGrant, WorkClass, WorkRequest, WorkScope, WorkloadControl,

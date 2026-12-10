@@ -388,7 +388,7 @@ impl PreparedReadManifestList {
                 crate::manifest::target_query::descriptor_bytes(list.entries().iter())
                     .map_err(raw_read_failure)?
             };
-            let header = novarocks_type_contract::owned_resources::layout::arc_layout(
+            let header = novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<Self>(),
             )
             .map_err(|_| allocation_error())?
@@ -1001,7 +1001,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
             continue;
         }
         if governed_scan.is_some() && seen_manifests.len() == seen_manifests.capacity() {
-            use novarocks_type_contract::owned_resources::hashmap::fresh_table_layout;
+            use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
             let index_bytes = |slots| {
                 fresh_table_layout::<ManifestReferenceKey<'_>, ()>(slots)
                     .map(|facts| facts.request_bytes_upper_bound as u64)
@@ -1979,11 +1979,11 @@ mod tests {
     #[test]
     fn read_control_keeps_original_typed_fact_instead_of_semantic_text() {
         use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
+        use novarocks_scalar_types::CompileControlError;
         use novarocks_spi::connector::{
             ConnectorError, ConnectorErrorKind, ConnectorOperationControl,
             ConnectorScopedBeginCause,
         };
-        use novarocks_type_contract::CompileControlError;
         #[derive(Debug)]
         struct CallerData;
         impl std::fmt::Display for CallerData {

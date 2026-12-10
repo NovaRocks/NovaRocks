@@ -38,7 +38,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(history: Option<ClientQueryHistoryConfig>) -> Self {
-        let process = novarocks_types::CoordinatorProcessId::new_v7();
+        let process = novarocks_cluster_types::CoordinatorProcessId::new_v7();
         let memory = MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
         let history_account = memory
             .create_account(AccountKind::Service, ExternalRef::NONE)

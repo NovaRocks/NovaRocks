@@ -22,8 +22,8 @@ use crate::runtime::{
     task::{ExecutionFailure, ExecutionReason, ExecutionResult},
 };
 #[cfg(test)]
-use novarocks_execution_contract::{AbortCause, CancelReason};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{AbortCause, CancelReason};
+use novarocks_execution_types::{
     AcceptedTaskConclusion, TaskConclusion, TaskConclusionPort, TaskConclusionProposal,
     TaskFailurePhase, TaskIdentity, TerminationDetail,
 };
@@ -341,14 +341,13 @@ impl FailureProjection for TaskStopObservation {
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) mod test_support {
     use super::*;
+    use novarocks_cluster_types::WorkerProcessId;
     #[cfg(test)]
-    use novarocks_execution_contract::SettledContinuation;
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::SettledContinuation;
+    use novarocks_execution_types::{
         AcceptedConclusion, ConclusionDecision, TaskFailure, decide_conclusion,
     };
-    use novarocks_types::identity::{
-        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::{
         num::{NonZeroU16, NonZeroU64},
         sync::{
@@ -442,7 +441,7 @@ pub(crate) mod test_support {
             index: usize,
             started: bool,
         }
-        impl novarocks_execution_contract::CompletionWorkCapability for FixtureOriginal {
+        impl novarocks_execution_types::CompletionWorkCapability for FixtureOriginal {
             fn started(&mut self) {
                 self.pool.transition(
                     self.index,
@@ -505,7 +504,7 @@ pub(crate) mod test_support {
                 );
             }
         }
-        impl novarocks_execution_contract::SettlementCapability<ExecutionFailure> for FixturePermit {
+        impl novarocks_execution_types::SettlementCapability<ExecutionFailure> for FixturePermit {
             fn register(self: Box<Self>, continuation: SettledContinuation<ExecutionFailure>) {
                 let Self { pool, index, route } = *self;
                 route(Box::new(move |snapshot| {
@@ -536,8 +535,8 @@ pub(crate) mod test_support {
             pool: Arc<FixtureCompletionInventory>,
             index: usize,
             route: RegistrationRoute,
-        ) -> novarocks_execution_contract::SettlementPermit<ExecutionFailure> {
-            novarocks_execution_contract::SettlementPermit::from_admitted_reservation(
+        ) -> novarocks_execution_types::SettlementPermit<ExecutionFailure> {
+            novarocks_execution_types::SettlementPermit::from_admitted_reservation(
                 identity,
                 Box::new(FixturePermit { pool, index, route }),
             )
@@ -546,7 +545,7 @@ pub(crate) mod test_support {
             identity: TaskIdentity,
             pool: Arc<FixtureCompletionInventory>,
             route: RegistrationRoute,
-        ) -> novarocks_execution_contract::AdmittedWorkParts<ExecutionFailure> {
+        ) -> novarocks_execution_types::AdmittedWorkParts<ExecutionFailure> {
             pool.issue(&[0, 1, 2, 3]);
             let permit = fixture_permit(identity, pool.clone(), 3, route);
             let work = |index| {
@@ -554,14 +553,10 @@ pub(crate) mod test_support {
                     pool: pool.clone(),
                     index,
                     started: false,
-                })
-                    as Box<dyn novarocks_execution_contract::CompletionWorkCapability>
+                }) as Box<dyn novarocks_execution_types::CompletionWorkCapability>
             };
-            novarocks_execution_contract::AdmittedWorkParts::from_admitted_parts(
-                novarocks_execution_contract::AdmittedFinisher::from_admitted_parts(
-                    permit,
-                    work(0),
-                ),
+            novarocks_execution_types::AdmittedWorkParts::from_admitted_parts(
+                novarocks_execution_types::AdmittedFinisher::from_admitted_parts(permit, work(0)),
                 work(1),
                 work(2),
             )
@@ -630,7 +625,7 @@ pub(crate) mod test_support {
         #[cfg(test)]
         pub(crate) fn issue_fixture_completion_work(
             self: &Arc<Self>,
-        ) -> novarocks_execution_contract::AdmittedWorkParts<ExecutionFailure> {
+        ) -> novarocks_execution_types::AdmittedWorkParts<ExecutionFailure> {
             let owner = self.clone();
             fixture_completion_work(
                 self.identity,
@@ -641,7 +636,7 @@ pub(crate) mod test_support {
         #[cfg(test)]
         pub(crate) fn admit_barrier(
             self: &Arc<Self>,
-        ) -> novarocks_execution_contract::SettlementPermit<ExecutionFailure> {
+        ) -> novarocks_execution_types::SettlementPermit<ExecutionFailure> {
             let index = self
                 .completion_inventory
                 .take_observation()
@@ -715,7 +710,7 @@ pub(crate) mod test_support {
                 .as_ref()
                 .map(|snapshot| snapshot.neutral().conclusion());
             let decision = if let Some(evidence) = reported_evidence {
-                novarocks_execution_contract::decide_reported_failure(held, &conclusion, evidence)
+                novarocks_execution_types::decide_reported_failure(held, &conclusion, evidence)
             } else {
                 decide_conclusion(held, &conclusion)
             };
@@ -835,7 +830,7 @@ pub(crate) mod test_support {
         #[cfg(test)]
         pub(crate) fn issue_fixture_completion_work(
             self: &Arc<Self>,
-        ) -> novarocks_execution_contract::AdmittedWorkParts<ExecutionFailure> {
+        ) -> novarocks_execution_types::AdmittedWorkParts<ExecutionFailure> {
             let owner = self.clone();
             fixture_completion_work(
                 self.identity(),
@@ -846,7 +841,7 @@ pub(crate) mod test_support {
         #[cfg(test)]
         pub(crate) fn admit_barrier(
             self: &Arc<Self>,
-        ) -> novarocks_execution_contract::SettlementPermit<ExecutionFailure> {
+        ) -> novarocks_execution_types::SettlementPermit<ExecutionFailure> {
             let index = self
                 .owner
                 .completion_inventory
@@ -1269,7 +1264,7 @@ pub(crate) mod test_support {
     }
     #[test]
     fn cleanup_and_unknown_exit_leave_the_exact_accepted_task_receipt_unchanged() {
-        use novarocks_execution_contract::AbortCause;
+        use novarocks_execution_types::AbortCause;
         let owner = Owner::new();
         let control = owner.view(TaskFailurePhase::Execution);
         owner.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));

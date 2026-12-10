@@ -11,14 +11,14 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-cluster-types.workspace = true
 bytes.workspace = true
 prost.workspace = true
-novarocks-types.workspace = true
 novarocks-result-types.workspace = true
 novarocks-proto.workspace = true
-novarocks-execution-contract.workspace = true
+novarocks-execution-types.workspace = true
 novarocks-spi.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 
 [dev-dependencies]
 uuid = { workspace = true, features = ["v4"] }

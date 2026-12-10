@@ -19,7 +19,7 @@
 use super::*;
 use arrow_array::{BinaryArray, Decimal128Array, Float64Array, Int64Array, ListArray};
 use arrow_schema::{Field, Fields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -139,8 +139,8 @@ fn kernel(
         .resolve_bound_trusted(name, FunctionKind::Aggregate, request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(901),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(901),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(910),

@@ -25,15 +25,15 @@ use novarocks_query::sql::session::registry::{
 };
 use novarocks_query::sql::{session::SessionSqlState, session_admit::SessionAdmitError};
 use novarocks_query::{session_effects::SessionEffects, session_error::QueryServiceError};
+use novarocks_scalar_types::{
+    CompilePhase, PureCompileControl, TemporalValue, TimeZoneKey, ValueKind,
+};
 use novarocks_sql::compiler::{
     RequiredConstantInput, RequiredConstantRequest, RequiredConstantTarget, SqlCompileControl,
     SqlCompileError, SqlConstantEvaluationError, SqlFunctionCatalog, SqlPlannerTableSnapshot,
     prepare_required_constant,
 };
 use novarocks_sql_parser::{Span, ast};
-use novarocks_type_contract::{
-    CompilePhase, PureCompileControl, TemporalValue, TimeZoneKey, ValueKind,
-};
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 use std::sync::{Arc, RwLock};
 
@@ -61,7 +61,7 @@ pub(crate) struct SessionPropertyCpuInput {
     pub(crate) source: Arc<str>,
     pub(crate) mutation: SessionPropertyMutation,
     pub(crate) staged: SessionSqlState,
-    pub(crate) statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    pub(crate) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     pub(crate) registry: Arc<SessionPropertyRegistry>,
     pub(crate) interpreter: Arc<crate::RequiredConstantInterpreter>,
     pub(crate) control: SqlCompileControl,
@@ -239,7 +239,7 @@ struct QueryContextsEnvironment {
     source: Arc<str>,
     compiler: super::compiler::CoordinatorQueryCompiler,
     interpreter: Arc<crate::RequiredConstantInterpreter>,
-    statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    statement_time: novarocks_scalar_types::StatementTimeEnvironment,
 }
 
 pub(super) fn complete_prepared_context(
@@ -315,7 +315,7 @@ pub(super) struct QuerySessionPreparationInput {
     pub(super) parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     pub(super) statement: super::query_session_action::QueryFamily,
     pub(super) original: SessionSqlState,
-    pub(super) statement_time: novarocks_type_contract::StatementTimeEnvironment,
+    pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     pub(super) compiler: super::compiler::CoordinatorQueryCompiler,
     pub(super) registry: Arc<SessionPropertyRegistry>,
     pub(super) catalogs: novarocks_query::sql::catalog::SessionCatalogService,
@@ -692,7 +692,7 @@ fn compile_error_for_target(
     error: SqlCompileError,
     time_zone_source: Option<&str>,
 ) -> QueryServiceError {
-    use novarocks_type_contract::CompileControlError as C;
+    use novarocks_scalar_types::CompileControlError as C;
     match error {
         SqlCompileError::Cancelled => QueryServiceError::from_compile_control(C::Cancelled),
         SqlCompileError::DeadlineExceeded => {

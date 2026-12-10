@@ -24,7 +24,7 @@ use crate::kernel_input::EvaluationCheckpoints;
 use crate::*;
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
-use novarocks_type_contract::{ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::{ValueLogicalType, ValueTypeRef};
 use std::sync::Arc;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Operation {
@@ -136,11 +136,11 @@ impl PreparedAggregateKernel for ArrayKernel {
     fn clone_for_local_phase(
         &self,
         contract: Arc<AggregateCallContract>,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Arc<Self>, KernelFailure> {
         control
             .checkpoint(
-                novarocks_type_contract::CompilePhase::FunctionSpecialization,
+                novarocks_scalar_types::CompilePhase::FunctionSpecialization,
                 0,
             )
             .map_err(crate::kernel_control::compile_failure)?;
@@ -398,7 +398,7 @@ pub(super) fn is_scalar_json(value: &FunctionValueType) -> bool {
 pub(super) fn validate_contract(
     operation: Operation,
     contract: &AggregateCallContract,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let arguments = &contract.call().selected().argument_types;
     if contract.call().logical_argument_count() != 1 || arguments.is_empty() {
@@ -537,7 +537,7 @@ fn validate_full_selected_types(
     arguments: &[FunctionArgumentType],
     output: &FunctionValueType,
     state: Option<&FunctionValueType>,
-    work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let name = match operation {
         Operation::Array => "array_agg",

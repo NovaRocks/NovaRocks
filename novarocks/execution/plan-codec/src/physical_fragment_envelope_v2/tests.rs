@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_properties_v2::PhysicalPropertyProjectionLimits;
 use arrow::datatypes::DataType;
-use novarocks_type_contract::CompileControlError;
+use novarocks_scalar_types::CompileControlError;
 use std::{alloc::Layout, sync::Mutex};
 
 const SOURCE: usize = 1 << 20;

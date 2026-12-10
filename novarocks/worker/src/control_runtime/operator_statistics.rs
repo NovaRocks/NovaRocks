@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, TaskExecutionCounters, TaskIdentity,
 };
 use novarocks_worker_decisions::participation::{ParticipationInput, TerminalStatistics};
@@ -215,10 +215,10 @@ impl Drop for Producer {
             self.custody.health.report_unresolved(
                 ExecutionExitOrigin::Task {
                     identity: self.custody.task,
-                    phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                    phase: novarocks_execution_types::TaskFailurePhase::Execution,
                 },
-                novarocks_execution_contract::failure::FailureFact::new(
-                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                novarocks_execution_types::failure::FailureFact::new(
+                    novarocks_execution_types::failure::FailureClass::Invariant,
                     crate::failure_reason::WorkerFailureReason::CausalInputUnresolved.reason(),
                 ),
             );

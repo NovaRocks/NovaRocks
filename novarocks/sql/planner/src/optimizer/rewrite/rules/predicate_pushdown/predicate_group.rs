@@ -117,7 +117,7 @@ pub(crate) fn predicate_key(arena: &ScalarArena, expr: ScalarId) -> PredicateKey
 fn signed_column_literal_equality(arena: &ScalarArena, expr: ScalarId) -> Option<(ScalarId, i64)> {
     use arrow::datatypes::DataType;
     use novarocks_functions::{FunctionKind, FunctionResultType};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionArgumentType, FunctionValueType, OperatorFunction, ValueLogicalType,
     };
 
@@ -439,14 +439,14 @@ mod tests {
                 qualifier: Some("t".to_string()),
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
         }
     }
 
     fn int_lit(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
@@ -459,7 +459,7 @@ mod tests {
             op,
             left,
             right,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
@@ -478,7 +478,7 @@ mod tests {
                 args: (args).into(),
                 distinct: false,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         }
     }
 
@@ -551,7 +551,7 @@ mod tests {
                 crate::common::BooleanOp::And,
                 bool_expr(col("b", 2), BinOp::Eq, int_lit(2)),
             ))),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         };
 
         let mut arena = ScalarArena::new();
@@ -564,13 +564,13 @@ mod tests {
     fn dedupe_retains_the_same_display_shape_with_different_complete_types() {
         let comparison = |carrier| {
             let mut input = col("a", 1);
-            input.value_type = novarocks_type_contract::FunctionValueType::new(carrier, true);
+            input.value_type = novarocks_scalar_types::FunctionValueType::new(carrier, true);
             TypedExpr {
                 kind: ExprKind::IsNull {
                     expr: novarocks_sql_parser::ast::AstBox::new(input),
                     negated: false,
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     DataType::Boolean,
                     false,
                 ),
@@ -696,7 +696,7 @@ mod tests {
                 args: (vec![]).into(),
                 distinct: false,
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Float64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
         };
 
         let mut arena = ScalarArena::new();

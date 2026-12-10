@@ -23,7 +23,7 @@ use super::dependency_artifact_storage::{
 use novarocks_plan_codec::physical_binding_v2::{
     BindingCodecError, BindingProjectionFacts, EncodedFunctionBindings,
 };
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use novarocks_workload_control::{
     AllocationCharge, LocalResourceAuthority, Reservation, ResourceClass, WorkError, WorkScope,
 };

@@ -24,7 +24,7 @@ use crate::{
     ScalarEvaluationInstance, Selection,
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionNullBehavior,
     PureCompileControl,
 };

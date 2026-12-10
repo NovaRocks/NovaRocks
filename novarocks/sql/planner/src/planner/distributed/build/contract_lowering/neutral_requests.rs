@@ -20,9 +20,9 @@
 
 use std::{alloc::Layout, collections::BTreeMap};
 
-use novarocks_constant_contract::ConstantValue;
+use novarocks_constant_types::ConstantValue;
 use novarocks_functions::{FunctionArgument, FunctionBindingRequest, MAX_CALL_EFFECT_ARGUMENTS};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use {
     novarocks_expression_types::PhysicalCallRequest,
     novarocks_physical_plan::{
@@ -219,7 +219,7 @@ pub(super) fn transfer_expression_request_observed(
     let mut request = transfer_request(canonical.request(), work, register)?;
     if let Some(path) = &entry.json_path {
         request.json_path = Some(path.try_map_literals(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             work,
             |value, _, work| register(value, work),
         )?);

@@ -41,7 +41,7 @@ use novarocks_functions::{
     PureScalarImplementation, RowDataError, ScalarCallContract, ScalarCallInput,
     ScalarKernelInstance, SelectedValues,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CompilePhase, FunctionArgumentTypes, FunctionEffectDeclaration,
     FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
     FunctionNullBehavior, FunctionValueType, FunctionVolatility, ObservableEffects,

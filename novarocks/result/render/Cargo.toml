@@ -17,7 +17,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 novarocks-functions.workspace = true
 novarocks-result-types.workspace = true
-novarocks-type-contract.workspace = true
+novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
 
 [package.metadata.novarocks.test]

@@ -21,9 +21,7 @@ use novarocks_local_program::{
     DataStreamPartitionType, ExchangeDeliveryRequirement, ProgramOutputRole,
     ProgramWriteLayoutPreference, StaticStreamRouting,
 };
-use novarocks_type_contract::{
-    PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId,
-};
+use novarocks_scalar_types::{PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId};
 
 const ROUTER: FragmentId = FragmentId::new(31);
 const WRITERS: [FragmentId; 2] = [FragmentId::new(32), FragmentId::new(33)];

@@ -31,15 +31,15 @@ pub(crate) enum BranchSide {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinDeltaBranchPlan {
-    pub(crate) left_base: novarocks_types::naming::TableIdentity,
-    pub(crate) right_base: novarocks_types::naming::TableIdentity,
+    pub(crate) left_base: novarocks_catalog_types::naming::TableIdentity,
+    pub(crate) right_base: novarocks_catalog_types::naming::TableIdentity,
     pub(crate) left: BranchSide,
     pub(crate) right: BranchSide,
 }
 
 pub fn plan_join_delta_branches(
-    left_base: &novarocks_types::naming::TableIdentity,
-    right_base: &novarocks_types::naming::TableIdentity,
+    left_base: &novarocks_catalog_types::naming::TableIdentity,
+    right_base: &novarocks_catalog_types::naming::TableIdentity,
     left_window: SnapshotWindow,
     right_window: SnapshotWindow,
     left_has_changes: bool,
@@ -88,8 +88,8 @@ pub(crate) fn is_append_only_join_delta_eligible(query: &ast::Query) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn base(name: &str) -> novarocks_types::naming::TableIdentity {
-        novarocks_types::naming::TableIdentity {
+    fn base(name: &str) -> novarocks_catalog_types::naming::TableIdentity {
+        novarocks_catalog_types::naming::TableIdentity {
             catalog: "ice".to_string(),
             namespace: "ns".to_string(),
             table: name.to_string(),

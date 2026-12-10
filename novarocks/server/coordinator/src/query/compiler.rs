@@ -55,7 +55,7 @@ pub(crate) enum CoordinatorQueryCompilerError {
     Engine(String),
     Analyze(AnalyzeError),
     Source(novarocks_failure_types::SharedFailureCause),
-    Control(novarocks_type_contract::CompileControlError),
+    Control(novarocks_scalar_types::CompileControlError),
 }
 
 impl CoordinatorQueryCompilerError {
@@ -66,13 +66,13 @@ impl CoordinatorQueryCompilerError {
                 None => Self::Analyze(error),
             },
             SqlCompileError::Cancelled => {
-                Self::Control(novarocks_type_contract::CompileControlError::Cancelled)
+                Self::Control(novarocks_scalar_types::CompileControlError::Cancelled)
             }
             SqlCompileError::DeadlineExceeded => {
-                Self::Control(novarocks_type_contract::CompileControlError::DeadlineExceeded)
+                Self::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
             }
             SqlCompileError::ResourceExhausted => {
-                Self::Control(novarocks_type_contract::CompileControlError::ResourceExhausted)
+                Self::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
             }
             SqlCompileError::CompilationSource(source) => Self::from_source(source),
             error => Self::Engine(error.to_string()),
@@ -90,13 +90,13 @@ impl CoordinatorQueryCompilerError {
         use novarocks_query::preparation::FinalPlanCompletionError as E;
         match error {
             E::Cancelled { .. } => {
-                Self::Control(novarocks_type_contract::CompileControlError::Cancelled)
+                Self::Control(novarocks_scalar_types::CompileControlError::Cancelled)
             }
             E::DeadlineExceeded => {
-                Self::Control(novarocks_type_contract::CompileControlError::DeadlineExceeded)
+                Self::Control(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
             }
             E::ResourceExhausted => {
-                Self::Control(novarocks_type_contract::CompileControlError::ResourceExhausted)
+                Self::Control(novarocks_scalar_types::CompileControlError::ResourceExhausted)
             }
             E::Source { source } => Self::from_source(source.clone()),
             E::Analyze { error } => match error.control_error() {
@@ -229,7 +229,7 @@ impl CoordinatorQueryCompiler {
         source: Arc<str>,
         mutation: super::session_property_computation::SessionPropertyMutation,
         staged: novarocks_query::sql::session::SessionSqlState,
-        statement_time: novarocks_type_contract::StatementTimeEnvironment,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
         registry: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         interpreter: Arc<crate::RequiredConstantInterpreter>,
         control: novarocks_sql::compiler::SqlCompileControl,
@@ -439,7 +439,7 @@ impl ExplainInput {
 mod compile_control_tests {
     use super::*;
     use novarocks_query::api::ExecutionFailurePresentation;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
 
     fn service(
         error: CoordinatorQueryCompilerError,
@@ -542,7 +542,7 @@ mod compile_control_tests {
             novarocks_functions::FunctionValueType::new(DataType::Int64, false),
             1,
             policy,
-            novarocks_type_contract::CompilePhase::Validate,
+            novarocks_scalar_types::CompilePhase::Validate,
             &novarocks_sql::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap_err();

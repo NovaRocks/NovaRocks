@@ -25,7 +25,7 @@ use crate::physical_connector_payload_v2::{
 };
 use novarocks_physical_plan as physical;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use std::{fmt, mem::size_of};
 
 #[derive(Clone, Copy, Debug)]
@@ -244,7 +244,7 @@ fn facts(
     Ok(result)
 }
 fn same_control(
-    expected: &dyn novarocks_type_contract::PureCompileControl,
+    expected: &dyn novarocks_scalar_types::PureCompileControl,
     work: &CompileCheckpoints<'_>,
 ) -> Result<(), Error> {
     if std::ptr::addr_eq(expected, work.control()) {

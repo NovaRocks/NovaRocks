@@ -23,7 +23,7 @@ use novarocks_functions::{
     EvaluatedArgument, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
     FunctionKind, Selection, builtin::catalogue::builtin_engine_function_catalog,
 };
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 use super::scalar_rows::{Control, prepare_bound};
 

@@ -131,7 +131,7 @@ pub enum SessionPropertyError {
     Render(novarocks_result_render::RenderError),
     SettingProjection(SessionSettingError),
     ProjectionInvariant,
-    Constant(novarocks_constant_contract::ConstantError),
+    Constant(novarocks_constant_types::ConstantError),
 }
 impl fmt::Display for SessionPropertyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -436,7 +436,7 @@ pub struct ValidatedSessionProperty {
     value: SessionPropertyValue,
     raw: String,
     scope: SessionPropertyScope,
-    constant_source: Option<novarocks_constant_contract::ConstantValue>,
+    constant_source: Option<novarocks_constant_types::ConstantValue>,
     decoded: PropertyDomainValue,
 }
 impl ValidatedSessionProperty {
@@ -458,7 +458,7 @@ impl ValidatedSessionProperty {
     pub const fn scope(&self) -> &SessionPropertyScope {
         &self.scope
     }
-    pub fn constant_source(&self) -> Option<&novarocks_constant_contract::ConstantValue> {
+    pub fn constant_source(&self) -> Option<&novarocks_constant_types::ConstantValue> {
         self.constant_source.as_ref()
     }
     pub fn declaration(&self) -> &PropertyDeclaration {

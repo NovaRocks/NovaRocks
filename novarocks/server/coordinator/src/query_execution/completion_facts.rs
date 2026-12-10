@@ -203,7 +203,7 @@ pub(crate) struct StatementFactScope {
     system_table_sources: SystemTableSourcePolicy,
     creator_mode: ProviderCreatorMode,
     ordinary_query_reads: bool,
-    statement_start: Option<novarocks_type_contract::StatementStartUtc>,
+    statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
     bindings: Arc<QueryTableBindingStore>,
     connector_context: ConnectorRequestContext,
     current_catalog: Option<Arc<str>>,
@@ -236,7 +236,7 @@ impl StatementFactScope {
 
     pub(crate) fn with_statement_time(
         mut self,
-        time: Option<novarocks_type_contract::StatementTimeEnvironment>,
+        time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
     ) -> Self {
         self.statement_start = time.map(|environment| environment.start);
         self
@@ -778,9 +778,9 @@ pub(crate) fn statement_fact_source<A>(
 
 #[cfg(test)]
 mod tests {
+    use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_sql::compiler::{CatalogLookupTarget, CatalogRelationOutcome, fixtures};
     use novarocks_sql::planning::catalog::TableLookupMode;
-    use novarocks_types::naming::TableIdentity;
 
     use super::*;
 
@@ -826,7 +826,7 @@ mod tests {
 
     #[test]
     fn a_provider_source_is_not_an_absent_relation_or_a_string_failure() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
         let original = CompileControlError::from_domain(LayoutResourceError::SourceModel);

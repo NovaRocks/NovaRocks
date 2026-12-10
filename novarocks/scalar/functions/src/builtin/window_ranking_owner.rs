@@ -20,7 +20,7 @@
 use arrow_schema::DataType;
 use std::sync::Arc;
 
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
     PureCompileControl, ValueLogicalType,
@@ -284,7 +284,7 @@ fn canonical_call(
         ));
     }
     let supported = options.frame().is_none_or(|frame| {
-        frame.exclusion == novarocks_type_contract::WindowFrameExclusion::NoOthers
+        frame.exclusion == novarocks_scalar_types::WindowFrameExclusion::NoOthers
     });
     work.step().map_err(compile_failure)?;
     if !supported {

@@ -2004,7 +2004,7 @@ fn staged_begin_request(
             fields: vec![
                 novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                     Field::new("id", DataType::Int64, false),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 )
                 .expect("staged caller declares required Int64 id"),
             ],
@@ -2514,7 +2514,7 @@ fn scalar_integer_staged_target_handle(
 }
 
 fn scalar_integer_fields() -> Vec<novarocks_spi::connector::ConnectorWriteFieldRequest> {
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     vec![
         (
             Field::new("id", DataType::Int8, false),
@@ -2637,7 +2637,7 @@ fn real_begin_rejects_storage_i32_forgery_even_when_statistics_are_disabled() {
                     .field()
                     .clone()
                     .with_data_type(DataType::Int32),
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     DataType::Int32,
                     forged_ordinal == 1,
                 ),
@@ -2809,7 +2809,7 @@ fn all_write_admission_requests(
         equality_fields: vec![
             novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                 Field::new("id", DataType::Int64, false),
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             )
             .expect("equality caller declares required Int64 id"),
         ],
@@ -3069,7 +3069,7 @@ impl FrozenRewriteLake {
         let mut layout = |_| Ok(());
         let mut work = |_| Ok(());
         let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut layout,
             &mut work,
         );
@@ -3183,7 +3183,7 @@ impl FrozenRewriteLake {
                 fields: vec![
                     novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                         Field::new("id", DataType::Int64, false),
-                        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                     )
                     .expect("fixture declares required Int64 id"),
                 ],
@@ -4045,7 +4045,7 @@ fn async_write_control_commits_real_files_without_a_catalog_join_bridge() {
             fields: vec![
                 novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                     Field::new("id", DataType::Int64, false),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 )
                 .unwrap(),
             ],
@@ -4126,7 +4126,7 @@ pub(super) fn ordinary_async_test_begin(
             fields: vec![
                 novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
                     Field::new("id", DataType::Int64, false),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
                 )
                 .unwrap(),
             ],

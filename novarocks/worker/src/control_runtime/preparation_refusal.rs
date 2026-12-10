@@ -32,7 +32,7 @@ use novarocks_execution::runtime::{
     execution_health::{ExecutionExitOrigin, ExecutionHealth},
     task::ExecutionFailure,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
@@ -211,7 +211,7 @@ impl std::fmt::Debug for RefusalSourceRetention {
             .finish_non_exhaustive()
     }
 }
-impl novarocks_execution_contract::SourceRetentionCapability for RefusalSourceRetention {}
+impl novarocks_execution_types::SourceRetentionCapability for RefusalSourceRetention {}
 
 /// Finish only the original source holder after its real canonical last Drop.
 /// Keeping this borrowed preserves the complete original role on every error.
@@ -395,15 +395,16 @@ mod tests {
         },
         task_port::TaskStopSignal,
     };
+    use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_control_runtime_core::{
         capacity::ResourceVector, identity::Generation, scope::WorkAdmission,
     };
-    use novarocks_execution_contract::{
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_execution_types::{
         CreationContent, FrozenBytes, TaskCreationInput, TaskFailureCategory,
         failure::FailureProjection,
     };
-    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Pending;
     impl TaskPendingNotice for Pending {

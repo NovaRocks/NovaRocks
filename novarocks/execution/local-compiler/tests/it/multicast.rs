@@ -33,9 +33,7 @@ use novarocks_physical_plan::{
     ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueDef, ValueId,
     ValueOrigin, ValueType, WriterResultCut,
 };
-use novarocks_type_contract::{
-    PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId,
-};
+use novarocks_scalar_types::{PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId};
 
 use super::fragment_fixture::{ADMISSION, DOP, compile, empty_values, numeric_catalogue};
 
@@ -49,7 +47,7 @@ fn package_input(
 ) -> FragmentPackageInput {
     FragmentPackageInput {
         version: PlanVersionId::try_new([1; 16]).unwrap(),
-        constants: novarocks_constant_contract::ConstantPools::empty(),
+        constants: novarocks_constant_types::ConstantPools::empty(),
 
         pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &HarnessControl).unwrap(),
         fragment,

@@ -19,7 +19,7 @@
 use super::*;
 use crate::api::{BackendInstalledAttemptPort, RetainedRootReply, StatementBackendHealthFailure};
 use crate::coordination::{LogicalExecutionRuntimeRegistry, RootRelayBinding, RootRelayFrontier};
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     root_lifetime::{RootReadConvergence, RootReadSealed},
     root_result::{RootReadOutcome, RootReadResponse, RootResultRead, RootResultReply},
 };

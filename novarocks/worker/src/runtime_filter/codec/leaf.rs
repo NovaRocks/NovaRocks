@@ -511,7 +511,7 @@ fn decode_domain_payload(
             .and_then(|value_type| value_type.value_type().temporal())
             .ok_or(ArtifactCodecError::ContractViolation)?;
         if values.iter().any(|&encoded| {
-            novarocks_type_contract::TemporalRelationKey::from_order_bytes(declaration, encoded)
+            novarocks_scalar_types::TemporalRelationKey::from_order_bytes(declaration, encoded)
                 .is_err()
         }) {
             return Err(ArtifactCodecError::NonCanonicalPayload);

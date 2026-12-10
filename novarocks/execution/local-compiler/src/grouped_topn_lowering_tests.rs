@@ -120,7 +120,7 @@ fn append_count_chain(
                 reduction: TopNReduction::GroupedStates {
                     group_by: groups.into_boxed_slice(),
                     calls: Box::from([call]),
-                    comparator: novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                    comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
             }
         } else {
@@ -506,7 +506,7 @@ fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_ch
     assert_eq!(*limit, 2);
     assert_eq!(
         *comparator,
-        novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1
+        novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1
     );
     assert!(!order_by[0].asc && order_by[0].nulls_first);
     assert!(order_by[1].asc && !order_by[1].nulls_first);

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use novarocks_types::{RpcEndpoint, WorkerProcessId};
+use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 

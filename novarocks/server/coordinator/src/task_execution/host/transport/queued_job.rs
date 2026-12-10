@@ -26,7 +26,7 @@ use crate::task_execution::{
 };
 use novarocks_control_runtime::exit_work::{GatedOutcome, GatedWork};
 use novarocks_control_runtime_core::identity::Generation;
-use novarocks_execution_contract::OperationEnvelope;
+use novarocks_execution_types::OperationEnvelope;
 use novarocks_workload_control::joint_admission::{RpcAsyncActionAuthority, RpcQueuedInputQuote};
 use std::sync::{Arc, Mutex};
 
@@ -166,7 +166,7 @@ mod tests {
     use crate::task_execution::error::CapacityBound;
     use novarocks_attempt::input::SendGeneration;
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_contract::TaskOperationId;
+    use novarocks_execution_types::TaskOperationId;
     use std::num::NonZeroU64;
 
     #[tokio::test]

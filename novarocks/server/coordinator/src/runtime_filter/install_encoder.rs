@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::split_assignment::ScanNodeKey;
 use arrow::datatypes::DataType;
+use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_proto::{filter, novarocks as service};
-use novarocks_types::{UniqueId, WorkerProcessId};
 
 use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 

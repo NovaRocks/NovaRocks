@@ -44,7 +44,7 @@ use novarocks_coordination_types::{
     MonotonicInstant, ObservedTaskTransition, StatusObservation, classify_observation,
     classify_observed_task_transition,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     CancelReason, CancelTask, DomainConflict, DomainProgression, ExchangeEdgeId, OperationEnvelope,
     OperationKind, OperationOutcome, ParticipationRef, TaskIdentity, TaskOperationId, TaskState,
     TaskStatus, TerminationDetail,
@@ -263,8 +263,8 @@ pub struct RemoteTask {
 
 /// An edge-open refusal that names the version and edge set it refused.
 fn edge_regression(
-    version: novarocks_execution_contract::EdgeOpenVersion,
-    edges: &[novarocks_execution_contract::ExchangeEdgeId],
+    version: novarocks_execution_types::EdgeOpenVersion,
+    edges: &[novarocks_execution_types::ExchangeEdgeId],
     conflict: DomainConflict,
 ) -> TaskExecutionError {
     TaskExecutionError::DomainRegression {
@@ -276,8 +276,8 @@ fn edge_regression(
 
 /// A split-domain refusal that names the offer it refused.
 fn split_regression(
-    node: novarocks_execution_contract::PlanNodeId,
-    offer: novarocks_execution_contract::SplitOffer,
+    node: novarocks_execution_types::PlanNodeId,
+    offer: novarocks_execution_types::SplitOffer,
     watermark: crate::domain_tracker::SentSplitWatermark,
     conflict: DomainConflict,
 ) -> TaskExecutionError {
@@ -1349,7 +1349,7 @@ impl RemoteTask {
                     && matches!(
                         ack.worker_header(),
                         Some(
-                            novarocks_execution_contract::operation::OperationResult::Verdict {
+                            novarocks_execution_types::operation::OperationResult::Verdict {
                                 outcome: OperationOutcome::IdentityMismatch,
                                 ..
                             }
@@ -1717,7 +1717,7 @@ impl RemoteTask {
 mod bounded_discard_tests {
     use super::*;
     use crate::effect::FrozenContentRef;
-    use novarocks_execution_contract::{ContentFingerprint, DomainVersion};
+    use novarocks_execution_types::{ContentFingerprint, DomainVersion};
     use std::num::NonZeroU64;
 
     fn grant(value: u64) -> QueuedInputGrantRef {
@@ -1805,7 +1805,7 @@ mod bounded_discard_tests {
     #[test]
     fn input_preparation_and_exact_replay_keep_the_same_update_operation() {
         use crate::input::{LocalDispatchResult, OperationReplyResult};
-        use novarocks_execution_contract::{TaskOutputFacts, TaskStatusVersion};
+        use novarocks_execution_types::{TaskOutputFacts, TaskStatusVersion};
         let mut task = crate::test_support::remote(1);
         let status = TaskStatus::try_new(
             task.identity(),

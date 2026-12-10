@@ -25,7 +25,7 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::{DataType, Field};
-use novarocks_type_contract::BorrowedTypedValueBinding;
+use novarocks_scalar_types::BorrowedTypedValueBinding;
 use std::sync::Arc;
 impl Node {
     pub(super) fn execute<E>(

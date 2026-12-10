@@ -31,14 +31,14 @@ use super::{
     process_control::{ProcessControlBinding, ProcessControlOwner},
 };
 use crate::{ParticipationHostFactory, TaskExecutionHost, TaskExecutionPorts};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::ActorConfig,
     actor_turn::{ActorRuntime, Clock, PollerPool},
     transaction::RuntimeLedger,
 };
 use novarocks_control_runtime_core::identity::{ActorId, Generation};
-use novarocks_execution_contract::AdmissionEpochCapability;
-use novarocks_types::WorkerProcessId;
+use novarocks_execution_types::AdmissionEpochCapability;
 use novarocks_worker_decisions::{
     admission::AdmissionTicketConfig,
     control::{ControlConfig, ControlCore},

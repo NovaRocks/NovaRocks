@@ -32,7 +32,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_contract::{OperatorStatistics, SafeDetail, TaskOutputFacts};
+use novarocks_execution_types::{OperatorStatistics, SafeDetail, TaskOutputFacts};
 use novarocks_worker_decisions::participation::ParticipationCommand;
 use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
@@ -66,7 +66,7 @@ fn command(f: &mut Fixture, input: ParticipationInput) -> Vec<WorkerAction> {
 fn request(
     f: &mut Fixture,
     command: ParticipationCommand,
-    operation: novarocks_execution_contract::TaskOperationId,
+    operation: novarocks_execution_types::TaskOperationId,
 ) -> Vec<WorkerAction> {
     let input = f.send(
         ParticipationInput::Request(command),
@@ -185,13 +185,13 @@ fn fixture() -> (
 fn final_info(
     f: &mut Fixture,
     snapshot: TerminalStatistics,
-) -> Arc<novarocks_execution_contract::FinalTaskInfo> {
+) -> Arc<novarocks_execution_types::FinalTaskInfo> {
     final_info_with_snapshot(f, Some(snapshot)).expect("original completed operator measurements")
 }
 fn final_info_with_snapshot(
     f: &mut Fixture,
     snapshot: Option<TerminalStatistics>,
-) -> Option<Arc<novarocks_execution_contract::FinalTaskInfo>> {
+) -> Option<Arc<novarocks_execution_types::FinalTaskInfo>> {
     let identity = task(f.identity, 1);
     command(
         f,
@@ -213,7 +213,7 @@ fn final_info_with_snapshot(
         ParticipationInput::CompletionExited {
             task: identity,
             operators: snapshot,
-            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            counters: novarocks_execution_types::TaskExecutionCounters::default(),
         },
     );
     let stop_version = stopped
@@ -223,7 +223,7 @@ fn final_info_with_snapshot(
                 version,
                 first_actual_stop: true,
                 ..
-            }) => novarocks_execution_contract::TaskConvergenceVersion::new(*version).ok(),
+            }) => novarocks_execution_types::TaskConvergenceVersion::new(*version).ok(),
             _ => None,
         })
         .expect("actual stop");
@@ -248,7 +248,7 @@ fn final_info_with_snapshot(
         }
         novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
             novarocks_worker_decisions::participation::RequestResult::Outcome(
-                novarocks_execution_contract::OperationOutcome::Idempotent,
+                novarocks_execution_types::OperationOutcome::Idempotent,
             ),
         ) => {
             assert!(!expect_measurements);
@@ -423,9 +423,9 @@ fn committed_statistics_wait_for_actual_effect_exit_and_last_producer_before_ref
         ParticipationInput::Proposal {
             task: identity,
             proposal: novarocks_worker_decisions::proposal_summary::Proposal {
-                conclusion: novarocks_execution_contract::TaskConclusion::Terminated(
-                    novarocks_execution_contract::TerminationDetail::Canceled(
-                        novarocks_execution_contract::CancelReason::UpstreamNoLongerNeeded,
+                conclusion: novarocks_execution_types::TaskConclusion::Terminated(
+                    novarocks_execution_types::TerminationDetail::Canceled(
+                        novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
                     ),
                 ),
                 evidence: None,

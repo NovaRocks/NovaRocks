@@ -29,16 +29,16 @@ enum TestSourceFailure {
         _cause: ConstructionFailure,
     },
     Resource {
-        _cause: novarocks_type_contract::owned_resources::layout::LayoutResourceError,
+        _cause: novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     },
     Source {
         _cause: PreparedWriterCallsError,
     },
 }
-impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
+impl From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for TestSourceFailure
 {
-    fn from(cause: novarocks_type_contract::owned_resources::layout::LayoutResourceError) -> Self {
+    fn from(cause: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Self {
         Self::Resource { _cause: cause }
     }
 }

@@ -28,7 +28,7 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 use crate::exec::hash_table::key_index::{BulkDomain, IndexPurpose};
-use novarocks_type_contract::ValueTypeStorageLifetime;
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::ops::Range;
 
 /// A pure fact proven from BOTH signed input declarations, never sampled data.
@@ -40,8 +40,8 @@ pub(crate) enum NaaValueMode {
 }
 impl NaaValueMode {
     pub(crate) fn from_signed_values(
-        probe: &[novarocks_type_contract::FunctionValueType],
-        build: &[novarocks_type_contract::FunctionValueType],
+        probe: &[novarocks_scalar_types::FunctionValueType],
+        build: &[novarocks_scalar_types::FunctionValueType],
         null_safe: &[bool],
         eligibility: bool,
         control: &dyn novarocks_functions::KernelEvaluationControl,
@@ -123,7 +123,7 @@ pub(super) fn build_contract(
 mod tests {
     use super::*;
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     #[test]
     fn naa_linear_mode_requires_both_signed_sides_ordinary_equality_and_no_eligibility() {
         let nn = FunctionValueType::new(DataType::Int64, false);

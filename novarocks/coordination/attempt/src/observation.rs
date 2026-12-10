@@ -17,7 +17,7 @@
 
 //! Exact applied-frontier request, projected onto the existing covered RPC.
 
-use novarocks_execution_contract::ParticipationRef;
+use novarocks_execution_types::ParticipationRef;
 use std::num::NonZeroU64;
 
 /// Constructed from core-applied bookmarks.

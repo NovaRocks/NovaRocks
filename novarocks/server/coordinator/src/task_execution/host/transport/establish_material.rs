@@ -28,7 +28,7 @@ use novarocks_attempt::{
     effect::OperationIntent,
     start::{FrozenEstablish, PayloadRef},
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ContentFingerprint, CredentialDomainId, CredentialEpoch, EstablishParticipation,
     EstablishSemanticIdentity, LeaseSequence, OperationEnvelope, OperationKind, ParticipationRef,
     TaskOperationId,
@@ -351,10 +351,9 @@ mod tests {
         query_execution::lifecycle_plan::QueryCredentialLeases,
         task_execution::sources::AttemptEstablishFacts,
     };
-    use novarocks_execution_contract::CodecOwnedContent;
-    use novarocks_types::{
-        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
-    };
+    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+    use novarocks_execution_types::CodecOwnedContent;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use std::sync::{
         Mutex, Weak,
         atomic::{AtomicUsize, Ordering},

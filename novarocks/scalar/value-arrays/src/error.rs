@@ -64,7 +64,7 @@ pub fn field_representation(
 #[derive(Debug)]
 pub enum ValueError {
     Variant(crate::variant::VariantError),
-    Layout(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
+    Layout(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
     Invariant(ValueViolation),
     Representation(RepresentationFacts),
     Allocation {
@@ -269,7 +269,7 @@ mod tests {
     }
     #[test]
     fn shared_layout_error_preserves_the_original_neutral_source_projection() {
-        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
         for source in [
             LayoutResourceError::SourceModel,
             LayoutResourceError::ArcBacking,

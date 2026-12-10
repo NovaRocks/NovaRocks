@@ -31,7 +31,7 @@ use novarocks_physical_plan::{
     ConstantPools, FragmentId, NodeId, NullOrdering, SortDirection, SortExpr, SortMode, TopNPhase,
     TopNSequenceId,
 };
-use novarocks_type_contract::EvaluationDemand;
+use novarocks_scalar_types::EvaluationDemand;
 
 use super::family_fixture::{cell, compile, int64, int64_rows, package, run, try_compile, values};
 use crate::exec::chunk::{Chunk, ChunkSchema};
@@ -811,7 +811,7 @@ fn compiled_topn_prunes_real_view_runs_and_compacts_the_final_offset() {
     use arrow::array::{Array, ArrayRef, StringViewArray, StringViewBuilder};
     use arrow::buffer::Buffer;
     use arrow::datatypes::DataType;
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
 
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
     let mut builder =

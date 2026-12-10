@@ -978,7 +978,7 @@ impl ItemKind<'_> {
                 Scalar::Boolean(_) => "boolean",
                 Scalar::Date(_) => "date",
                 Scalar::Temporal { value, .. } => {
-                    use novarocks_type_contract::TemporalValue::*;
+                    use novarocks_scalar_types::TemporalValue::*;
                     match value {
                         Time(_) => "time without time zone",
                         TimeWithTimeZone { .. } => "time with time zone",

@@ -49,7 +49,7 @@ impl Governed {
     }
 
     pub(crate) fn with_origin(
-        endpoint: Option<&novarocks_execution_contract::RuntimeEndpoint>,
+        endpoint: Option<&novarocks_execution_types::RuntimeEndpoint>,
     ) -> Self {
         // Use the existing author's actual proposal-observer geometry;
         // this fixture creates no alternate WC grant or process quota wallet.
@@ -90,7 +90,7 @@ impl Governed {
         // Use the same Backend origin author as governed_wire; the listener
         // retains this exact fixture endpoint through its real cleanup.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let local_endpoint = novarocks_execution_contract::RuntimeEndpoint::from_socket_addr(
+        let local_endpoint = novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
             listener.local_addr().unwrap(),
         );
         let origin = novarocks_native_adapter::CoordinatorRpcTransport::plaintext()

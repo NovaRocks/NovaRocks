@@ -2705,8 +2705,7 @@ impl IcebergParquetPageSource {
                 let target = match source.array.data_type() {
                     arrow::datatypes::DataType::Dictionary(keys, values)
                         if **keys == arrow::datatypes::DataType::Int32
-                            && novarocks_type_contract::dictionary_value_layout(target)
-                                .as_ref()
+                            && novarocks_scalar_types::dictionary_value_layout(target).as_ref()
                                 == Some(values.as_ref()) =>
                     {
                         source.array.data_type()
@@ -2748,7 +2747,7 @@ fn output_carrier(
     table_schema: &Schema,
 ) -> Result<arrow::datatypes::DataType, ConnectorError> {
     use arrow::datatypes::{DataType, FieldRef};
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     let child = |field: &FieldRef| {
         let carrier = output_carrier(field, projection, nominals, table_schema)?;
         Ok::<_, ConnectorError>(if &carrier == field.data_type() {

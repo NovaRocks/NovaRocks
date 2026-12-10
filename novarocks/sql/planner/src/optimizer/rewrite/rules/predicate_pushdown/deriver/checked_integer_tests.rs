@@ -19,8 +19,8 @@
 use super::*;
 use arrow::array::{Array, ArrayRef, Date32Array, Int64Array, UInt64Array};
 use arrow::datatypes::Field;
-use novarocks_constant_contract::{ConstantPool, ConstantValue};
-use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
+use novarocks_constant_types::{ConstantPool, ConstantValue};
+use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 use std::sync::Arc;
 
 fn selected(array: ArrayRef) -> ConstantValue {

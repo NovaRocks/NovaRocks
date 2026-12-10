@@ -16,7 +16,7 @@
 // under the License.
 use arrow::datatypes::Field;
 
-use novarocks_types::SlotId;
+use novarocks_local_program::SlotId;
 
 pub const FIELD_META_SLOT_ID: &str = "novarocks.slot_id";
 pub const FIELD_META_STARROCKS_COLUMN_ID: &str = "starrocks.format.column.id";

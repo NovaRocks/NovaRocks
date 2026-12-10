@@ -48,7 +48,7 @@ pub(crate) fn collect_column_ids_strict(
 pub(crate) fn all_column_refs_match(
     arena: &ScalarArena,
     expr: ScalarId,
-    mut matches: impl FnMut(ColumnId, &novarocks_type_contract::FunctionValueType) -> bool,
+    mut matches: impl FnMut(ColumnId, &novarocks_scalar_types::FunctionValueType) -> bool,
 ) -> bool {
     visit_column_refs(arena, expr, &mut |id, ty| matches(id, ty).then_some(())).is_some()
 }
@@ -56,7 +56,7 @@ pub(crate) fn all_column_refs_match(
 fn visit_column_refs(
     arena: &ScalarArena,
     expr: ScalarId,
-    visit: &mut impl FnMut(ColumnId, &novarocks_type_contract::FunctionValueType) -> Option<()>,
+    visit: &mut impl FnMut(ColumnId, &novarocks_scalar_types::FunctionValueType) -> Option<()>,
 ) -> Option<()> {
     match arena.node(expr) {
         ScalarNode::ColumnRef(id) => {
@@ -165,7 +165,7 @@ pub(crate) fn split_conjuncts(arena: &ScalarArena, expr: ScalarId, out: &mut Vec
 pub(crate) fn combine_conjuncts(
     arena: &mut ScalarArena,
     mut exprs: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     combine_binary_bool(arena, &mut exprs, crate::common::BooleanOp::And, control)
 }
@@ -189,7 +189,7 @@ pub(crate) fn split_disjuncts(arena: &ScalarArena, expr: ScalarId, out: &mut Vec
 pub(crate) fn combine_disjuncts(
     arena: &mut ScalarArena,
     mut exprs: Vec<ScalarId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     combine_binary_bool(arena, &mut exprs, crate::common::BooleanOp::Or, control)
 }
@@ -198,9 +198,9 @@ fn combine_binary_bool(
     arena: &mut ScalarArena,
     exprs: &mut Vec<ScalarId>,
     op: crate::common::BooleanOp,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let Some(mut result) = exprs.pop() else {
         return Ok(None);
     };
@@ -212,22 +212,22 @@ fn combine_binary_bool(
                 left: next,
                 right: result,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, nullable),
             control,
         )?;
     }
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     Ok(Some(result))
 }
 
 pub(crate) fn bool_literal(
     arena: &mut ScalarArena,
     value: bool,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.intern_observed(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Bool(value))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         control,
     )
 }
@@ -236,8 +236,8 @@ pub(crate) fn bool_literal(
 /// This is the existing six total, order/NULL-preserving signed conversions;
 /// narrowing, nominal, unsigned, temporal and floating domains are excluded.
 pub(crate) fn lossless_signed_widening(
-    source: &novarocks_type_contract::FunctionValueType,
-    result: &novarocks_type_contract::FunctionValueType,
+    source: &novarocks_scalar_types::FunctionValueType,
+    result: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
     source.nullable() == result.nullable() && signed_widening_domains(source, result)
 }
@@ -245,17 +245,17 @@ pub(crate) fn lossless_signed_widening(
 /// A non-null source cannot acquire a NULL value through this total widening.
 /// A wider result NULL promise still belongs to its original cast author.
 pub(crate) fn nonnull_signed_literal_widening(
-    source: &novarocks_type_contract::FunctionValueType,
-    result: &novarocks_type_contract::FunctionValueType,
+    source: &novarocks_scalar_types::FunctionValueType,
+    result: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
     !source.nullable() && signed_widening_domains(source, result)
 }
 
 fn signed_widening_domains(
-    source: &novarocks_type_contract::FunctionValueType,
-    result: &novarocks_type_contract::FunctionValueType,
+    source: &novarocks_scalar_types::FunctionValueType,
+    result: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
-    use novarocks_type_contract::ValueLogicalType;
+    use novarocks_scalar_types::ValueLogicalType;
     source.logical_type() == ValueLogicalType::Physical
         && result.logical_type() == ValueLogicalType::Physical
         && matches!(
@@ -284,7 +284,7 @@ pub(crate) fn signed_integer_fits(value: i64, data_type: &DataType) -> bool {
 pub(crate) fn signed_integer_literal(arena: &ScalarArena, mut expression: ScalarId) -> Option<i64> {
     loop {
         let value_type = arena.value_type(expression);
-        if value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Physical {
+        if value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
             return None;
         }
         match arena.node(expression) {
@@ -315,11 +315,11 @@ pub(crate) fn signed_integer_literal(arena: &ScalarArena, mut expression: Scalar
 pub(crate) fn int_literal(
     arena: &mut ScalarArena,
     value: i64,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.intern_observed(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         control,
     )
 }
@@ -327,10 +327,10 @@ pub(crate) fn int_literal(
 pub(crate) fn literal_count_value(
     arena: &ScalarArena,
     expr: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<i64>, crate::compiler::SqlCompileError> {
     use crate::compiler::SqlCompileError;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let result: Result<Option<i64>, SqlCompileError> = (|| {
         let node = arena.node(expr);
@@ -537,7 +537,7 @@ pub(crate) fn scalar_display_name(arena: &ScalarArena, expr: ScalarId) -> String
             cast_mode,
             ..
         } => {
-            let name = if *cast_mode == Some(novarocks_type_contract::TrinoCastMode::Try) {
+            let name = if *cast_mode == Some(novarocks_scalar_types::TrinoCastMode::Try) {
                 "try_cast"
             } else {
                 "cast"
@@ -674,7 +674,7 @@ fn canonical_agg_display_name(name: &str) -> &str {
 pub(crate) fn is_true_literal(
     arena: &ScalarArena,
     expr: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<bool, crate::compiler::SqlCompileError> {
     Ok(boolean_literal_value(arena, expr, control)? == Some(true))
 }
@@ -682,10 +682,10 @@ pub(crate) fn is_true_literal(
 fn boolean_literal_value(
     arena: &ScalarArena,
     expr: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<bool>, crate::compiler::SqlCompileError> {
     use crate::compiler::SqlCompileError;
-    use novarocks_type_contract::{CompileCheckpoints, CompilePhase, ValueLogicalType};
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, ValueLogicalType};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let result: Result<Option<bool>, SqlCompileError> = (|| {
         let node = arena.node(expr);
@@ -760,8 +760,8 @@ fn signed_integer_bounds(arena: &ScalarArena, mut expression: ScalarId) -> Optio
             cast_mode:
                 None
                 | Some(
-                    novarocks_type_contract::TrinoCastMode::Explicit
-                    | novarocks_type_contract::TrinoCastMode::Implicit,
+                    novarocks_scalar_types::TrinoCastMode::Explicit
+                    | novarocks_scalar_types::TrinoCastMode::Implicit,
                 ),
             ..
         } = arena.node(expression)
@@ -771,7 +771,7 @@ fn signed_integer_bounds(arena: &ScalarArena, mut expression: ScalarId) -> Optio
             expression = *child;
             continue;
         }
-        if value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Physical {
+        if value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
             return None;
         }
         return match value_type.data_type() {
@@ -788,12 +788,12 @@ fn signed_integer_bounds(arena: &ScalarArena, mut expression: ScalarId) -> Optio
 /// This does not change the selected overload or discharge an operand's effects.
 pub(super) fn prove_signed_integer_operator_total(
     arena: &ScalarArena,
-    result_type: &novarocks_type_contract::FunctionValueType,
+    result_type: &novarocks_scalar_types::FunctionValueType,
     binding: &crate::binding::SqlFunctionBinding,
     args: &[ScalarId],
 ) -> Option<()> {
     use novarocks_functions::FunctionResultType;
-    use novarocks_type_contract::{FunctionArgumentType, OperatorFunction, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction, ValueLogicalType};
 
     let Some(operator @ (OperatorFunction::Add | OperatorFunction::Modulo)) =
         OperatorFunction::from_function_id(&binding.function_id)
@@ -851,13 +851,13 @@ mod tests {
     fn col(arena: &mut ScalarArena, id: u32, nullable: bool) -> ScalarId {
         arena.intern(
             ScalarNode::ColumnRef(ColumnId(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, nullable),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, nullable),
         )
     }
 
     #[test]
     fn signed_literal_widening_observation_keeps_sources_and_refuses_other_domains() {
-        use novarocks_type_contract::FunctionValueType as V;
+        use novarocks_scalar_types::FunctionValueType as V;
         let mut arena = ScalarArena::new();
         let source = arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(127))),
@@ -868,7 +868,7 @@ mod tests {
                 cast_mode: None,
                 child: source,
                 target: DataType::Int64,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
             V::new(DataType::Int64, false),
         );
@@ -878,7 +878,7 @@ mod tests {
                 cast_mode: None,
                 child: source,
                 target: DataType::Int64,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             },
             V::new(DataType::Int64, true),
         );
@@ -909,7 +909,7 @@ mod tests {
                     child,
                     target: output.clone(),
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 },
                 V::new(output, nullable),
             );
@@ -927,7 +927,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let expr = arena.intern(
             ScalarNode::ColumnRef(ColumnId::UNSET),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
 
         assert_eq!(collect_column_ids_strict(&arena, expr), None);
@@ -944,7 +944,7 @@ mod tests {
                 left: a,
                 right: b,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
 
         let mut parts = Vec::new();
@@ -970,33 +970,33 @@ mod tests {
     }
     #[test]
     fn checked_error_effect_is_independent_from_function_volatility() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let mut arena = ScalarArena::new();
         let child = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(38, 0), true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(38, 0), true),
         );
         let integer = arena.intern(
             ScalarNode::ColumnRef(ColumnId(2)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         );
         let nullable = arena.intern(
             ScalarNode::Cast {
-                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Try),
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Try),
                 child: integer,
                 target: DataType::Decimal128(9, 0),
                 decimal_overflow_policy: OutputNull,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(9, 0), true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(9, 0), true),
         );
         let throwing = arena.intern(
             ScalarNode::Cast {
-                cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                 child,
                 target: DataType::Decimal128(9, 0),
                 decimal_overflow_policy: ReportError,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(9, 0), true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Decimal128(9, 0), true),
         );
         assert!(!arena.effects(nullable).may_raise_data());
         assert!(arena.effects(throwing).may_raise_data());
@@ -1075,7 +1075,7 @@ mod intrinsic_error_consumer_tests {
                         crate::optimizer::BindingAuthority(()),
                     ),
                     binding,
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 ),
                 volatility,
             },
@@ -1085,7 +1085,7 @@ mod intrinsic_error_consumer_tests {
 
     #[test]
     fn signed_add_proves_widened_operand_without_disabling_checked_integer_add() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             DecimalOverflowPolicy, FunctionArgumentType, OperatorFunction, TrinoCastMode,
         };
 
@@ -1159,7 +1159,7 @@ mod intrinsic_error_consumer_tests {
         );
         assert_eq!(
             binding.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::MayRaise
+            novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
         );
         for (left, expected) in [
             (implicit, false),
@@ -1183,7 +1183,7 @@ mod intrinsic_error_consumer_tests {
 
     #[test]
     fn signed_remainder_proves_nonzero_widened_divisor() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             DecimalOverflowPolicy, FunctionArgumentType, OperatorFunction,
         };
 
@@ -1233,7 +1233,7 @@ mod intrinsic_error_consumer_tests {
         );
         assert_eq!(
             binding.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::MayRaise
+            novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
         );
         for (literal, expected) in [(1000, false), (0, true), (-1, true)] {
             let original = arena.intern(
@@ -1244,7 +1244,7 @@ mod intrinsic_error_consumer_tests {
                 ScalarNode::Cast {
                     child: original,
                     target: DataType::Int64,
-                    cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+                    cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
                 },
                 divisor_type.clone(),
@@ -1268,11 +1268,11 @@ mod intrinsic_error_consumer_tests {
         let mut arena = ScalarArena::new();
         let text = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
         );
         let boolean = arena.intern(
             ScalarNode::ColumnRef(ColumnId(2)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         );
         let total = actual_call(&mut arena, "__json_try_read_text", vec![text]);
         let raises = actual_call(&mut arena, "assert_true", vec![boolean]);
@@ -1312,7 +1312,7 @@ mod intrinsic_error_consumer_tests {
         facts.admitted_execution_abi = None;
         assert_eq!(
             facts.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
         );
         *binding = crate::binding::SqlFunctionBinding::from_plan(
             crate::optimizer::BINDING_AUTHORITY,
@@ -1338,7 +1338,7 @@ mod intrinsic_error_consumer_tests {
         let mut arena = ScalarArena::new();
         let boolean = arena.intern(
             ScalarNode::ColumnRef(ColumnId(2)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         );
         let raises = actual_call(&mut arena, "assert_true", vec![boolean]);
         // A structurally valid custom ReturnsNull declaration may still expose its own
@@ -1357,12 +1357,12 @@ mod intrinsic_error_consumer_tests {
         );
         let catching = arena.intern(
             catching,
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         );
         assert!(arena.effects(catching).may_raise_data());
         let condition = arena.intern(
             ScalarNode::Literal(HashableLiteral(crate::analysis::LiteralValue::Bool(false))),
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
         let branch = arena.intern(
             ScalarNode::Case {
@@ -1371,7 +1371,7 @@ mod intrinsic_error_consumer_tests {
                 when_then: vec![(condition, catching)],
                 else_expr: Some(boolean),
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         );
         assert!(arena.effects(branch).may_raise_data());
         let wrapper = arena.intern(
@@ -1379,7 +1379,7 @@ mod intrinsic_error_consumer_tests {
                 child: branch,
                 negated: false,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
         assert!(arena.effects(wrapper).may_raise_data());
     }
@@ -1389,11 +1389,11 @@ mod intrinsic_error_consumer_tests {
         let mut arena = ScalarArena::new();
         let text = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
         );
         let boolean = arena.intern(
             ScalarNode::ColumnRef(ColumnId(2)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
         );
         let total = actual_call(&mut arena, "__json_try_read_text", vec![text]);
         let raises = actual_call(&mut arena, "assert_true", vec![boolean]);
@@ -1407,7 +1407,7 @@ mod intrinsic_error_consumer_tests {
             crate::functions::test_resolved_aggregate("array_agg", &[DataType::Boolean], false);
         assert_eq!(
             aggregate.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated
+            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
         );
         let agg = arena.intern(
             ScalarNode::AggregateCall {
@@ -1419,7 +1419,7 @@ mod intrinsic_error_consumer_tests {
                 order_by: vec![order(raises)],
                 resolved: aggregate.clone(),
             },
-            novarocks_type_contract::FunctionValueType::new(
+            novarocks_scalar_types::FunctionValueType::new(
                 DataType::List(std::sync::Arc::new(arrow::datatypes::Field::new(
                     "item",
                     DataType::Boolean,
@@ -1449,7 +1449,7 @@ mod intrinsic_error_consumer_tests {
                     window_frame: None,
                     ignore_nulls: false,
                 },
-                novarocks_type_contract::FunctionValueType::new(
+                novarocks_scalar_types::FunctionValueType::new(
                     DataType::List(std::sync::Arc::new(arrow::datatypes::Field::new(
                         "item",
                         DataType::Boolean,
@@ -1467,12 +1467,12 @@ mod intrinsic_error_consumer_tests {
 mod intrinsic_cast_effect_tests {
     use super::*;
     use arrow::datatypes::{Field, TimeUnit};
-    use novarocks_type_contract::DecimalOverflowPolicy;
+    use novarocks_scalar_types::DecimalOverflowPolicy;
     use std::sync::Arc;
 
     #[test]
     fn lawful_temporal_and_cast_mode_errors_are_independent_of_decimal_null_policy() {
-        use novarocks_type_contract::TrinoCastMode;
+        use novarocks_scalar_types::TrinoCastMode;
         for (source, target, mode, expected) in [
             (
                 DataType::Date32,
@@ -1503,7 +1503,7 @@ mod intrinsic_cast_effect_tests {
             let mut arena = ScalarArena::new();
             let child = arena.intern(
                 ScalarNode::ColumnRef(ColumnId(1)),
-                novarocks_type_contract::FunctionValueType::new(source.clone(), true),
+                novarocks_scalar_types::FunctionValueType::new(source.clone(), true),
             );
             for policy in [
                 DecimalOverflowPolicy::OutputNull,
@@ -1516,7 +1516,7 @@ mod intrinsic_cast_effect_tests {
                         target: target.clone(),
                         decimal_overflow_policy: policy,
                     },
-                    novarocks_type_contract::FunctionValueType::new(target.clone(), true),
+                    novarocks_scalar_types::FunctionValueType::new(target.clone(), true),
                 );
                 assert_eq!(
                     arena.effects(cast).may_raise_data(),
@@ -1529,7 +1529,7 @@ mod intrinsic_cast_effect_tests {
 
     #[test]
     fn capped_decimal_coercion_keeps_implicit_row_errors_visible() {
-        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
 
         let list = |ty| DataType::List(Arc::new(Field::new("item", ty, true)));
         for (source, target, expected) in [
@@ -1586,7 +1586,7 @@ mod intrinsic_cast_effect_tests {
 
     #[test]
     fn explicit_signed_cast_totality_requires_full_declared_domain() {
-        use novarocks_type_contract::{FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{FunctionValueType, TrinoCastMode};
 
         let query = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: None,
@@ -1630,7 +1630,7 @@ mod intrinsic_cast_effect_tests {
 
     #[test]
     fn recursive_cast_effects_preserve_the_original_nested_conversion_and_catch() {
-        use novarocks_type_contract::{FunctionValueType, TrinoCastMode};
+        use novarocks_scalar_types::{FunctionValueType, TrinoCastMode};
         let query = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: None,
             control: crate::optimizer::test_optimizer_control(),
@@ -1663,16 +1663,16 @@ mod intrinsic_cast_effect_tests {
 
     #[test]
     fn selected_decimal_arithmetic_preserves_row_error_effect_under_both_session_policies() {
-        use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
         let mut arena = ScalarArena::new();
         for dtype in [DataType::Decimal128(38, 0), DataType::Float64] {
             let left = arena.intern(
                 ScalarNode::ColumnRef(ColumnId(51)),
-                novarocks_type_contract::FunctionValueType::new(dtype.clone(), true),
+                novarocks_scalar_types::FunctionValueType::new(dtype.clone(), true),
             );
             let right = arena.intern(
                 ScalarNode::ColumnRef(ColumnId(52)),
-                novarocks_type_contract::FunctionValueType::new(dtype.clone(), true),
+                novarocks_scalar_types::FunctionValueType::new(dtype.clone(), true),
             );
             for op in [
                 crate::common::BinOp::Add,
@@ -1696,7 +1696,7 @@ mod intrinsic_cast_effect_tests {
 
     #[test]
     fn implicit_decimal_cast_effect_distinguishes_proven_same_scale_widening() {
-        use novarocks_type_contract::DecimalOverflowPolicy::OutputNull;
+        use novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
         let mut arena = ScalarArena::new();
         for (source, target, expected) in [
             (
@@ -1719,16 +1719,16 @@ mod intrinsic_cast_effect_tests {
         ] {
             let child = arena.intern(
                 ScalarNode::ColumnRef(ColumnId(61)),
-                novarocks_type_contract::FunctionValueType::new(source.clone(), true),
+                novarocks_scalar_types::FunctionValueType::new(source.clone(), true),
             );
             let cast = arena.intern(
                 ScalarNode::Cast {
-                    cast_mode: Some(novarocks_type_contract::TrinoCastMode::Implicit),
+                    cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
                     child,
                     target: target.clone(),
                     decimal_overflow_policy: OutputNull,
                 },
-                novarocks_type_contract::FunctionValueType::new(target.clone(), true),
+                novarocks_scalar_types::FunctionValueType::new(target.clone(), true),
             );
             assert_eq!(
                 arena.effects(cast).may_raise_data(),
@@ -1744,7 +1744,7 @@ mod selected_boolean_consumer_tests {
     use super::*;
     use arrow::array::{ArrayRef, BooleanArray, Int64Array, LargeBinaryArray};
     use novarocks_functions::{ConstantPool, ConstantValue};
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
     };
     use std::sync::{Arc, Mutex};

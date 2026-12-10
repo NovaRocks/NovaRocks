@@ -19,12 +19,13 @@
 
 use crate::error::TaskExecutionError;
 use crate::start::{FrozenCreation, FrozenTaskGraph};
-use novarocks_execution_contract::descriptor::FragmentNodeId;
-use novarocks_execution_contract::{
+use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::descriptor::FragmentNodeId;
+use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef, PlanNodeId, StageRef,
     TaskIdentity,
 };
-use novarocks_types::{QueryExecutionId, StageId, TaskId, UniqueId};
+use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -334,7 +335,7 @@ impl TaskGraph {
     /// creates no participation owner, access right or scheduling authority.
     pub(crate) fn participation_on_backend(
         &self,
-        backend: novarocks_types::WorkerProcessId,
+        backend: novarocks_cluster_types::WorkerProcessId,
     ) -> Option<ParticipationRef> {
         let root = self.tasks.get(&self.root_task)?;
         let key = ParticipationRef::new(

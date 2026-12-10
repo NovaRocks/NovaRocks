@@ -26,12 +26,12 @@ use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
     Selection, testkit::installed_builtin_owner_catalogue,
 };
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::{
     compiler_results::{compile_options, compiler_results, source_packages, validate_package},
     programs::compiled_roots,
 };
-use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 struct Control;

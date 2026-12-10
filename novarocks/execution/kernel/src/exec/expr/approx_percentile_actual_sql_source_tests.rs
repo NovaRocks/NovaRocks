@@ -22,7 +22,7 @@ fn check_actual_approx() {
     use novarocks_physical_plan::{
         FunctionArgumentType, NodeKind, PhysicalCallSite, StaticFunctionArgument,
     };
-    use novarocks_type_contract::FunctionValueType;
+    use novarocks_scalar_types::FunctionValueType;
     let statements = [
         "SELECT CAST(approx_percentile(v, 0.5) AS INT) AS approx50, CAST(approx_percentile(v, 0.9) AS INT) AS approx90, approx_percentile(v, ARRAY[DOUBLE '0.25', DOUBLE '0.5', DOUBLE '0.75']) AS approx_quartiles FROM fixture.t_agg_percentile_semantics",
         "SELECT CAST(approx_percentile(v, w, 0.5) AS INT) AS weighted50, CAST(approx_percentile(v, w, 0.9) AS INT) AS weighted90, approx_percentile(v, w, ARRAY[DOUBLE '0.25', DOUBLE '0.5', DOUBLE '0.75']) AS weighted_quartiles FROM fixture.t_agg_percentile_semantics",

@@ -17,7 +17,7 @@
 
 use std::fmt;
 
-use novarocks_execution_contract::{FinalTaskInfoKey, IdentityMismatch, TaskConvergenceVersion};
+use novarocks_execution_types::{FinalTaskInfoKey, IdentityMismatch, TaskConvergenceVersion};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FinalInfoDisagreement {

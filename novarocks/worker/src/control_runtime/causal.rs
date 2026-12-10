@@ -50,8 +50,8 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::TaskIdentity;
-use novarocks_execution_contract::{
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{
     TaskFailurePhase,
     failure::{FailureClass, FailureFact},
 };
@@ -1620,7 +1620,7 @@ impl TaskCausalInbox {
         ordinal: usize,
     ) -> Result<
         Option<
-            novarocks_execution_contract::RetainedTaskSource<
+            novarocks_execution_types::RetainedTaskSource<
                 novarocks_execution::runtime::task::ExecutionFailure,
             >,
         >,

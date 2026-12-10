@@ -76,7 +76,7 @@ pub struct OperatorFailureSite {
 /// an independently retained inner handle cannot leave its source unguarded.
 struct FailureOccurrence {
     cause: ExecutionFailureCause,
-    retention: Mutex<Vec<Box<dyn novarocks_execution_contract::SourceRetentionCapability>>>,
+    retention: Mutex<Vec<Box<dyn novarocks_execution_types::SourceRetentionCapability>>>,
 }
 impl FailureOccurrence {
     fn new(cause: ExecutionFailureCause) -> Arc<Self> {
@@ -130,12 +130,12 @@ impl ExecutionFailure {
     /// Destruction remains supervised if the original source unwinds.
     pub fn retain_source_lifetime(
         &self,
-        custody: Box<dyn novarocks_execution_contract::SourceRetentionCapability>,
+        custody: Box<dyn novarocks_execution_types::SourceRetentionCapability>,
     ) {
         use crate::exec::chunk::CompiledSchemaRequestFailure as Schema;
         use crate::runtime::preparation_memory::PreparationMemoryRefusal as Host;
         use crate::runtime::preparation_metadata::PreparationMetadataFailure as Metadata;
-        use novarocks_type_contract::MetadataRequestError as Request;
+        use novarocks_scalar_types::MetadataRequestError as Request;
         let custody = match &self.cause.cause {
             ExecutionFailureCause::Domain(source)
             | ExecutionFailureCause::Construction(ConstructionFailure::Source(source))
@@ -262,7 +262,7 @@ impl ExecutionFailure {
 
     /// Render neutral facts, typed locations and explicitly public row facts.
     /// A provider's arbitrary Display is local source material even when bounded.
-    pub fn safe_detail(&self) -> novarocks_execution_contract::status::SafeDetail {
+    pub fn safe_detail(&self) -> novarocks_execution_types::status::SafeDetail {
         use novarocks_failure_types::FailureProjection;
         self.safe_detail_for_fact(self.failure_fact())
     }
@@ -272,7 +272,7 @@ impl ExecutionFailure {
     pub fn safe_detail_for_fact(
         &self,
         fact: novarocks_failure_types::FailureFact,
-    ) -> novarocks_execution_contract::status::SafeDetail {
+    ) -> novarocks_execution_types::status::SafeDetail {
         struct Summary<'a>(&'a ExecutionFailure, novarocks_failure_types::FailureFact);
         impl fmt::Display for Summary<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -333,7 +333,7 @@ impl ExecutionFailure {
                 Ok(())
             }
         }
-        novarocks_execution_contract::status::SafeDetail::truncating_display(Summary(self, fact))
+        novarocks_execution_types::status::SafeDetail::truncating_display(Summary(self, fact))
     }
 
     /// Attach the exact driver-local operation without formatting the cause
@@ -1027,7 +1027,7 @@ mod required_row_source_properties {
 #[cfg(test)]
 mod source_retention_tests {
     use super::*;
-    use novarocks_execution_contract::SourceRetentionCapability;
+    use novarocks_execution_types::SourceRetentionCapability;
     use novarocks_failure_types::{
         FailureClass, FailureFact, FailureProjection, FailureReason, domain,
     };
@@ -1086,7 +1086,7 @@ mod source_retention_tests {
         use crate::exec::chunk::CompiledSchemaRequestFailure as Schema;
         use crate::runtime::preparation_memory::PreparationMemoryRefusal as Host;
         use crate::runtime::preparation_metadata::PreparationMetadataFailure as Metadata;
-        use novarocks_type_contract::{CompileControlError, MetadataRequestError};
+        use novarocks_scalar_types::{CompileControlError, MetadataRequestError};
         for route in 0..9 {
             for early in [false, true] {
                 for panic_on_drop in [false, true] {

@@ -19,7 +19,7 @@ use super::*;
 use arrow_array::{ArrayRef, NullArray, builder::FixedSizeBinaryBuilder, types::Int64Type};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{Field, Fields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     IntervalField, IntervalQualifier, PICOS_PER_SECOND, TemporalCarrier, TemporalMicros,
     TemporalPrecision, ValueLayout, ValueTypeStorageLifetime,
 };
@@ -346,18 +346,18 @@ struct AdmissionControl {
     refuse_first_nonempty: bool,
 }
 
-impl novarocks_type_contract::PureCompileControl for AdmissionControl {
+impl novarocks_scalar_types::PureCompileControl for AdmissionControl {
     fn checkpoint(
         &self,
-        phase: novarocks_type_contract::CompilePhase,
+        phase: novarocks_scalar_types::CompilePhase,
         units: u32,
     ) -> Result<(), CompileControlError> {
         use std::sync::atomic::Ordering::Relaxed;
         assert_eq!(
             phase,
-            novarocks_type_contract::CompilePhase::FunctionSpecialization
+            novarocks_scalar_types::CompilePhase::FunctionSpecialization
         );
-        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
         self.calls.fetch_add(1, Relaxed);
         self.units.fetch_add(units, Relaxed);
         if units > 0 && self.refuse_first_nonempty {
@@ -373,7 +373,7 @@ fn admit(
 ) -> Result<bool, CompileControlError> {
     let mut work = CompileCheckpoints::try_new(
         control,
-        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )?;
     let supported = HashProfile::admits(value, &mut work)?;
     work.finish()?;
@@ -411,7 +411,7 @@ fn approx_distinct_hash_static_admission_borrows_the_wide_row_without_allocation
     );
     assert_eq!(
         refuse.units.load(Relaxed),
-        novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK
+        novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK
     );
 }
 

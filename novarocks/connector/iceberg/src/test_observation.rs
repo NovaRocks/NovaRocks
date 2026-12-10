@@ -642,7 +642,7 @@ mod exact_statement_tests {
         let prepared =
             PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let coordinator = novarocks_types::CoordinatorProcessId::new_v7();
+        let coordinator = novarocks_cluster_types::CoordinatorProcessId::new_v7();
         let mut role = prepared
             .bind(ProcessBinding::Coordinator(coordinator))
             .unwrap();
@@ -682,7 +682,8 @@ mod exact_statement_tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                coordinator_process_id: novarocks_types::CoordinatorProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_cluster_types::CoordinatorProcessId::new_v7()
+                    .to_string(),
                 ..input.clone()
             },
         ] {
@@ -725,7 +726,8 @@ mod exact_statement_tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                coordinator_process_id: novarocks_types::CoordinatorProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_cluster_types::CoordinatorProcessId::new_v7()
+                    .to_string(),
                 ..input.clone()
             },
         ] {
@@ -914,9 +916,9 @@ mod mixed_launch_tests {
                 PreparedRoleSession::read_and_claim(&path1, SessionRole::Coordinator).unwrap();
             let mut runner0 = RunnerSession::start(declaration0).unwrap();
             let mut runner1 = RunnerSession::start(declaration1).unwrap();
-            let coordinator0 = novarocks_types::CoordinatorProcessId::new_v7();
+            let coordinator0 = novarocks_cluster_types::CoordinatorProcessId::new_v7();
             let coordinator1 = if case == 0 {
-                novarocks_types::CoordinatorProcessId::new_v7()
+                novarocks_cluster_types::CoordinatorProcessId::new_v7()
             } else {
                 coordinator0
             };

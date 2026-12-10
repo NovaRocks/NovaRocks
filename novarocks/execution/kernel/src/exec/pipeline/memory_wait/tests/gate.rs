@@ -38,8 +38,9 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::ExecutionResult,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+use novarocks_local_program::SlotId;
 use novarocks_memory::attribution::AttributingAllocator;
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::num::NonZeroU64;
 use std::ptr::NonNull;

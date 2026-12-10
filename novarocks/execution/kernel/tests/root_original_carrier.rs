@@ -24,6 +24,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Fields, Int32Type};
 use arrow::record_batch::RecordBatch;
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_execution::exec::operators::RootResultSinkFactory;
 use novarocks_execution::exec::pipeline::driver::{DriverState, PipelineDriver};
@@ -46,11 +47,11 @@ use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootProducerState,
     RootResultInput, RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoError,
 };
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_local_program::SlotId;
 use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-use novarocks_types::SlotId;
-use novarocks_types::logical::{LogicalType, field_with_logical_type};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
+use novarocks_scalar_types::arrow_logical_type::{LogicalType, field_with_logical_type};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type Received = Arc<Mutex<Option<Chunk>>>;
@@ -425,7 +426,7 @@ fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
 
 #[test]
 fn ordinary_receiver_still_hydrates_dictionary_and_records_profile() {
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime,
     };

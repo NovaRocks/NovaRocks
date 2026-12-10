@@ -134,9 +134,9 @@ pub const fn root_write_result_column_id(index: usize) -> u32 {
 #[derive(Debug)]
 pub enum WriterSchemaCreationFailure<H> {
     Contract(ConnectorError),
-    Layout(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
-    HashMap(novarocks_type_contract::owned_resources::hashmap::HashMapResourceError),
-    Control(novarocks_type_contract::CompileControlError),
+    Layout(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
+    HashMap(novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError),
+    Control(novarocks_scalar_types::CompileControlError),
     Creator(H),
 }
 fn pure_writer_failure(
@@ -160,7 +160,7 @@ fn pure_writer_failure(
     }
 }
 enum WriterSchemaWork<'a, 'control, H> {
-    Checkpoints(&'a mut novarocks_type_contract::CompileCheckpoints<'control>),
+    Checkpoints(&'a mut novarocks_scalar_types::CompileCheckpoints<'control>),
     Caller(&'a mut dyn FnMut(usize) -> Result<(), H>),
 }
 impl<H> WriterSchemaWork<'_, '_, H> {
@@ -180,7 +180,7 @@ impl<H> WriterSchemaWork<'_, '_, H> {
     }
 }
 struct WriterSchemaConstruction<'creator, 'port, 'work, 'control, H> {
-    creation: Option<&'creator mut novarocks_type_contract::ValueSchemaCreation<'port, H>>,
+    creation: Option<&'creator mut novarocks_scalar_types::ValueSchemaCreation<'port, H>>,
     work: Option<WriterSchemaWork<'work, 'control, H>>,
 }
 impl<H> WriterSchemaConstruction<'_, '_, '_, '_, H> {
@@ -212,7 +212,7 @@ impl<H> WriterSchemaConstruction<'_, '_, '_, '_, H> {
     }
     fn arc<T>(&mut self) -> Result<(), WriterSchemaCreationFailure<H>> {
         self.request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
+            novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::new::<T>(),
             )
             .map_err(WriterSchemaCreationFailure::Layout)?,
@@ -221,13 +221,13 @@ impl<H> WriterSchemaConstruction<'_, '_, '_, '_, H> {
     fn array<T>(&mut self, len: usize) -> Result<(), WriterSchemaCreationFailure<H>> {
         self.request(std::alloc::Layout::array::<T>(len).map_err(|_| {
             WriterSchemaCreationFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?)
     }
-    fn storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    fn storage(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.creation.as_ref().map_or_else(
-            novarocks_type_contract::ValueTypeStorageLifetime::pure,
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure,
             |creation| creation.storage_lifetime(),
         )
     }
@@ -246,7 +246,7 @@ impl<H> WriterSchemaConstruction<'_, '_, '_, '_, H> {
         count: usize,
     ) -> Result<HashSet<K>, WriterSchemaCreationFailure<H>> {
         let facts =
-            novarocks_type_contract::owned_resources::hashmap::fresh_table_layout::<K, ()>(count)
+            novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<K, ()>(count)
                 .map_err(WriterSchemaCreationFailure::HashMap)?;
         if let Some(layout) = facts.layout {
             self.request(layout)?;
@@ -254,7 +254,7 @@ impl<H> WriterSchemaConstruction<'_, '_, '_, '_, H> {
         let mut set = HashSet::new();
         set.try_reserve(count).map_err(|_| {
             WriterSchemaCreationFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?;
         Ok(set)
@@ -268,8 +268,8 @@ pub struct WriterAuxiliaryChannel(Arc<WriterAuxiliaryChannelStorage>);
 struct WriterAuxiliaryChannelStorage {
     slot_id: u32,
     name: String,
-    value_type: novarocks_type_contract::FunctionValueType,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    value_type: novarocks_scalar_types::FunctionValueType,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl PartialEq for WriterAuxiliaryChannel {
     fn eq(&self, other: &Self) -> bool {
@@ -283,7 +283,7 @@ impl WriterAuxiliaryChannel {
     pub fn try_new(
         slot_id: u32,
         name: impl Into<String>,
-        value_type: novarocks_type_contract::FunctionValueType,
+        value_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         let name = name.into();
         Self::try_new_with_creator_in::<std::convert::Infallible>(
@@ -294,9 +294,9 @@ impl WriterAuxiliaryChannel {
     pub fn try_new_with_creator_in<H>(
         slot_id: u32,
         name: &str,
-        value_type: novarocks_type_contract::FunctionValueType,
-        creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
-        work: Option<&mut novarocks_type_contract::CompileCheckpoints<'_>>,
+        value_type: novarocks_scalar_types::FunctionValueType,
+        creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
+        work: Option<&mut novarocks_scalar_types::CompileCheckpoints<'_>>,
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         Self::try_new_core(
             slot_id,
@@ -309,8 +309,8 @@ impl WriterAuxiliaryChannel {
     pub fn try_new_with_creator_work_in<H>(
         slot_id: u32,
         name: &str,
-        value_type: novarocks_type_contract::FunctionValueType,
-        creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+        value_type: novarocks_scalar_types::FunctionValueType,
+        creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
         work: &mut dyn FnMut(usize) -> Result<(), H>,
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         Self::try_new_core(
@@ -324,8 +324,8 @@ impl WriterAuxiliaryChannel {
     fn try_new_core<H>(
         slot_id: u32,
         name: &str,
-        value_type: novarocks_type_contract::FunctionValueType,
-        creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+        value_type: novarocks_scalar_types::FunctionValueType,
+        creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
         work: Option<WriterSchemaWork<'_, '_, H>>,
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         let mut construction = WriterSchemaConstruction { creation, work };
@@ -372,7 +372,7 @@ impl WriterAuxiliaryChannel {
     pub fn name(&self) -> &str {
         &self.0.name
     }
-    pub fn value_type(&self) -> &novarocks_type_contract::FunctionValueType {
+    pub fn value_type(&self) -> &novarocks_scalar_types::FunctionValueType {
         &self.0.value_type
     }
     pub fn data_type(&self) -> &DataType {
@@ -384,13 +384,13 @@ impl WriterAuxiliaryChannel {
 #[derive(Clone, Debug)]
 pub struct WriterSchemaProjection {
     schema: SchemaRef,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl WriterSchemaProjection {
     pub fn schema(&self) -> &Schema {
         self.schema.as_ref()
     }
-    pub fn into_parts(self) -> (SchemaRef, novarocks_type_contract::ValueTypeStorageLifetime) {
+    pub fn into_parts(self) -> (SchemaRef, novarocks_scalar_types::ValueTypeStorageLifetime) {
         (self.schema, self.storage)
     }
     pub fn field(&self, ordinal: usize) -> Option<WriterFieldProjection> {
@@ -406,32 +406,27 @@ impl WriterSchemaProjection {
 #[derive(Clone, Debug)]
 pub struct WriterFieldProjection {
     field: Arc<Field>,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl WriterFieldProjection {
     pub fn field(&self) -> &Field {
         &self.field
     }
-    pub fn into_parts(
-        self,
-    ) -> (
-        Arc<Field>,
-        novarocks_type_contract::ValueTypeStorageLifetime,
-    ) {
+    pub fn into_parts(self) -> (Arc<Field>, novarocks_scalar_types::ValueTypeStorageLifetime) {
         (self.field, self.storage)
     }
 }
 struct WriterSchemaCustody {
     _channels: Arc<Vec<WriterAuxiliaryChannel>>,
-    _storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
-impl novarocks_type_contract::ValueTypeStorageHold for WriterSchemaCustody {}
+impl novarocks_scalar_types::ValueTypeStorageHold for WriterSchemaCustody {}
 /// Immutable, per-plan writer relation schema.
 #[derive(Clone, Debug)]
 pub struct WriterMultiplexSchema {
     auxiliary_channels: Arc<Vec<WriterAuxiliaryChannel>>,
     arrow_schema: SchemaRef,
-    storage: novarocks_type_contract::ValueTypeStorageLifetime,
+    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl WriterMultiplexSchema {
     pub fn try_new(
@@ -442,8 +437,8 @@ impl WriterMultiplexSchema {
     }
     pub fn try_new_with_creator_in<H>(
         auxiliary_channels: Vec<WriterAuxiliaryChannel>,
-        creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
-        work: Option<&mut novarocks_type_contract::CompileCheckpoints<'_>>,
+        creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
+        work: Option<&mut novarocks_scalar_types::CompileCheckpoints<'_>>,
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         Self::try_new_core(
             auxiliary_channels,
@@ -453,7 +448,7 @@ impl WriterMultiplexSchema {
     }
     pub fn try_new_with_creator_work_in<H>(
         auxiliary_channels: Vec<WriterAuxiliaryChannel>,
-        creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+        creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
         work: &mut dyn FnMut(usize) -> Result<(), H>,
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         Self::try_new_core(
@@ -464,7 +459,7 @@ impl WriterMultiplexSchema {
     }
     fn try_new_core<H>(
         auxiliary_channels: Vec<WriterAuxiliaryChannel>,
-        creation: Option<&mut novarocks_type_contract::ValueSchemaCreation<'_, H>>,
+        creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
         work: Option<WriterSchemaWork<'_, '_, H>>,
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         let mut construction = WriterSchemaConstruction { creation, work };
@@ -492,7 +487,7 @@ impl WriterMultiplexSchema {
         let mut fields = Vec::new();
         fields.try_reserve_exact(total).map_err(|_| {
             WriterSchemaCreationFailure::Control(
-                novarocks_type_contract::CompileControlError::ResourceExhausted,
+                novarocks_scalar_types::CompileControlError::ResourceExhausted,
             )
         })?;
         for (name, ty, nullable) in writer_prefix_descriptors() {
@@ -530,10 +525,10 @@ impl WriterMultiplexSchema {
             construction.step()?;
         }
         construction.request(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
+            novarocks_scalar_types::owned_resources::layout::arc_layout(
                 std::alloc::Layout::array::<Arc<Field>>(total).map_err(|_| {
                     WriterSchemaCreationFailure::Control(
-                        novarocks_type_contract::CompileControlError::ResourceExhausted,
+                        novarocks_scalar_types::CompileControlError::ResourceExhausted,
                     )
                 })?,
             )
@@ -547,12 +542,12 @@ impl WriterMultiplexSchema {
         let auxiliary_channels = Arc::new(auxiliary_channels);
         let storage = if construction.creation.is_some() {
             construction.arc::<WriterSchemaCustody>()?;
-            novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(WriterSchemaCustody {
+            novarocks_scalar_types::ValueTypeStorageLifetime::held(Arc::new(WriterSchemaCustody {
                 _channels: auxiliary_channels.clone(),
                 _storage: construction.storage(),
             }))
         } else {
-            novarocks_type_contract::ValueTypeStorageLifetime::pure()
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure()
         };
         Ok(Self {
             auxiliary_channels,
@@ -578,7 +573,7 @@ impl WriterMultiplexSchema {
             storage: self.storage.clone(),
         }
     }
-    pub fn storage_lifetime(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+    pub fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
         self.storage.clone()
     }
     pub fn slot_ids(&self) -> Vec<u32> {
@@ -1353,7 +1348,7 @@ mod tests {
                 WriterAuxiliaryChannel::try_new(
                     index,
                     format!("aux_{index}"),
-                    novarocks_type_contract::FunctionValueType::new(
+                    novarocks_scalar_types::FunctionValueType::new(
                         if index % 2 == 0 {
                             DataType::Binary
                         } else {
@@ -1392,7 +1387,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 9,
                 "dictionary",
-                novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
             )
             .expect("dictionary channel"),
         ])
@@ -1435,17 +1430,17 @@ mod tests {
             "Arrow logical equality ignores dictionary IPC identity"
         );
         assert!(
-            !novarocks_type_contract::arrow_fields_exact(&first, &second),
+            !novarocks_scalar_types::arrow_fields_exact(&first, &second),
             "actual source descriptor comparison preserves encoding identity"
         );
-        let first = novarocks_type_contract::ValueLayout::try_new(
+        let first = novarocks_scalar_types::ValueLayout::try_new(
             first.data_type(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
-        let second = novarocks_type_contract::ValueLayout::try_new(
+        let second = novarocks_scalar_types::ValueLayout::try_new(
             second.data_type(),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         assert_eq!(first.data_type(), &DataType::Utf8);
@@ -1457,7 +1452,7 @@ mod tests {
 
     #[test]
     fn writer_auxiliary_transport_preserves_authored_domains_and_requires_padding_nulls() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         for (carrier, domain) in [
             (DataType::Binary, ValueLogicalType::Hll),
             (DataType::LargeBinary, ValueLogicalType::Bitmap),
@@ -1478,25 +1473,25 @@ mod tests {
                 FunctionValueType::try_with_logical_type(carrier, false, domain).unwrap();
             assert!(WriterAuxiliaryChannel::try_new(77, "exact_state", nonnullable).is_err());
         }
-        let json = novarocks_type_contract::ValueTypeRef::try_new(
-            novarocks_type_contract::ValueKind::Nominal(ValueLogicalType::Json),
+        let json = novarocks_scalar_types::ValueTypeRef::try_new(
+            novarocks_scalar_types::ValueKind::Nominal(ValueLogicalType::Json),
             false,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
-        let list = novarocks_type_contract::ValueTypeRef::try_new(
-            novarocks_type_contract::ValueKind::List(json),
+        let list = novarocks_scalar_types::ValueTypeRef::try_new(
+            novarocks_scalar_types::ValueKind::List(json),
             true,
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
-        let layout = novarocks_type_contract::ValueLayout::try_new(
+        let layout = novarocks_scalar_types::ValueLayout::try_new(
             &DataType::LargeList(Arc::new(Field::new("item", DataType::LargeBinary, false))),
-            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
         let transport = FunctionValueType::try_from_typed_binding(
-            novarocks_type_contract::TypedValueBinding::try_new(list, layout).unwrap(),
+            novarocks_scalar_types::TypedValueBinding::try_new(list, layout).unwrap(),
         )
         .unwrap();
         let channel =
@@ -1530,7 +1525,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 id,
                 name,
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .expect("channel")
         };
@@ -1540,7 +1535,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 1,
                 WRITE_RELATION_KIND_COLUMN,
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true)
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true)
             )
             .and_then(|channel| WriterMultiplexSchema::try_new(vec![channel]))
             .is_err()
@@ -1549,7 +1544,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 1,
                 "",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true)
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true)
             )
             .is_err()
         );
@@ -1557,7 +1552,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 1,
                 "null",
-                novarocks_type_contract::FunctionValueType::new(DataType::Null, true)
+                novarocks_scalar_types::FunctionValueType::new(DataType::Null, true)
             )
             .is_err()
         );
@@ -1565,7 +1560,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 ROOT_WRITE_RESULT_FIRST_COLUMN_ID,
                 "root_collision",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .is_err()
         );
@@ -1573,7 +1568,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 WRITE_RELATION_FIRST_COLUMN_ID,
                 "collision",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .is_err()
         );
@@ -1585,13 +1580,13 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 1,
                 "a",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .expect("a"),
             WriterAuxiliaryChannel::try_new(
                 2,
                 "b",
-                novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
             )
             .expect("b"),
         ])
@@ -1889,7 +1884,7 @@ mod tests {
         WriterAuxiliaryChannel::try_new(
             1,
             "n".repeat(1025),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         )
         .expect("legal wide name");
 
@@ -1898,7 +1893,7 @@ mod tests {
                 WriterAuxiliaryChannel::try_new(
                     index as u32,
                     format!("c{index}"),
-                    novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
                 )
                 .expect("channel")
             })
@@ -1909,7 +1904,7 @@ mod tests {
             WriterAuxiliaryChannel::try_new(
                 MAX_WRITER_AUXILIARY_CHANNELS as u32,
                 "overflow",
-                novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
             )
             .expect("extra channel"),
         );
@@ -1923,22 +1918,22 @@ mod tests {
         WriterAuxiliaryChannel::try_new(
             1,
             "depth",
-            novarocks_type_contract::FunctionValueType::new(
-                nested(novarocks_type_contract::MAX_VALUE_TYPE_DEPTH),
+            novarocks_scalar_types::FunctionValueType::new(
+                nested(novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH),
                 true,
             ),
         )
         .expect("depth boundary");
-        let error = novarocks_type_contract::FunctionValueType::try_with_logical_type(
-            nested(novarocks_type_contract::MAX_VALUE_TYPE_DEPTH + 1),
+        let error = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
+            nested(novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH + 1),
             true,
-            novarocks_type_contract::ValueLogicalType::Physical,
+            novarocks_scalar_types::ValueLogicalType::Physical,
         )
         .unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains(&novarocks_type_contract::MAX_VALUE_TYPE_DEPTH.to_string())
+                .contains(&novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH.to_string())
         );
     }
 }

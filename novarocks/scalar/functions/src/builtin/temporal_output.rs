@@ -25,7 +25,7 @@ use arrow_array::{
     types::{Date32Type, Float64Type, Int32Type, Int64Type, TimestampMicrosecondType},
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{TemporalCarrier, TemporalType, TemporalValue};
+use novarocks_scalar_types::{TemporalCarrier, TemporalType, TemporalValue};
 
 use super::value_conversion_kernel::extent;
 use crate::KernelFailure;

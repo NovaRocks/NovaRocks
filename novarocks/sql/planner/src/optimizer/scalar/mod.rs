@@ -37,7 +37,7 @@ use arrow::datatypes::DataType;
 use crate::column_id::ColumnId;
 use crate::common::{LambdaParam, LiteralValue, WindowFrame};
 use crate::functions::FunctionVolatility;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_scalar_types::FunctionValueType;
 
 /// `LiteralValue` is only `PartialEq` (it holds `Float(f64)` / `Decimal(String)`),
 /// so it cannot be a `HashMap` key directly. This newtype provides `Eq`/`Hash`
@@ -130,12 +130,12 @@ pub(crate) enum ScalarNode {
         resolved: crate::binding::SqlFunctionBinding,
     },
     Cast {
-        cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
+        cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
         child: ScalarId,
         /// Carrier projection of the CAST target. The arena's complete result
         /// value type retains its logical identity and nullability.
         target: DataType,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+        decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     },
     IsNull {
         child: ScalarId,
@@ -268,7 +268,7 @@ impl ScalarArena {
         &mut self,
         node: ScalarNode,
         value_type: FunctionValueType,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
         interner::intern(self, node, value_type, control)
     }
@@ -285,7 +285,7 @@ impl ScalarArena {
         op: impl Into<crate::common::binary_operator::TestOperator>,
         left: ScalarId,
         right: ScalarId,
-        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        policy: novarocks_scalar_types::DecimalOverflowPolicy,
     ) -> ScalarId {
         use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
 
@@ -456,10 +456,10 @@ pub(in crate::optimizer) fn resolve_function_binding(
     arena: &ScalarArena,
     name: &str,
     args: &[ScalarId],
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::binding::SqlFunctionBinding, crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let arguments = args
         .iter()
         .map(|arg| function_argument(arena, *arg, control))
@@ -481,14 +481,14 @@ pub(in crate::optimizer) fn resolve_function_binding(
 pub(crate) fn intern_scalar_operator(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
-    operator: novarocks_type_contract::OperatorFunction,
+    operator: novarocks_scalar_types::OperatorFunction,
     operands: [ScalarId; 2],
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
 
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let operands = operands.map(|operand| materialize(arena, operand));
     let operator = crate::analyzer::type_optimizer_operator(
         catalog,
@@ -507,12 +507,12 @@ pub(crate) fn intern_json_canonical_key_projection(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     input: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     use crate::binding::{PlanBindingAuthority, SqlFunctionBinding};
     use arrow::datatypes::DataType;
     use novarocks_functions::{FunctionArgument, FunctionResultType};
-    use novarocks_type_contract::{DecimalOverflowPolicy, ValueLogicalType};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, ValueLogicalType};
 
     let source = arena.value_type(input);
     if source.logical_type() != ValueLogicalType::Json
@@ -534,7 +534,7 @@ pub(crate) fn intern_json_canonical_key_projection(
             .to_owned()
             .into());
     };
-    if selected.function_id.as_str() != novarocks_type_contract::JSON_CANONICAL_VIEW_FUNCTION_ID
+    if selected.function_id.as_str() != novarocks_scalar_types::JSON_CANONICAL_VIEW_FUNCTION_ID
         || *result.data_type() != DataType::BinaryView
         || result.logical_type() != ValueLogicalType::Physical
         || result.nullable() != source.nullable()
@@ -565,14 +565,14 @@ pub(crate) fn intern_json_canonical_key_projection(
 pub(crate) fn function_argument(
     arena: &ScalarArena,
     arg: ScalarId,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::FunctionArgument, crate::compiler::SqlCompileError> {
     use novarocks_functions::FunctionArgument;
     let value_type = arena.value_type(arg);
     Ok(match arena.node(arg) {
         ScalarNode::LambdaFunction { params, body } => FunctionArgument::Lambda {
             // This is a pure FE semantic author; it creates no capacity grant.
-            parameter_types: novarocks_type_contract::FunctionParameterTypes::from_pure_boxed(
+            parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
                 params
                     .iter()
                     .map(|param| param.value_type.clone())
@@ -610,10 +610,10 @@ pub(in crate::optimizer) fn resolve_aggregate_binding(
     args: &[ScalarId],
     order_by: &[SortKey],
     trusted: bool,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::binding::SqlFunctionBinding, crate::compiler::SqlCompileError> {
-    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let arguments = args
         .iter()
         .copied()
@@ -648,12 +648,12 @@ pub(crate) fn test_function_binding(
         ResolvedFunctionBinding,
     };
 
-    let selected_arguments = novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+    let selected_arguments = novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
         args.iter()
             .map(|argument| match arena.node(*argument) {
                 ScalarNode::LambdaFunction { params, body } => {
                     novarocks_functions::FunctionArgumentType::Lambda {
-                        parameter_types: novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+                        parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
                             params
                                 .iter()
                                 .map(|param| param.value_type.clone())
@@ -682,7 +682,7 @@ pub(crate) fn test_function_binding(
                 volatility,
                 argument_evaluation: FunctionArgumentEvaluation::Eager,
                 failure_behavior: FunctionFailureBehavior::Propagate,
-                intrinsic_row_error: novarocks_type_contract::FunctionIntrinsicRowError::NoRowError,
+                intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
             },
             logical_argument_count: args.len(),
             selected: novarocks_functions::FunctionBindingSelection {
@@ -696,7 +696,7 @@ pub(crate) fn test_function_binding(
                 aggregate: None,
             },
         },
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -724,14 +724,14 @@ pub(crate) fn test_window_binding(
         .expect("test window function identity");
     binding.kind = FunctionKind::Window;
     binding.semantics.intrinsic_row_error =
-        novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated;
+        novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated;
     binding.selected.overload =
         FunctionOverloadId::try_new(format!("test.window/{name}/overload-v1"))
             .expect("test window function overload identity");
     crate::binding::SqlFunctionBinding::from_plan(
         crate::optimizer::BINDING_AUTHORITY,
         binding,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -761,13 +761,13 @@ pub(crate) fn test_table_binding(
         FunctionOverloadId::try_new(format!("test.table/{name}/overload-v1"))
             .expect("test table function overload identity");
     binding.selected.result_type =
-        FunctionResultType::Relation(novarocks_type_contract::TypedFactSlice::from_pure_boxed(
+        FunctionResultType::Relation(novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
             result_columns.to_vec().into_boxed_slice(),
         ));
     crate::binding::SqlFunctionBinding::from_plan(
         crate::optimizer::BINDING_AUTHORITY,
         binding,
-        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
     )
 }
 
@@ -852,13 +852,13 @@ mod tests {
             BinOp::Add,
             c,
             lit,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let add2 = a.test_intern_operator(
             BinOp::Add,
             c,
             lit,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         assert_eq!(
             add1, add2,
@@ -900,7 +900,7 @@ mod tests {
             let volatility = resolved.semantics.volatility;
             let binding = crate::binding::SqlFunctionBinding::from_test(
                 resolved,
-                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             );
             let scalar = arena.intern(
                 ScalarNode::FunctionCall {
@@ -950,13 +950,13 @@ mod tests {
             BinOp::Sub,
             x,
             y,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         let sub_yx = a.test_intern_operator(
             BinOp::Sub,
             y,
             x,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         );
         assert_ne!(sub_xy, sub_yx, "Sub must NOT be normalized");
     }
@@ -982,21 +982,21 @@ mod bridge_tests {
                 qualifier: None,
                 column: format!("col{id}"),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(ty, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(ty, false),
         }
     }
 
     fn lit_int(v: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         }
     }
 
     fn lit_int_as(v: i64, ty: DataType) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(ty, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(ty, false),
         }
     }
 
@@ -1005,14 +1005,14 @@ mod bridge_tests {
             BinOp::Eq,
             l,
             r,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         )
     }
 
     fn typed(kind: ExprKind, data_type: DataType, nullable: bool) -> TypedExpr {
         TypedExpr {
             kind,
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
         }
     }
 
@@ -1105,7 +1105,7 @@ mod bridge_tests {
                 qualifier: Some("q".into()),
                 column: "name_a".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         };
 
         intern_typed(&mut a, &expr, crate::optimizer::test_optimizer_control()).unwrap();
@@ -1120,7 +1120,7 @@ mod bridge_tests {
                 qualifier: Some("t".into()),
                 column: "k".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         };
 
         let id = intern_typed(&mut a, &expr, crate::optimizer::test_optimizer_control()).unwrap();
@@ -1149,7 +1149,7 @@ mod bridge_tests {
                     qualifier: None,
                     column: "id".into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
             output_name: "alias_id".into(),
             output_column_id: ColumnId(7),
@@ -1182,7 +1182,7 @@ mod bridge_tests {
                     qualifier: Some("a".into()),
                     column: "k".into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
             output_name: "k".into(),
             output_column_id: ColumnId(7),
@@ -1211,7 +1211,7 @@ mod bridge_tests {
                     qualifier: Some("a".into()),
                     column: "v".into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
             output_name: "av".into(),
             output_column_id: ColumnId(7),
@@ -1240,7 +1240,7 @@ mod bridge_tests {
                     qualifier: Some("a".into()),
                     column: "k".into(),
                 },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             },
             output_name: "a.k".into(),
             output_column_id: ColumnId(7),
@@ -1284,7 +1284,7 @@ mod bridge_tests {
 
     #[test]
     fn full_result_domain_distinguishes_same_carrier_and_round_trips() {
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
 
         let mut arena = ScalarArena::new();
         let mut ids = Vec::new();
@@ -1401,7 +1401,7 @@ mod bridge_tests {
     #[test]
     fn function_arguments_borrow_complete_value_and_lambda_domains() {
         use novarocks_functions::FunctionArgument;
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_scalar_types::ValueLogicalType;
 
         let parameter = FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
@@ -1488,7 +1488,7 @@ mod bridge_tests {
         let lambda_param = LambdaParam {
             name: "x".to_string(),
             slot_id: 10,
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         };
         let lambda_param_ref = typed(
             ExprKind::LambdaParamRef {
@@ -1506,7 +1506,7 @@ mod bridge_tests {
                         BinOp::Add,
                         lambda_param_ref.clone(),
                         lit_int(1),
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                     ),
                 ),
             },
@@ -1518,7 +1518,7 @@ mod bridge_tests {
                 params: vec!["y".to_string()],
                 body: novarocks_sql_parser::ast::AstBox::new(
                     crate::common::binary_operator::test_predicate(
-                        novarocks_type_contract::OperatorFunction::BooleanNot,
+                        novarocks_scalar_types::OperatorFunction::BooleanNot,
                         vec![typed(
                             ExprKind::LambdaParamRef {
                                 name: "y".to_string(),
@@ -1541,7 +1541,7 @@ mod bridge_tests {
                     expr: novarocks_sql_parser::ast::AstBox::new(col(1, DataType::Int64)),
                     target: DataType::Utf8,
                     decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 },
                 DataType::Utf8,
                 true,
@@ -1555,9 +1555,9 @@ mod bridge_tests {
                 false,
             ),
             crate::common::binary_operator::test_predicate(
-                novarocks_type_contract::OperatorFunction::BooleanNot,
+                novarocks_scalar_types::OperatorFunction::BooleanNot,
                 vec![crate::common::binary_operator::test_predicate(
-                    novarocks_type_contract::OperatorFunction::InList,
+                    novarocks_scalar_types::OperatorFunction::InList,
                     vec![col(3, DataType::Int64), lit_int(7), lit_int(8)],
                 )],
             ),
@@ -1598,7 +1598,7 @@ mod bridge_tests {
             typed(
                 ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(
                     crate::common::binary_operator::test_predicate(
-                        novarocks_type_contract::OperatorFunction::BooleanNot,
+                        novarocks_scalar_types::OperatorFunction::BooleanNot,
                         vec![lit_bool(false)],
                     ),
                 )),
@@ -1611,16 +1611,16 @@ mod bridge_tests {
                 lit_int(9),
             ),
             crate::common::binary_operator::test_predicate(
-                novarocks_type_contract::OperatorFunction::BooleanNot,
+                novarocks_scalar_types::OperatorFunction::BooleanNot,
                 vec![crate::common::binary_operator::test_predicate(
-                    novarocks_type_contract::OperatorFunction::Like,
+                    novarocks_scalar_types::OperatorFunction::Like,
                     vec![col(8, DataType::Utf8), lit_string("ab%")],
                 )],
             ),
             crate::common::binary_operator::test_predicate(
-                novarocks_type_contract::OperatorFunction::BooleanNot,
+                novarocks_scalar_types::OperatorFunction::BooleanNot,
                 vec![crate::common::binary_operator::test_predicate(
-                    novarocks_type_contract::OperatorFunction::Identical,
+                    novarocks_scalar_types::OperatorFunction::Identical,
                     vec![lit_bool(true), lit_bool(true)],
                 )],
             ),
@@ -1687,7 +1687,7 @@ mod overflow_policy_tests {
     use super::*;
     use crate::analysis::ExprKind;
     use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
-    use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+    use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
 
     #[test]
     fn arithmetic_and_cast_interning_do_not_merge_different_error_policies() {
@@ -1754,11 +1754,11 @@ mod intrinsic_binding_helper_tests {
         let table = test_table_binding(&arena, "unnest", &[], &[]);
         assert_eq!(
             window.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NotRowEvaluated
+            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
         );
         assert_eq!(
             table.semantics.intrinsic_row_error,
-            novarocks_type_contract::FunctionIntrinsicRowError::NoRowError
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
         );
         for binding in [window, table] {
             assert!(
@@ -1774,7 +1774,7 @@ mod intrinsic_binding_helper_tests {
 #[cfg(test)]
 mod call_policy_tests {
     use super::*;
-    use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
+    use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
 
     #[test]
     fn real_scalar_rebinding_preserves_requested_policy_and_prevents_cross_policy_cse() {

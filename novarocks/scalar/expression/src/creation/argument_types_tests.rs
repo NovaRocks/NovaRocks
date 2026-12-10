@@ -17,7 +17,7 @@
 
 //! The original argument-type publisher keeps each independent alias funded.
 use super::*;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, ValueSchemaCreation, ValueTypeStorageHold,
     ValueTypeStorageLifetime,
 };
@@ -44,7 +44,7 @@ impl Drop for Hold {
 impl ValueTypeStorageHold for Hold {}
 #[test]
 fn independently_cloned_argument_types_keep_only_their_arena_creator() {
-    use novarocks_type_contract::{FunctionArgumentType, FunctionValueType};
+    use novarocks_scalar_types::{FunctionArgumentType, FunctionValueType};
     let arena_drops = Arc::new(AtomicUsize::new(0));
     let unrelated_drops = Arc::new(AtomicUsize::new(0));
     let unrelated = ValueTypeStorageLifetime::held(Arc::new(Hold(unrelated_drops.clone())));

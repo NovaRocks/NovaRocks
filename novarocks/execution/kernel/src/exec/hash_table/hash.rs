@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-pub use novarocks_type_contract::{canonical_f32_bits, canonical_f64_bits};
+pub use novarocks_scalar_types::{canonical_f32_bits, canonical_f64_bits};
 
 /// Result-content identity distinguishes signed zero and canonicalizes NaNs.
 /// The fixed IEEE bits are part of the deterministic content fingerprint input;

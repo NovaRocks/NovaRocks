@@ -22,7 +22,7 @@ use crate::testkit::CountingAllocator;
 use arrow::array::{Int64Array, ListArray, StructArray};
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::Field;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     FunctionValueType, ValueLayout, ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -299,7 +299,7 @@ fn alias_prepared(ty: &FunctionValueType) -> Arc<dyn novarocks_functions::Prepar
         FunctionEffectOwnerError, FunctionId, FunctionKind, FunctionOverloadId, FunctionResultType,
         ScalarCallContract,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, CompileControlError, CompilePhase,
         DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
         ExpressionUseId, FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
@@ -357,7 +357,7 @@ fn alias_prepared(ty: &FunctionValueType) -> Arc<dyn novarocks_functions::Prepar
     let function_id = FunctionId::try_new("fixture/actual-alias/v1").unwrap();
     let selected = Arc::new(FunctionBindingSelection {
         overload: FunctionOverloadId::try_new("fixture/list-alias/v1").unwrap(),
-        argument_types: novarocks_type_contract::FunctionArgumentTypes::from_pure_boxed(
+        argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
             vec![FunctionArgumentType::Value(ty.clone())].into_boxed_slice(),
         ),
         result_type: FunctionResultType::Scalar(ty.clone()),
@@ -489,18 +489,18 @@ fn scalar_v1_alias_into_pure_b_then_take_keeps_actual_finite_a() {
 
 fn checked_pool(ty: &FunctionValueType) -> novarocks_functions::ConstantValue {
     struct CompileControl;
-    impl novarocks_type_contract::PureCompileControl for CompileControl {
+    impl novarocks_scalar_types::PureCompileControl for CompileControl {
         fn checkpoint(
             &self,
-            _: novarocks_type_contract::CompilePhase,
+            _: novarocks_scalar_types::CompilePhase,
             _: u32,
-        ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             Ok(())
         }
     }
     let array = computed_array(ty, &Control);
-    let policy = novarocks_constant_contract::ConstantValidation::bounded(
-        novarocks_constant_contract::ConstantPolicy {
+    let policy = novarocks_constant_types::ConstantValidation::bounded(
+        novarocks_constant_types::ConstantPolicy {
             max_rows: 16,
             max_array_nodes: 128,
             max_logical_elements: 1024,
@@ -518,7 +518,7 @@ fn checked_pool(ty: &FunctionValueType) -> novarocks_functions::ConstantValue {
         ty.clone(),
         array.to_data(),
         policy,
-        novarocks_type_contract::CompilePhase::Validate,
+        novarocks_scalar_types::CompilePhase::Validate,
         &CompileControl,
     )
     .unwrap()

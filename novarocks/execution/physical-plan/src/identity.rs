@@ -36,7 +36,7 @@ macro_rules! numeric_id {
 
 numeric_id!(FragmentId);
 numeric_id!(NodeId);
-pub use novarocks_constant_contract::ConstantPoolId;
+pub use novarocks_constant_types::ConstantPoolId;
 pub use novarocks_expression_types::{ExprId, ValueId};
 numeric_id!(AggregateCallId);
 numeric_id!(AggregateSequenceId);

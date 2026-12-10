@@ -41,7 +41,7 @@ use novarocks_functions::{
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES;
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex},
@@ -71,9 +71,9 @@ fn binding_with_limit(query: i64, work_limit: Option<u64>) -> QueryMemoryBinding
         authority.create_account(AccountKind::Work, ExternalRef::NONE)
     }
     .unwrap();
-    let execution = novarocks_types::identity::QueryExecutionId::new(
-        novarocks_types::QueryId::new(37, query),
-        novarocks_types::identity::AttemptId::new(1).unwrap(),
+    let execution = novarocks_execution_types::QueryExecutionId::new(
+        novarocks_execution_types::QueryId::new(37, query),
+        novarocks_execution_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
     QueryMemoryBinding::try_new(execution, authority, account).unwrap()
@@ -699,32 +699,30 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
 
 struct PlanControl;
 
-impl novarocks_type_contract::PureCompileControl for PlanControl {
+impl novarocks_scalar_types::PureCompileControl for PlanControl {
     fn checkpoint(
         &self,
-        _: novarocks_type_contract::CompilePhase,
+        _: novarocks_scalar_types::CompilePhase,
         _: u32,
-    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
         Ok(())
     }
 }
 
 fn static_path_package(
     sql: &str,
-    execution: novarocks_types::identity::QueryExecutionId,
-) -> (Vec<u8>, novarocks_execution_contract::ExchangeTopology) {
-    use novarocks_execution_contract::task_execution::descriptor::{
+    execution: novarocks_execution_types::QueryExecutionId,
+) -> (Vec<u8>, novarocks_execution_types::ExchangeTopology) {
+    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+    use novarocks_execution_types::task_execution::descriptor::{
         DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
         RuntimeEndpoint,
     };
-    use novarocks_execution_contract::{ExchangeEdgeId, FragmentNodeId, TaskIdentity};
+    use novarocks_execution_types::{ExchangeEdgeId, FragmentNodeId, TaskIdentity};
+    use novarocks_execution_types::{StageId, TaskId};
     use novarocks_physical_plan::{Distribution, FragmentSink, NodeKind};
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
-    use novarocks_types::{
-        UniqueId,
-        identity::{StageId, TaskId, WorkerProcessId},
-    };
     use prost::Message;
 
     let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8);
@@ -784,7 +782,7 @@ fn static_path_package(
 fn observe_preparation(
     binding: &QueryMemoryBinding,
     package: Vec<u8>,
-    topology: novarocks_execution_contract::ExchangeTopology,
+    topology: novarocks_execution_types::ExchangeTopology,
     functions: &[&str],
 ) -> novarocks_native_adapter::worker_task_execution::NativePreparationMemoryObservation {
     use novarocks_native_adapter::worker_task_execution::{

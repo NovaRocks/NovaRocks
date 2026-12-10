@@ -21,7 +21,7 @@ use std::{alloc::Layout, sync::Arc};
 use arrow::array::{ArrayRef, Int64Array};
 use novarocks_functions::KernelFailure;
 use novarocks_local_program::StaticLayout;
-use novarocks_type_contract::{FunctionValueType, PartitionHashAlgorithm};
+use novarocks_scalar_types::{FunctionValueType, PartitionHashAlgorithm};
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 
 use crate::{

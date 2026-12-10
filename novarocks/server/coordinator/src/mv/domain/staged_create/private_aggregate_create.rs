@@ -658,7 +658,7 @@ fn bind_layout_fields<'a>(
                     invalid("Iceberg aggregate state field ID has the wrong width")
                 })?);
                 let mut logical_type = Vec::new();
-                novarocks_type_contract::write_value_type_identity_observed(
+                novarocks_scalar_types::write_value_type_identity_observed(
                     column.value_type.value_type(),
                     |chunk| {
                         logical_type.extend_from_slice(chunk);

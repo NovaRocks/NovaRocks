@@ -16,7 +16,7 @@
 // under the License.
 
 //! Neutral fragment identities and task binding contracts shared by compiled execution.
-pub use novarocks_execution_contract::{FragmentContractVersion, FragmentNodeId, FragmentSinkKind};
+pub use novarocks_execution_types::{FragmentContractVersion, FragmentNodeId, FragmentSinkKind};
 pub use novarocks_local_program::{
     CompileProfile, FragmentProgramOptions, FragmentSinkAssignmentKind,
     FragmentSinkAssignmentRequirement, RuntimeFilterContract, RuntimeFilterId, ScanAssignmentKind,

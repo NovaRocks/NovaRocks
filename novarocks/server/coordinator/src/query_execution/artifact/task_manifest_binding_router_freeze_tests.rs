@@ -22,11 +22,10 @@ mod completed_router_placement_fixture {
     use std::num::NonZeroU32;
     use std::sync::Arc;
 
-    use novarocks_execution_contract::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
     use novarocks_query::api::WorkerTopologySnapshot;
-    use novarocks_types::{
-        AttemptId, WorkerProcessId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+    use novarocks_cluster_types::{WorkerProcessId, CoordinatorProcessId};
 
     use super::super::{
         FrozenAttemptTopology, PreparedManifestFacts, ProjectedEdge, ProjectedFragment,
@@ -270,7 +269,7 @@ mod completed_router_placement_fixture {
                     .expect("the exact frozen summary receiver is bound");
                 assert_eq!(
                     summary_edge.delivery(),
-                    novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+                    novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                 );
                 assert_eq!(
                     summary_edge

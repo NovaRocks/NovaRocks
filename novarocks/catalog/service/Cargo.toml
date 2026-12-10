@@ -30,10 +30,11 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-catalog-types.workspace = true
+novarocks-cluster-types.workspace = true
 futures.workspace = true
 hex.workspace = true
 novarocks-spi.workspace = true
-novarocks-types.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-state-store.workspace = true

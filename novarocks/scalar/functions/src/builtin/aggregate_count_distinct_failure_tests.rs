@@ -19,7 +19,7 @@
 use super::*;
 use arrow_array::{StringArray, StructArray};
 use arrow_schema::{Field, Fields};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
     SemanticParameters,
@@ -164,8 +164,8 @@ fn kernel(types: &[FunctionValueType], phase: AggregateKernelPhase) -> CountDist
         )
         .unwrap();
     let selected = Arc::new(bound.selected);
-    let context = novarocks_type_contract::RelationEffectContext::call(
-        novarocks_type_contract::RelationCallId::new(731),
+    let context = novarocks_scalar_types::RelationEffectContext::call(
+        novarocks_scalar_types::RelationCallId::new(731),
     );
     let state_context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(734),
@@ -224,7 +224,7 @@ fn kernel(types: &[FunctionValueType], phase: AggregateKernelPhase) -> CountDist
         panic!("aggregate handle")
     };
     let contract = handle.contract().clone();
-    let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &Compile,
         CompilePhase::FunctionSpecialization,
     )

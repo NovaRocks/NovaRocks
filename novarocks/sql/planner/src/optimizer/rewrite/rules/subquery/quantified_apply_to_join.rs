@@ -98,8 +98,8 @@ fn apply_expr(
     expr: OptExpr,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
-    policy: novarocks_type_contract::DecimalOverflowPolicy,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<OptExpr>, SqlCompileError> {
     let OptExpr {
         op,
@@ -246,7 +246,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, nullable),
 
             is_internal: false,
         }
@@ -306,7 +306,7 @@ mod tests {
                 qualifier: None,
                 column: name.to_string(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, nullable),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, nullable),
         }
     }
 
@@ -314,7 +314,7 @@ mod tests {
         OutputColumn {
             column_id: IN_OUT,
             name: "in_result".to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
 
             is_internal: true,
         }
@@ -322,7 +322,7 @@ mod tests {
 
     fn correlation_predicate(nullable: bool) -> TypedExpr {
         crate::common::binary_operator::test_predicate(
-            novarocks_type_contract::OperatorFunction::Equal,
+            novarocks_scalar_types::OperatorFunction::Equal,
             vec![
                 col_ref(INNER_K, "k", nullable),
                 col_ref(OUTER_K, "k", false),
@@ -451,7 +451,7 @@ mod tests {
     }
 
     fn assert_eq_condition(condition: &TypedExpr, expected_a: ColumnId, expected_b: ColumnId) {
-        let Some((novarocks_type_contract::OperatorFunction::Equal, [left, right])) =
+        let Some((novarocks_scalar_types::OperatorFunction::Equal, [left, right])) =
             crate::common::binary_operator::typed_operands(condition)
         else {
             panic!("expected installed Eq condition, got: {condition:?}");

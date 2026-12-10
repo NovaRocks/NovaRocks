@@ -24,12 +24,12 @@ use std::{fmt, sync::Arc};
 
 use arrow::datatypes::DataType;
 use novarocks_execution::exec::hash_table::{ContentKeyIndexSizing, estimate_content_key_index};
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::{
     ConnectorChangeWindowFacts, StatisticsDataVersion, StatisticsEvidence,
     StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricSource, StatisticsMetricState,
     StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
 };
-use novarocks_type_contract::FunctionValueType;
 
 pub(crate) struct ContentEstimateColumn<'a> {
     pub(crate) storage_column: &'a str,

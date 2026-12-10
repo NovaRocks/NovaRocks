@@ -44,7 +44,7 @@ impl Rule for PushDownTopNToPreAgg {
         &self,
         expr: &MExpr,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -109,7 +109,7 @@ impl Rule for PushDownTopNToPreAgg {
         &self,
         binding: &Binding,
         memo: &mut Memo,
-        control: &dyn novarocks_type_contract::PureCompileControl,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
 
@@ -134,7 +134,7 @@ fn rewrite_topn_preagg(
     local: &LogicalAggregateOp,
     local_group_id: GroupId,
     memo: &mut Memo,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
     if topn.phase != TopNPhase::Final || topn.is_split {
         return Ok(Vec::new());
@@ -168,7 +168,7 @@ fn rewrite_topn_preagg(
         };
         if keys.iter().any(|key| {
             !novarocks_physical_plan::grouped_state_topn_key_supported(
-                novarocks_type_contract::OrderedComparisonAlgorithm::ScalarOrderV1,
+                novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
                 &key.value_type,
             )
         }) {
@@ -271,7 +271,7 @@ fn partial_order_by_for_local_group_by(
     global: &LogicalAggregateOp,
     local: &LogicalAggregateOp,
     arena: &mut ScalarArena,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<Vec<SortKey>>, crate::compiler::SqlCompileError> {
     if items.is_empty() {
         return Ok(None);
@@ -364,7 +364,7 @@ mod tests {
         OutputColumn {
             column_id: id,
             name: name.to_string(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
 
             is_internal: false,
         }
@@ -373,7 +373,7 @@ mod tests {
     fn col_ref(arena: &mut ScalarArena, id: u32) -> crate::optimizer::scalar::ScalarId {
         arena.intern(
             ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
         )
     }
 
@@ -704,7 +704,7 @@ mod tests {
                 panic!("expected aggregate");
             };
             aggregate.output_layout.group_key_columns[0].value_type =
-                novarocks_type_contract::FunctionValueType::new(DataType::Float64, false);
+                novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false);
         }
         assert_does_not_fire(&mut fixture);
     }

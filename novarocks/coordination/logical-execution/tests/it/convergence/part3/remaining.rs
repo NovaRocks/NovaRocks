@@ -23,7 +23,7 @@ use novarocks_coordination_types::{
     AttemptIssueSettlement, ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
     QueryFailureReason,
 };
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     ParticipationRef, SafeDetail,
     failure::{FailureClass, FailureProjection, FailureReason, domain},
 };

@@ -29,7 +29,7 @@ use arrow_array::{
     builder::{Int32Builder, StringBuilder},
 };
 use arrow_schema::DataType;
-use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType};
 use novarocks_value_arrays::{ByteLayout, access::ByteSource, build::ValueBuilder};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -612,14 +612,14 @@ mod tests {
         ScalarEvaluationInstance, Selection,
     };
     use arrow_array::Int64Array;
-    use novarocks_type_contract::{CompilePhase, DecimalOverflowPolicy};
+    use novarocks_scalar_types::{CompilePhase, DecimalOverflowPolicy};
     use std::{sync::Mutex, time::Duration};
 
     const FUNCTIONS: [&str; 1] = ["length"];
 
     #[test]
     fn string_measure_fixed_width_is_selected_by_character_kind() {
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CharacterType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
         let make_character = |kind, length| {

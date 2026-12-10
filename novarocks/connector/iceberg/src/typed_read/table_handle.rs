@@ -1939,10 +1939,10 @@ pub(super) mod tests {
 
     #[test]
     fn split_pruning_combines_the_negotiated_and_original_temporal_bounds() {
-        use novarocks_spi::connector::read_stack::Bound;
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
         };
+        use novarocks_spi::connector::read_stack::Bound;
 
         let schema = Schema::builder()
             .with_fields(vec![StdArc::new(NestedField::optional(

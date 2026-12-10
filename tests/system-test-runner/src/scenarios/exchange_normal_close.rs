@@ -35,11 +35,11 @@ use novarocks_cluster_harness::test_sessions::{
 use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, TestClusterOwner,
 };
-use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
+use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
 use novarocks_failpoint::observation_marker::{EXCHANGE_SNAPSHOT, ObservationAction};
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::{common, novarocks as proto};
-use novarocks_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
 use prost::Message;
 use serde::Serialize;
 use serde_json::json;
@@ -891,7 +891,7 @@ fn fetch_rows(
     identity: &proto::TaskIdentity,
     artifacts: &Path,
 ) -> Result<Vec<i64>> {
-    use novarocks_execution_contract::root_result::RootReadOutcome;
+    use novarocks_execution_types::root_result::RootReadOutcome;
     use novarocks_proto::result as result_proto;
     use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor, RootProfileV1};
 
@@ -1106,11 +1106,11 @@ fn await_normal_close_marker(
         let log = context.handle().be_log_contents(session.index)?;
         let destination = format!(
             "destination_task_key={} ",
-            novarocks_types::UniqueId::new(a.task_key.hi, a.task_key.lo)
+            novarocks_cluster_types::UniqueId::new(a.task_key.hi, a.task_key.lo)
         );
         let source = format!(
             "sender_task_key={} ",
-            novarocks_types::UniqueId::new(p.task_key.hi, p.task_key.lo)
+            novarocks_cluster_types::UniqueId::new(p.task_key.hi, p.task_key.lo)
         );
         let query = a
             .identity
@@ -1118,7 +1118,7 @@ fn await_normal_close_marker(
             .expect("fixture execution")
             .query_id
             .expect("fixture query");
-        let process = novarocks_types::identity::WorkerProcessId::try_from_bytes(
+        let process = novarocks_cluster_types::WorkerProcessId::try_from_bytes(
             a.identity
                 .worker_process_id
                 .as_ref()
@@ -1131,7 +1131,7 @@ fn await_normal_close_marker(
         .map_err(anyhow::Error::msg)?;
         let task = format!(
             "destination_task={}/stage-{}/task-{}@{} ",
-            novarocks_types::UniqueId::new(query.hi, query.lo),
+            novarocks_cluster_types::UniqueId::new(query.hi, query.lo),
             a.identity.stage_id,
             a.identity.task_id,
             process
@@ -1246,7 +1246,7 @@ mod observation_authorization_tests {
             physical_package_v2::{PackageDecodeLimits, decode_fragment_package},
             resource_preflight_v2::FragmentDecodeResourceModel,
         };
-        use novarocks_type_contract::{
+        use novarocks_scalar_types::{
             CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
         };
         struct FixtureCompileControl(Instant);

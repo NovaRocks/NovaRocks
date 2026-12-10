@@ -17,7 +17,7 @@
 //! Immutable runtime-filter sites keep their actual collection creator.
 
 use crate::program::{AggregateTopNFilter, FilterConsumerAtExpr};
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
     owned_resources::layout::{LayoutResourceError, arc_layout},
 };
@@ -148,7 +148,7 @@ mod tests {
         FilterOrderKeys, FilterProducerKind, FilterReduction, FilterSortDirection,
         StaticFilterConsumer, StaticFilterContract, StaticFilterProducer,
     };
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         CompileControlError, FunctionValueType, ValueLogicalType, ValueSchemaCreationScope,
         ValueTypeStorageHold,
     };

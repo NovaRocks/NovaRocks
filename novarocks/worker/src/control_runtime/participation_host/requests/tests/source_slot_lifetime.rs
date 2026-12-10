@@ -26,7 +26,7 @@ use crate::{
 };
 use novarocks_control_runtime::{actor_turn::InputPhase, exit_custody::ExitCustodyPhase};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_contract::{
+use novarocks_execution_types::{
     TaskConclusionProposal, TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -484,7 +484,7 @@ fn an_original_prefix_source_blocks_its_own_r_until_real_alias_exit_and_source_r
             work,
             ParticipationCommand::GetFinalInfo {
                 task,
-                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
             },
         )
         .unwrap();

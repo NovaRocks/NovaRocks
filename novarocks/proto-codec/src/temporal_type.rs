@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_type_contract::{IntervalField, IntervalQualifier, TemporalPrecision, TemporalType};
+use novarocks_scalar_types::{IntervalField, IntervalQualifier, TemporalPrecision, TemporalType};
 
 use novarocks_proto::value_type as wire;
 use wire::temporal_type::Kind;

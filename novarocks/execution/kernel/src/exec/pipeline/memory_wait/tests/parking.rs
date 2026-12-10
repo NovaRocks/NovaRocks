@@ -31,8 +31,8 @@ use crate::runtime::{
     runtime_state::RuntimeState,
     task::{ExecutionFailure, TaskCancelDetail},
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{
     num::NonZeroU64,
     sync::{Arc, atomic::Ordering},

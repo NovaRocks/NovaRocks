@@ -19,7 +19,7 @@
 //! In particular, floating NaN compares equal to every non-NULL floating value.
 use super::*;
 use crate::ScopedExpressionEffects;
-use novarocks_type_contract::{ExpressionEffectContext, ExpressionEffects};
+use novarocks_scalar_types::{ExpressionEffectContext, ExpressionEffects};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedNullSafeComparisonRecipe {

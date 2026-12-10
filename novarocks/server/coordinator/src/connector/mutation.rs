@@ -166,7 +166,7 @@ pub(crate) fn command_error_from_connector(
 ) -> novarocks_query::api::CommandError {
     let cause = connector_failure_cause(error);
     let control = cause
-        .downcast_ref::<novarocks_type_contract::CompileControlError>()
+        .downcast_ref::<novarocks_scalar_types::CompileControlError>()
         .cloned();
     let user = table_property_user_error(&cause, cause.detail());
     command_failure_with_projection(cause, user).with_compile_control(control)
@@ -338,7 +338,7 @@ pub(crate) fn present_catalog_mutation_command_result(
         ),
     };
     let control = primary
-        .downcast_ref::<novarocks_type_contract::CompileControlError>()
+        .downcast_ref::<novarocks_scalar_types::CompileControlError>()
         .cloned();
     // Classify only the real primary marker before wrapping the entire outcome.
     // The public message still includes original cleanup/publication diagnostics.
@@ -1263,12 +1263,12 @@ mod tests {
             ),
         ] {
             let original = novarocks_failure_types::SharedFailureCause::new(
-                novarocks_type_contract::CompileControlError::Cancelled,
+                novarocks_scalar_types::CompileControlError::Cancelled,
             );
             let error =
                 present_catalog_mutation_command_result(ResolvedCatalogMutation::ContractFailure {
                     error: ConnectorError::compile_interruption(
-                        novarocks_type_contract::CompileControlError::Source(original.clone()),
+                        novarocks_scalar_types::CompileControlError::Source(original.clone()),
                     ),
                     dispatch,
                 })
@@ -1383,7 +1383,7 @@ mod tests {
             ),
             ConnectorError::new(ConnectorErrorKind::Internal, "original invariant"),
             ConnectorError::compile_interruption(
-                novarocks_type_contract::CompileControlError::Cancelled,
+                novarocks_scalar_types::CompileControlError::Cancelled,
             ),
         ] {
             let failure = ConnectorMutationFailure::from_connector(original.clone());

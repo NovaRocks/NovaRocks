@@ -26,8 +26,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::RuntimeFilterBindingId;
-use novarocks_types::UniqueId;
 
 use super::{
     BackendChannelIdentity, BackendProducerStreamIdentity, BackendRouteEdgeId,
@@ -319,10 +319,10 @@ impl fmt::Display for BackendTransportError {
 }
 
 impl std::error::Error for BackendTransportError {}
-impl novarocks_execution_contract::failure::FailureProjection for BackendTransportError {
-    fn failure_fact(&self) -> novarocks_execution_contract::failure::FailureFact {
+impl novarocks_execution_types::failure::FailureProjection for BackendTransportError {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_contract::failure::*;
+        use novarocks_execution_types::failure::*;
         let reason = match self {
             Self::ZeroRouteIdentity => R::FilterTransportZeroRouteIdentity,
             Self::IdentityKindMismatch(_) => R::FilterTransportIdentityKindMismatch,
@@ -1127,7 +1127,7 @@ mod tests {
 #[cfg(test)]
 mod failure_projection_tests {
     use super::*;
-    use novarocks_execution_contract::failure::{FailureClass, FailureEvidence, FailureProjection};
+    use novarocks_execution_types::failure::{FailureClass, FailureEvidence, FailureProjection};
     #[test]
     fn explicit_transport_retirement_is_an_observation_but_conflict_is_originating() {
         let retired = BackendTransportError::RetiredIdentity.failure_fact();

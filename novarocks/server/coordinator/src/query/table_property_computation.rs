@@ -27,6 +27,7 @@ use novarocks_query::{
         prepare_trino_create_table, prepare_trino_set_table_properties,
     },
 };
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_spi::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
     ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableMetadata,
@@ -37,7 +38,6 @@ use novarocks_sql::{
     semantic::{TableColumnDef, command::CreateTableSqlCommand},
 };
 use novarocks_sql_parser::ast::{AstVec, StatementProperty, TrinoCreateTable};
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
 
 pub(crate) enum TrinoTablePropertySyntax {
@@ -229,9 +229,9 @@ fn column_lowering_error(error: String) -> QueryServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_catalog_types::schema::SqlType;
     use novarocks_sql::semantic::command::TableColumnSqlCommand;
     use novarocks_sql::semantic::{DefaultLiteral, command::CommandLiteral};
-    use novarocks_types::schema::SqlType;
 
     #[test]
     fn ordinary_port_keeps_real_default_type_value_and_declared_nullability() {

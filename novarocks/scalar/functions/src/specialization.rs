@@ -21,7 +21,7 @@ use crate::{
     CallEffectInput, CallEffectRefinementError, FunctionBindingError, FunctionBindingSelection,
     FunctionEffectOwner, FunctionId, KernelFailure, RefinedCallEffects, ScopedExpressionEffects,
 };
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::fmt;
@@ -29,7 +29,7 @@ use std::fmt;
 #[derive(Debug)]
 pub enum FunctionSpecializationFailure {
     Binding(FunctionBindingError),
-    Effects(novarocks_type_contract::EffectContractError),
+    Effects(novarocks_scalar_types::EffectContractError),
     Control(CompileControlError),
     Kernel(KernelFailure),
     /// The selected overload has no pure implementation installed in this
@@ -145,7 +145,7 @@ impl<O: FunctionEffectOwner<Error = FunctionBindingError> + ?Sized> FunctionEffe
         &self,
         function: &FunctionId,
         selected: &FunctionBindingSelection,
-    ) -> Result<&novarocks_type_contract::FunctionEffectDeclaration, Self::Error> {
+    ) -> Result<&novarocks_scalar_types::FunctionEffectDeclaration, Self::Error> {
         self.owner
             .declaration(function, selected)
             .map_err(crate::CheckedOwnerFailure::Original)
@@ -234,14 +234,14 @@ pub(crate) trait ScopedArgumentEffects: Copy {
         self,
         receipt: &RefinedCallEffects<'_>,
         input: CallEffectInput<'_>,
-    ) -> Result<Self, novarocks_type_contract::EffectContractError>;
+    ) -> Result<Self, novarocks_scalar_types::EffectContractError>;
 }
 impl ScopedArgumentEffects for ScopedExpressionEffects {
     fn compose_for_call(
         self,
         receipt: &RefinedCallEffects<'_>,
         input: CallEffectInput<'_>,
-    ) -> Result<Self, novarocks_type_contract::EffectContractError> {
+    ) -> Result<Self, novarocks_scalar_types::EffectContractError> {
         receipt.compose_for_use(input, self)
     }
 }
@@ -250,7 +250,7 @@ impl ScopedArgumentEffects for crate::ScopedRelationalEffects {
         self,
         receipt: &RefinedCallEffects<'_>,
         input: CallEffectInput<'_>,
-    ) -> Result<Self, novarocks_type_contract::EffectContractError> {
+    ) -> Result<Self, novarocks_scalar_types::EffectContractError> {
         receipt.compose_for_relation(input, self)
     }
 }

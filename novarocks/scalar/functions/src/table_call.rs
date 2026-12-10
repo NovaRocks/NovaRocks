@@ -26,7 +26,7 @@ use crate::{
     KernelEvaluationControl, KernelFailure, RowDataError, Selection,
 };
 use arrow_array::ArrayRef;
-use novarocks_type_contract::{
+use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, FunctionKind, FunctionValueType,
     PureCompileControl,
 };
@@ -285,7 +285,7 @@ impl<'call, 'a> TableParentErrors<'call, 'a> {
         }
         if !errors.is_empty()
             && input.contract.call().effects().own_row_error
-                != novarocks_type_contract::FunctionIntrinsicRowError::MayRaise
+                != novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
         {
             return Err(internal("table call declared no row errors"));
         }

@@ -27,6 +27,7 @@ use arrow::{
     array::{Array, ArrayRef, BooleanArray, Int8Array, Int16Array, Int32Array, Int64Array},
     datatypes::DataType,
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_expression::CompiledExprSet;
 use novarocks_expression::testkit::checked_constants;
 use novarocks_expression::{CompiledExpressionInstance, CompiledFilterConjunctionInstance};
@@ -43,12 +44,8 @@ use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthorit
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, NodeId, ResultField, ResultPort, ValueDef, ValueId, ValueOrigin,
 };
-use novarocks_type_contract::EvaluationDemand;
-use novarocks_type_contract::{ControlShape, FunctionValueType, SemanticParameters};
-use novarocks_types::{
-    QueryId,
-    identity::{AttemptId, QueryExecutionId},
-};
+use novarocks_scalar_types::EvaluationDemand;
+use novarocks_scalar_types::{ControlShape, FunctionValueType, SemanticParameters};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy)]
@@ -298,7 +295,7 @@ fn fixture_family(
         let compare = novarocks_expression::testkit::add_catalogue_predicate(
             builder.unit(output).unwrap(),
             &mut source_pools,
-            novarocks_type_contract::OperatorFunction::GreaterThan,
+            novarocks_scalar_types::OperatorFunction::GreaterThan,
             vec![result, zero],
         )
         .unwrap();

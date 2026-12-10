@@ -32,7 +32,7 @@ use crate::{
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, LargeBinaryArray, builder::BinaryBuilder};
 use arrow_schema::DataType;
-use novarocks_type_contract::{ArgumentControl, ValueLogicalType};
+use novarocks_scalar_types::{ArgumentControl, ValueLogicalType};
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 

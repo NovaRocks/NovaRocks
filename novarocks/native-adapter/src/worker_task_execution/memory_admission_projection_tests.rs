@@ -18,12 +18,11 @@
 //! Exact real admission refusal projected at the existing task-resource boundary.
 use super::memory_admission_failure_to_host;
 use crate::rpc_query_context::{RpcQueryContextRuntime, RpcTaskAdmissionError};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::query_context::QueryMemoryAccountError;
-use novarocks_execution_contract::{TaskFailureCategory, TaskIdentity};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{TaskFailureCategory, TaskIdentity};
 use novarocks_memory::{AuthorityConfig, CapacityError, MemoryAuthority};
-use novarocks_types::identity::{
-    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
-};
 use std::sync::Arc;
 
 #[test]
@@ -51,10 +50,10 @@ fn mem_a1_v2_actual_none_metadata_refusal_uses_existing_task_resource_category()
         ))
     ));
 
-    let expected = novarocks_execution_contract::failure::FailureProjection::failure_fact(&error);
+    let expected = novarocks_execution_types::failure::FailureProjection::failure_fact(&error);
     let projected = memory_admission_failure_to_host(identity, error);
     assert_eq!(
-        novarocks_execution_contract::failure::FailureProjection::failure_fact(&projected),
+        novarocks_execution_types::failure::FailureProjection::failure_fact(&projected),
         expected
     );
     assert_eq!(projected.category(), TaskFailureCategory::ResourceExhausted);
@@ -68,7 +67,7 @@ fn read_schema_construction_failure_keeps_resource_and_local_model_categories() 
     use novarocks_plan_codec::physical_package_v2::PackageDecodeError;
     use novarocks_plan_codec::physical_public_source_schema_v2::PublicSourceSchemaCodecError;
     use novarocks_plan_codec::physical_read_scan_v2::ReadScanCodecError;
-    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     let execution =
         QueryExecutionId::new(QueryId::new(97411, 97412), AttemptId::new(1).unwrap()).unwrap();
     let identity = TaskIdentity::new(
@@ -104,7 +103,7 @@ fn read_schema_construction_failure_keeps_resource_and_local_model_categories() 
         ),
     ] {
         let cause = CompiledPackageError::Decode(PackageDecodeError::Scan(scan));
-        use novarocks_execution_contract::failure::FailureProjection;
+        use novarocks_execution_types::failure::FailureProjection;
         let expected = cause.failure_fact();
         let projected = compiled_package_rejection(identity, cause);
         assert_eq!(projected.category(), category);
@@ -142,11 +141,11 @@ fn actual_schema_tracker_refusal_is_projected_as_resource_without_text_inference
 #[test]
 fn compiled_capability_refusal_does_not_reclassify_content_or_control_failures() {
     use super::{CompiledPackageError, compiled_package_rejection};
-    use novarocks_execution_contract::failure::{FailureClass, FailureProjection, domain};
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection, domain};
     use novarocks_local_compiler::FragmentCompileError;
     use novarocks_physical_plan::NodeId;
     use novarocks_plan_codec::physical_package_v2::PackageDecodeError;
-    use novarocks_type_contract::CompileControlError;
+    use novarocks_scalar_types::CompileControlError;
     let identity = TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(97421, 97422), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(1).unwrap(),

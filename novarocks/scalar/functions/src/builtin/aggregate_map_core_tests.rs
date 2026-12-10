@@ -195,7 +195,7 @@ fn map_agg_core_actual_host_first_wins_partial_roundtrip_and_last_drop() {
 #[test]
 fn map_agg_temporal_partial_keeps_the_first_zone_and_distinct_fraction() {
     use crate::builtin::temporal_output::TemporalOutputBuilder;
-    use novarocks_type_contract::{
+    use novarocks_scalar_types::{
         TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey, ValueKind,
         ValueTypeStorageLifetime,
     };
@@ -257,7 +257,7 @@ fn map_agg_temporal_partial_keeps_the_first_zone_and_distinct_fraction() {
     let mut work = ScalarWork::new(None);
     let full_key = FunctionValueType::try_from_value(
         key_type.clone(),
-        novarocks_type_contract::ValueLayout::try_new(
+        novarocks_scalar_types::ValueLayout::try_new(
             keys.data_type(),
             ValueTypeStorageLifetime::pure(),
         )

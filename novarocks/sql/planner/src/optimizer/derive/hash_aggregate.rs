@@ -20,7 +20,7 @@
 
 use crate::column_id::ColumnId;
 use crate::optimizer::operator::{AggMode, PhysicalHashAggregateOp};
-use novarocks_type_contract::PartitionHashAlgorithm;
+use novarocks_scalar_types::PartitionHashAlgorithm;
 
 use crate::optimizer::property::{DistributionSpec, HashSource, OrderingSpec, PhysicalPropertySet};
 use crate::optimizer::scalar::ScalarArena;
@@ -29,7 +29,7 @@ use super::{DeriveOutput, DeriveRequired, scalar_exprs_to_column_ids};
 
 fn grouping_distribution<'a>(
     cols: Vec<ColumnId>,
-    types: impl IntoIterator<Item = &'a novarocks_type_contract::FunctionValueType>,
+    types: impl IntoIterator<Item = &'a novarocks_scalar_types::FunctionValueType>,
 ) -> DistributionSpec {
     let source = match PartitionHashAlgorithm::for_grouping_value_types(types) {
         PartitionHashAlgorithm::ExchangeV2 => HashSource::MapGrouping,
@@ -149,7 +149,7 @@ mod tests {
                 qualifier: Some("t".into()),
                 column: "city".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Utf8,
                 false,
             ),
@@ -163,7 +163,7 @@ mod tests {
                 vec![OutputColumn {
                     column_id: ColumnId(3),
                     name: "city".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Utf8,
                         false,
                     ),
@@ -175,7 +175,7 @@ mod tests {
             output_columns: vec![OutputColumn {
                 column_id: ColumnId(3),
                 name: "city".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Utf8,
                     false,
                 ),
@@ -200,7 +200,7 @@ mod tests {
                 qualifier: Some("t".into()),
                 column: "city".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Utf8,
                 false,
             ),
@@ -214,7 +214,7 @@ mod tests {
                 vec![OutputColumn {
                     column_id: ColumnId(3),
                     name: "city".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Utf8,
                         false,
                     ),
@@ -226,7 +226,7 @@ mod tests {
             output_columns: vec![OutputColumn {
                 column_id: ColumnId(3),
                 name: "city".into(),
-                value_type: novarocks_type_contract::FunctionValueType::new(
+                value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Utf8,
                     false,
                 ),
@@ -253,7 +253,7 @@ mod tests {
                 qualifier: Some("t".into()),
                 column: "city".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Utf8,
                 false,
             ),
@@ -267,7 +267,7 @@ mod tests {
                 vec![OutputColumn {
                     column_id: ColumnId(30),
                     name: "city".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Utf8,
                         false,
                     ),
@@ -297,7 +297,7 @@ mod tests {
                 qualifier: None,
                 column: "g".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -308,7 +308,7 @@ mod tests {
                 qualifier: None,
                 column: "x".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -323,7 +323,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId(4),
                         name: "g".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Int64,
                             false,
                         ),
@@ -333,7 +333,7 @@ mod tests {
                     OutputColumn {
                         column_id: ColumnId(5),
                         name: "x".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Int64,
                             false,
                         ),
@@ -396,7 +396,7 @@ mod tests {
                 qualifier: None,
                 column: "k".into(),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
+            value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
                 false,
             ),
@@ -411,7 +411,7 @@ mod tests {
                     vec![OutputColumn {
                         column_id: ColumnId(7),
                         name: "k".into(),
-                        value_type: novarocks_type_contract::FunctionValueType::new(
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
                             arrow::datatypes::DataType::Int64,
                             false,
                         ),
@@ -423,7 +423,7 @@ mod tests {
                 output_columns: vec![OutputColumn {
                     column_id: ColumnId(7),
                     name: "k".into(),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
                     ),

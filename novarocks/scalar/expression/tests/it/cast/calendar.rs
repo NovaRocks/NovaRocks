@@ -24,7 +24,7 @@ use novarocks_expression::{EvaluationInput, ExprEvaluationFailure};
 use novarocks_functions::{
     CastPrepareError, PreparedCastRecipe, ScalarInvocationActivation, ScalarInvocationScope,
 };
-use novarocks_type_contract::TrinoCastMode;
+use novarocks_scalar_types::TrinoCastMode;
 
 const TIMESTAMP: DataType = DataType::Timestamp(TimeUnit::Microsecond, None);
 const TIME: DataType = DataType::Time64(TimeUnit::Microsecond);

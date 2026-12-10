@@ -150,15 +150,15 @@ pub enum ConnectorWriteAdmissionPurpose {
 #[derive(Clone, Debug)]
 pub struct ConnectorWriteFieldRequest {
     field: Field,
-    execution_type: Option<novarocks_type_contract::FunctionValueType>,
-    storage_type: Option<novarocks_type_contract::FunctionValueType>,
+    execution_type: Option<novarocks_scalar_types::FunctionValueType>,
+    storage_type: Option<novarocks_scalar_types::FunctionValueType>,
 }
 
 impl PartialEq for ConnectorWriteFieldRequest {
     fn eq(&self, other: &Self) -> bool {
         self.execution_type == other.execution_type
             && self.storage_type == other.storage_type
-            && novarocks_type_contract::arrow_fields_exact(&self.field, &other.field)
+            && novarocks_scalar_types::arrow_fields_exact(&self.field, &other.field)
     }
 }
 impl Eq for ConnectorWriteFieldRequest {}
@@ -177,10 +177,10 @@ impl ConnectorWriteFieldRequest {
     /// production request authors migrate to this explicit projection.
     pub fn try_new_typed(
         field: Field,
-        execution_type: novarocks_type_contract::FunctionValueType,
+        execution_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         let matches = novarocks_connector_contract::write_field_matches_execution_type_observed::<
-            novarocks_type_contract::ValueTypeError,
+            novarocks_scalar_types::ValueTypeError,
         >(&field, &execution_type, |_| Ok(()))
         .map_err(|error| {
             ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
@@ -201,7 +201,7 @@ impl ConnectorWriteFieldRequest {
     /// Preserve the provider's complete independent storage declaration.
     pub fn with_storage_type(
         mut self,
-        storage_type: novarocks_type_contract::FunctionValueType,
+        storage_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         let input = self.execution_type.as_ref().ok_or_else(|| {
             ConnectorError::new(
@@ -217,11 +217,11 @@ impl ConnectorWriteFieldRequest {
         self.storage_type = Some(storage_type);
         Ok(self)
     }
-    pub fn storage_type(&self) -> Option<&novarocks_type_contract::FunctionValueType> {
+    pub fn storage_type(&self) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.storage_type.as_ref()
     }
 
-    pub fn execution_type(&self) -> Option<&novarocks_type_contract::FunctionValueType> {
+    pub fn execution_type(&self) -> Option<&novarocks_scalar_types::FunctionValueType> {
         self.execution_type.as_ref()
     }
 

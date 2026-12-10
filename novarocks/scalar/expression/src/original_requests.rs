@@ -21,9 +21,9 @@ use crate::compiler::ExprCompileError;
 pub(crate) use novarocks_expression_types::MaterializedCallRequest;
 use novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS;
 
-use novarocks_constant_contract::ConstantPools;
+use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::PhysicalCallRequest;
-use novarocks_type_contract::CompileCheckpoints;
+use novarocks_scalar_types::CompileCheckpoints;
 
 pub(crate) fn materialize_call_request_observed<'a>(
     source: &'a PhysicalCallRequest,
@@ -52,7 +52,7 @@ pub(crate) fn materialize_call_request_observed<'a>(
 pub(crate) fn materialize_call_request_created<
     'a,
     H,
-    F: novarocks_type_contract::ValueSchemaCreationFactory<H>,
+    F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     source: &'a PhysicalCallRequest,
     pools: &ConstantPools,

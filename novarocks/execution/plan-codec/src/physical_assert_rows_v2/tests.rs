@@ -27,7 +27,7 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_proto::physical_control_v2::Empty;
-use novarocks_type_contract::{CompileControlError, FunctionValueType, PureCompileControl};
+use novarocks_scalar_types::{CompileControlError, FunctionValueType, PureCompileControl};
 use std::{alloc::Layout, sync::Mutex};
 
 const SOURCE: usize = 1024 * 1024;

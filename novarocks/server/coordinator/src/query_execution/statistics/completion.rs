@@ -17,7 +17,7 @@
 
 //! Statistics publication requires the original complete success-compatible Task set.
 
-use novarocks_execution_contract::TaskIdentity;
+use novarocks_execution_types::TaskIdentity;
 
 /// Incremental observation of the frozen statistics Task set. The existing
 /// success-compatible rule below remains the sole publication predicate.

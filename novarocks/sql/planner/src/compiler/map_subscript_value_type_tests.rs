@@ -21,7 +21,7 @@ use super::*;
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_result_types::{CharacterKind, CharacterType, RenderTemporalType, RenderType};
-use novarocks_type_contract::ValueLogicalType;
+use novarocks_scalar_types::ValueLogicalType;
 
 #[test]
 fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration() {
