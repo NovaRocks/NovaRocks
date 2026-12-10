@@ -3449,3 +3449,27 @@ fn compiled_probe_live_membership_keeps_the_unfiltered_join_result() {
         );
     }
 }
+
+#[test]
+fn compiled_probe_live_membership_disregards_a_retained_artifact_after_failure() {
+    let program = join_with_probe_consumers(&single_join(false), vec![live_consumer(7)]).unwrap();
+    let join = join_node(&program);
+    let root = probe_root(&program, join, 0);
+    let build_keys = RIGHT_ROWS
+        .iter()
+        .filter_map(|row| row.0)
+        .collect::<Vec<_>>();
+
+    for terminal in [
+        execution::LiveTerminal::Unavailable(execution::UnavailableReason::ProducerFailed),
+        execution::LiveTerminal::Cancelled,
+    ] {
+        let original = probe_batches(&program);
+        let original_rows = int64_rows(&original);
+        let output = live_batch_outputs(&program, join, root, "Join", original, |subscription| {
+            subscription.publish(&build_keys);
+            subscription.terminate(terminal);
+        });
+        assert_eq!(int64_rows(&output), original_rows);
+    }
+}
