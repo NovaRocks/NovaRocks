@@ -29,6 +29,7 @@
 //! query application, Worker, or RPC adapter rather than this contract.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use std::sync::Arc;
@@ -339,6 +340,8 @@ pub enum OperationOutcome {
     /// Admission found an older unredeemed ticket for the same participation. The
     /// new operation created no grant and may retry after bounded backoff.
     AdmissionTicketStillActive,
+    /// This item's reply would exceed the negotiated limit. It was not applied.
+    ReplyCapacityExceeded,
 }
 
 /// The split receipt of one plan node.
@@ -1424,6 +1427,8 @@ pub struct QuiesceParticipationReceipt {
     fence_version: u64,
     accepted_tasks: Vec<TaskIdentity>,
     state: ParticipationState,
+    fence_revision: Option<NonZeroU64>,
+    accepted_count: u64,
 }
 
 impl QuiesceParticipationReceipt {
@@ -1436,9 +1441,59 @@ impl QuiesceParticipationReceipt {
         Self {
             participation,
             fence_version,
+            accepted_count: accepted_tasks.len() as u64,
             accepted_tasks,
             state,
+            fence_revision: None,
         }
+    }
+
+    /// Records the original accepted count before the source commits the fence.
+    pub fn new_pending_fence(
+        participation: ParticipationRef,
+        accepted_count: u64,
+        state: ParticipationState,
+    ) -> Self {
+        Self {
+            participation,
+            fence_version: 0,
+            accepted_tasks: Vec::new(),
+            state,
+            fence_revision: None,
+            accepted_count,
+        }
+    }
+
+    pub fn new_with_fence(
+        participation: ParticipationRef,
+        fence_revision: NonZeroU64,
+        accepted_count: u64,
+        state: ParticipationState,
+    ) -> Self {
+        Self {
+            fence_revision: Some(fence_revision),
+            ..Self::new_pending_fence(participation, accepted_count, state)
+        }
+    }
+
+    pub const fn fence_revision(&self) -> Option<NonZeroU64> {
+        self.fence_revision
+    }
+
+    pub const fn accepted_count(&self) -> u64 {
+        self.accepted_count
+    }
+
+    /// Seals a count-only receipt at its first observation revision.
+    pub fn with_fence_revision(mut self, revision: NonZeroU64) -> Option<Self> {
+        if self.fence_version != 0
+            || !self.accepted_tasks.is_empty()
+            || self.fence_revision.is_some_and(|original| original != revision)
+        {
+            return None;
+        }
+        self.fence_revision = Some(revision);
+        Some(self)
     }
 
     pub const fn participation(&self) -> ParticipationRef {
