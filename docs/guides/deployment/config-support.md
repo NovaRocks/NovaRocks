@@ -1439,9 +1439,9 @@
 | `novarocks.runtime.task-dispatch-create-permits` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-dispatch-lifecycle-permits` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-dispatch-update-permits` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.task-max-active-tasks-per-backend` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.task-max-active-tasks-per-worker |
-| `novarocks.runtime.task-max-active-tasks-per-worker` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.task-max-tasks-per-participation` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.task-max-active-tasks-per-backend` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key |
+| `novarocks.runtime.task-max-active-tasks-per-worker` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key |
+| `novarocks.runtime.task-max-tasks-per-participation` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key |
 | `novarocks.runtime.task-operation-batch-target-encoded-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.task-operation-create-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.task-operation-max-batch-items` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
