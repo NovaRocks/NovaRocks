@@ -167,3 +167,120 @@ fn three_thousand_compact_participations_expire_and_cold_shutdown_does_not_wait_
     assert_eq!(control.now(), before_shutdown);
     assert_eq!(control.metrics_snapshot().participations, 0);
 }
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn retained_owner_panic_forgets_the_original_participation_at_its_original_horizon() {
+    let fixture = Fixture::uninstalled(false, None);
+    let participation = fixture.participation;
+    let t0 = fixture.control.now();
+    let horizon = RequestHorizon::DEFAULT.total();
+
+    let quiescent_census = |records| {
+        let mut census = None;
+        wait_until(|| {
+            census = fixture
+                .control
+                .try_execution_quiescence_snapshot()
+                .filter(|snapshot| {
+                    snapshot.participation_records == records
+                        && snapshot.participations_with_execution_custody == 0
+                        && snapshot.requests == 0
+                        && snapshot.active_tasks == 0
+                        && snapshot.preparing_tasks == 0
+                });
+            census.is_some()
+        });
+        census.expect("available Node census")
+    };
+    let advance = |delta| {
+        fixture.clock.advance(delta);
+        fixture
+            .node
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .notify_clock_changed();
+    };
+
+    release_empty_participation(&fixture, participation);
+    wait_until(|| {
+        fixture
+            .control
+            .try_protocol_retention_snapshot()
+            .is_some_and(|snapshot| {
+                snapshot.participations.compact_participations == 1
+                    && snapshot.participations.failed_custodians == 0
+            })
+    });
+    let retained = quiescent_census(1);
+    assert_eq!(fixture.control.now(), t0);
+    eprintln!("{participation:?} retired at {t0:?} with horizon {horizon:?}: {retained:?}");
+
+    let halfway = horizon / 2;
+    advance(halfway);
+    assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
+    let operation = TaskOperationId::new_v7();
+    let failed = await_original(fixture.control.renew_with_participation_owner_panic(
+        RenewParticipationLease::new(
+            operation,
+            participation,
+            LeaseSequence::new(1),
+            LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
+        ),
+        deadline(&fixture.control),
+    ))
+    .expect("original Renew returns a reply");
+    assert_eq!(failed.operation(), operation);
+    assert!(matches!(
+        failed.body(),
+        WorkerParticipationReplyBody::Verdict(novarocks_worker::WorkerRequestResult::Outcome(
+            OperationOutcome::OwnerFailed
+        ))
+    ));
+    assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
+    eprintln!("{participation:?} Renew {operation:?} delivered OwnerFailed at T0 + {halfway:?}");
+    drop(failed);
+    // The already-cold owner uses process Cleanup. Execution quiescence
+    // observes both the original request and the active failure owner.
+    let retired_renew = quiescent_census(1);
+    assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
+    eprintln!(
+        "{participation:?} Renew {operation:?} retired at T0 + {halfway:?}: {retired_renew:?}"
+    );
+
+    let tick = Duration::from_nanos(1);
+    let before_expiry = horizon - tick;
+    advance(before_expiry - halfway);
+    let before_expiry_at = t0.saturating_add(before_expiry);
+    assert_eq!(fixture.control.now(), before_expiry_at);
+    let before_expiry_tick = u64::try_from(before_expiry_at.since_origin().as_nanos()).unwrap();
+    wait_until(|| {
+        fixture
+            .control
+            .try_control_plane_snapshot()
+            .is_some_and(|snapshot| {
+                snapshot.workers.iter().any(|worker| {
+                    worker
+                        .timer
+                        .is_some_and(|timer| timer.observed_at.0 == before_expiry_tick)
+                })
+            })
+    });
+    let pre_expiry = quiescent_census(1);
+    eprintln!("{participation:?} retained at T0 + {before_expiry:?}: {pre_expiry:?}");
+
+    advance(tick);
+    let expiry_at = t0.saturating_add(horizon);
+    assert_eq!(fixture.control.now(), expiry_at);
+    let expired = quiescent_census(0);
+    assert_eq!(fixture.control.now(), expiry_at);
+    eprintln!("{participation:?} forgotten before shutdown at T0 + {horizon:?}: {expired:?}");
+
+    let control = fixture.control.clone();
+    drop(fixture); // Joins the original Node and its owned pools.
+    assert_eq!(control.now(), expiry_at);
+    assert_eq!(control.metrics_snapshot().participations, 0);
+    eprintln!("Node joined at {expiry_at:?} after forgetting {participation:?}");
+}
