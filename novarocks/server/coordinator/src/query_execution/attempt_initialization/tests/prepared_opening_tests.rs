@@ -235,7 +235,7 @@ impl ProviderReadSplitManager for Provider {
             // An actual original MIO request cell remains held through the
             // already-started child, even after the borrowing initializer stops.
             let permit = context
-                .admit_selected_io(spi::SharedDependency::LocalHost)
+                .admit_selected_io(novarocks_resource_api::SharedDependency::LocalHost)
                 .await?
                 .expect("same positive MIO author");
             source.probe.entered.store(true, Ordering::SeqCst);
