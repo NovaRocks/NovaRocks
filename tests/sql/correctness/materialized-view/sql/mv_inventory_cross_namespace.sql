@@ -194,8 +194,148 @@ echo MV_INVENTORY_ORPHAN_REMOVED
 SELECT id FROM inventory_view ORDER BY id;
 
 -- query 18
+-- @skip_result_check=true
+CREATE SCHEMA ice_rest.mv_inventory_source_${uuid0};
+CREATE SCHEMA ice_rest.mv_inventory_hidden_${uuid0};
+CREATE SCHEMA ice_rest.mv_inventory_public_${uuid0};
+CREATE TABLE ice_rest.mv_inventory_source_${uuid0}.private_probe_base (
+    id BIGINT NOT NULL
+) WITH (format_version = 3);
+INSERT INTO ice_rest.mv_inventory_source_${uuid0}.private_probe_base VALUES ROW(7), ROW(9);
+CREATE MATERIALIZED VIEW ice_rest.mv_inventory_hidden_${uuid0}.private_probe_mv AS
+SELECT id FROM ice_rest.mv_inventory_source_${uuid0}.private_probe_base;
+REFRESH MATERIALIZED VIEW ice_rest.mv_inventory_hidden_${uuid0}.private_probe_mv;
+
+-- query 19
+-- @result_contains=MV_INVENTORY_PRIVATE_STORAGE_ONLY
+shell: set -eu
+python3 - "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" '${iceberg_rest_uri}' 'mv_inventory_hidden_${uuid0}' 'mv_inventory_public_${uuid0}' <<'PYTHON'
+import json
+from pathlib import Path
+import runpy
+import sys
+import urllib.request
+
+oracle, uri, storage_namespace, view_namespace = sys.argv[1:]
+helpers = runpy.run_path(oracle)
+capture, read_json = helpers["capture"], helpers["read_json"]
+name = "private_probe_mv"
+
+before = capture(uri, storage_namespace, name)
+body = json.dumps({
+    "source": {"namespace": [storage_namespace], "name": name},
+    "destination": {"namespace": [view_namespace], "name": name},
+}).encode()
+request = urllib.request.Request(
+    uri.rstrip("/") + "/v1/views/rename", data=body, headers={"Content-Type": "application/json"},
+)
+with urllib.request.urlopen(request, timeout=25) as response:
+    assert response.status in (200, 204) and not response.read()
+moved = capture(uri, view_namespace, name, storage_namespace=storage_namespace)
+assert moved == before, (before, moved)
+
+tables = read_json(uri, "v1", "namespaces", storage_namespace, "tables")
+views = read_json(uri, "v1", "namespaces", storage_namespace, "views")
+assert tables.get("next-page-token") is None and views.get("next-page-token") is None, (tables, views)
+assert [(entry["namespace"], entry["name"]) for entry in tables["identifiers"]] == [
+    ([storage_namespace], before["storage_pointer"]["name"]),
+], tables
+assert views["identifiers"] == [], views
+view_tables = read_json(uri, "v1", "namespaces", view_namespace, "tables")
+view_views = read_json(uri, "v1", "namespaces", view_namespace, "views")
+assert view_tables.get("next-page-token") is None and view_views.get("next-page-token") is None
+assert view_tables["identifiers"] == [], view_tables
+assert [(entry["namespace"], entry["name"]) for entry in view_views["identifiers"]] == [
+    ([view_namespace], name),
+], view_views
+
+receipt_dir = (
+    Path(oracle).resolve().parents[4] / "logs" / "experiments" / "blk2-restrict-private"
+    / storage_namespace
+)
+receipt_dir.mkdir(parents=True)
+with (receipt_dir / "before.json").open("x") as receipt:
+    json.dump({
+        "publication": moved, "tables": tables, "views": views,
+        "view_tables": view_tables, "view_views": view_views,
+    }, receipt, indent=2)
+    receipt.write("\n")
+print("MV_INVENTORY_PRIVATE_STORAGE_ONLY")
+PYTHON
+
+-- query 20
+SELECT count(*) AS visible_relations
+FROM ice_rest.information_schema.tables
+WHERE table_schema = 'mv_inventory_hidden_${uuid0}';
+
+-- query 21
+SELECT m.name, m.schema_name = 'mv_inventory_public_${uuid0}' AS public_schema_matches,
+       s.storage_kind
+FROM system.metadata.materialized_views AS m,
+     system.runtime.materialized_view_storage_orphans AS s
+WHERE m.storage_catalog = 'ice_rest' AND m.storage_schema = 'mv_inventory_hidden_${uuid0}'
+  AND s.catalog_name = 'ice_rest' AND s.schema_name = 'mv_inventory_hidden_${uuid0}'
+  AND m.storage_table = s.table_name;
+
+-- query 22
+-- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
+-- @expect_error=Cannot drop non-empty schema 'mv_inventory_hidden_${uuid0}'. This schema contains hidden materialized view storage. Check system.metadata.materialized_views for result storage references and system.runtime.materialized_view_storage_orphans for orphan candidates.
+DROP SCHEMA ice_rest.mv_inventory_hidden_${uuid0};
+
+-- query 23
+-- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
+-- @expect_error=Cannot drop non-empty schema 'mv_inventory_hidden_${uuid0}'. This schema contains hidden materialized view storage. Check system.metadata.materialized_views for result storage references and system.runtime.materialized_view_storage_orphans for orphan candidates.
+DROP SCHEMA ice_rest.mv_inventory_hidden_${uuid0} RESTRICT;
+
+-- query 24
+-- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
+-- @expect_error=Cannot drop non-empty schema 'mv_inventory_public_${uuid0}'
+DROP SCHEMA ice_rest.mv_inventory_public_${uuid0};
+
+-- query 25
+-- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
+-- @expect_error=Cannot drop non-empty schema 'mv_inventory_public_${uuid0}'
+DROP SCHEMA ice_rest.mv_inventory_public_${uuid0} RESTRICT;
+
+-- query 26
+-- @result_contains=MV_INVENTORY_PRIVATE_STORAGE_RETAINED
+shell: set -eu
+python3 - "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" '${iceberg_rest_uri}' 'mv_inventory_hidden_${uuid0}' 'mv_inventory_public_${uuid0}' <<'PYTHON'
+import json
+from pathlib import Path
+import runpy
+import sys
+
+oracle, uri, storage_namespace, view_namespace = sys.argv[1:]
+helpers = runpy.run_path(oracle)
+receipt_dir = (
+    Path(oracle).resolve().parents[4] / "logs" / "experiments" / "blk2-restrict-private"
+    / storage_namespace
+)
+after = {
+    "publication": helpers["capture"](uri, view_namespace, "private_probe_mv", storage_namespace=storage_namespace),
+    "tables": helpers["read_json"](uri, "v1", "namespaces", storage_namespace, "tables"),
+    "views": helpers["read_json"](uri, "v1", "namespaces", storage_namespace, "views"),
+    "view_tables": helpers["read_json"](uri, "v1", "namespaces", view_namespace, "tables"),
+    "view_views": helpers["read_json"](uri, "v1", "namespaces", view_namespace, "views"),
+}
+with (receipt_dir / "after.json").open("x") as receipt:
+    json.dump(after, receipt, indent=2)
+    receipt.write("\n")
+before = json.loads((receipt_dir / "before.json").read_text())
+assert before == after, (before, after)
+print("MV_INVENTORY_PRIVATE_STORAGE_RETAINED")
+PYTHON
+
+-- query 27
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.mv_inventory_public_${uuid0}.private_probe_mv;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.mv_inventory_hidden_${uuid0}.private_probe_mv;
+DROP TABLE IF EXISTS ice_rest.mv_inventory_source_${uuid0}.private_probe_base;
+DROP SCHEMA IF EXISTS ice_rest.mv_inventory_hidden_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.mv_inventory_public_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.mv_inventory_source_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.mv_inventory_other_${uuid0}.inventory_cascade_mv;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.mv_inventory_other_${uuid0}.inventory_mv;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.${case_db}.inventory_mv;

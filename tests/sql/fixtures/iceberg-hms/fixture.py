@@ -407,6 +407,8 @@ def main():
                 raise RuntimeError('HMS catalog or object inventory changed; inspect ' + str(evidence))
             print('INVENTORY_UNCHANGED objects=' + str(len(objects)) + ' pages=' + str(pages))
         else:
+            if catalog['namespaces'] != [arguments.namespace]:
+                raise RuntimeError('before snapshot must contain the primary namespace and exclude its sibling')
             if len(catalog['metadata_location']) != 3 or len(objects) <= 2 or pages <= 5:
                 raise RuntimeError('before snapshot lacks the complete, paginated three-table fixture')
             print('INVENTORY_CAPTURED objects=' + str(len(objects)) + ' pages=' + str(pages))

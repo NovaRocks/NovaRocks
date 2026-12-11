@@ -729,6 +729,9 @@ pub(crate) fn classify(
                         RefRelation::NotTracked,
                     )
                 }
+                409 if endpoint == MutationEndpoint::DropNamespace => {
+                    rejected(ConnectorMutationFailureKind::NamespaceNotEmpty)
+                }
                 409 => match &expect.staged_table {
                     Some(table) => RestEvidence::RejectedStagedTableExists(table.clone()),
                     None if endpoint.creates() => {
@@ -1517,7 +1520,9 @@ mod tests {
     fn rejected_status_set_on_every_endpoint() {
         for endpoint in E::ALL {
             let expect = expectation(endpoint);
-            let conflict = if matches!(
+            let conflict = if endpoint == E::DropNamespace {
+                Kind::NamespaceNotEmpty
+            } else if matches!(
                 endpoint,
                 E::CtasFinalCommit
                     | E::CreateTable

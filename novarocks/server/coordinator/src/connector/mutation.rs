@@ -19,13 +19,17 @@
 
 use novarocks_spi::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
-    ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationResolver, ConnectorError,
-    ConnectorInstanceId, ConnectorMutationFailure, ConnectorMutationOperationId,
-    ConnectorRequestContext, ExternalMutationEvidence, ExternalMutationFinalization,
-    ExternalMutationOutcome,
+    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
+    ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver,
+    ConnectorCatalogMutationSession, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorMutationOperationId,
+    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
+    ExternalMutationFinalization, ExternalMutationOutcome,
 };
 
-use novarocks_failure_types::{FailureFact, FailureProjection};
+use novarocks_failure_types::{
+    FailureFact, FailureProjection, connector_reason::CatalogDdlFailure,
+};
 use novarocks_query::{api::CommandError, engine_error::EngineError};
 use std::fmt;
 
@@ -220,9 +224,13 @@ fn mutation_failure_cause(
 struct CatalogMutationCommandFailure {
     primary: novarocks_failure_types::SharedFailureCause,
     outcome: ResolvedCatalogMutation,
+    ddl: Option<CatalogDdlFailure>,
 }
 impl fmt::Display for CatalogMutationCommandFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(ddl) = &self.ddl {
+            return fmt::Display::fmt(ddl, formatter);
+        }
         match &self.outcome {
             ResolvedCatalogMutation::KnownUncommitted { failure, cleanup } => {
                 let detail = failure
@@ -269,7 +277,10 @@ impl std::error::Error for CatalogMutationCommandFailure {
 }
 impl FailureProjection for CatalogMutationCommandFailure {
     fn failure_fact(&self) -> FailureFact {
-        self.primary.failure_fact()
+        self.ddl.as_ref().map_or_else(
+            || self.primary.failure_fact(),
+            FailureProjection::failure_fact,
+        )
     }
 }
 
@@ -295,9 +306,34 @@ pub(crate) fn namespace_already_exists(
 /// NoOp is an actual effect fact, not an Applied publication.
 pub(crate) fn present_catalog_mutation_command_result(
     result: ResolvedCatalogMutation,
+) -> Result<CompletedCatalogMutation, CommandError> {
+    present_command_result(result, None)
+}
+
+pub(crate) fn schema_not_empty_message(namespace: &str) -> String {
+    format!("Cannot drop non-empty schema '{namespace}'")
+}
+
+/// Project a definitive DROP SCHEMA rejection while retaining its original
+/// Provider diagnosis and cleanup as independent facts.
+pub(crate) fn present_drop_namespace_result(
+    namespace: &str,
+    result: ResolvedCatalogMutation,
+) -> Result<CompletedCatalogMutation, CommandError> {
+    let ddl = matches!(
+        &result,
+        ResolvedCatalogMutation::KnownUncommitted { failure, .. }
+            if failure.kind() == ConnectorMutationFailureKind::NamespaceNotEmpty
+    )
+    .then(|| CatalogDdlFailure::SchemaNotEmpty(schema_not_empty_message(namespace)));
+    present_command_result(result, ddl)
+}
+
+fn present_command_result(
+    result: ResolvedCatalogMutation,
+    ddl: Option<CatalogDdlFailure>,
 ) -> Result<CompletedCatalogMutation, novarocks_query::api::CommandError> {
     use novarocks_query::api::StatementExternalEffectDisposition as D;
-    use novarocks_spi::connector::ExternalMutationEffect;
     let (primary, disposition) = match &result {
         ResolvedCatalogMutation::KnownCommitted(completed) => {
             if let ExternalMutationFinalization::Failed(error) = &completed.cleanup {
@@ -346,6 +382,7 @@ pub(crate) fn present_catalog_mutation_command_result(
     let cause = novarocks_failure_types::SharedFailureCause::new(CatalogMutationCommandFailure {
         primary,
         outcome: result,
+        ddl,
     });
     let user = property.then(|| {
         novarocks_query::sql::property_admit::DdlPropertyScope::Table
@@ -419,22 +456,7 @@ pub fn dispatch_catalog_mutation_once_with_lease(
     context: ConnectorRequestContext,
 ) -> ResolvedCatalogMutation {
     match lease.execute_operation(operation_id, operation, context) {
-        Ok(ExternalMutationOutcome::KnownCommitted {
-            finalization,
-            cleanup,
-            effect,
-            ..
-        }) => ResolvedCatalogMutation::KnownCommitted(CompletedCatalogMutation {
-            effect,
-            finalization,
-            cleanup,
-        }),
-        Ok(ExternalMutationOutcome::KnownUncommitted { failure, cleanup }) => {
-            ResolvedCatalogMutation::KnownUncommitted { failure, cleanup }
-        }
-        Ok(ExternalMutationOutcome::CommitUnknown { failure, evidence }) => {
-            ResolvedCatalogMutation::CommitUnknown { failure, evidence }
-        }
+        Ok(outcome) => resolved_catalog_mutation_outcome(outcome),
         Err(error) => ResolvedCatalogMutation::ContractFailure {
             error,
             dispatch: MutationDispatchState::PossiblyDispatched,
@@ -457,6 +479,66 @@ pub async fn dispatch_catalog_mutation_once_with_lease_async_in(
         .await
 }
 
+/// Project the first validated outcome from the receiving retained by the
+/// caller. The caller separately verifies the Provider's actual exit.
+pub(crate) fn observed_catalog_mutation_result(
+    receiving: &ConnectorCatalogMutationReceiving,
+    call: Result<(), ConnectorError>,
+) -> ResolvedCatalogMutation {
+    let observed = receiving.observation();
+    let error = match observed.validated_outcome() {
+        Some(Ok(outcome)) => return resolved_catalog_mutation_outcome(outcome.clone()),
+        Some(Err(error)) => error.clone(),
+        None => call.err().unwrap_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::Internal,
+                "Original catalog mutation did not return a validated outcome",
+            )
+        }),
+    };
+    ResolvedCatalogMutation::ContractFailure {
+        error,
+        dispatch: if observed.dispatched() {
+            MutationDispatchState::PossiblyDispatched
+        } else {
+            MutationDispatchState::ConfirmedNotDispatched
+        },
+    }
+}
+
+/// Run the one authoritative asynchronous observation of a validated Unknown.
+/// The original verdict survives failed, negative and unresolved observations.
+pub(crate) async fn reconcile_catalog_mutation_once_async_in(
+    lease: &ConnectorCatalogMutationSession,
+    original: &ConnectorCatalogMutationRequest,
+    result: ResolvedCatalogMutation,
+    receiving: &ConnectorCatalogMutationReceiving,
+) -> ResolvedCatalogMutation {
+    let ResolvedCatalogMutation::CommitUnknown { evidence, .. } = &result else {
+        return result;
+    };
+    let call = lease
+        .reconcile_async_in(
+            original,
+            ConnectorCatalogMutationReconcileRequest {
+                evidence: evidence.clone(),
+                context: original.context.clone(),
+            },
+            receiving,
+        )
+        .await;
+    if let ResolvedCatalogMutation::KnownCommitted(
+        completed @ CompletedCatalogMutation {
+            effect: ExternalMutationEffect::Applied,
+            ..
+        },
+    ) = observed_catalog_mutation_result(receiving, call)
+    {
+        return ResolvedCatalogMutation::KnownCommitted(completed);
+    }
+    result
+}
+
 fn resolve_outcome(
     lease: &novarocks_spi::connector::ConnectorCatalogMutationSession,
     outcome: ExternalMutationOutcome<ConnectorCatalogMutationReceipt>,
@@ -476,6 +558,12 @@ fn resolve_outcome(
         }
         outcome => outcome,
     };
+    resolved_catalog_mutation_outcome(outcome)
+}
+
+fn resolved_catalog_mutation_outcome(
+    outcome: ExternalMutationOutcome<ConnectorCatalogMutationReceipt>,
+) -> ResolvedCatalogMutation {
     match outcome {
         ExternalMutationOutcome::KnownCommitted {
             finalization,
@@ -701,6 +789,274 @@ mod tests {
             1024,
         )
         .expect("context")
+    }
+
+    #[test]
+    fn drop_namespace_projects_non_empty_without_replacing_provider_diagnostics() {
+        use novarocks_failure_types::connector_reason::DDL_SCHEMA_NOT_EMPTY;
+        let failure = ConnectorMutationFailure::new(
+            ConnectorMutationFailureKind::NamespaceNotEmpty,
+            "REST catalog rejected the request with HTTP 409",
+        );
+        let cleanup = ExternalMutationFinalization::Failed(ConnectorMutationFailure::new(
+            ConnectorMutationFailureKind::Unavailable,
+            "original cleanup",
+        ));
+        let command = present_drop_namespace_result(
+            "db",
+            ResolvedCatalogMutation::KnownUncommitted {
+                failure: failure.clone(),
+                cleanup: cleanup.clone(),
+            },
+        )
+        .unwrap_err();
+        let cause = command.failure_cause().unwrap();
+        assert_eq!(cause.failure_fact().reason(), DDL_SCHEMA_NOT_EMPTY);
+        assert_eq!(cause.detail(), "Cannot drop non-empty schema 'db'");
+        assert_eq!(
+            command.external_effect_disposition(),
+            Some(StatementExternalEffectDisposition::KnownUncommitted)
+        );
+        assert!(matches!(
+            &cause.downcast_ref::<CatalogMutationCommandFailure>().unwrap().outcome,
+            ResolvedCatalogMutation::KnownUncommitted { failure: original, cleanup: saved }
+                if original == &failure && saved == &cleanup
+        ));
+        assert_original_command_reaches_product_route(&command);
+
+        for kind in [
+            ConnectorMutationFailureKind::Conflict,
+            ConnectorMutationFailureKind::Unauthenticated,
+            ConnectorMutationFailureKind::PermissionDenied,
+        ] {
+            let failure = ConnectorMutationFailure::new(kind, "Original catalog rejection");
+            let command = present_drop_namespace_result(
+                "db",
+                ResolvedCatalogMutation::KnownUncommitted {
+                    failure: failure.clone(),
+                    cleanup: ExternalMutationFinalization::Complete,
+                },
+            )
+            .unwrap_err();
+            let cause = command.failure_cause().unwrap();
+            assert_ne!(cause.failure_fact().reason(), DDL_SCHEMA_NOT_EMPTY);
+            assert_eq!(cause.detail(), failure.to_string());
+            assert!(matches!(
+                &cause.downcast_ref::<CatalogMutationCommandFailure>().unwrap().outcome,
+                ResolvedCatalogMutation::KnownUncommitted { failure: observed, .. }
+                    if observed == &failure
+            ));
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum NamespaceReconciliation {
+        DefiniteRejection,
+        Applied,
+        StillUnknown,
+        Rejected,
+        Failed,
+    }
+
+    struct AsyncNamespaceMutation {
+        descriptor: ConnectorInstanceDescriptor,
+        incarnation: ProviderBindingEpoch,
+        mode: NamespaceReconciliation,
+        sends: std::sync::atomic::AtomicUsize,
+        reconciliations: std::sync::atomic::AtomicUsize,
+    }
+
+    type Outcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;
+    type ProviderFuture<'a> = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Outcome, ConnectorError>> + Send + 'a>,
+    >;
+
+    impl ConnectorCatalogMutation for AsyncNamespaceMutation {
+        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+            &self.descriptor
+        }
+        fn incarnation(&self) -> ProviderBindingEpoch {
+            self.incarnation
+        }
+        fn execute(&self, _: ConnectorCatalogMutationRequest) -> Result<Outcome, ConnectorError> {
+            unreachable!("DROP uses original asynchronous execute")
+        }
+        fn reconcile(
+            &self,
+            _: ConnectorCatalogMutationReconcileRequest,
+        ) -> Result<Outcome, ConnectorError> {
+            unreachable!("DROP uses the asynchronous reconciliation only")
+        }
+        fn execute_async<'a>(
+            &'a self,
+            request: ConnectorCatalogMutationRequest,
+            _: &'a ConnectorCatalogMutationReceiving,
+        ) -> ProviderFuture<'a> {
+            use std::sync::atomic::Ordering;
+            Box::pin(async move {
+                self.sends.fetch_add(1, Ordering::SeqCst);
+                if matches!(self.mode, NamespaceReconciliation::DefiniteRejection) {
+                    return Ok(Outcome::KnownUncommitted {
+                        failure: ConnectorMutationFailure::new(
+                            ConnectorMutationFailureKind::NamespaceNotEmpty,
+                            "Original refusal",
+                        ),
+                        cleanup: ExternalMutationFinalization::Complete,
+                    });
+                }
+                Ok(Outcome::CommitUnknown {
+                    failure: ConnectorMutationFailure::new(
+                        ConnectorMutationFailureKind::Unavailable,
+                        "Original response lost",
+                    ),
+                    evidence: ExternalMutationEvidence::try_new(
+                        1,
+                        self.descriptor.clone(),
+                        self.incarnation,
+                        request.operation_id,
+                        request.operation.kind(),
+                        Bytes::from_static(b"original namespace proof"),
+                    )?,
+                })
+            })
+        }
+
+        fn reconcile_async<'a>(
+            &'a self,
+            request: ConnectorCatalogMutationReconcileRequest,
+            _: &'a ConnectorCatalogMutationReceiving,
+        ) -> ProviderFuture<'a> {
+            use std::sync::atomic::Ordering;
+            Box::pin(async move {
+                self.reconciliations.fetch_add(1, Ordering::SeqCst);
+                let diagnostic = ConnectorMutationFailure::new(
+                    ConnectorMutationFailureKind::Unavailable,
+                    "Reconciliation diagnosis",
+                );
+                match self.mode {
+                    NamespaceReconciliation::DefiniteRejection => {
+                        panic!("A definitive refusal never allows reconciliation")
+                    }
+                    NamespaceReconciliation::Applied => Ok(Outcome::KnownCommitted {
+                        effect: ExternalMutationEffect::Applied,
+                        receipt: ConnectorCatalogMutationReceipt::try_new(
+                            self.descriptor.clone(),
+                            self.incarnation,
+                            request.evidence.operation_id(),
+                            request.evidence.operation_kind(),
+                            None,
+                        )?,
+                        finalization: ExternalMutationFinalization::Failed(diagnostic),
+                        cleanup: ExternalMutationFinalization::Complete,
+                    }),
+                    NamespaceReconciliation::StillUnknown => Ok(Outcome::CommitUnknown {
+                        failure: diagnostic,
+                        evidence: request.evidence,
+                    }),
+                    NamespaceReconciliation::Rejected => Ok(Outcome::KnownUncommitted {
+                        failure: diagnostic,
+                        cleanup: ExternalMutationFinalization::Complete,
+                    }),
+                    NamespaceReconciliation::Failed => Err(ConnectorError::new(
+                        ConnectorErrorKind::Cancelled,
+                        "Reconciliation was cancelled",
+                    )),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn namespace_drop_reconciles_once_only_after_validated_unknown() {
+        use novarocks_spi::connector::{ConnectorNamespaceIdentity, DropPolicy};
+        use std::sync::atomic::Ordering;
+        for mode in [
+            NamespaceReconciliation::DefiniteRejection,
+            NamespaceReconciliation::Applied,
+            NamespaceReconciliation::StillUnknown,
+            NamespaceReconciliation::Rejected,
+            NamespaceReconciliation::Failed,
+        ] {
+            let instance_id = ConnectorInstanceId::parse("ice").unwrap();
+            let provider = Arc::new(AsyncNamespaceMutation {
+                descriptor: ConnectorInstanceDescriptor {
+                    instance_id: instance_id.clone(),
+                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+                },
+                incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+                mode,
+                sends: Default::default(),
+                reconciliations: Default::default(),
+            });
+            let lease = ConnectorCatalogMutationSession::new(
+                provider.descriptor.clone(),
+                ConnectorControlRuntimeId::from_bytes([1; 16]),
+                provider.incarnation,
+                provider.clone(),
+                || {},
+            )
+            .unwrap();
+            let original = lease.operation_request(
+                ConnectorMutationOperationId::new(),
+                ConnectorCatalogMutationOperation::DropNamespace {
+                    namespace: ConnectorNamespaceIdentity {
+                        instance_id,
+                        namespace: "db".into(),
+                    },
+                    policy: DropPolicy::FailIfMissing,
+                },
+                test_context(),
+            );
+            let execute = ConnectorCatalogMutationReceiving::new();
+            let execute_call = lease.execute_async_in(original.clone(), &execute).await;
+            let original_result = observed_catalog_mutation_result(&execute, execute_call);
+            let reconcile = ConnectorCatalogMutationReceiving::new();
+            let result = reconcile_catalog_mutation_once_async_in(
+                &lease,
+                &original,
+                original_result,
+                &reconcile,
+            )
+            .await;
+            let second = reconcile.observation();
+            let reconciles = !matches!(mode, NamespaceReconciliation::DefiniteRejection);
+            assert_eq!(provider.sends.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                provider.reconciliations.load(Ordering::SeqCst),
+                usize::from(reconciles)
+            );
+            assert_eq!(second.provider_exited(), reconciles);
+            assert!(!reconcile.foreign_exit_unproven());
+            let first = execute.observation();
+            assert!(first.provider_exited());
+            assert!(!execute.foreign_exit_unproven());
+            match (mode, result) {
+                (
+                    NamespaceReconciliation::DefiniteRejection,
+                    ResolvedCatalogMutation::KnownUncommitted { failure, .. },
+                ) => {
+                    assert_eq!(
+                        failure.kind(),
+                        ConnectorMutationFailureKind::NamespaceNotEmpty
+                    );
+                }
+                (
+                    NamespaceReconciliation::Applied,
+                    ResolvedCatalogMutation::KnownCommitted(completed),
+                ) => {
+                    assert_eq!(completed.effect, ExternalMutationEffect::Applied);
+                    assert!(matches!(completed.finalization,
+                        ExternalMutationFinalization::Failed(failure) if failure.message() == "Reconciliation diagnosis"));
+                    assert_eq!(completed.cleanup, ExternalMutationFinalization::Complete);
+                }
+                (_, ResolvedCatalogMutation::CommitUnknown { failure, evidence }) => {
+                    assert!(matches!(first.validated_outcome(),
+                        Some(Ok(Outcome::CommitUnknown { evidence: original, failure: original_failure }))
+                            if original == &evidence && original_failure == &failure));
+                }
+                (mode, unexpected) => panic!("Unexpected {mode:?} outcome: {unexpected:?}"),
+            }
+        }
     }
 
     #[test]

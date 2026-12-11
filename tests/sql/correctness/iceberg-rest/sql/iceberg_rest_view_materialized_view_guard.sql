@@ -94,8 +94,7 @@ DROP TABLE ice_rest_mv.mv_guard_${uuid0}.mv;
 SELECT id FROM ice_rest_mv.mv_guard_${uuid0}.mv_storage;
 
 -- query 15
--- @expect_error_tier=drift
--- @expect_error=REST catalog rejected the request with HTTP 409
+-- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
 -- @iceberg_view_fixture_unchanged=ice_rest_mv.mv_guard_${uuid0}.mv
 DROP SCHEMA ice_rest_mv.mv_guard_${uuid0} RESTRICT;
 

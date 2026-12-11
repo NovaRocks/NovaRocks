@@ -54,7 +54,6 @@ pub trait CatalogDropContext:
     + crate::catalog_application::query_catalog::CatalogServiceSource
 {
     fn connector_control(&self) -> &dyn ConnectorControlRegistry;
-    fn mv_readiness(&self) -> &crate::mv::domain::readiness::MvReadinessPort;
 }
 
 // ---------------------------------------------------------------------------
@@ -295,9 +294,7 @@ pub(crate) fn execute_drop_catalog_statement(
     let application = context.catalog_application().ok_or_else(|| {
         "catalog statements require a configured coordinator catalog application".to_string()
     })?;
-    // The Coordinator application owns the exact-version delete and the MV
-    // dependency scan that fences it, both inside one serializable StateStore
-    // transaction. Core must not pre-check dependencies outside that fence.
+    // The catalog application removes the exact desired entry and retires its generation.
     application
         .drop_catalog(novarocks_catalog::CatalogDropCommand {
             instance_id,
@@ -324,10 +321,6 @@ pub(crate) fn execute_drop_database_statement(
         name,
         current_catalog,
     )?;
-    if target.provider_id.as_str() == "iceberg" {
-        ensure_no_iceberg_mv_targets_in_scope(context, &target.catalog, Some(&target.namespace))?;
-        ensure_no_external_iceberg_dependents(context, &target.catalog, Some(&target.namespace))?;
-    }
     let instance_id = mutation_instance_id(&target.catalog)?;
     if force {
         let lease = context
@@ -544,7 +537,6 @@ pub(crate) fn execute_drop_table_statement(
     };
     match crate::mv::domain::iceberg_guard::check_iceberg_mv_table_mutation(
         &exact_lease,
-        context.mv_readiness(),
         &target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::DropTable,
         connector_context.clone(),
@@ -555,14 +547,14 @@ pub(crate) fn execute_drop_table_statement(
         }
         Err(error) => return Err(error.to_string().into()),
     }
-    let metadata = match crate::connector::metadata_load_connector_table_with_planning_pin_typed(
+    match crate::connector::metadata_load_connector_table_with_planning_pin_typed(
         &exact_lease,
         connector_context.clone(),
         &target.namespace,
         &target.table,
         novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
     ) {
-        Ok(metadata) => metadata,
+        Ok(_) => {}
         Err(error)
             if target.provider_id.as_str() == "iceberg"
                 && error.kind() == ConnectorErrorKind::NotFound =>
@@ -571,35 +563,16 @@ pub(crate) fn execute_drop_table_statement(
         }
         Err(error) => return Err(error.to_string().into()),
     };
-    let revision = exact_lease
-        .binding()
-        .metadata()
-        .exact_semantic_revision(
-            &metadata.table,
-            novarocks_spi::connector::ConnectorReadSelector::Current,
-        )
-        .map_err(|error| {
-            format!(
-                "observe exact dependency identity for {}.{}.{}: {error}",
-                target.catalog, target.namespace, target.table
-            )
-        })?;
-    let object_id = novarocks_spi::connector::ConnectorTableObjectId::try_new(
-        revision.object_identity().value().clone(),
-    )
-    .map_err(|error| error.to_string())?;
-    let dependency_identity = novarocks_mv::dependency::MvDependencyObjectIdentity::new(
-        target.catalog.clone(),
-        object_id,
-    );
-    context
-        .mv_readiness()
-        .ensure_no_ready_downstream_dependencies(&dependency_identity)
-        .map_err(|error| error.to_string())?;
-    let instance_id = mutation_instance_id(&target.catalog)?;
-    match crate::connector::mutation::resolve_catalog_mutation(
-        context.connector_control(),
-        &instance_id,
+    let lease = exact_lease
+        .derive_mutation_lease()
+        .map_err(crate::connector::mutation::command_error_from_connector)?;
+    let connector_context =
+        crate::connector::context_for_planning_pin_typed(&exact_lease, connector_context.clone())
+            .map_err(crate::connector::mutation::command_error_from_connector)?;
+    let instance_id = exact_lease.binding().descriptor().instance_id.clone();
+    match crate::connector::mutation::resolve_catalog_mutation_with_lease(
+        &lease,
+        novarocks_spi::connector::ConnectorMutationOperationId::new(),
         ConnectorCatalogMutationOperation::DropTable {
             table: ConnectorTableIdentity {
                 instance_id: instance_id.clone(),
@@ -687,30 +660,6 @@ fn drop_local_catalog_table(
         Err(err) if if_exists && err.contains("unknown") => Ok(StatementResult::Ok),
         Err(err) => Err((err).into()),
     }
-}
-
-fn ensure_no_iceberg_mv_targets_in_scope(
-    context: &impl CatalogDropContext,
-    scope_catalog: &str,
-    scope_namespace: Option<&str>,
-) -> Result<(), String> {
-    crate::mv::domain::dependency_resolver::ensure_no_iceberg_mv_targets_in_scope_with_readiness(
-        context.mv_readiness(),
-        scope_catalog,
-        scope_namespace,
-    )
-}
-
-fn ensure_no_external_iceberg_dependents(
-    context: &impl CatalogDropContext,
-    scope_catalog: &str,
-    scope_namespace: Option<&str>,
-) -> Result<(), String> {
-    crate::mv::domain::dependency_resolver::ensure_no_external_iceberg_dependents_with_readiness(
-        context.mv_readiness(),
-        scope_catalog,
-        scope_namespace,
-    )
 }
 
 fn external_view_kind(
@@ -953,10 +902,6 @@ impl ColumnPath {
         Self {
             segments: self.segments[..self.segments.len() - 1].to_vec(),
         }
-    }
-
-    pub(crate) fn dotted(&self) -> String {
-        self.segments.join(".")
     }
 }
 
@@ -1531,9 +1476,6 @@ mod drop_table_if_exists_tests {
     impl super::CatalogDropContext for RefuseBeforeExternalAdmission {
         fn connector_control(&self) -> &dyn novarocks_spi::connector::ConnectorControlRegistry {
             panic!("virtual DROP must not enter a connector")
-        }
-        fn mv_readiness(&self) -> &crate::mv::domain::readiness::MvReadinessPort {
-            panic!("virtual DROP must not enter MV readiness")
         }
     }
     #[test]
@@ -2136,10 +2078,6 @@ pub(crate) mod external_listing_tests {
     impl CatalogDropContext for ListingFixture {
         fn connector_control(&self) -> &dyn ConnectorControlRegistry {
             self.registry.as_ref()
-        }
-
-        fn mv_readiness(&self) -> &crate::mv::domain::readiness::MvReadinessPort {
-            unreachable!("the non-Iceberg fixture does not consult MV readiness")
         }
     }
 

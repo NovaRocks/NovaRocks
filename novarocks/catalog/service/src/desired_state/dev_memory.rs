@@ -183,8 +183,7 @@ impl DevMemoryCatalogSource {
         Ok(entries.values().cloned().collect())
     }
 
-    /// Remove only the version observed before the MV reference check.
-    /// The reference check runs outside this authority's lock.
+    /// Remove the desired entry only while its handle matches the observation.
     pub fn remove_exact(&self, expected: &CatalogHandle) -> Result<(), CatalogApplicationError> {
         self.remove_exact_with(expected, || ())
     }
@@ -311,19 +310,19 @@ mod tests {
             DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = config("iceberg-local");
         let old = create(&source, catalog.clone());
-        let observed_before_ref_check = source.locate(catalog.instance_id()).unwrap().unwrap();
+        let observed = source.locate(catalog.instance_id()).unwrap().unwrap();
         source.remove_exact(old.properties().handle()).unwrap();
         let new = create(&source, catalog.clone());
         assert_ne!(old.properties().handle(), new.properties().handle());
         let error = source
-            .remove_exact(observed_before_ref_check.properties().handle())
+            .remove_exact(observed.properties().handle())
             .unwrap_err();
         assert_eq!(error.kind(), CatalogApplicationErrorKind::Conflict);
         assert!(Arc::ptr_eq(
             &source.locate(catalog.instance_id()).unwrap().unwrap(),
             &new
         ));
-        assert_eq!(observed_before_ref_check.desired().config(), &catalog);
+        assert_eq!(observed.desired().config(), &catalog);
     }
 
     #[test]

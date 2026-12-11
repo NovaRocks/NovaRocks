@@ -28,8 +28,6 @@ mod metrics;
 mod repository;
 mod wakeup;
 
-use futures::future::BoxFuture;
-use novarocks_spi::connector::ConnectorInstanceId;
 use novarocks_state_store_runtime::PersistentStateFamily;
 
 /// Stable StateStore identity for dynamic catalog desired state.
@@ -50,37 +48,6 @@ pub use repository::{
     CatalogAttachmentFailureParts, CatalogAttachmentRepository, CatalogAttachmentVersioned,
 };
 pub use wakeup::{CatalogAttachmentWakeup, CatalogAttachmentWakeupSignal};
-
-/// Reads best-effort product references before Catalog removes desired state.
-///
-/// The reader is supplied by the outer composition. Catalog owns the durable
-/// attachment mutation; an MV accelerator remains a separately owned,
-/// rebuildable observation and never becomes a cross-family transaction.
-pub trait CatalogReferenceReader: Send + Sync {
-    fn observe_references<'a>(
-        &'a self,
-        store: &'a dyn novarocks_state_store::StateStore,
-        instance_id: &'a ConnectorInstanceId,
-        page_size: usize,
-    ) -> BoxFuture<'a, Result<Option<&'static str>, String>>;
-
-    /// Explicit original read under the caller's stable execution owner.
-    /// Implementations without this capability never call the legacy reader.
-    fn observe_references_in<'a>(
-        &'a self,
-        _store: &'a dyn novarocks_state_store::StateStore,
-        _instance_id: &'a ConnectorInstanceId,
-        _page_size: usize,
-        _execution: &'a novarocks_state_store::StateStoreExecutionContext,
-    ) -> BoxFuture<
-        'a,
-        Result<Option<&'static str>, novarocks_state_store::StateStoreExecutionFailure>,
-    > {
-        Box::pin(async {
-            Err(novarocks_state_store::StateStoreOriginalUnsupported.into_original_failure())
-        })
-    }
-}
 
 /// Rechecks frozen attachment observations in a caller-owned write transaction.
 ///

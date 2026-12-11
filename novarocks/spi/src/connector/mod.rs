@@ -381,10 +381,11 @@ pub use view_metadata::{
     ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
     ConnectorIcebergViewVersion, ConnectorListViewsRequest, ConnectorMvInventoryTablePage,
     ConnectorMvInventoryTablePageRequest, ConnectorMvStorageReferenceRequest,
-    ConnectorMvStorageReferenceSearch, ConnectorMvViewVersionChange, ConnectorObjectKind,
-    ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage,
-    ConnectorViewMetadata, ConnectorViewMetadataValue, ConnectorViewPageRequest,
-    ConnectorViewPreparation, ConnectorViewPreparationFuture, ConnectorViewRequest,
+    ConnectorMvStorageReferenceSearch, ConnectorMvViewVersionChange, ConnectorNamespaceOccupancy,
+    ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewCapabilities,
+    ConnectorViewListPage, ConnectorViewMetadata, ConnectorViewMetadataValue,
+    ConnectorViewPageRequest, ConnectorViewPreparation, ConnectorViewPreparationFuture,
+    ConnectorViewRequest,
 };
 pub use write::{
     ConnectorCommittedPartitionField, ConnectorCommittedPartitioning,

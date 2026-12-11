@@ -569,21 +569,6 @@ pub trait CatalogApplicationPort: Send + Sync {
         Box::pin(async { Err(memory_mutation_unsupported()) })
     }
 
-    /// Observe MV references through the caller's original StateStore receiver.
-    fn drop_catalog_in<'a>(
-        &'a self,
-        _command: CatalogDropCommand,
-        _execution: &'a novarocks_state_store::StateStoreExecutionContext,
-        _receipt: &'a CatalogMutationReceipt,
-    ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
-        Box::pin(async {
-            Err(CatalogApplicationError::from_domain(
-                CatalogApplicationErrorKind::Unavailable,
-                novarocks_state_store::StateStoreOriginalUnsupported,
-            ))
-        })
-    }
-
     fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission;
 
     /// Read-only admission and installed configuration from the same local

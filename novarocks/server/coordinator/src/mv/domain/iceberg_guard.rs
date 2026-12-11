@@ -23,11 +23,9 @@ use novarocks_spi::connector::{
     ConnectorTableObjectCaptureRequest, ConnectorTableObjectId, ConnectorTableObjectSelector,
     ConnectorTableResolution,
 };
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog_application::resolver::TargetBackend;
-use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 
 /// Read-only classification from the document owner's actual managed facts.
 pub(crate) fn is_materialized_view_documents(
@@ -114,12 +112,12 @@ pub fn reject_if_iceberg_mv_table_with_ports(
 pub fn reject_if_iceberg_mv_table_with_planning_pin_and_context(
     _storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
+    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
 ) -> Result<(), String> {
-    check_iceberg_mv_table_mutation(exact_lease, readiness, target, mutation, context)
+    check_iceberg_mv_table_mutation(exact_lease, target, mutation, context)
         .map_err(|error| error.to_string())
 }
 
@@ -154,7 +152,6 @@ impl std::fmt::Display for IcebergMvMutationGuardError {
 /// Preserve exact absence from the base-table binding for DROP TABLE.
 pub(crate) fn check_iceberg_mv_table_mutation(
     exact_lease: &ConnectorControlPlanningPin,
-    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
@@ -472,282 +469,19 @@ fn materialized_view_denial(
     ))
 }
 
-/// Preserve the coordinator-owned MV dependency policy before a provider schema
-/// mutation. Physical schema and equality-delete validation remain provider
-/// responsibilities.
-/// Apply the MV dependency policy using ready lake-derived Accelerator
-/// projections. A quarantined package must never keep a stale schema guard
-/// alive, nor can a consumer read around current-process readiness.
-pub(crate) fn reject_drop_column_mv_dependencies_with_readiness(
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
-    target: &TargetBackend,
-    column_path: &crate::catalog_application::statement::ColumnPath,
-) -> Result<(), String> {
-    let leaf = column_path
-        .last()
-        .ok_or_else(|| "DROP COLUMN has an empty column path".to_string())?;
-    let leaf = normalize_identifier(leaf)?;
-    let target = MvDependencyTarget::from_backend(target)?;
-    for projection in readiness
-        .list_ready_projections()
-        .map_err(|error| format!("load materialized view metadata failed: {error}"))?
-    {
-        let definition = projection.projection.facts.definition();
-        let matching_occurrences = projection
-            .projection
-            .facts
-            .binding()
-            .occurrences
-            .iter()
-            .filter(|occurrence| {
-                occurrence
-                    .catalog_at_binding
-                    .eq_ignore_ascii_case(&target.catalog)
-                    && occurrence
-                        .namespace_at_binding
-                        .eq_ignore_ascii_case(&target.namespace)
-                    && occurrence
-                        .relation_at_binding
-                        .eq_ignore_ascii_case(&target.table)
-            })
-            .collect::<Vec<_>>();
-        if matching_occurrences.is_empty() {
-            continue;
-        }
-        let mv = super::refresh::definition::stored_mv_identity(&projection.projection);
-        let query = super::refresh::definition::read_stored_mv_query(
-            &definition.query.effective_sql,
-            &mv,
-        )
-        .map_err(|error| {
-            let public = error.to_user_error(None);
-            format!(
-                "DROP COLUMN `{}` is blocked because materialized view {} definition cannot be read: [{}] {}",
-                column_path.dotted(),
-                mv.fqn(),
-                public.code().as_str(),
-                public.message()
-            )
-        })?;
-        let references_column = matching_occurrences.iter().any(|occurrence| {
-            occurrence
-                .paths
-                .iter()
-                .flat_map(|path| &path.nodes)
-                .any(|field| field.name_at_binding.eq_ignore_ascii_case(&leaf))
-        });
-        if references_column || query_projects_target_wildcard(&query, &target) {
-            return Err(format!(
-                "DROP COLUMN `{}` is blocked because a materialized view references it",
-                column_path.dotted()
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[derive(Clone)]
-struct MvDependencyTarget {
-    catalog: String,
-    namespace: String,
-    table: String,
-}
-
-impl MvDependencyTarget {
-    fn from_backend(target: &TargetBackend) -> Result<Self, String> {
-        Ok(Self {
-            catalog: normalize_catalog_name(&target.catalog)?,
-            namespace: normalize_identifier(&target.namespace)?,
-            table: normalize_identifier(&target.table)?,
-        })
-    }
-}
-
-fn query_projects_target_wildcard(
-    query: &novarocks_sql_parser::ast::Query,
-    target: &MvDependencyTarget,
-) -> bool {
-    if query.with.as_ref().is_some_and(|with| {
-        with.ctes
-            .iter()
-            .any(|cte| query_projects_target_wildcard(&cte.query, target))
-    }) {
-        return true;
-    }
-    set_expr_projects_target_wildcard(query.body.as_ref(), target)
-}
-
-fn set_expr_projects_target_wildcard(
-    set_expr: &novarocks_sql_parser::ast::SetExpr,
-    target: &MvDependencyTarget,
-) -> bool {
-    match set_expr {
-        novarocks_sql_parser::ast::SetExpr::Select(select) => {
-            select_projects_target_wildcard(select, target)
-        }
-        novarocks_sql_parser::ast::SetExpr::Query(subquery) => {
-            let query = &subquery.query;
-            query_projects_target_wildcard(query, target)
-        }
-        novarocks_sql_parser::ast::SetExpr::SetOperation(operation) => operation
-            .inputs
-            .iter()
-            .any(|input| set_expr_projects_target_wildcard(input, target)),
-        _ => false,
-    }
-}
-
-fn select_projects_target_wildcard(
-    select: &novarocks_sql_parser::ast::Select,
-    target: &MvDependencyTarget,
-) -> bool {
-    let mut qualifiers = HashSet::new();
-    if select
-        .from
-        .iter()
-        .any(|from| collect_target_qualifiers_from_factor(from, target, &mut qualifiers))
-    {
-        return true;
-    }
-    select.projection.iter().any(|item| {
-        let novarocks_sql_parser::ast::SelectItem::AllColumns(columns) = item else {
-            return false;
-        };
-        if !columns.aliases.is_empty() {
-            return false;
-        }
-        let Some(target) = &columns.target else {
-            return !qualifiers.is_empty();
-        };
-        let Some(chain) = novarocks_sql_parser::ast::identifier_chain_observed(target, |_| {
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .unwrap_or_else(|never| match never {}) else {
-            return false;
-        };
-        let mut parts = chain.iter_rev().collect::<Vec<_>>();
-        parts.reverse();
-        parts
-            .iter()
-            .map(|ident| normalize_identifier(&ident.value))
-            .collect::<Result<Vec<_>, _>>()
-            .map(|parts| qualifier_keys_from_parts(&parts))
-            .unwrap_or_default()
-            .into_iter()
-            .any(|key| qualifiers.contains(&key))
-    })
-}
-
-fn collect_target_qualifiers_from_factor(
-    factor: &novarocks_sql_parser::ast::Relation,
-    target: &MvDependencyTarget,
-    qualifiers: &mut HashSet<String>,
-) -> bool {
-    use novarocks_sql_parser::ast::Relation;
-    match factor {
-        Relation::Table(table) => {
-            if name_parts_match_target(
-                novarocks_sql::TableNameView::new(&table.name).parts(),
-                target,
-            ) {
-                qualifiers.extend(name_parts_qualifier_keys(
-                    novarocks_sql::TableNameView::new(&table.name).parts(),
-                ));
-            }
-            false
-        }
-        Relation::Aliased(alias) => {
-            if let Relation::Table(table) = alias.relation.as_ref()
-                && name_parts_match_target(
-                    novarocks_sql::TableNameView::new(&table.name).parts(),
-                    target,
-                )
-                && let Ok(normalized) = normalize_identifier(&alias.alias.value)
-            {
-                qualifiers.insert(normalized);
-            }
-            collect_target_qualifiers_from_factor(&alias.relation, target, qualifiers)
-        }
-        Relation::TableSubquery(node) => query_projects_target_wildcard(&node.query, target),
-        Relation::Lateral(node) => query_projects_target_wildcard(&node.query, target),
-        Relation::Join(join) => {
-            collect_target_qualifiers_from_factor(&join.left, target, qualifiers)
-                || collect_target_qualifiers_from_factor(&join.right, target, qualifiers)
-        }
-        _ => false,
-    }
-}
-
-fn name_parts_match_target<'a>(
-    parts: impl Iterator<Item = &'a str>,
-    target: &MvDependencyTarget,
-) -> bool {
-    match normalized_name_parts(parts).as_deref() {
-        Some([catalog, namespace, table]) => {
-            catalog == &target.catalog && namespace == &target.namespace && table == &target.table
-        }
-        Some([namespace, table]) => namespace == &target.namespace && table == &target.table,
-        Some([table]) => table == &target.table,
-        _ => false,
-    }
-}
-
-fn name_parts_qualifier_keys<'a>(parts: impl Iterator<Item = &'a str>) -> Vec<String> {
-    normalized_name_parts(parts)
-        .map(|parts| qualifier_keys_from_parts(&parts))
-        .unwrap_or_default()
-}
-
-fn qualifier_keys_from_parts(parts: &[String]) -> Vec<String> {
-    let Some(last) = parts.last() else {
-        return Vec::new();
-    };
-    let mut keys = vec![parts.join("."), last.clone()];
-    if parts.len() >= 2 {
-        keys.push(parts[parts.len() - 2..].join("."));
-    }
-    keys
-}
-
-fn normalized_name_parts<'a>(parts: impl Iterator<Item = &'a str>) -> Option<Vec<String>> {
-    parts
-        .map(normalize_identifier)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
-}
-
 #[cfg(test)]
 #[path = "iceberg_guard_context_tests.rs"]
 mod context_tests;
 
 #[cfg(test)]
 #[test]
-fn base_wildcard_and_raw_metadata_names_keep_distinct_guards() {
+fn quoted_metadata_name_preserves_parser_identity() {
     use novarocks_sql_parser::{
         ast::{Relation, SetExpr, TrinoStatement},
         parser,
     };
-    let target = MvDependencyTarget {
-        catalog: "ice".into(),
-        namespace: "sales".into(),
-        table: "orders".into(),
-    };
-    let query = parser::parse_query("SELECT ice.sales.orders.* FROM ice.sales.orders").unwrap();
-    assert!(query_projects_target_wildcard(&query, &target));
     let source = r#"SELECT * FROM ice.sales."orders$files""#;
     let raw_query = parser::parse_query(source).unwrap();
-    assert!(!query_projects_target_wildcard(&raw_query, &target));
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        panic!("SELECT");
-    };
-    let Some(Relation::Table(table)) = &select.from else {
-        panic!("FROM table");
-    };
-    let parts = novarocks_sql::TableNameView::new(&table.name).parts();
-    assert_eq!(
-        name_parts_qualifier_keys(parts),
-        ["ice.sales.orders", "orders", "sales.orders"]
-    );
     let SetExpr::Select(select) = raw_query.body.as_ref() else {
         panic!("SELECT");
     };
@@ -770,9 +504,9 @@ fn base_wildcard_and_raw_metadata_names_keep_distinct_guards() {
     let parts = delete.table.name.parts;
     let last = parts.last().unwrap();
     assert_eq!(last.value, "orders$files");
-    assert!(!name_parts_match_target(
-        parts.iter().map(|part| part.value.as_str()),
-        &target
-    ));
-    assert!(name_parts_qualifier_keys(parts.iter().map(|part| part.value.as_str())).is_empty());
+    assert!(last.quoted);
+    assert_eq!(
+        &source[last.span.start()..last.span.end()],
+        r#""orders$files""#
+    );
 }

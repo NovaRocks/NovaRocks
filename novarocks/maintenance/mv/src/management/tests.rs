@@ -1447,6 +1447,45 @@ fn publication_terminal_fixture(
     (entrance, target, request)
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn single_target_update_cancellation_withdraws_the_waiting_management_turn() {
+    let (entrance, target, request) =
+        publication_terminal_fixture(ConnectorDocumentManagementOperation::SingleTargetUpdate);
+    let first = entrance
+        .acquire_async(request.clone(), std::future::pending())
+        .await
+        .unwrap();
+    let stop = ConnectorStopOwner::new();
+    let cancelled = entrance.acquire_async(request.clone(), stop.view().stopped());
+    tokio::pin!(cancelled);
+    assert!(futures::poll!(&mut cancelled).is_pending());
+    let mut next = entrance
+        .request(request, crate::activity::MvActivityOwner::Alter)
+        .unwrap();
+    assert!(next.try_acquire().unwrap().is_none());
+    stop.request_stop();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), cancelled)
+            .await
+            .unwrap()
+            .err(),
+        Some(ManagementAdmissionError::Cancelled)
+    );
+    assert!(next.try_acquire().unwrap().is_none());
+    assert_eq!(
+        entrance.management_phase(target.table()),
+        MvManagementPhase::Managing
+    );
+    drop(first);
+    let next = next.try_acquire().unwrap().unwrap();
+    assert!(entrance.unsettled_effects(target.table()).is_empty());
+    drop(next);
+    assert_eq!(
+        entrance.management_phase(target.table()),
+        MvManagementPhase::Manageable
+    );
+}
+
 #[test]
 fn publication_refused_before_dispatch_releases_only_its_local_activity() {
     let (entrance, target, request) =

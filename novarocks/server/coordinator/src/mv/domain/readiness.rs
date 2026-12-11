@@ -22,22 +22,21 @@ use uuid::Uuid;
 
 #[cfg(test)]
 use crate::mv::activity::canonical_mv_target;
-use novarocks_mv::dependency::MvDependencyObjectIdentity;
-use novarocks_mv::persistence::dependency::StoredMvDependency;
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::repository::MvRepositoryError;
+#[cfg(test)]
 use novarocks_mv::state_store_repository::keyed::LoadedKeyedMvProjection;
 #[cfg(test)]
 use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 
 /// Role-local readiness facade over the same product service.
 ///
-/// Unmigrated synchronous callers retain an explicit legacy bridge. Governed
-/// async callers select an original request view; it never blocks its Source
-/// driver or changes this role-local service's execution mode.
+/// Governed callers borrow the product service through their original request.
+/// The development wipe uses its own synchronous adapter.
 pub struct MvReadinessPort {
     service: MvKeyedReadinessService,
     management: std::sync::Arc<novarocks_mv::management::ManagementEntrance>,
+    #[cfg(any(test, novarocks_dev_controls))]
     handle: tokio::runtime::Handle,
     #[cfg(novarocks_dev_controls)]
     controls: Option<Arc<crate::mv::test_controls::MvTestControls>>,
@@ -81,17 +80,18 @@ impl MvReadinessPort {
         &self.management
     }
 
-    /// Construct the role-local synchronous adapter from the already-owned
+    /// Construct the role-local adapter from the already-owned
     /// product readiness service. This adapter cannot create an independent
     /// repository/runtime state pair.
     pub(crate) fn from_product(
         service: MvKeyedReadinessService,
-        handle: tokio::runtime::Handle,
+        #[cfg(any(test, novarocks_dev_controls))] handle: tokio::runtime::Handle,
         management: std::sync::Arc<novarocks_mv::management::ManagementEntrance>,
     ) -> Self {
         Self {
             service,
             management,
+            #[cfg(any(test, novarocks_dev_controls))]
             handle,
             #[cfg(novarocks_dev_controls)]
             controls: None,
@@ -156,6 +156,7 @@ impl MvReadinessPort {
 
     /// Legacy bridge only. Original request views expose async methods and
     /// never pass their borrowed context through this blocking adapter.
+    #[cfg(novarocks_dev_controls)]
     fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         match tokio::runtime::Handle::try_current() {
             Ok(_) => tokio::task::block_in_place(|| self.handle.block_on(future)),
@@ -169,50 +170,6 @@ impl MvReadinessPort {
         future: impl std::future::Future<Output = T>,
     ) -> T {
         self.block_on(future)
-    }
-
-    pub(crate) fn observe_current_and_install(
-        &self,
-        operation_id: Uuid,
-        request: MvCurrentProjectionRequest,
-        source: &dyn MvKeyedCurrentProjectionSource,
-    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
-        self.block_on(
-            self.service
-                .observe_and_install(operation_id, request, source),
-        )
-    }
-
-    pub(crate) fn list_ready_projections(
-        &self,
-    ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {
-        self.block_on(self.service.list_ready_projections())
-    }
-
-    /// Dependency reads are tied to a ready downstream projection.  Callers
-    /// cannot accidentally pair a live dependency index with a quarantined
-    /// lake package.
-    pub(crate) fn list_ready_dependencies_by_downstream(
-        &self,
-        projection: &LoadedKeyedMvProjection,
-    ) -> Result<Vec<StoredMvDependency>, MvRepositoryError> {
-        self.block_on(
-            self.service
-                .list_ready_dependencies_by_downstream(projection),
-        )
-    }
-
-    /// Reject a mutation only when a currently consumable downstream MV
-    /// depends on the upstream object. Quarantined projections are retained
-    /// accelerator data, not active semantic dependencies.
-    pub(crate) fn ensure_no_ready_downstream_dependencies(
-        &self,
-        upstream: &MvDependencyObjectIdentity,
-    ) -> Result<(), MvRepositoryError> {
-        self.block_on(
-            self.service
-                .ensure_no_ready_downstream_dependencies(upstream),
-        )
     }
 
     /// Reject the test/harness-only whole-family Accelerator wipe while this

@@ -40,6 +40,7 @@ const ID: &str = "hms_first_snapshot_id";
 const RECEIPT: &str = "hms_prepared_input_receipt";
 const BOUND_NAMESPACE: &str = "__hms_input_namespace";
 const BOUND_SIBLING: &str = "__hms_input_new_namespace";
+const CASE_STEPS: usize = 60;
 
 pub(crate) fn apply_placeholder_defaults(variables: &mut HashMap<String, String>) {
     for (key, environment) in [
@@ -229,7 +230,10 @@ impl Definition {
                     Err(error)
                 })?
                 .context("bound HMS input has no executable case")?;
-        ensure!(case.steps.len() == 58, "bound HMS case changed step count");
+        ensure!(
+            case.steps.len() == CASE_STEPS,
+            "bound HMS case changed step count"
+        );
         // The existing loader above rewrites/parses the complete real SQL with
         // the sealed owned catalog. The declaration projection never reaches here.
         ensure!(
@@ -273,24 +277,22 @@ impl Definition {
         )?
         .context("HMS input definition has no steps")?;
         ensure!(
-            case.steps.len() == 58 && case.sequential,
-            "HMS recipe requires its sequential 58 steps"
+            case.steps.len() == CASE_STEPS && case.sequential,
+            "HMS recipe requires its sequential 60 steps"
         );
         ensure!(
             case.steps[1].sql == "SHOW CATALOGS LIKE 'ice_hms';",
             "HMS definition must observe its preconfigured catalog"
         );
-        // Queries 1-52 retain their original ordinals. Retired SHOW OPTIMIZE
-        // and SHOW ANALYZE observations are removed; the original inventory,
-        // rows, MV listing and table/view listings now occupy queries 53-57.
-        // Spark cleanup at query 58 retains its original owner.
+        // The original ADD FILES binding stays at query 40. The two
+        // restrictive DROP refusals precede the final inventory at query 55.
         ensure!(
             case.steps
                 .iter()
                 .filter(|s| s.meta.expect_error.is_some())
                 .count()
-                == 38,
-            "HMS recipe requires its original negative guards and supported empty view listing"
+                == 40,
+            "HMS recipe requires its read-only guards and supported empty view listing"
         );
         ensure!(
             case.steps
@@ -1300,13 +1302,13 @@ print(json.dumps({'empty': {'remaining_objects':empty},
         let family = format!("iru7_{}", case.expected_variables["uuid0"]);
         assert_eq!(case.namespace_rewrites[&family], namespace);
         assert_eq!(case.namespace_rewrites[&format!("{family}_new")], sibling);
-        assert_eq!(case.steps.len(), 58);
+        assert_eq!(case.steps.len(), CASE_STEPS);
         assert_eq!(
             case.steps
                 .iter()
                 .filter(|step| step.meta.expect_error.is_some())
                 .count(),
-            38
+            40
         );
         assert_eq!(
             case.steps
@@ -1349,47 +1351,62 @@ print(json.dumps({'empty': {'remaining_objects':empty},
                 .iter()
                 .map(|step| step.query_number)
                 .collect::<Vec<_>>(),
-            (1..=58).collect::<Vec<_>>()
+            (1..=60).collect::<Vec<_>>()
         );
+        for (index, sql) in [
+            (52, format!("DROP SCHEMA {catalog}.{namespace} RESTRICT;")),
+            (
+                53,
+                format!("DROP SCHEMA IF EXISTS {catalog}.{sibling} RESTRICT;"),
+            ),
+        ] {
+            assert_eq!(case.steps[index].sql, sql);
+            assert_eq!(
+                case.steps[index].meta.expect_error.as_deref(),
+                Some("Hive Metastore catalog is a read-only compatibility entry")
+            );
+        }
+        assert!(case.steps[54].sql.contains(&format!(" after {namespace}")));
+        assert_eq!(case.steps[54].meta.result_contains, ["INVENTORY_UNCHANGED"]);
         assert!(
-            case.steps[55]
+            case.steps[57]
                 .sql
                 .contains(&format!("FROM {catalog}.information_schema.tables"))
         );
-        assert!(!case.steps[55].meta.cleanup);
+        assert!(!case.steps[57].meta.cleanup);
         assert!(
-            case.steps[54]
+            case.steps[56]
                 .sql
                 .contains("FROM system.metadata.materialized_views")
         );
         assert!(
-            case.steps[54]
+            case.steps[56]
                 .sql
                 .contains(&format!("catalog_name = '{catalog}'"))
         );
         assert!(
-            case.steps[54]
+            case.steps[56]
                 .sql
                 .contains(&format!("schema_name = '{namespace}'"))
         );
         assert!(
-            case.steps[56]
+            case.steps[58]
                 .sql
                 .contains(&format!("FROM {catalog}.information_schema.tables"))
         );
-        assert!(case.steps[56].sql.contains("table_type = 'VIEW'"));
+        assert!(case.steps[58].sql.contains("table_type = 'VIEW'"));
         assert!(
-            case.steps[56]
+            case.steps[58]
                 .sql
                 .contains(&format!("table_schema = '{namespace}'"))
         );
-        assert!(case.steps[56].meta.expect_sql_code.is_none());
-        assert!(case.steps[56].meta.expect_sql_phase.is_none());
-        assert!(case.steps[56].meta.expect_error.is_none());
-        assert!(!case.steps[56].meta.cleanup);
-        assert!(case.steps[57].meta.cleanup);
+        assert!(case.steps[58].meta.expect_sql_code.is_none());
+        assert!(case.steps[58].meta.expect_sql_phase.is_none());
+        assert!(case.steps[58].meta.expect_error.is_none());
+        assert!(!case.steps[58].meta.cleanup);
+        assert!(case.steps[59].meta.cleanup);
         assert!(
-            case.steps[57]
+            case.steps[59]
                 .sql
                 .contains(&format!(" cleanup {namespace}"))
         );
@@ -1882,7 +1899,7 @@ else:
                     let mut owner = model.register();
                     assert_eq!(model.actions("prepare"), 0);
                     let case = model.prepare(&mut owner).unwrap();
-                    assert_eq!(case.steps.len(), 58);
+                    assert_eq!(case.steps.len(), CASE_STEPS);
                     assert_eq!(
                         case.steps[10].meta.result_rows_where,
                         vec![("snapshot_id".into(), "731".into())]

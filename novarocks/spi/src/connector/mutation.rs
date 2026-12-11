@@ -158,6 +158,7 @@ pub enum ConnectorMutationFailureKind {
     InvalidRequest,
     NotFound,
     AlreadyExists,
+    NamespaceNotEmpty,
     Conflict,
     Unauthenticated,
     PermissionDenied,
@@ -284,6 +285,7 @@ impl novarocks_failure_types::FailureProjection for ConnectorMutationFailure {
             ConnectorMutationFailureKind::InvalidRequest => (C::Data, 6000),
             ConnectorMutationFailureKind::NotFound => (C::Dependency, 6001),
             ConnectorMutationFailureKind::AlreadyExists => (C::Data, 6002),
+            ConnectorMutationFailureKind::NamespaceNotEmpty => (C::Data, 6014),
             ConnectorMutationFailureKind::Conflict => (C::Dependency, 6003),
             ConnectorMutationFailureKind::Unauthenticated => (C::Dependency, 6004),
             ConnectorMutationFailureKind::PermissionDenied => (C::Dependency, 6005),
@@ -1523,13 +1525,13 @@ impl ConnectorCatalogMutationSession {
     /// Builds a provider request behind an FE-owned control-runtime lease.
     /// Provider incarnation remains internal to retain legacy external
     /// evidence validation without exposing it to FE application callers.
-    pub fn admit_operation(
+    pub fn operation_request(
         &self,
         operation_id: ConnectorMutationOperationId,
         operation: ConnectorCatalogMutationOperation,
         context: ConnectorRequestContext,
-    ) -> Result<(), ConnectorError> {
-        let request = ConnectorCatalogMutationRequest {
+    ) -> ConnectorCatalogMutationRequest {
+        ConnectorCatalogMutationRequest {
             operation_id,
             target: ConnectorProviderBindingKey {
                 instance_id: self.descriptor.instance_id.clone(),
@@ -1537,9 +1539,24 @@ impl ConnectorCatalogMutationSession {
             },
             operation,
             context,
-        };
-        self.validate_request(&request)?;
-        self.mutation.admit(&request)
+        }
+    }
+
+    pub fn admit_operation(
+        &self,
+        operation_id: ConnectorMutationOperationId,
+        operation: ConnectorCatalogMutationOperation,
+        context: ConnectorRequestContext,
+    ) -> Result<(), ConnectorError> {
+        self.admit_request(&self.operation_request(operation_id, operation, context))
+    }
+
+    pub fn admit_request(
+        &self,
+        request: &ConnectorCatalogMutationRequest,
+    ) -> Result<(), ConnectorError> {
+        self.validate_request(request)?;
+        self.mutation.admit(request)
     }
 
     pub fn execute_operation(
@@ -1548,15 +1565,7 @@ impl ConnectorCatalogMutationSession {
         operation: ConnectorCatalogMutationOperation,
         context: ConnectorRequestContext,
     ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-        self.execute(ConnectorCatalogMutationRequest {
-            operation_id,
-            target: ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
-                incarnation: self.provider_incarnation,
-            },
-            operation,
-            context,
-        })
+        self.execute(self.operation_request(operation_id, operation, context))
     }
 
     pub fn execute(
@@ -1578,15 +1587,7 @@ impl ConnectorCatalogMutationSession {
         receiving: &ConnectorCatalogMutationReceiving,
     ) -> Result<(), ConnectorError> {
         self.execute_async_in(
-            ConnectorCatalogMutationRequest {
-                operation_id,
-                target: ConnectorProviderBindingKey {
-                    instance_id: self.descriptor.instance_id.clone(),
-                    incarnation: self.provider_incarnation,
-                },
-                operation,
-                context,
-            },
+            self.operation_request(operation_id, operation, context),
             receiving,
         )
         .await
@@ -1720,6 +1721,7 @@ struct CatalogMutationIdentity {
     target: ConnectorProviderBindingKey,
     operation_id: ConnectorMutationOperationId,
     operation_kind: &'static str,
+    drop_namespace: Option<Arc<str>>,
 }
 
 /// The Provider's necessary committed business frontier. Cleanup is not part
@@ -1795,6 +1797,9 @@ impl ConnectorCatalogMutationObservation<'_> {
             .request
             .as_ref()
             .map(|request| request.operation_kind)
+    }
+    pub fn drop_namespace(&self) -> Option<&str> {
+        self.state.request.as_ref()?.drop_namespace.as_deref()
     }
     pub fn raw_outcome(
         &self,
@@ -1885,6 +1890,12 @@ impl ConnectorCatalogMutationReceiving {
             target: request.target.clone(),
             operation_id: request.operation_id,
             operation_kind: request.operation.kind(),
+            drop_namespace: match &request.operation {
+                ConnectorCatalogMutationOperation::DropNamespace { namespace, .. } => {
+                    Some(Arc::clone(&namespace.namespace))
+                }
+                _ => None,
+            },
         });
         Ok(())
     }

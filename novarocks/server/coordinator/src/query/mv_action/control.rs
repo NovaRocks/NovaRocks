@@ -74,6 +74,12 @@ pub(crate) enum MvControlRequest {
         target: SqlMvTarget,
         statement: MvAlterStatement,
     },
+    #[cfg(novarocks_dev_controls)]
+    DocumentExpiry {
+        target: SqlMvTarget,
+        keep_last: usize,
+        token: String,
+    },
 }
 impl MvControlRequest {
     pub(super) fn target(&self) -> &SqlMvTarget {
@@ -81,12 +87,16 @@ impl MvControlRequest {
             Self::Drop { target, .. }
             | Self::Alter { target, .. }
             | Self::PublicView { target, .. } => target,
+            #[cfg(novarocks_dev_controls)]
+            Self::DocumentExpiry { target, .. } => target,
         }
     }
     pub(super) fn owner(&self) -> MvActivityOwner {
         match self {
             Self::Drop { .. } => MvActivityOwner::Drop,
             Self::Alter { .. } | Self::PublicView { .. } => MvActivityOwner::Alter,
+            #[cfg(novarocks_dev_controls)]
+            Self::DocumentExpiry { .. } => MvActivityOwner::Alter,
         }
     }
 }
@@ -97,7 +107,7 @@ pub(super) struct MvControlStepOriginal {
     io: Arc<MetadataIoAdmission>,
     root: novarocks_workload_control::WorkScope,
     window: novarocks_workload_control::ResultWindowAlias,
-    requests: Arc<requests::DropProjectionRequests>,
+    requests: Arc<requests::ControlProjectionRequests>,
     context: ConnectorRequestContext,
     wake: Arc<MvWake>,
     source: Option<Arc<ControlSource>>,
@@ -122,7 +132,7 @@ impl MvControlStepOriginal {
         let root = capacity.root_scope().clone();
         let window = capacity.try_window_alias().map_err(original_error)?;
         let context = context.with_io_admission(io.clone());
-        let requests = Arc::new(requests::DropProjectionRequests::new(Arc::new(
+        let requests = Arc::new(requests::ControlProjectionRequests::new(Arc::new(
             store
                 .execution_requests(
                     input.state_store.transaction_deadline,

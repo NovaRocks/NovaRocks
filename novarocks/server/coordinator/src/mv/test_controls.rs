@@ -123,7 +123,7 @@ pub(crate) struct DocumentExpiryClaim {
 }
 impl DocumentExpiryClaim {
     /// Called only after the exact full-load remove set has been planned.
-    pub(crate) fn after_planning(
+    pub(crate) async fn after_planning(
         &mut self,
         context: &novarocks_spi::connector::ConnectorRequestContext,
     ) -> Result<(), String> {
@@ -146,13 +146,23 @@ impl DocumentExpiryClaim {
             self.token
         );
         if let Some(trigger) = trigger {
-            wait_release(&self.claim, &trigger, Duration::from_secs(30), || {
-                context.is_cancelled() || Instant::now() >= context.deadline()
-            })?;
+            tokio::select! {
+                biased;
+                _ = context.stop().stopped() => return self.ensure_active(context),
+                result = wait_release_async(
+                    &self.claim,
+                    &trigger,
+                    Duration::from_secs(30),
+                    || context.is_cancelled() || Instant::now() >= context.deadline(),
+                ) => result?,
+            }
         }
         self.ensure_active(context)
     }
-    fn ensure_active(
+    pub(crate) async fn closed(&self) {
+        self.claim.cancellation().cancelled().await;
+    }
+    pub(crate) fn ensure_active(
         &self,
         context: &novarocks_spi::connector::ConnectorRequestContext,
     ) -> Result<(), String> {
@@ -1961,8 +1971,8 @@ pub(crate) mod tests {
         )
         .unwrap()
     }
-    #[test]
-    fn document_expiry_selection_includes_token_and_claim_is_not_renewable() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn document_expiry_selection_includes_token_and_claim_is_not_renewable() {
         let session = TestSession::new(
             vec![expiry_grant("a"), expiry_grant("b")],
             SessionRole::Coordinator,
@@ -1998,7 +2008,7 @@ pub(crate) mod tests {
                 .count(),
             0
         );
-        a.after_planning(&expiry_context()).unwrap();
+        a.after_planning(&expiry_context()).await.unwrap();
         drop((a, b));
         let rebuilt = session.controls().unwrap();
         for token in ["a", "b"] {
@@ -2035,8 +2045,8 @@ pub(crate) mod tests {
         );
         assert!(duplicate.controls().is_err());
     }
-    #[test]
-    fn document_expiry_rejects_malformed_grants_and_closed_launches() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn document_expiry_rejects_malformed_grants_and_closed_launches() {
         for value in [
             json!({"action":"document-expiry","catalog":"ice","namespace":"sales","mv":"orders"}),
             json!({"action":"document-expiry","catalog":"ice","namespace":"sales","mv":"orders","token":"a","directory":"relative"}),
@@ -2060,7 +2070,7 @@ pub(crate) mod tests {
                 .claim_document_expiry("ice", "sales", "orders", "b")
                 .is_err()
         );
-        assert!(claim.after_planning(&expiry_context()).is_err());
+        assert!(claim.after_planning(&expiry_context()).await.is_err());
         assert_eq!(
             session
                 .role
@@ -2072,15 +2082,15 @@ pub(crate) mod tests {
             0
         );
     }
-    #[test]
-    fn document_expiry_planned_barrier_precedes_dispatch_and_requires_exact_token() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn document_expiry_planned_barrier_precedes_dispatch_and_requires_exact_token() {
         let directory = std::env::temp_dir().join(format!("nrmvexpiry-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&directory).unwrap();
         let trigger = directory.join("mv-document-expiry-planned.trigger");
         std::fs::write(&trigger, "token=wrong\n").unwrap();
         let mut grant = expiry_grant("a");
         grant["directory"] = json!(directory);
-        let mut session = TestSession::new(vec![grant], SessionRole::Coordinator, 3000);
+        let session = TestSession::new(vec![grant], SessionRole::Coordinator, 3000);
         let controls = session.controls().unwrap();
         let mut claim = controls
             .claim_document_expiry("ice", "sales", "orders", "a")
@@ -2088,6 +2098,7 @@ pub(crate) mod tests {
         assert!(
             claim
                 .after_planning(&expiry_context())
+                .await
                 .unwrap_err()
                 .contains("finite grant")
         );
@@ -2104,46 +2115,77 @@ pub(crate) mod tests {
         // A malformed arm is not a successful planned event. The same claimed
         // attempt can proceed only when the operator corrects its exact arm.
         std::fs::write(&trigger, "token=a\n").unwrap();
-        let (send, receive) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let result = claim.after_planning(&expiry_context());
-            let _ = send.send(result);
-        });
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !session
-            .role
-            .scope()
-            .observations()
-            .iter()
-            .any(|e| e.event == "hit")
-            && !worker.is_finished()
-            && Instant::now() < deadline
-        {
-            std::thread::park_timeout(Duration::from_millis(1));
-        }
-        let planned = session
-            .role
-            .scope()
-            .observations()
-            .iter()
-            .any(|e| e.event == "hit");
-        let held = matches!(
-            receive.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
+        let context = expiry_context();
+        let waiting = claim.after_planning(&context);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert_eq!(
+            session
+                .role
+                .scope()
+                .observations()
+                .iter()
+                .filter(|e| e.event == "hit")
+                .count(),
+            1
         );
-        let release = std::fs::remove_file(&trigger);
-        let result = receive.recv_timeout(Duration::from_millis(300));
-        if result.is_err() {
-            session.close();
+        std::fs::remove_file(&trigger).unwrap();
+        waiting.await.unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn document_expiry_planned_barrier_exits_on_original_stop_or_deadline() {
+        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+
+        let directory = std::env::temp_dir().join(format!("nrmvexpiry-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&directory).unwrap();
+        let trigger = directory.join("mv-document-expiry-planned.trigger");
+        let mut grants = [expiry_grant("stop"), expiry_grant("deadline")];
+        for grant in &mut grants {
+            grant["directory"] = json!(directory);
         }
-        let joined = worker.join();
-        release.unwrap();
-        assert!(joined.is_ok());
-        assert!(
-            planned && held,
-            "dispatch became possible before release of the planned barrier"
+        let session = TestSession::new(Vec::from(grants), SessionRole::Coordinator, 3000);
+        let controls = session.controls().unwrap();
+        for (token, budget) in [
+            ("stop", Duration::from_secs(2)),
+            ("deadline", Duration::from_millis(250)),
+        ] {
+            std::fs::write(&trigger, format!("token={token}\n")).unwrap();
+            let mut claim = controls
+                .claim_document_expiry("ice", "sales", "orders", token)
+                .unwrap();
+            let stop = ConnectorStopOwner::new();
+            let context =
+                ConnectorRequestContext::try_new(Instant::now() + budget, stop.view(), 1024, 4096)
+                    .unwrap();
+            let waiting = claim.after_planning(&context);
+            tokio::pin!(waiting);
+            assert!(futures::poll!(&mut waiting).is_pending());
+            if token == "stop" {
+                stop.request_stop();
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), waiting)
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(
+                trigger.exists(),
+                "the request cannot remove the operator's trigger"
+            );
+        }
+        assert_eq!(
+            session
+                .role
+                .scope()
+                .observations()
+                .iter()
+                .filter(|e| e.event == "hit")
+                .count(),
+            2
         );
-        result.unwrap().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -34,7 +34,6 @@ pub use application::{
     CatalogRuntimeObservation, CatalogRuntimePublisherSink, validate_catalog_create_name,
     validate_catalog_drop_name,
 };
-pub use attachment::CatalogReferenceReader;
 pub use attachment::{
     CATALOG_DESIRED_STATE_FAMILY, CatalogAttachment, CatalogAttachmentError,
     CatalogAttachmentErrorKind, CatalogAttachmentRepository, CatalogAttachmentVersioned,

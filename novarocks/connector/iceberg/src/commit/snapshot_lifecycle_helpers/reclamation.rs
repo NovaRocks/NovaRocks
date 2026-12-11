@@ -1204,9 +1204,10 @@ fn iceberg_error(error: crate::iceberg::Error) -> ConnectorError {
         Failure::Unsupported => ConnectorErrorKind::Unsupported,
         Failure::ResourceExhausted => ConnectorErrorKind::ResourceExhausted,
         Failure::CorruptData => ConnectorErrorKind::CorruptData,
-        Failure::InvalidRequest | Failure::Conflict | Failure::AlreadyExists => {
-            ConnectorErrorKind::InvalidRequest
-        }
+        Failure::InvalidRequest
+        | Failure::Conflict
+        | Failure::AlreadyExists
+        | Failure::NamespaceNotEmpty => ConnectorErrorKind::InvalidRequest,
         Failure::Internal => ConnectorErrorKind::Internal,
         Failure::Unavailable => ConnectorErrorKind::Unavailable,
     };

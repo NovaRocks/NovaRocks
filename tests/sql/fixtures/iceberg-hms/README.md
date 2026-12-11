@@ -54,6 +54,6 @@ cannot create that target.
 
 `suite.toml` 的 `case_input` 只允许这一个固定 recipe。runner 在纯定义读取和选择后，使用原运行的 budget、storage、namespace 及访问投影调用固定的 `fixture.py prepare` 路径。准备保持原 Spark CREATE/INSERT/DELETE/branch/tag 顺序，以真实 SDK metadata 冻结唯一最早的 append snapshot ID、table UUID 和 metadata location；来源与实际输入字节的 hash 随 receipt 保存。
 
-q1 的 `verify-prepared` 核验该 receipt 及真实准备结果，q11 读取 metadata 并核验同一 ID，q12 使用其 numeric `VERSION AS OF`，继续比较原来的三行。当前资产共 61 步，保留 38 个拒绝断言；q57 改用标准 MV 系统表，q58 保留表列举，q59 改用 VIEW 类型过滤，HMS 不支持视图列举时为零行。改写期望仅作静态核对，未运行或 record；其余既有期望不重新录制。普通发现和 dry-run 不创建这些数据；没有可绑定输入时明确保留未绑定事实。
+q1 的 `verify-prepared` 核验准备回执。q11 核验首个快照 ID，q12 以同一 ID 执行 numeric `VERSION AS OF` 并核对三行数据。q13 确认主 namespace 已登记且本次兄弟 namespace 缺失。q40 保留实际 v1 数据位置的绑定。q53 对已存在的主 namespace 执行 `DROP SCHEMA … RESTRICT`，q54 对已确认缺失的兄弟 namespace 执行 `DROP SCHEMA IF EXISTS … RESTRICT`，两条语句均须返回 HMS 只读错误。q55 核对目录及对象库存，q57–q59 依次检查 MV、表和视图列举。HMS 不支持视图列举时返回零行。当前用例共 60 步，包含 40 个拒绝断言。普通发现和 dry-run 不创建数据，缺少可绑定输入时保留未绑定状态。
 
-准备之前先持久登记 intent；清理在首次派发前登记 attempt。正常 q60 清理、q61 删除 catalog 与公共尾部共同遵守一次派发合同，失败或 Unknown 保留原件和诊断。远端 child 的 settlement receipt 不代替 host 进程组或 Server 退出证明；硬退出、缺失 receipt 和过期预算均不能补成成功。`case_input` 绑定固定 recipe，runner 使用其既有准备、核验和清理动作。
+准备之前先持久登记 intent，清理在首次派发前登记 attempt。q60 的 Spark 清理与公共尾部共用一次派发约定。失败或 Unknown 保留原始记录和诊断。验证分别核对远端 child 的结算回执、host 进程组和 Server 的实际退出。`case_input` 绑定固定 recipe，runner 使用既有的准备、核验和清理动作。

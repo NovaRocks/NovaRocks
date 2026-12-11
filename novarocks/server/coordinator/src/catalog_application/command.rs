@@ -35,7 +35,7 @@ use crate::catalog_application::create_table_ddl::build_iceberg_create_table_ddl
 use crate::catalog_application::query_catalog::{CatalogServiceSource, QueryCatalogService};
 use crate::catalog_application::resolver::{CatalogAdmission, TargetBackend};
 use crate::catalog_application::statement::{
-    CatalogDropContext, CatalogMutationContext, ColumnPath, execute_create_database_statement,
+    CatalogDropContext, CatalogMutationContext, execute_create_database_statement,
     execute_drop_catalog_statement, execute_drop_database_statement, execute_drop_table_statement,
     lower_semantic_iceberg_schema_change,
 };
@@ -80,10 +80,6 @@ impl CatalogDropContext for CatalogCommandExecutor {
     fn connector_control(&self) -> &dyn ConnectorControlRegistry {
         self.connector_control.as_ref()
     }
-
-    fn mv_readiness(&self) -> &MvReadinessPort {
-        self.mv_readiness.as_ref()
-    }
 }
 
 impl CatalogMutationContext for CatalogCommandExecutor {
@@ -93,6 +89,10 @@ impl CatalogMutationContext for CatalogCommandExecutor {
 }
 
 impl CatalogCommandExecutor {
+    pub(super) fn mv_readiness(&self) -> &MvReadinessPort {
+        &self.mv_readiness
+    }
+
     pub(super) fn original_catalog_application(&self) -> Option<Arc<dyn CatalogApplicationPort>> {
         self.catalog_application.clone()
     }
@@ -412,12 +412,6 @@ fn execute_alter_iceberg_schema(
         current_catalog,
         current_database,
     )?;
-    let dropped_path = match &statement.change {
-        crate::catalog_application::statement::IcebergSchemaChange::DropColumn { path } => {
-            Some(path.clone())
-        }
-        _ => None,
-    };
     let instance_id =
         ConnectorInstanceId::parse(&target.catalog).map_err(|error| error.to_string())?;
     let change = match statement.change {
@@ -502,7 +496,7 @@ fn execute_alter_iceberg_schema(
         storage_observation: executor.mv_storage_observation.clone(),
         readiness: executor.mv_readiness.clone(),
     }
-    .execute_with_drop_guard(connector_context, dropped_path.as_ref())
+    .execute(connector_context)
 }
 
 /// Owns the catalog generation selected by the statement's preparation.
@@ -525,14 +519,6 @@ impl PreparedIcebergTableMutation {
     pub(crate) fn execute(
         self,
         connector_context: &ConnectorRequestContext,
-    ) -> Result<StatementResult, CommandError> {
-        self.execute_with_drop_guard(connector_context, None)
-    }
-
-    fn execute_with_drop_guard(
-        self,
-        connector_context: &ConnectorRequestContext,
-        dropped_path: Option<&ColumnPath>,
     ) -> Result<StatementResult, CommandError> {
         let Self {
             target,
@@ -586,13 +572,6 @@ impl PreparedIcebergTableMutation {
                 if !is_unset {
                     guard(planning)?;
                 }
-                if let Some(path) = dropped_path {
-                    crate::mv::domain::iceberg_guard::reject_drop_column_mv_dependencies_with_readiness(
-                        readiness.as_ref(),
-                        &target,
-                        path,
-                    )?;
-                }
                 Ok(())
             },
         )?;
@@ -601,7 +580,7 @@ impl PreparedIcebergTableMutation {
 }
 
 /// Admit the complete schema mutation before any metadata-dependent guard.
-/// Both guards and publication retain the same control generation even if the
+/// The table guard and publication retain the same control generation even if the
 /// catalog's current generation changes while the statement is in progress.
 #[cfg(test)]
 fn execute_admitted_alter_schema(

@@ -18,6 +18,7 @@
 pub mod analysis;
 pub mod analysis_adapter;
 pub mod application;
+#[cfg(test)]
 pub mod dependency;
 pub(crate) mod dependency_resolver;
 pub(crate) mod flow;

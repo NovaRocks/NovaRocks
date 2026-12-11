@@ -24,12 +24,12 @@ use std::time::Duration;
 const REQUIRED_BACKENDS: usize = 3;
 const RESTART_CATALOG: &str = "tst3_attachment";
 const ATTACHMENT_READ: &str = "SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id";
-const W6_CATALOG: &str = "system_w6_guard";
+const W6_CATALOG: &str = "system_w6_mv_catalog";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::<CatalogAttachmentRestart>::default(),
-        Box::<CatalogDropBlockedByMv>::default(),
+        Box::<CatalogDropWithMvReference>::default(),
     ]
 }
 
@@ -203,17 +203,17 @@ fn development_catalog_launch() -> ScenarioLaunchConfig {
 }
 
 #[derive(Default)]
-struct CatalogDropBlockedByMv {
+struct CatalogDropWithMvReference {
     fixture: Mutex<Option<LocalWarehouseRestFixture>>,
 }
 
-impl Scenario for CatalogDropBlockedByMv {
+impl Scenario for CatalogDropWithMvReference {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("mv.lifecycle")
     }
 
     fn name(&self) -> &'static str {
-        "catalog-state/drop-blocked-by-mv"
+        "catalog-state/drop-with-mv-reference"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -270,7 +270,7 @@ impl Scenario for CatalogDropBlockedByMv {
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         connection
-            .execute(create_catalog)
+            .execute(&create_catalog)
             .context("attach the private W6 catalog")?;
         connection.execute(format!("CREATE SCHEMA {W6_CATALOG}.ns"))?;
         connection.execute(format!("USE {W6_CATALOG}.ns"))?;
@@ -292,33 +292,47 @@ impl Scenario for CatalogDropBlockedByMv {
             "dynamic refresh did not publish the original private storage table"
         );
 
-        let drop_catalog = format!("DROP CATALOG {W6_CATALOG}");
-        let rejected = connection
-            .execute(&drop_catalog)
-            .err()
-            .context("catalog DROP succeeded while its MV still referenced it")?;
-        let error = mv_public_error(&rejected)?;
-        ensure!(
-            (
-                error.error_code,
-                error.error_name.as_str(),
-                error.error_type.as_str()
-            ) == (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR")
-                && error.message.contains(&format!(
-                    "catalog {W6_CATALOG} still has a materialized view target"
-                ))
-                && error.message.contains(
-                    "drop the referencing materialized views before dropping the catalog"
-                ),
-            "catalog DROP lost its original MV reference rejection: {error:?}"
-        );
         let retained_rows = [(1, 10), (2, 20)];
+        const READ_MV: &str = "SELECT order_id, amount FROM target_mv ORDER BY order_id";
         assert_rows(
             context,
             &mut connection,
-            "SELECT order_id, amount FROM target_mv ORDER BY order_id",
+            READ_MV,
             &retained_rows,
-            "read the two original MV rows after the guarded DROP",
+            "read the two published MV rows before dropping the catalog",
+        )?;
+        let lake_before_drop = w6_lake_state(context, &rest_uri, &storage)?;
+        let drop_catalog = format!("DROP CATALOG {W6_CATALOG}");
+        connection
+            .execute(&drop_catalog)
+            .context("drop the development catalog while its MV is still published")?;
+        drop(connection);
+        require_catalog_absent(context, W6_CATALOG)?;
+        let lake_after_drop = w6_lake_state(context, &rest_uri, &storage)?;
+        ensure!(
+            lake_after_drop == lake_before_drop,
+            "DROP CATALOG changed the published MV or its source: before={lake_before_drop}; after={lake_after_drop}"
+        );
+
+        let mut connection =
+            sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        connection
+            .execute(&create_catalog)
+            .context("reattach the same private REST catalog for readback and cleanup")?;
+        connection.execute(format!("USE {W6_CATALOG}.ns"))?;
+        assert_rows(
+            context,
+            &mut connection,
+            READ_MV,
+            &retained_rows,
+            "read the original published MV rows through the reattached catalog",
+        )?;
+        assert_rows(
+            context,
+            &mut connection,
+            "SELECT order_id, amount FROM base_orders ORDER BY order_id",
+            &retained_rows,
+            "read the original base rows through the reattached catalog",
         )?;
 
         connection.execute("DROP MATERIALIZED VIEW target_mv")?;
@@ -341,18 +355,11 @@ impl Scenario for CatalogDropBlockedByMv {
         connection.execute(format!("DROP SCHEMA {W6_CATALOG}.ns"))?;
         connection
             .execute(&drop_catalog)
-            .context("drop the same catalog after removing its MV reference")?;
+            .context("drop the reattached catalog after cleaning its test objects")?;
         drop(connection);
         require_catalog_absent(context, W6_CATALOG)?;
 
-        let namespaces: Value = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(
-                context
-                    .remaining("confirm the private provider still serves")?
-                    .min(Duration::from_secs(30)),
-            )
-            .build()?
+        let namespaces: Value = w6_rest_client(context)?
             .get(format!("{}/v1/namespaces", rest_uri.trim_end_matches('/')))
             .send()?
             .error_for_status()?
@@ -372,16 +379,12 @@ impl Scenario for CatalogDropBlockedByMv {
             context.scenario_root().join("w6-drop-reference.json"),
             serde_json::to_vec_pretty(&json!({
                 "catalog": W6_CATALOG,
-                "storage": {
-                    "name": storage,
-                    "uuid": published["table-uuid"],
-                    "first_snapshot": published["current-snapshot-id"],
-                    "view_and_storage_absence_status": 404,
-                },
-                "rejection": {"code": error.error_code, "name": error.error_name, "type": error.error_type, "message": error.message},
-                "retained_rows": retained_rows,
-                "second_drop": "succeeded",
+                "lake_before_drop": lake_before_drop,
+                "lake_after_drop": lake_after_drop,
+                "first_drop": "succeeded with the original MV reference",
                 "fresh_session": "CATALOG_NOT_FOUND",
+                "retained_rows": retained_rows,
+                "cleanup": {"view_and_storage_absence_status": 404, "reattached_catalog_drop": "succeeded"},
                 "provider_namespaces": namespaces,
             }))?,
         )?;
@@ -399,6 +402,60 @@ impl Scenario for CatalogDropBlockedByMv {
         }
         Ok(())
     }
+}
+
+fn w6_rest_client(context: &ScenarioContext) -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(
+            context
+                .remaining("observe the private catalog provider")?
+                .min(Duration::from_secs(30)),
+        )
+        .build()?)
+}
+
+fn w6_lake_state(context: &ScenarioContext, rest: &str, storage: &str) -> Result<Value> {
+    let view_reply: Value = w6_rest_client(context)?
+        .get(format!(
+            "{}/v1/namespaces/ns/views/target_mv",
+            rest.trim_end_matches('/')
+        ))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let view = view_reply
+        .get("metadata")
+        .context("REST V has no metadata")?;
+    ensure!(
+        view["view-uuid"].is_string()
+            && view["current-version-id"].is_i64()
+            && current_mv_storage_name(context, rest, "ns", "target_mv")? == storage,
+        "the registered V no longer identifies the original private S: {view}"
+    );
+    let result = load_metadata(context, rest, "ns", storage)?;
+    let source = load_metadata(context, rest, "ns", "base_orders")?;
+    for table in [&result, &source] {
+        let snapshot_id = table["current-snapshot-id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .context("table has no current Iceberg snapshot")?;
+        ensure!(
+            table["table-uuid"].is_string()
+                && table["snapshots"].as_array().is_some_and(|snapshots| {
+                    snapshots.iter().any(|snapshot| {
+                        snapshot["snapshot-id"].as_i64() == Some(snapshot_id)
+                            && snapshot["manifest-list"].is_string()
+                    })
+                }),
+            "the table has no registered identity and live snapshot: {table}"
+        );
+    }
+    Ok(json!({
+        "view": {"uuid": view["view-uuid"], "version": view["current-version-id"]},
+        "storage": {"name": storage, "uuid": result["table-uuid"], "snapshot": result["current-snapshot-id"]},
+        "base_orders": {"uuid": source["table-uuid"], "snapshot": source["current-snapshot-id"]},
+    }))
 }
 
 fn seed_w6_materialized_view(
