@@ -25,7 +25,8 @@ use crate::catalog_control::catalog_mutation::{
 use crate::iceberg::spec::{PartitionSpec, Schema, SchemaRef, UnboundPartitionSpec};
 use novarocks_failure_types::{FailureFact, FailureProjection};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorPartitionTransform};
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorPartitionTransform;
 use std::{collections::HashSet, error::Error, fmt};
 
 pub(crate) fn bind_create_table_partitioning(

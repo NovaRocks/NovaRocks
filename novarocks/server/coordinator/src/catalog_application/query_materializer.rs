@@ -1582,7 +1582,7 @@ mod tests {
                         write_default: None,
                         logical_type: None,
                     };
-                    view_columns.push(novarocks_connector_api::connector::ConnectorViewColumn {
+                    view_columns.push(novarocks_connector_types::ConnectorViewColumn {
                         name: "partition".into(),
                         value_type: partition.declared_value_type().unwrap(),
                     });
@@ -1595,7 +1595,7 @@ mod tests {
                         ("total_size", true),
                     ]
                     .map(|(name, nullable)| {
-                        novarocks_connector_api::connector::ConnectorViewColumn {
+                        novarocks_connector_types::ConnectorViewColumn {
                             name: name.into(),
                             value_type: novarocks_scalar_types::FunctionValueType::new(
                                 arrow::datatypes::DataType::Int64,
@@ -1624,8 +1624,8 @@ mod tests {
                     token,
                     &novarocks_connector_api::connector::ConnectorDerivedView {
                         name: format!("{table}$partitions").into(),
-                        definition: novarocks_connector_api::connector::ConnectorViewDefinition {
-                            dialect: novarocks_connector_api::connector::ConnectorViewDialect::Trino,
+                        definition: novarocks_connector_types::ConnectorViewDefinition {
+                            dialect: novarocks_connector_types::ConnectorViewDialect::Trino,
                             raw_sql: format!(
                                 r#"SELECT {partition}sum(record_count) AS record_count, count(*) AS file_count,
                                    sum(file_size_in_bytes) AS total_size FROM "{catalog}"."{db}"."{table}$files"

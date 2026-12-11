@@ -46,7 +46,7 @@ use crate::rest_protocol::http::{RequestContext, ResponseBody, RestRequest};
 use crate::rest_protocol::json::{JsonScanner, ViewSink};
 use crate::rest_protocol::minimal_view::{BackendAcquisitionSink, CredentialsSink};
 use crate::rest_protocol::view_metadata::{self, ViewMetadata, ViewObjectKind};
-use novarocks_connector_api::connector::ConnectorViewCapabilities;
+use novarocks_connector_types::ConnectorViewCapabilities;
 
 pub(crate) const LIST_VIEWS: &str = "GET /v1/{prefix}/namespaces/{namespace}/views";
 pub(crate) const LOAD_VIEW: &str = "GET /v1/{prefix}/namespaces/{namespace}/views/{view}";

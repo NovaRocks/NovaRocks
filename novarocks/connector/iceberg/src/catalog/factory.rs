@@ -23,6 +23,7 @@
 //! function allowed to match on it. Past this point the rest of the provider
 //! holds an `Arc<dyn NovaRocksCatalog>` and asks operations, never kinds.
 
+use novarocks_connector_types::{ProviderBindingEpoch};
 use std::sync::Arc;
 
 use crate::catalog_config::{IcebergCatalogConfiguration, IcebergCatalogKind};
@@ -152,6 +153,7 @@ mod tests {
         name: &str,
     ) -> CatalogOutcome<super::super::transaction::CommitProof> {
         use novarocks_connector_api::connector::*;
+        use novarocks_connector_types::{ProviderBindingEpoch};
         let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = owner
             .freeze_create_publication(

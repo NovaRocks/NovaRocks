@@ -34,7 +34,8 @@ use novarocks_connector_api::connector::write_stack::session::{
 use novarocks_connector_api::connector::write_stack::{ConnectorManagedPublicationShape, ConnectorWriteQueryIdentity, WriteRuntimeAdapter};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorWriteInputShape, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDistributedRewriteShape, ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRequestContext, ConnectorRowMutationEffect, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ConnectorWriteRouteId, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::{ConnectorDistributedRewriteShape, ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRequestContext, ConnectorRowMutationEffect, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ConnectorWriteRouteId, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::commit::CommitOpKind;

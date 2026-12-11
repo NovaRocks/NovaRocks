@@ -22,7 +22,7 @@
 
 use bytes::Bytes;
 use novarocks_connector_types::ConnectorError;
-use novarocks_connector_api::connector::{StatisticsDataVersion, StatisticsMetric};
+use novarocks_connector_types::{StatisticsDataVersion, StatisticsMetric};
 
 pub fn statistics_data_version(
     table_uuid: &str,

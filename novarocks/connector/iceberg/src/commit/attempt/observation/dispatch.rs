@@ -1816,7 +1816,8 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_applied_receiving_survives_ready_child_drop_and_noop_grants_nothing() {
-        use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorStopOwner, DropPolicy};
+        use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorStopOwner};
+        use novarocks_connector_types::DropPolicy;
         use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorNamespaceIdentity, ConnectorProviderBindingKey};
         for (no_op, panic_on_drop) in [(false, false), (false, true), (true, false)] {
             let descriptor = ConnectorInstanceDescriptor {

@@ -111,7 +111,7 @@ impl ConnectorWriteControl for IcebergWriteControl {
         field: Option<&str>,
         index: usize,
         control: &dyn novarocks_connector_api::connector::ConnectorOperationControl,
-    ) -> Result<novarocks_connector_api::connector::ConnectorPartitionTransform, ConnectorError> {
+    ) -> Result<novarocks_connector_types::ConnectorPartitionTransform, ConnectorError> {
         crate::table_properties::parse_optional_partitioning_element(field, index, control)
             .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
     }
@@ -353,7 +353,8 @@ mod tests {
 
     #[test]
     fn repartition_property_parsing_uses_the_admitted_write_control() {
-        use novarocks_connector_api::connector::{ConnectorPartitionTransform, ConnectorWrite};
+        use novarocks_connector_types::ConnectorPartitionTransform;
+        use novarocks_connector_api::connector::ConnectorWrite;
         use novarocks_connector_types::InvalidTableProperty;
 
         let (_executor, _warehouse, control) = control();

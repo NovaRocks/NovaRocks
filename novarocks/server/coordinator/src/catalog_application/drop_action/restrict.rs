@@ -23,7 +23,8 @@ use crate::connector::mutation::{
 };
 use novarocks_failure_types::{SharedFailureCause, connector_reason::CatalogDdlFailure};
 use novarocks_query::api::{CommandError, CommandErrorKind};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceOccupancy, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorRequestContext, DropPolicy, ProviderMetadataCpuPort};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorRequestContext, ProviderMetadataCpuPort};
+use novarocks_connector_types::{ConnectorNamespaceOccupancy, DropPolicy};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorNamespaceIdentity};
 use std::sync::{Arc, Mutex};
 

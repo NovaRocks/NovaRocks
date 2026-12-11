@@ -517,7 +517,8 @@ fn statistics_can_be_asked_about_a_negotiated_read() {
 fn statistics_request(
     narrowed_read: Option<novarocks_connector_api::connector::read_stack::runtime::ConnectorReadTableHandle>,
 ) -> novarocks_connector_api::connector::StatisticsReadRequest {
-    use novarocks_connector_api::connector::{ConnectorRequestContext, StatisticsDataVersion, StatisticsMetric, StatisticsMetricRequest};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_connector_types::{StatisticsDataVersion, StatisticsMetric, StatisticsMetricRequest};
     use novarocks_connector_types::{ConnectorTableHandle, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES};
 
     let owner =

@@ -421,7 +421,8 @@ impl CoordinatorSystemTableProvider {
         jdbc: bool,
     ) -> Result<(), SystemTableError> {
         use novarocks_connector_types::ConnectorErrorKind;
-        use novarocks_connector_api::connector::{ConnectorObjectKind, is_aggregate_state_table_name, is_mv_storage_table_name};
+        use novarocks_connector_types::ConnectorObjectKind;
+        use novarocks_connector_api::connector::{is_aggregate_state_table_name, is_mv_storage_table_name};
 
         let views = match self
             .source

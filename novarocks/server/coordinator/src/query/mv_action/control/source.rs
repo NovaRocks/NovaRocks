@@ -109,7 +109,7 @@ struct Body {
     public_noop: bool,
     public_drop: Option<public_drop::PublicDrop>,
     comment_storage: Option<public_ddl::CommentStorageObservation>,
-    public_view: Option<novarocks_connector_api::connector::ConnectorCurrentView>,
+    public_view: Option<novarocks_connector_types::ConnectorCurrentView>,
     exact_management_target: Option<novarocks_mv::management::ManagedMvTarget>,
     management_marked: bool,
     management_terminal: Option<Result<(), MvProviderFailure>>,

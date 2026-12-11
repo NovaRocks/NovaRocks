@@ -493,7 +493,8 @@ mod tests {
     };
     use crate::resources::IcebergMetadataResources;
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
-    use novarocks_connector_api::connector::{ConnectorStopOwner, CreatePolicy};
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_types::CreatePolicy;
     use std::time::Duration;
 
     struct Fixture {

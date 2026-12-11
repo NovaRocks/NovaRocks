@@ -53,7 +53,7 @@ pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOpera
 
 struct MarkerPreparer {
     write: KeyedMarkerWrite,
-    expected_metadata: Option<novarocks_connector_api::connector::ConnectorCommittedVersion>,
+    expected_metadata: Option<novarocks_connector_types::ConnectorCommittedVersion>,
 }
 #[async_trait::async_trait]
 impl Preparer for MarkerPreparer {

@@ -25,7 +25,7 @@ use crate::connector::unified_statistics::{
 };
 use crate::query_execution::kernels::{DmlExecutionKernel, QueryPreparationKernel};
 use arrow::datatypes::DataType;
-use novarocks_connector_api::connector::{StatisticsMetric, StatisticsMetricRequest};
+use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
 use novarocks_sql::compiler::{StatisticsFact, StatisticsNeed};
 use novarocks_sql::planning::catalog::materialization_statistics_facts;
 use novarocks_sql::planning::dml::{
@@ -466,7 +466,8 @@ mod unified_tests {
     use arrow::datatypes::DataType;
     use bytes::Bytes;
     use novarocks_catalog_types::schema::ColumnDef;
-    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorExecutionDistribution, ConnectorMetadata, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorStatistics, ConnectorTableMetadata, ConnectorTableRequest, StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsReadRequest, StatisticsReader};
+    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorExecutionDistribution, ConnectorMetadata, ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorStatistics, ConnectorTableMetadata, ConnectorTableRequest, StatisticsReadRequest, StatisticsReader};
+    use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsMetric};
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
 
     use super::*;

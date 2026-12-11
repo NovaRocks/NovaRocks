@@ -352,7 +352,7 @@ mod tests {
             .normalize_and_validate(properties(
                 "catalog.starrocks",
                 ConnectorProviderId::parse("starrocks").expect("static provider ID"),
-                "metadata-blue",
+                Some("metadata-blue"),
             ))
             .expect("normalize StarRocks properties");
         let binding = futures::executor::block_on(
@@ -385,14 +385,14 @@ mod tests {
             .normalize_and_validate(properties(
                 "catalog.starrocks-blue",
                 ConnectorProviderId::parse("starrocks").expect("static provider ID"),
-                "metadata-blue",
+                Some("metadata-blue"),
             ))
             .expect("normalize blue catalog");
         let green = factory
             .normalize_and_validate(properties(
                 "catalog.starrocks-green",
                 ConnectorProviderId::parse("starrocks").expect("static provider ID"),
-                "metadata-green",
+                Some("metadata-green"),
             ))
             .expect("normalize green catalog");
 

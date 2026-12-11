@@ -186,14 +186,8 @@ async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
 
 async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     use crate::document_storage::keyed::{keys, record};
-    use novarocks_connector_api::connector::{
-        AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME,
-        AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement,
-        ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
-        ConnectorAggregateStateLayoutDefinition, ConnectorColumnDefinition, ConnectorDataType,
-        KeyedDocumentObservationRequest, aggregate_state_create_documents,
-        aggregate_state_table_name,
-    };
+    use novarocks_connector_api::connector::{AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME, AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement, ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorAggregateStateLayoutDefinition, KeyedDocumentObservationRequest, aggregate_state_create_documents, aggregate_state_table_name};
+    use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType};
     use novarocks_scalar_types::FunctionValueType;
 
     let storage =

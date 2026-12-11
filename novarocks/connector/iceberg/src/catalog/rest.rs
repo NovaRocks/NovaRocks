@@ -680,7 +680,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         &self,
         source: Arc<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>,
         cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
-    ) -> Result<Vec<novarocks_connector_api::connector::ConnectorViewIdentity>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::ConnectorViewIdentity>, ConnectorError> {
         let context = source.view_listing_context();
         // This is the SAME original eight-position whole-listing owner. The
         // SDK/CPU future exits before run returns its original position.
@@ -1851,7 +1851,8 @@ mod tests {
 
     #[test]
     fn vended_create_and_drop_prechecks_without_head_declaration_do_not_materialize_file_io() {
-        use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorColumnDefinition, ConnectorDataType, ConnectorDropTableDataDisposition, ConnectorRequestContext, ConnectorStopOwner, CreatePolicy, DropPolicy, ExternalMutationEffect, ExternalMutationOutcome};
+        use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorDropTableDataDisposition, ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect, ExternalMutationOutcome};
+        use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType, CreatePolicy, DropPolicy};
         use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableIdentity};
         let response = existence_response();
         let server = PagedTablesServer::start_http_response(move |request| {
@@ -2022,6 +2023,7 @@ mod evidence_tests {
         Option<Vec<u8>>,
     ) {
         use novarocks_connector_api::connector::*;
+        use novarocks_connector_types::{ProviderBindingEpoch};
         let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = request.freeze(operation.to_bytes()).unwrap();
         let context = ConnectorRequestContext::try_new(

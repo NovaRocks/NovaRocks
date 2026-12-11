@@ -113,7 +113,7 @@ impl ViewEngine for SessionViewEngine {
         &self,
         _target: &ViewTarget,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-        _policy: novarocks_connector_api::connector::DropPolicy,
+        _policy: novarocks_connector_types::DropPolicy,
     ) -> Result<(), novarocks_query::api::CommandError> {
         unreachable!("session view must not drop external views")
     }

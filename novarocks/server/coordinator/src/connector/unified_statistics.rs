@@ -34,7 +34,8 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use novarocks_connector_types::{ConnectorError, ConnectorInstanceId, ConnectorTableHandle, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorStatistics, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest, StatisticsReadRequest};
+use novarocks_connector_api::connector::{ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorStatistics, StatisticsReadRequest};
+use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest};
 
 /// Application-side classification of a statistics read that cannot be
 /// represented as conservative missing evidence.  The SQL projection maps
@@ -169,7 +170,8 @@ mod tests {
 
     use bytes::Bytes;
     use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId};
-    use novarocks_connector_api::connector::{StatisticsEvidenceRevision, StatisticsMetricState, StatisticsReader, StatisticsRowCoverage};
+    use novarocks_connector_types::{StatisticsEvidenceRevision, StatisticsMetricState, StatisticsRowCoverage};
+    use novarocks_connector_api::connector::StatisticsReader;
 
     use super::*;
 

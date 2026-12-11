@@ -22,6 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use novarocks_connector_api::{ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
 use novarocks_connector_types::*;
 use novarocks_functions::*;
 use novarocks_local_compiler::{

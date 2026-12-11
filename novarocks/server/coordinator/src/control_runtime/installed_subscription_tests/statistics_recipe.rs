@@ -54,7 +54,8 @@ use novarocks_query::{
 };
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
+use novarocks_connector_types::{StatisticsScanColumn};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 use novarocks_workload_control::{
     ResultCapacityConfig, ResultCapacityHandle, WorkloadControl, joint_admission as joint,
 };

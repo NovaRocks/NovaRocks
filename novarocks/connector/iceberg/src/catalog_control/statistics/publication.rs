@@ -230,7 +230,7 @@ impl Projection {
         };
         let mut encoded = StatisticsEvidenceWriter {
             bytes: Vec::with_capacity(
-                novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+                novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
             ),
             limit_exceeded: false,
         };
@@ -288,7 +288,7 @@ impl std::io::Write for StatisticsEvidenceWriter {
             .bytes
             .len()
             .checked_add(bytes.len())
-            .is_none_or(|n| n > novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
+            .is_none_or(|n| n > novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
         {
             self.limit_exceeded = true;
             return Err(std::io::Error::other(

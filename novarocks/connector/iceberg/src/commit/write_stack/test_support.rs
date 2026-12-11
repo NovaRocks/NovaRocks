@@ -21,7 +21,7 @@
 //! assert that the perturbation is what fails.
 
 use arrow::datatypes::{DataType, Field};
-use novarocks_connector_types::{ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch};
+use novarocks_connector_types::{ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch, CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId};
 use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger, ConnectorWriteBaseVersion};
 
 use crate::commit::write_stack::domain::{
@@ -370,6 +370,7 @@ pub(crate) fn admitted_document_publication_declaration(
     empty_input: novarocks_connector_api::connector::ConnectorManagedPublicationEmptyInputDisposition,
 ) -> novarocks_connector_api::connector::ConnectorDocumentPublicationDeclaration {
     use novarocks_connector_api::connector::*;
+    use novarocks_connector_types::{CatalogProperties, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId};
     use std::sync::Arc;
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),

@@ -43,7 +43,8 @@ use novarocks_mv::persistence::{
 };
 use novarocks_scalar_types::CanonicalFactWriter;
 use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorReadSelector, ConnectorTableObjectId};
-use novarocks_connector_api::connector::{ConnectorIcebergViewVersion, ConnectorMvSourceName, ConnectorRequestContext, MvSourceEndpointVisibility, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind, MvSourceSchemaObservation, MvStorageObservationPort};
+use novarocks_connector_types::ConnectorIcebergViewVersion;
+use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorRequestContext, MvSourceEndpointVisibility, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind, MvSourceSchemaObservation, MvStorageObservationPort};
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
     SqlMvCreatePersistenceFacts, SqlMvPersistenceRelationOccurrenceFacts, SqlMvReadSelection,

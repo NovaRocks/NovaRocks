@@ -274,7 +274,7 @@ async fn sdk_file_nested_binary_and_timestamptz_bind_to_sql_carriers() {
 async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage() {
     use crate::schema_mapping::nominal_declaration;
     use arrow::array::{FixedSizeBinaryArray, Int32Array};
-    use novarocks_connector_api::connector::{ConnectorColumnDefinition, ConnectorDataType as D};
+    use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType as D};
     let column = |name: &str, data_type| ConnectorColumnDefinition {
         name: name.into(),
         data_type,

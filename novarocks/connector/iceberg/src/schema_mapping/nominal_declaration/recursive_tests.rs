@@ -20,9 +20,7 @@ use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, SortOrder, TableMetadataBuilder,
 };
 use novarocks_scalar_types::ValueLogicalType;
-use novarocks_connector_api::connector::{
-    ConnectorColumnDefinition, ConnectorDataType as D, ConnectorStructField,
-};
+use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType as D, ConnectorStructField};
 use std::sync::Arc;
 
 pub(crate) fn columns() -> Vec<ConnectorColumnDefinition> {

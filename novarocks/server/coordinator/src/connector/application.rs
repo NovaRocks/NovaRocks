@@ -891,6 +891,7 @@ mod source_value_type_tests {
     #[test]
     fn historical_read_metadata_cannot_supply_write_columns_even_without_partitions() {
         use novarocks_connector_api::connector::*;
+        use novarocks_connector_types::{ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorWriteFieldRequest};
         let source = Arc::new(Schema::new(vec![Field::new(
             "payload",
             DataType::LargeBinary,

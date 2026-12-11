@@ -28,6 +28,7 @@ use novarocks_connector_api::connector::read_stack::adapter::{
 };
 use novarocks_connector_api::connector::read_stack::*;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint, ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorFieldPath, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPinnedFileSet, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadOrderingKey, ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload, ConnectorReadStaticFacts, ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorValueType, Constraint, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch};
 use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::collections::BTreeSet;
 use std::future::Future;

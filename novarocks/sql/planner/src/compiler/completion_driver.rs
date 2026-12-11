@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId, ProviderReadOccurrenceId};
-use novarocks_connector_api::connector::StatisticsMetric;
+use novarocks_connector_types::StatisticsMetric;
 
 use super::completion::{
     CatalogRelationFact, CatalogRelationNeed, CompileNeedId, CompilerContinuation, CompilerStep,
@@ -3204,12 +3204,7 @@ mod tests {
         rows: u64,
         average_size: Option<f64>,
     ) -> DmlStatisticsEvidence {
-        use novarocks_connector_api::connector::{
-            StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
-            StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
-            StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-            StatisticsNumericNature, StatisticsRowCoverage,
-        };
+        use novarocks_connector_types::{StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
         let basis = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"frozen-data"))
             .expect("data version");
         let mut metrics = std::collections::BTreeMap::from([(
@@ -3268,9 +3263,7 @@ mod tests {
         compilation: SqlCompilation,
         frozen: DmlStatisticsEvidence,
     ) -> SqlCompileProgress {
-        use novarocks_connector_api::connector::{
-            StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
-        };
+        use novarocks_connector_types::{StatisticsMetricState, StatisticsMissing, StatisticsMissingKind};
         let needs = match compilation.needs() {
             SqlNeedBatch::Statistics(needs) => needs.to_vec(),
             other => panic!("expected statistics needs, got {other:?}"),
@@ -3305,7 +3298,7 @@ mod tests {
                         )
                     })
                     .collect();
-                let answer = novarocks_connector_api::connector::StatisticsEvidence::try_new(
+                let answer = novarocks_connector_types::StatisticsEvidence::try_new(
                     evidence.data_version().clone(),
                     evidence.evidence_revision().clone(),
                     evidence.row_coverage(),
@@ -3575,11 +3568,7 @@ mod tests {
         // Historical evidence-model key metrics captured after three INSERTs,
         // before TRC-5d2 retired their SQL projection. These are explicit inputs.
         // Missing bounds and other omitted metrics stay explicitly Missing.
-        use novarocks_connector_api::connector::{
-            StatisticsBasisRelation, StatisticsEvidence, StatisticsMetricObservation,
-            StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-            StatisticsNumericNature,
-        };
+        use novarocks_connector_types::{StatisticsBasisRelation, StatisticsEvidence, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature};
         let mut metrics = evidence.metrics().clone();
         for (column, nulls, average_size, ndv) in [
             ("c1", 10_801, 0.7430171321911873, 129.0),

@@ -27,7 +27,8 @@ use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedReadOnlyCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorCurrentView, ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView};
+use novarocks_connector_types::ConnectorCurrentView;
 use novarocks_connector_types::ConnectorTableIdentity;
 #[cfg(test)]
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -61,7 +62,7 @@ pub(crate) fn current_from_named_table(
 pub(crate) fn current_for_observed_storage(
     planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
-    public: &novarocks_connector_api::connector::ConnectorCurrentView,
+    public: &novarocks_connector_types::ConnectorCurrentView,
     context: ConnectorRequestContext,
 ) -> Result<
     novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
@@ -100,7 +101,7 @@ pub(crate) fn current_from_storage_documents(
 pub(crate) async fn reread_view_storage(
     storage: &novarocks_connector_api::connector::ConnectorDocumentStorage,
     request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
-    public: &novarocks_connector_api::connector::ConnectorCurrentView,
+    public: &novarocks_connector_types::ConnectorCurrentView,
 ) -> Result<
     novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     MvDocumentError,

@@ -32,6 +32,7 @@ reader-test-fixture = []
 rest-test-catalog = ["dep:tempfile"]
 
 [dependencies]
+novarocks-resource-api.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }

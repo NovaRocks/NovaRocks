@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_connector_types::ConnectorCommittedVersion;
 use super::{envelope::*, keys::*, limits::*, record::*, view::*};
 use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder, TableMetadata,
@@ -22,6 +23,7 @@ use crate::iceberg::spec::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorProviderBinding, ConnectorTableIdentity, ConnectorTableObjectId};
 use std::collections::{BTreeMap, HashMap};
 
 const GOLDEN_ID: &str = "b4e51690c34c67348567bf924b8bb5d41ed7f2dc43621d985e352facb425b17e";

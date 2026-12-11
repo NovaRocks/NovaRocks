@@ -16067,9 +16067,8 @@ mod tests {
         };
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
         use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
-        use novarocks_connector_api::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-        };
+        use novarocks_connector_types::{StatisticsScanColumn};
+        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
         let input_schema = arrow::datatypes::Schema::new(vec![arrow::datatypes::Field::new(

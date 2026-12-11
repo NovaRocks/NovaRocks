@@ -187,7 +187,8 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     use crate::iceberg::spec::*;
     use crate::iceberg::{NamespaceIdent, TableIdent};
     use bytes::Bytes;
-    use novarocks_connector_api::connector::{ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMvVersionCarry, ConnectorSnapshotRecord, ConnectorStorageTableIdentifier, DocumentIdentity};
+    use novarocks_connector_api::connector::{ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMvVersionCarry, ConnectorSnapshotRecord, DocumentIdentity};
+    use novarocks_connector_types::ConnectorStorageTableIdentifier;
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey, ProviderBindingEpoch};
 
     let artifacts = RewriteArtifacts::new();

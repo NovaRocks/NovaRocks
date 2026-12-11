@@ -23,7 +23,8 @@ use base64::Engine;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorWriteReceipt};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::ConnectorWriteReceipt;
 
 use crate::commit::report::{IcebergColumnStats, IcebergWriterReport};
 use crate::delete_file::IcebergFileContent;

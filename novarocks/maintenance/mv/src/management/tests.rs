@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentManagementOperation, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::{ConnectorDocumentManagementOperation, ConnectorRequestContext, ConnectorStopOwner};
 
 use super::*;
 
@@ -272,6 +273,7 @@ fn keyed_management_lease_with_caps(
     Arc<KeyedManagementObservationCaps>,
 ) {
     use novarocks_connector_api::connector::*;
+    use novarocks_connector_types::{CatalogProperties};
     let epoch = ProviderBindingEpoch::from_bytes([7; 16]);
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("iceberg").unwrap(),

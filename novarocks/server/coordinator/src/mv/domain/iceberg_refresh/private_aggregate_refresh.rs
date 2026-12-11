@@ -37,7 +37,8 @@ use novarocks_mv::persistence::{
     rebuild_classification::{RefreshBindingClassification, classify_refresh_observation},
 };
 use novarocks_connector_types::{ConnectorCanonicalReadPoint, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType};
-use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorMarkerKey, ConnectorRequestContext, StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorMarkerKey, ConnectorRequestContext};
+use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
 use novarocks_connector_api::connector::read_stack::{ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_sql::planning::mv::first_refresh::{
     SqlMvPrivateAggregateBranchWindow, SqlMvPrivateAggregateSourceWindow,
@@ -1729,9 +1730,7 @@ async fn prepare_source_window(
 #[cfg(test)]
 mod distinct_repair_cost_tests {
     use super::*;
-    use novarocks_connector_api::connector::{
-        StatisticsBasisRelation, StatisticsEvidenceRevision, StatisticsMetricObservation,
-    };
+    use novarocks_connector_types::{StatisticsBasisRelation, StatisticsEvidenceRevision, StatisticsMetricObservation};
 
     #[test]
     fn exact_to_manifest_count_requires_both_metrics_over_all_queried_rows() {

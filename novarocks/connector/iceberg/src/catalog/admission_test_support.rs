@@ -16,6 +16,7 @@
 // under the License.
 
 //! Explicitly permissive owner for publication protocol tests only.
+use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -494,6 +495,7 @@ pub(crate) async fn publish_ref_change(
     use crate::commit::model::{AttemptToken, OperationToken, RequestShape};
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
     let id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let token = OperationToken::from_mutation(id);
     let generation = ProviderBindingEpoch::from_bytes([0x66; 16]);

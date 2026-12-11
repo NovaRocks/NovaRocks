@@ -22,9 +22,8 @@ use novarocks_query::{
     api::{CatalogTableReadBinding, LocalResultProducer, OwnedLocalResult},
     session_error::QueryServiceError,
 };
-use novarocks_connector_api::connector::{
-    ConnectorObjectKind, ConnectorRequestContext, ConnectorViewIdentity,
-};
+use novarocks_connector_types::{ConnectorObjectKind, ConnectorViewIdentity};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_sql_parser::{
     Span, ast::MaterializedViewWhenStale, build, printer::print_create_materialized_view_definition,

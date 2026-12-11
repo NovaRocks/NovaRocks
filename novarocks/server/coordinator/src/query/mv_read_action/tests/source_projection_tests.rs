@@ -34,6 +34,7 @@ use novarocks_connector_api::connector::document_storage::*;
 use novarocks_connector_api::connector::read_stack::adapter::*;
 use novarocks_connector_api::connector::read_stack::*;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint, ConnectorCodecError, ConnectorEncodedPayload, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorPinnedFileSet, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadRelationPayload, ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility, ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTablePlanningFacts, Constraint, ProviderBindingEpoch};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::AtomicUsize,

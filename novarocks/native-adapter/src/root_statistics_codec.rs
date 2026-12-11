@@ -35,9 +35,7 @@
 
 use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field};
-use novarocks_connector_api::connector::{
-    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::{MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES};
 
 pub const STATISTICS_HEADER_BYTES: usize = 24;
 pub const STATISTICS_TURN_BYTES: usize = 64 * 1024;

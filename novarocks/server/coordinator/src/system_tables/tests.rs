@@ -128,8 +128,8 @@ impl StatementSystemTableSource for Source {
         catalog: &str,
         schema: &str,
         name: &str,
-    ) -> Result<Option<novarocks_connector_api::connector::ConnectorCurrentView>, SystemTableError> {
-        use novarocks_connector_api::connector::{ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewIdentity};
+    ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, SystemTableError> {
+        use novarocks_connector_types::{ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewIdentity};
         use novarocks_connector_types::ConnectorInstanceId;
         self.call(format!("load-view:{name}"));
         let unavailable =
@@ -874,7 +874,7 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
         &self,
         _target: &novarocks_query::view::ViewTarget,
         _context: &ConnectorRequestContext,
-        _policy: novarocks_connector_api::connector::DropPolicy,
+        _policy: novarocks_connector_types::DropPolicy,
     ) -> Result<(), novarocks_query::api::CommandError> {
         panic!("local fixture never drops an external view")
     }

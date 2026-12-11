@@ -16,6 +16,7 @@
 // under the License.
 
 //! Original Writer source graph producer, feature=test-support only.
+use novarocks_connector_types::StatisticsScanColumn;
 use super::contract_lowering::*;
 use crate::analysis::{ExprKind, LiteralValue, OutputColumn, TypedExpr};
 use crate::column_id::ColumnId;
@@ -42,6 +43,7 @@ use novarocks_scalar_types::{
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken};
 use std::{collections::HashMap, sync::Arc};
 fn version() -> PlanVersionId {
     PlanVersionId::try_new([41; 16]).unwrap()

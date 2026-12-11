@@ -16,6 +16,7 @@
 // under the License.
 //! Real SQL package extraction and LocalCompiler results for seam consumers.
 use arrow::datatypes::{DataType, Field, Schema};
+use novarocks_connector_api::{ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition};
 use novarocks_connector_types::*;
 use novarocks_functions::*;
 use novarocks_local_compiler::{

@@ -35,7 +35,7 @@ use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
 use novarocks_connector_types::{ConnectorExpression, ConnectorFunctionName, ConnectorValueType, Constraint, TupleDomain};
 use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
 use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
-use novarocks_connector_api::connector::StatisticsMetric;
+use novarocks_connector_types::StatisticsMetric;
 
 #[cfg(test)]
 use novarocks_physical_plan::PlanBuilder;
@@ -4200,9 +4200,7 @@ fn representation_bytes(bytes: Option<usize>) -> Result<u64, CompletionProtocolE
 }
 
 fn statistics_fact_bytes(fact: &StatisticsFact) -> Result<u64, CompletionProtocolError> {
-    use novarocks_connector_api::connector::{
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-    };
+    use novarocks_connector_types::{StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue};
 
     let coverage_bytes = checked_sum([
         checked_mul(fact.metrics.len(), std::mem::size_of::<StatisticsMetric>()),
@@ -4680,7 +4678,7 @@ mod tests {
     use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_connector_types::{ConnectorValue, Domain, TupleDomain};
     use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload};
-    use novarocks_connector_api::connector::{StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetricState, StatisticsMissing, StatisticsMissingKind, StatisticsRowCoverage};
+    use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetricState, StatisticsMissing, StatisticsMissingKind, StatisticsRowCoverage};
 
     use super::*;
     use crate::planner::table::{

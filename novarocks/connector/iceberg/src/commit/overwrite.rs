@@ -630,7 +630,8 @@ mod tests {
     use crate::iceberg::table::Table;
     use crate::iceberg::{Catalog, NamespaceIdent, TableCreation, TableIdent};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES};
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES;
     use novarocks_connector_types::{ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
 
     fn local_test_binding() -> crate::access_binding::IcebergReadBinding {

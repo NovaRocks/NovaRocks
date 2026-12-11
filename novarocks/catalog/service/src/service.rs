@@ -2377,7 +2377,8 @@ mod tests {
         use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
         use novarocks_iceberg::access_binding::IcebergReadBinding;
         use novarocks_iceberg::{IcebergControlRoleBindingFactory, iceberg};
-        use novarocks_connector_api::connector::{CatalogActivityPhase, ConnectorCatalogMutationOperation, ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind, ConnectorRefAction, ConnectorRefKind, ConnectorRequestContext, ConnectorStopOwner, CreateOrReplacePolicy, ExternalMutationEffect, ExternalMutationOutcome};
+        use novarocks_connector_api::connector::{CatalogActivityPhase, ConnectorCatalogMutationOperation, ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession, ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind, ConnectorRefAction, ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect, ExternalMutationOutcome};
+        use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy};
         use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId, ConnectorTableHandle, ConnectorTableIdentity};
         use serde_json::{Value, json};
         use std::io::{Read, Write};

@@ -33,6 +33,7 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
 };
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId, DdlPropertyValue, LakePublicationId, ProviderSourceType};
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout;
 use std::{
     collections::BTreeSet,

@@ -40,7 +40,7 @@ pub enum DmlStatisticsEvidence {
         binding: crate::binding::SqlTableBindingId,
         label: String,
         columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
-        evidence: novarocks_connector_api::connector::StatisticsEvidence,
+        evidence: novarocks_connector_types::StatisticsEvidence,
     },
     Missing {
         binding: crate::binding::SqlTableBindingId,
@@ -169,17 +169,14 @@ fn match_failure(
 /// it in both directions, is still better input than the missing-stats
 /// fallback. What it must never do is claim to be exact.
 pub(super) fn evidence_to_base_statistics(
-    evidence: &novarocks_connector_api::connector::StatisticsEvidence,
+    evidence: &novarocks_connector_types::StatisticsEvidence,
     columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> crate::optimizer::stats_input::BaseTableStatistics {
     use crate::optimizer::statistics::Confidence;
     use crate::optimizer::stats_input::{
         BaseColumnStatistics, BaseTableStatistics, StatValue, StatsMissingReason, StatsSource,
     };
-    use novarocks_connector_api::connector::{
-        StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource,
-        StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
-    };
+    use novarocks_connector_types::{StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature};
 
     fn metric_source(source: &StatisticsMetricSource) -> StatsSource {
         match source {
@@ -2885,7 +2882,7 @@ pub struct StatisticsConnectorScan {
     pub namespace: String,
     pub table: String,
     pub version_ordinal: i64,
-    pub columns: Vec<novarocks_connector_api::connector::StatisticsScanColumn>,
+    pub columns: Vec<novarocks_connector_types::StatisticsScanColumn>,
 }
 
 /// The provider-read occurrence one ANALYZE attempt scans.
@@ -3388,7 +3385,7 @@ fn build_statistics_connector_physical(
         value_mappings,
         root_columns.clone(),
         4096,
-        novarocks_connector_api::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
         constant_policy,
         control,
     )?;
@@ -3441,12 +3438,7 @@ mod tests {
     use crate::compiler::SessionOptimizerSettings;
     use crate::optimizer::statistics::Confidence;
     use crate::optimizer::stats_input::StatsSource;
-    use novarocks_connector_api::connector::{
-        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
-        StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-        StatisticsNumericNature, StatisticsRowCoverage,
-    };
+    use novarocks_connector_types::{StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage};
 
     fn mor_match_producer() -> crate::optimizer::OptimizedOperatorNode {
         use crate::optimizer::operator::{Operator, ValuesOp};
@@ -4146,7 +4138,7 @@ mod tests {
             table: "t".into(),
             version_ordinal: 42,
             columns: vec![
-                novarocks_connector_api::connector::StatisticsScanColumn::try_new(0, "u", value_type)
+                novarocks_connector_types::StatisticsScanColumn::try_new(0, "u", value_type)
                     .unwrap(),
             ],
         }
@@ -4181,9 +4173,8 @@ mod tests {
     #[test]
     fn statistics_pinned_scan_rejects_equal_carrier_with_different_root_domain() {
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-        use novarocks_connector_api::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-        };
+        use novarocks_connector_types::{StatisticsScanColumn};
+        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
         let source = FunctionValueType::try_with_logical_type(
             arrow::datatypes::DataType::FixedSizeBinary(16),
             true,
@@ -4425,9 +4416,8 @@ mod tests {
 
     #[test]
     fn analyze_statistics_authors_mappings_just_below_the_constant_boundary() {
-        use novarocks_connector_api::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-        };
+        use novarocks_connector_types::{StatisticsScanColumn};
+        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
         let label = "x".repeat(65_520);
         let scan_column = StatisticsScanColumn::try_new(
@@ -4480,7 +4470,7 @@ mod tests {
         assert_eq!(node.mappings.len(), 256);
         assert_eq!(
             node.max_output_bytes,
-            novarocks_connector_api::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES as u64
+            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES as u64
         );
         let constant_bytes = requirements
             .iter()
@@ -4494,9 +4484,8 @@ mod tests {
     #[test]
     fn analyze_statistics_uses_ordinary_two_phase_aggregate_unpivot_and_result_sink() {
         use novarocks_physical_plan::{AggregatePhase, FragmentSink, NodeKind};
-        use novarocks_connector_api::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-        };
+        use novarocks_connector_types::{StatisticsScanColumn};
+        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
         let functions = crate::functions::test_installed_blob_aggregate_catalog();
         let requirement = StatisticsRequiredAggregation::try_new(
@@ -4769,7 +4758,7 @@ mod tests {
                         unpivot += 1;
                         assert_eq!(
                             spec.max_output_bytes,
-                            novarocks_connector_api::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
+                            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
                                 as u64
                         );
                     }
@@ -5201,9 +5190,8 @@ mod tests {
     #[test]
     fn change_stream_statistics_production_helper_plans_nonempty_requirements() {
         use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
-        use novarocks_connector_api::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-        };
+        use novarocks_connector_types::{StatisticsScanColumn};
+        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
         let functions = crate::functions::test_exact_aggregate_catalog(
             "$test_change_stream_blob",

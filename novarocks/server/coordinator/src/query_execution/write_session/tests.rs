@@ -32,7 +32,9 @@ use novarocks_connector_api::connector::write_stack::{
     WriteRuntimeAdapter, WriteStatisticsArtifact, validate_write_fragment_targets,
 };
 use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, StorageAccessDomainId, StorageCredentialScopePrefix};
-use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteControl as LegacyWriteControl, ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, CredentialLeaseId, ResolvedVendedS3Access, StatisticsArtifactDraft, StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn, StorageAccessRequest};
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, ConnectorWriteControl as LegacyWriteControl, ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, CredentialLeaseId, ResolvedVendedS3Access, StatisticsArtifactDraft, StorageAccessRequest};
+use novarocks_connector_types::{StatisticsScanColumn};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
 use super::*;
 

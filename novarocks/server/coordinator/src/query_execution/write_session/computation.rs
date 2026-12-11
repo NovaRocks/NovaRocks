@@ -577,7 +577,7 @@ impl ConnectorWriteSession {
             next_property_bytes = property_bytes
                 .and_then(|bytes| next_property_bytes.checked_add(bytes))
                 .filter(|bytes| {
-                    *bytes <= novarocks_connector_api::connector::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
+                    *bytes <= novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
                 })
                 .ok_or_else(|| {
                     ConnectorError::new(

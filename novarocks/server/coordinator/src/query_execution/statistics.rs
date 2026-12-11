@@ -36,7 +36,8 @@ use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, StringAr
 use arrow::datatypes::Schema;
 #[cfg(test)]
 use arrow::datatypes::{DataType, Field, Fields};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorPayloadRetentionGuard, StatisticsArtifactDraft, StatisticsArtifactIdentity, StatisticsRequiredAggregation};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorReadSelector};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
@@ -193,7 +194,7 @@ impl StatisticsCollectionProgram {
         &self.required
     }
 
-    pub fn scan_columns(&self) -> Vec<novarocks_connector_api::connector::StatisticsScanColumn> {
+    pub fn scan_columns(&self) -> Vec<novarocks_connector_types::StatisticsScanColumn> {
         let mut columns = self
             .required
             .iter()
@@ -751,7 +752,7 @@ mod tests {
         field_id: i32,
     ) -> novarocks_connector_api::connector::StatisticsRequiredAggregation {
         novarocks_connector_api::connector::StatisticsRequiredAggregation::try_new(
-            novarocks_connector_api::connector::StatisticsScanColumn::try_new(0, "v", value_type)
+            novarocks_connector_types::StatisticsScanColumn::try_new(0, "v", value_type)
                 .expect("checked scan column"),
             "$test_stat",
             identity(field_id, "test/blob"),

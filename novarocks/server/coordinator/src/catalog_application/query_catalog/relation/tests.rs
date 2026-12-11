@@ -18,7 +18,7 @@
 use super::*;
 use novarocks_connector_types::PureProviderCompileError;
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_connector_api::connector::ConnectorObjectKind;
+use novarocks_connector_types::ConnectorObjectKind;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use std::collections::HashMap;
 use std::sync::{
@@ -323,13 +323,13 @@ impl ObservedView {
                 .into(),
             },
             version,
-            Some(novarocks_connector_api::connector::ConnectorIcebergViewVersion {
+            Some(novarocks_connector_types::ConnectorIcebergViewVersion {
                 uuid: [7; 16],
                 version_id: 8,
             }),
             None,
             vec![],
-            &request.context,
+            request.context.max_total_payload_bytes(),
         )
     }
 }

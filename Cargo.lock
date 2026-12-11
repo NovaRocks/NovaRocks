@@ -3776,6 +3776,7 @@ dependencies = [
  "novarocks-functions",
  "novarocks-iceberg-functions",
  "novarocks-proto",
+ "novarocks-resource-api",
  "novarocks-rpc-codec",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
@@ -4003,6 +4004,7 @@ dependencies = [
  "prost-build",
  "protoc-bin-vendored",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4378,6 +4380,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

@@ -57,7 +57,7 @@ pub struct MvTargetBinding {
     metadata: ConnectorTableMetadata,
     planning_pin: ConnectorControlPlanningPin,
     observation: MvRefreshTargetObservation,
-    public_view: Option<Arc<novarocks_connector_api::connector::ConnectorCurrentView>>,
+    public_view: Option<Arc<novarocks_connector_types::ConnectorCurrentView>>,
 }
 
 impl MvTargetBinding {
@@ -76,7 +76,7 @@ impl MvTargetBinding {
 
     pub(crate) fn with_public_view(
         mut self,
-        view: Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
+        view: Arc<novarocks_connector_types::ConnectorCurrentView>,
     ) -> Self {
         self.public_view = Some(view);
         self
@@ -84,13 +84,13 @@ impl MvTargetBinding {
 
     pub(crate) fn public_view(
         &self,
-    ) -> Option<&Arc<novarocks_connector_api::connector::ConnectorCurrentView>> {
+    ) -> Option<&Arc<novarocks_connector_types::ConnectorCurrentView>> {
         self.public_view.as_ref()
     }
 
     pub(crate) fn require_public_view(
         &self,
-    ) -> Result<&Arc<novarocks_connector_api::connector::ConnectorCurrentView>, ConnectorError> {
+    ) -> Result<&Arc<novarocks_connector_types::ConnectorCurrentView>, ConnectorError> {
         self.public_view().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,

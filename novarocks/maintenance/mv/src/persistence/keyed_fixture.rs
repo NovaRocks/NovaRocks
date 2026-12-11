@@ -27,7 +27,7 @@ pub struct KeyedProjectionFixture {
     pub interpretation: crate::persistence::codec::InterpretationDocument,
     pub configuration: crate::persistence::codec::ConfigurationDocument,
     pub publication: Option<crate::persistence::codec::keyed::KeyedPublicationDocument>,
-    pub metadata_version: novarocks_connector_api::connector::ConnectorCommittedVersion,
+    pub metadata_version: novarocks_connector_types::ConnectorCommittedVersion,
     pub file_totals: novarocks_connector_api::connector::SnapshotFileTotals,
 }
 impl KeyedProjectionFixture {
@@ -48,7 +48,7 @@ impl KeyedProjectionFixture {
             configuration: f.configuration,
             file_totals: observed.view.current_snapshot_file_totals,
             publication: observed.publication,
-            metadata_version: novarocks_connector_api::connector::ConnectorCommittedVersion::try_new(
+            metadata_version: novarocks_connector_types::ConnectorCommittedVersion::try_new(
                 bytes::Bytes::from_static(b"fixture-metadata"),
                 snapshot,
             )
@@ -169,8 +169,8 @@ impl KeyedProjectionFixture {
 pub fn fixture_public_view(
     storage: &ConnectorTableIdentity,
     definition: &crate::persistence::codec::DefinitionDocument,
-) -> novarocks_connector_api::connector::ConnectorCurrentView {
-    use novarocks_connector_api::connector::{ConnectorIcebergViewVersion, ConnectorViewIdentity};
+) -> novarocks_connector_types::ConnectorCurrentView {
+    use novarocks_connector_types::{ConnectorIcebergViewVersion, ConnectorViewIdentity};
     use sha2::{Digest, Sha256};
 
     let identity = ConnectorViewIdentity {
@@ -194,13 +194,10 @@ pub fn fixture_public_view(
 fn fixture_view_with_observation(
     storage: &ConnectorTableIdentity,
     definition: &crate::persistence::codec::DefinitionDocument,
-    identity: novarocks_connector_api::connector::ConnectorViewIdentity,
-    version: novarocks_connector_api::connector::ConnectorIcebergViewVersion,
-) -> novarocks_connector_api::connector::ConnectorCurrentView {
-    use novarocks_connector_api::connector::{
-        ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier,
-        ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewMetadataValue,
-    };
+    identity: novarocks_connector_types::ConnectorViewIdentity,
+    version: novarocks_connector_types::ConnectorIcebergViewVersion,
+) -> novarocks_connector_types::ConnectorCurrentView {
+    use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewMetadataValue};
 
     ConnectorCurrentView {
         identity: identity.clone(),
@@ -233,7 +230,7 @@ fn fixture_view_with_observation(
 
 pub(crate) fn prepare_fixture_view_binding(
     binding: &mut crate::persistence::codec::BindingDocument,
-    public: &novarocks_connector_api::connector::ConnectorCurrentView,
+    public: &novarocks_connector_types::ConnectorCurrentView,
 ) -> Result<(), String> {
     use crate::persistence::codec::{
         BoundFieldUse, BoundSourceTreeNode, BoundUseLocation, SourceEndpointVisibility,

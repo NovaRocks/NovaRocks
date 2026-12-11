@@ -16,7 +16,8 @@
 // under the License.
 
 use bytes::Bytes;
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorRefAction, ConnectorRefreshPublicationGuard, ConnectorRequestContext, ExternalMutationEvidence, MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_METRICS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES, StatisticsArtifactDraft, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest};
+use novarocks_connector_types::{ConnectorCommittedVersion, MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_METRICS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest};
+use novarocks_connector_api::connector::{ConnectorRefAction, ConnectorRefreshPublicationGuard, ConnectorRequestContext, ExternalMutationEvidence, StatisticsArtifactDraft};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorIdentityError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorScanHandle, ConnectorSplit, ConnectorTableHandle, LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, ProviderBindingEpoch};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -288,9 +289,8 @@ fn statistics_artifacts_allow_wide_bodies_and_still_bound_properties() {
 
 #[test]
 fn statistics_body_alias_releases_only_its_own_retained_backing() {
-    use novarocks_connector_api::connector::{
-        ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, StatisticsArtifactIdentity,
-    };
+    use novarocks_connector_api::connector::{ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard};
+    use novarocks_connector_api::connector::StatisticsArtifactIdentity;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Budget(Arc<AtomicUsize>);

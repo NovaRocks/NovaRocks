@@ -60,7 +60,7 @@ use crate::catalog_control::catalog_mutation::{
 };
 use crate::iceberg::spec::FormatVersion;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyDeclaration, DdlPropertyDeclarationError, DdlPropertyType, DdlPropertyValue};
-use novarocks_connector_api::connector::ConnectorPropertyChange;
+use novarocks_connector_types::ConnectorPropertyChange;
 use std::{collections::HashSet, sync::Arc};
 
 /// Recognized Trino names whose corresponding writer/storage policy is absent.

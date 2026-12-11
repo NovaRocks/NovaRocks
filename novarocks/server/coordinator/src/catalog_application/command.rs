@@ -23,7 +23,8 @@
 //! returns its parser/admission error.
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorPropertyAuthority, ConnectorPropertyChange, ConnectorRequestContext, ConnectorSchemaChange};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorPropertyAuthority, ConnectorPropertyChange, ConnectorSchemaChange};
 use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
@@ -388,7 +389,7 @@ fn execute_iceberg_table_comment(
                 key: Arc::from("comment"),
                 value: Arc::from(comment),
             }],
-            authority: novarocks_connector_api::connector::ConnectorPropertyAuthority::UserStatement,
+            authority: novarocks_connector_types::ConnectorPropertyAuthority::UserStatement,
             expected_committed_partitioning: None,
         },
         connector_context.clone(),
@@ -425,8 +426,8 @@ fn execute_alter_iceberg_schema(
                 nullable: true,
                 default,
             };
-            novarocks_connector_api::connector::ConnectorSchemaChange::AddColumn {
-                parent: novarocks_connector_api::connector::ConnectorColumnPath {
+            novarocks_connector_types::ConnectorSchemaChange::AddColumn {
+                parent: novarocks_connector_types::ConnectorColumnPath {
                     segments: parent
                         .segments()
                         .iter()
@@ -440,33 +441,33 @@ fn execute_alter_iceberg_schema(
             }
         }
         crate::catalog_application::statement::IcebergSchemaChange::DropColumn { path } => {
-            novarocks_connector_api::connector::ConnectorSchemaChange::DropColumn {
+            novarocks_connector_types::ConnectorSchemaChange::DropColumn {
                 path: crate::catalog_application::statement::connector_schema_path(path),
             }
         }
         crate::catalog_application::statement::IcebergSchemaChange::RenameColumn {
             path,
             new_name,
-        } => novarocks_connector_api::connector::ConnectorSchemaChange::RenameColumn {
+        } => novarocks_connector_types::ConnectorSchemaChange::RenameColumn {
             path: crate::catalog_application::statement::connector_schema_path(path),
             to: Arc::from(new_name),
         },
         crate::catalog_application::statement::IcebergSchemaChange::ModifyColumn {
             path,
             new_type,
-        } => novarocks_connector_api::connector::ConnectorSchemaChange::ModifyColumn {
+        } => novarocks_connector_types::ConnectorSchemaChange::ModifyColumn {
             path: crate::catalog_application::statement::connector_schema_path(path),
             data_type: crate::catalog_application::statement::connector_data_type(&new_type)?,
         },
         crate::catalog_application::statement::IcebergSchemaChange::SetNullable {
             path,
             nullable,
-        } => novarocks_connector_api::connector::ConnectorSchemaChange::SetColumnNullability {
+        } => novarocks_connector_types::ConnectorSchemaChange::SetColumnNullability {
             path: crate::catalog_application::statement::connector_schema_path(path),
             nullable,
         },
         crate::catalog_application::statement::IcebergSchemaChange::Reorder { path, position } => {
-            novarocks_connector_api::connector::ConnectorSchemaChange::ReorderColumn {
+            novarocks_connector_types::ConnectorSchemaChange::ReorderColumn {
                 path: crate::catalog_application::statement::connector_schema_path(path),
                 position: crate::catalog_application::statement::connector_schema_position(
                     position,
@@ -476,7 +477,7 @@ fn execute_alter_iceberg_schema(
         crate::catalog_application::statement::IcebergSchemaChange::UpdateComment {
             path,
             comment,
-        } => novarocks_connector_api::connector::ConnectorSchemaChange::SetColumnComment {
+        } => novarocks_connector_types::ConnectorSchemaChange::SetColumnComment {
             path: crate::catalog_application::statement::connector_schema_path(path),
             comment: Arc::from(comment),
         },

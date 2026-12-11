@@ -17,7 +17,8 @@
 
 use super::*;
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
-use novarocks_connector_api::connector::{ConnectorCurrentView, ConnectorTableMetadata, KeyedDocumentView};
+use novarocks_connector_types::ConnectorCurrentView;
+use novarocks_connector_api::connector::{ConnectorTableMetadata, KeyedDocumentView};
 
 pub(super) struct CommentStorageObservation {
     view: ConnectorCurrentView,
@@ -35,7 +36,8 @@ impl ControlSource {
     ) -> Result<(), MvProviderFailure> {
         use novarocks_mv::management::PublicMvMutationKey;
         use novarocks_connector_types::{ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity};
-        use novarocks_connector_api::connector::{ConnectorMaterializedViewMutation, ConnectorObjectKind, ConnectorOperationControl, ConnectorPropertyChange, ConnectorTableRequest, ConnectorTableResolution, ConnectorViewIdentity, ConnectorViewRequest};
+        use novarocks_connector_api::connector::{ConnectorMaterializedViewMutation, ConnectorOperationControl, ConnectorTableRequest, ConnectorTableResolution, ConnectorViewRequest};
+        use novarocks_connector_types::{ConnectorObjectKind, ConnectorPropertyChange, ConnectorViewIdentity};
         let view = ConnectorViewIdentity {
             instance_id: planning.binding().descriptor().instance_id.clone(),
             namespace: self.target.namespace().into(),
@@ -175,8 +177,8 @@ impl ControlSource {
                         table: view.view,
                     },
                     changes: vec![
-                        novarocks_connector_api::connector::ConnectorSchemaChange::SetColumnComment {
-                            path: novarocks_connector_api::connector::ConnectorColumnPath {
+                        novarocks_connector_types::ConnectorSchemaChange::SetColumnComment {
+                            path: novarocks_connector_types::ConnectorColumnPath {
                                 segments: vec![column.clone()],
                             },
                             comment: value.clone(),
@@ -423,11 +425,8 @@ impl ControlSource {
         body: &mut Body,
     ) -> Result<(), MvProviderFailure> {
         use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
-        use novarocks_connector_api::connector::{
-            ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-            ConnectorMvVersionCarry, ConnectorObjectKind, ExternalMutationEffect, KeyedMutation,
-            KeyedMutationIntent,
-        };
+        use novarocks_connector_api::connector::{ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorMvVersionCarry, ExternalMutationEffect, KeyedMutation, KeyedMutationIntent};
+        use novarocks_connector_types::ConnectorObjectKind;
 
         let Some(storage) = body.comment_storage.take() else {
             return Ok(());

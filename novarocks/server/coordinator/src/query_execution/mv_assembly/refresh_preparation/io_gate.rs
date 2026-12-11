@@ -31,7 +31,8 @@ use std::sync::{
 use std::task::{Context, Poll};
 
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMvPartitionRemoval, ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution, ProviderMetadataCpuPort, StatisticsEvidence, StatisticsMetricRequest, StatisticsReadRequest};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMvPartitionRemoval, ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution, ProviderMetadataCpuPort, StatisticsReadRequest};
+use novarocks_connector_types::{StatisticsEvidence, StatisticsMetricRequest};
 use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
 
 use super::captured_sources::CapturedRefreshSources;
@@ -74,7 +75,7 @@ enum Request {
     ObserveCurrent {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
-        public: Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
+        public: Arc<novarocks_connector_types::ConnectorCurrentView>,
     },
     ObserveFull {
         documents: ConnectorDocumentStorage,
@@ -97,7 +98,7 @@ enum Request {
     WriteBindingMarker {
         source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
-        public: Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
+        public: Arc<novarocks_connector_types::ConnectorCurrentView>,
         observed: MvKeyedObservedCurrentDocuments,
         expected: Arc<MvKeyedDocumentProjection>,
         marker: novarocks_mv::persistence::codec::Marker,
@@ -203,12 +204,12 @@ enum Response {
     ContentStatistics(Result<StatisticsEvidence, ConnectorError>),
     MetadataReady,
     ViewMetadataReady,
-    ViewCapabilities(Result<novarocks_connector_api::connector::ConnectorViewCapabilities, ConnectorError>),
+    ViewCapabilities(Result<novarocks_connector_types::ConnectorViewCapabilities, ConnectorError>),
     ViewReplacePreflight(
-        Result<Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>, ConnectorError>,
+        Result<Arc<[novarocks_connector_types::ConnectorViewColumn]>, ConnectorError>,
     ),
     CurrentView(
-        Box<Result<Option<novarocks_connector_api::connector::ConnectorCurrentView>, ConnectorError>>,
+        Box<Result<Option<novarocks_connector_types::ConnectorCurrentView>, ConnectorError>>,
     ),
     SourceRead(Result<(), ConnectorError>),
 }
@@ -499,7 +500,7 @@ impl MvRefreshPreparationIo {
         &self,
         source: &IcebergMvCorePorts,
         planning: &ConnectorControlPlanningPin,
-        public: &Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
+        public: &Arc<novarocks_connector_types::ConnectorCurrentView>,
         observed: MvKeyedObservedCurrentDocuments,
         expected: &MvKeyedDocumentProjection,
         marker: novarocks_mv::persistence::codec::Marker,
@@ -1289,7 +1290,7 @@ impl MvRefreshPreparationIo {
         &self,
         documents: &ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
-        public: &Arc<novarocks_connector_api::connector::ConnectorCurrentView>,
+        public: &Arc<novarocks_connector_types::ConnectorCurrentView>,
     ) -> Result<MvKeyedObservedCurrentDocuments, MvApplicationError> {
         let Response::ObserveCurrent(result) = self
             .exchange(Request::ObserveCurrent {
@@ -1534,7 +1535,7 @@ impl MvRefreshPreparationIo {
         &self,
         planning_pin: &ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::ConnectorViewCapabilities, ConnectorError> {
+    ) -> Result<novarocks_connector_types::ConnectorViewCapabilities, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
@@ -1560,7 +1561,7 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         operation: novarocks_connector_api::connector::ConnectorMaterializedViewMutation,
         context: ConnectorRequestContext,
-    ) -> Result<Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>, ConnectorError> {
+    ) -> Result<Arc<[novarocks_connector_types::ConnectorViewColumn]>, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {
@@ -1586,7 +1587,7 @@ impl MvRefreshPreparationIo {
         &self,
         planning_pin: &ConnectorControlPlanningPin,
         request: novarocks_connector_api::connector::ConnectorViewRequest,
-    ) -> Result<Option<novarocks_connector_api::connector::ConnectorCurrentView>, ConnectorError> {
+    ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, ConnectorError> {
         let context =
             crate::connector::context_for_planning_pin_typed(planning_pin, request.context)?;
         context.original_operation_control().check_active()?;
@@ -1616,7 +1617,7 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         identity: ConnectorTableIdentity,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_connector_api::connector::ConnectorViewMetadataValue, ConnectorError> {
+    ) -> Result<novarocks_connector_types::ConnectorViewMetadataValue, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         let capability = planning_pin.binding().view_metadata().ok_or_else(|| {
@@ -1629,7 +1630,7 @@ impl MvRefreshPreparationIo {
             .exchange(Request::ViewMetadata {
                 planning_pin: planning_pin.clone(),
                 request: novarocks_connector_api::connector::ConnectorViewRequest {
-                    view: novarocks_connector_api::connector::ConnectorViewIdentity {
+                    view: novarocks_connector_types::ConnectorViewIdentity {
                         instance_id: identity.instance_id,
                         namespace: identity.namespace,
                         view: identity.table,

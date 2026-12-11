@@ -318,9 +318,7 @@ mod tests {
     use novarocks_scalar_types::{
         CharacterType, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
     };
-    use novarocks_connector_api::connector::{
-        ConnectorColumnDefinition, ConnectorDataType, ConnectorStructField,
-    };
+    use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType, ConnectorStructField};
     use std::sync::Arc;
 
     fn table(version: FormatVersion) -> TableMetadata {

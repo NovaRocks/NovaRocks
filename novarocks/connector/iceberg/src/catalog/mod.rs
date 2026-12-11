@@ -702,7 +702,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         &self,
         _source: Arc<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>,
         _cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
-    ) -> Result<Vec<novarocks_connector_api::connector::ConnectorViewIdentity>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::ConnectorViewIdentity>, ConnectorError> {
         Err(views_unsupported("list_views"))
     }
 

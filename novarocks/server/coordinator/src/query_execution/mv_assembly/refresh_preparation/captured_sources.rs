@@ -315,6 +315,7 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts};
 
     fn observed(planning_pin: ConnectorControlPlanningPin, snapshot: i64) -> CapturedRefreshSource {
         let context = crate::connector::test_request_context();

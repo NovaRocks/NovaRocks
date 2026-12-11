@@ -22,10 +22,8 @@ use std::{collections::BTreeSet, sync::Arc};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSourcePreparationRequest, ConnectorReadSourceSelection,
 };
-use novarocks_connector_api::connector::{
-    ConnectorChangeWindowFacts, ConnectorRequestContext, ConnectorTableMetadata, StatisticsMetric,
-    StatisticsMetricRequest,
-};
+use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorRequestContext, ConnectorTableMetadata};
+use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
 use novarocks_sql::planning::mv::{
     SqlMvContentJoinKey, SqlMvContentJoinSource, estimate_content_join_amplification,
 };

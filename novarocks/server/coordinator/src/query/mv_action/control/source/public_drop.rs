@@ -19,7 +19,8 @@ use super::*;
 use novarocks_mv::persistence::{
     aggregate_state::AggregateStateBinding, keyed_documents::decode_view_keyed_versions,
 };
-use novarocks_connector_api::connector::{ConnectorCurrentView, ConnectorDocumentStorage, ConnectorMaterializedViewMutation, ConnectorMvTablePurgeCondition, ConnectorObjectKind, ConnectorTableRequest, ConnectorTableResolution, ConnectorViewIdentity, ConnectorViewRequest, DropPolicy, MV_RESULT_DOCUMENT_OWNER};
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity, DropPolicy};
+use novarocks_connector_api::connector::{ConnectorDocumentStorage, ConnectorMaterializedViewMutation, ConnectorMvTablePurgeCondition, ConnectorTableRequest, ConnectorTableResolution, ConnectorViewRequest, MV_RESULT_DOCUMENT_OWNER};
 use novarocks_connector_types::{ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId};
 
 pub(super) struct PublicDrop {

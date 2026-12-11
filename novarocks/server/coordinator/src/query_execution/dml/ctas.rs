@@ -26,7 +26,8 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use novarocks_connector_api::connector::{ConnectorColumnDefinition, ConnectorControlPlanningPin, ConnectorMutationFailure, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedCtasProperties, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorWrite, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, CreatePolicy, ExternalMutationEvidence, ExternalMutationFinalization};
+use novarocks_connector_types::{ConnectorColumnDefinition, CreatePolicy};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorMutationFailure, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedCtasProperties, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorWrite, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, ExternalMutationEvidence, ExternalMutationFinalization};
 use novarocks_connector_types::{ConnectorTableIdentity, LakePublicationId};
 use novarocks_user_error::UserError;
 

@@ -22,6 +22,7 @@ use crate::persistence::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableIdentity, ProviderBindingEpoch};
 use std::collections::BTreeMap;
 
 fn field(ordinal: u32, id: Bytes) -> ConnectorPreparedCreateFieldBinding {

@@ -13,6 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-local-program.workspace = true
 novarocks-worker-decisions.workspace = true

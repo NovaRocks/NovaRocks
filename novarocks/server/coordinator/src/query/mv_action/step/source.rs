@@ -2281,7 +2281,8 @@ mod receipt_migration_tests {
     use super::*;
     use crate::query_execution::write_session::tests as write_session_tests;
     use novarocks_mv::publication::MvRefreshCommittedFacts;
-    use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorWriteReceipt};
+    use novarocks_connector_types::ConnectorCommittedVersion;
+    use novarocks_connector_api::connector::ConnectorWriteReceipt;
 
     #[test]
     fn a_first_refresh_commits_exactly_once_through_its_write_session() {

@@ -879,7 +879,8 @@ mod tests {
 
     #[test]
     fn schema_validation_preserves_opaque_generation_and_physical_ordinals() {
-        use novarocks_connector_api::connector::{ConnectorCommittedVersion, MvObservedSourceField};
+        use novarocks_connector_types::ConnectorCommittedVersion;
+        use novarocks_connector_api::connector::MvObservedSourceField;
         let version =
             ConnectorCommittedVersion::try_new(Bytes::from_static(b"metadata-current"), Some(11))
                 .unwrap();

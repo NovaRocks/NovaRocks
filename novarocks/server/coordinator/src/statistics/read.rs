@@ -65,7 +65,8 @@ use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, ConnectorRequestContext, ConnectorStatisticsSession, ConnectorTableRequest, ConnectorTableResolution, OriginalResultCheckClass as Class, OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal, TableStatisticsSummary};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, ConnectorRequestContext, ConnectorStatisticsSession, ConnectorTableRequest, ConnectorTableResolution, OriginalResultCheckClass as Class, OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal};
+use novarocks_connector_types::TableStatisticsSummary;
 use novarocks_workload_control::{ResultWindowAlias, WorkError};
 use std::task::{Context, Poll};
 
@@ -610,7 +611,7 @@ async fn read_summary(
             // metadata author through the same exact generation and context.
             if let Some(views) = planning.binding().view_metadata() {
                 let request = novarocks_connector_api::connector::ConnectorViewRequest {
-                    view: novarocks_connector_api::connector::ConnectorViewIdentity {
+                    view: novarocks_connector_types::ConnectorViewIdentity {
                         instance_id: planning.binding().descriptor().instance_id.clone(),
                         namespace: target.namespace.as_str().into(),
                         view: target.table.as_str().into(),

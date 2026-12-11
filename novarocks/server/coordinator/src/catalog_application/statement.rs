@@ -31,7 +31,8 @@ use novarocks_query::{
     api::CommandError, protocol_delivery::QuerySessionOutput as StatementResult,
 };
 use novarocks_connector_api::connector::ConnectorControlRegistry;
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition, ConnectorDataType, ConnectorDefaultValue, ConnectorDropTableDataDisposition, ConnectorObjectKind, ConnectorViewIdentity, ConnectorViewRequest, CreatePolicy, DropPolicy};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorDropTableDataDisposition, ConnectorViewRequest};
+use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition, ConnectorDataType, ConnectorDefaultValue, ConnectorObjectKind, ConnectorViewIdentity, CreatePolicy, DropPolicy};
 use novarocks_connector_types::{ConnectorErrorKind, ConnectorInstanceId, ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_sql::literal::{parse_date_string_to_days, parse_datetime_string_to_micros};
 use novarocks_sql::semantic::command::{
@@ -211,7 +212,7 @@ pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataTy
             fields
                 .iter()
                 .map(|(name, data_type)| {
-                    Ok(novarocks_connector_api::connector::ConnectorStructField {
+                    Ok(novarocks_connector_types::ConnectorStructField {
                         name: Arc::from(name.as_str()),
                         data_type: connector_data_type(data_type)?,
                         // SQL's current struct AST has no child-nullability bit.
@@ -1191,8 +1192,9 @@ fn default_out_of_range(type_name: &str, value: i64) -> String {
 #[cfg(test)]
 mod force_drop_admission_tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorObjectKind;
+    use novarocks_connector_types::ConnectorObjectKind;
     use novarocks_connector_api::connector::*;
+    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch};
     use std::sync::Mutex;
 
     struct Capability {
@@ -1557,7 +1559,8 @@ mod drop_table_if_exists_tests {
 
     #[test]
     fn missing_table_mutation_uses_classified_view_hints() {
-        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind, ConnectorStorageTableIdentifier, ExternalMutationFinalization};
+        use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationFinalization};
+        use novarocks_connector_types::{ConnectorObjectKind, ConnectorStorageTableIdentifier};
         use novarocks_connector_types::ConnectorProviderId;
         let target = crate::catalog_application::resolver::TargetBackend {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
@@ -1716,7 +1719,7 @@ mod tests {
     #[test]
     fn json_create_and_alter_defaults_leave_the_provider_declaration_intact() {
         use super::{IcebergSchemaChange, SqlType};
-        use novarocks_connector_api::connector::ConnectorDataType;
+        use novarocks_connector_types::ConnectorDataType;
         use novarocks_sql::semantic::command::{
             ColumnPositionSql, CommandLiteral, IcebergSchemaSqlChange, TableColumnSqlCommand,
         };

@@ -333,7 +333,7 @@ impl CatalogServiceMaterializer<'_> {
 
     pub(crate) async fn retained_indexed_view(
         &self,
-        identity: &novarocks_connector_api::connector::ConnectorViewIdentity,
+        identity: &novarocks_connector_types::ConnectorViewIdentity,
     ) -> Result<
         Option<super::super::query_catalog::relation::ConnectorQueryViewMaterialization>,
         SqlCompileError,

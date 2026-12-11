@@ -32,7 +32,8 @@ use novarocks_mv::{
         documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
     },
 };
-use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorCurrentView, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorOperationControl, ConnectorViewIdentity, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent};
+use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorOperationControl, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent};
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorViewIdentity};
 use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_sql::planning::mv::SqlMvTarget;
 

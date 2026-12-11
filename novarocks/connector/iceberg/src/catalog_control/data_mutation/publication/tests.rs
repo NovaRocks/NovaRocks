@@ -311,7 +311,7 @@ fn exercise_truncate(behavior: Behavior) {
             let evidence = checked.lock().unwrap().clone().unwrap();
             assert!(
                 evidence.provider_payload().len()
-                    <= novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+                    <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
             );
             assert!(operation.artifacts().unwrap().is_empty());
         }

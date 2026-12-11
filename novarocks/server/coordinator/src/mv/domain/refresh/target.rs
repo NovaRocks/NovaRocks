@@ -99,7 +99,7 @@ mod tests {
             ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
             Some(11),
         );
-        fixture.metadata_version = novarocks_connector_api::connector::ConnectorCommittedVersion::try_new(
+        fixture.metadata_version = novarocks_connector_types::ConnectorCommittedVersion::try_new(
             bytes::Bytes::from_static(b"later-configuration-metadata"),
             Some(12),
         )
@@ -157,7 +157,7 @@ mod tests {
             ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
             None,
         );
-        fixture.metadata_version = novarocks_connector_api::connector::ConnectorCommittedVersion::try_new(
+        fixture.metadata_version = novarocks_connector_types::ConnectorCommittedVersion::try_new(
             bytes::Bytes::from_static(b"empty-slot-11"),
             Some(11),
         )

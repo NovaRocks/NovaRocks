@@ -32,7 +32,8 @@ use novarocks_query::{
         TableProcedureArgument, TableProcedureKind, invalid_procedure_argument,
     },
 };
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRefAction, ConnectorRefKind, ConnectorRequestContext, CreateOrReplacePolicy, DropPolicy, ExternalMutationFinalization, MvStorageObservationPort};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRefAction, ConnectorRequestContext, ExternalMutationFinalization, MvStorageObservationPort};
+use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
 use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue};
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql::semantic::command::{

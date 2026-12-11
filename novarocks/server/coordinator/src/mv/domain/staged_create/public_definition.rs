@@ -9,7 +9,8 @@ use novarocks_mv::freshness::{MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY};
 use novarocks_query::sql::trino_admission::TrinoMvPolicy;
 use novarocks_sql_parser::ast::MaterializedViewWhenStale;
 
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationRequest, ConnectorControlPlanningPin, ConnectorCurrentView, ConnectorMaterializedViewMutation, ConnectorObjectKind, ConnectorRequestContext, ConnectorStorageTableIdentifier, ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationRequest, ConnectorControlPlanningPin, ConnectorMaterializedViewMutation, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorProviderBindingKey};
 
 /// One exact public definition and its Provider preview, retained on the
@@ -17,7 +18,7 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMut
 pub(crate) struct PreparedMvPublicDefinition {
     operation: ConnectorMaterializedViewMutation,
     storage: ConnectorStorageTableIdentifier,
-    columns: Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>,
+    columns: Arc<[novarocks_connector_types::ConnectorViewColumn]>,
 }
 
 impl PreparedMvPublicDefinition {

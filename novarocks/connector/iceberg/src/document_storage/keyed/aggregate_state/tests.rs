@@ -23,7 +23,8 @@ use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::{PartitionSpec, Schema, SortOrder, Summary, TableMetadataBuilder};
 use bytes::Bytes;
 use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorProviderBinding, ConnectorTableIdentity};
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentVersion, ConnectorRequestContext, ConnectorStopOwner, KeyedDocumentObservationRequest, KeyedPublication, aggregate_state_create_documents};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::{ConnectorDocumentVersion, ConnectorRequestContext, ConnectorStopOwner, KeyedDocumentObservationRequest, KeyedPublication, aggregate_state_create_documents};
 
 fn storage() -> ConnectorTableObjectId {
     ConnectorTableObjectId::try_new(Bytes::from_static(b"00000000-0000-0000-0000-000000000003"))

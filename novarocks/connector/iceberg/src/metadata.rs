@@ -448,7 +448,7 @@ impl ConnectorMetadata for IcebergMetadata {
     fn validate_mv_storage_properties(
         &self,
         table: &ConnectorTableMetadata,
-        columns: &[novarocks_connector_api::connector::ConnectorColumnDefinition],
+        columns: &[novarocks_connector_types::ConnectorColumnDefinition],
         output_types: &[novarocks_scalar_types::ValueTypeRef],
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<(), ConnectorError> {
@@ -1424,7 +1424,7 @@ impl IcebergMetadata {
         preparation: novarocks_connector_api::connector::ConnectorViewPreparation,
         creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
-        novarocks_connector_api::connector::ConnectorViewMetadataValue,
+        novarocks_connector_types::ConnectorViewMetadataValue,
         novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         let facts = self.validated_view_preparation(preparation)?;
@@ -5352,14 +5352,8 @@ mod plan_splits_pruning_tests {
         use crate::catalog::{
             CatalogNamespaceName, catalog_request::CatalogPublicationRequest, error::CatalogOutcome,
         };
-        use novarocks_connector_api::connector::{
-            ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
-            ConnectorCatalogMutationRequest, ConnectorChangeWindowFacts,
-            ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowPartitionImpact,
-            ConnectorChangeWindowVolume, ConnectorColumnPath, ConnectorOriginalResultScope,
-            ConnectorSchemaChange, ExternalMutationEffect, ExternalMutationOutcome,
-            ProviderMetadataCpuPort,
-        };
+        use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume, ConnectorOriginalResultScope, ExternalMutationEffect, ExternalMutationOutcome, ProviderMetadataCpuPort};
+        use novarocks_connector_types::{ConnectorColumnPath, ConnectorSchemaChange};
         use prepared_source_phase_support::{IoFixture, OriginalScope, PhasePort, written};
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let (executor, _warehouse, provider) = provider();

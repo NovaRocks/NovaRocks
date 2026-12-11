@@ -81,7 +81,7 @@ fn prepare_layout<'a>(
     ) -> Result<(PreparedChange, TableMetadata), ConnectorError>,
     fields: impl Iterator<
         Item = (
-            &'a novarocks_connector_api::connector::ConnectorColumnDefinition,
+            &'a novarocks_connector_types::ConnectorColumnDefinition,
             &'a novarocks_scalar_types::ValueTypeRef,
         ),
     >,
@@ -200,7 +200,7 @@ fn validate_state_component_types<'a>(
     metadata: &TableMetadata,
     declarations: impl Iterator<
         Item = (
-            &'a novarocks_connector_api::connector::ConnectorColumnDefinition,
+            &'a novarocks_connector_types::ConnectorColumnDefinition,
             &'a novarocks_scalar_types::ValueTypeRef,
         ),
     >,

@@ -815,12 +815,13 @@ fn bind_property_repartition_fields(
         Option<&str>,
         usize,
     ) -> Result<
-        novarocks_connector_api::connector::ConnectorPartitionTransform,
+        novarocks_connector_types::ConnectorPartitionTransform,
         novarocks_connector_types::ConnectorError,
     >,
 ) -> Result<Vec<novarocks_connector_api::connector::ConnectorManagedPartitionField>, PreparationError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, InvalidTableProperty};
-    use novarocks_connector_api::connector::{ConnectorManagedPartitionField, ConnectorManagedPartitionTransform as Managed, ConnectorPartitionTransform as Input};
+    use novarocks_connector_api::connector::{ConnectorManagedPartitionField, ConnectorManagedPartitionTransform as Managed};
+    use novarocks_connector_types::ConnectorPartitionTransform as Input;
 
     let property_error = |message: String| {
         InvalidTableProperty::from_property_error(ConnectorError::new(
@@ -1962,7 +1963,7 @@ async fn estimate_content_admission(
         estimate_content_apply, has_average_size, needs_average_size,
     };
     use novarocks_mv::persistence::codec::{MappingPushdownClass, PendingVerificationRequirement};
-    use novarocks_connector_api::connector::{StatisticsMetric, StatisticsMetricRequest};
+    use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
 
     let fields = rewrite.content_target_fields(target.metadata())?;
     let declarations = fields

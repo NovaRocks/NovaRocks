@@ -39,7 +39,7 @@ use novarocks_functions::ResolvedFunctionBinding;
 
 const MAX_UNPIVOT_OUTPUT_ROWS: usize = 4_096;
 const STATISTICS_UNPIVOT_BATCH_TARGET_BYTES: usize =
-    novarocks_connector_api::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
+    novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct WriterPartialAggregateCall {
@@ -642,9 +642,8 @@ mod tests {
     use novarocks_functions::{
         AggregateOverloadMetadata, EngineFunctionCatalog, FunctionVisibility,
     };
-    use novarocks_connector_api::connector::{
-        StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-    };
+    use novarocks_connector_types::{StatisticsScanColumn};
+    use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 
     fn binary_catalog() -> EngineFunctionCatalog {
         let overload = AggregateOverloadMetadata::try_new(
@@ -807,7 +806,7 @@ mod tests {
         assert_eq!(plan.final_plan().unpivot().unwrap().mappings().len(), 2);
         assert_eq!(
             plan.final_plan().unpivot().unwrap().max_output_bytes(),
-            novarocks_connector_api::connector::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
+            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
         );
         let unknown = plan
             .partial_for(target(2))

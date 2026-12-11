@@ -178,3 +178,12 @@ mod instance_name_tests;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
+
+mod catalog_mutation_facts;
+pub use catalog_mutation_facts::*;
+
+mod view_metadata_facts;
+pub use view_metadata_facts::*;
+
+mod statistics_facts;
+pub use statistics_facts::*;

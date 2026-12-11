@@ -18,7 +18,8 @@
 //! Typed catalog listings fenced by one statement-selected generation.
 use super::MetadataNames;
 use novarocks_query::system_tables::SystemTableError;
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorListNamespacesRequest, ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution, ConnectorViewIdentity, ConnectorViewRequest, DiscoveredRelation, DiscoveryProjection, DiscoveryRelationKind, DiscoveryViewDomainUnavailable, ProviderMetadataCpuPort};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorListNamespacesRequest, ConnectorListTablesRequest, ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution, ConnectorViewRequest, DiscoveredRelation, DiscoveryProjection, DiscoveryRelationKind, DiscoveryViewDomainUnavailable, ProviderMetadataCpuPort};
+use novarocks_connector_types::ConnectorViewIdentity;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_workload_control::ResultWindowAlias;
 use std::sync::Arc;

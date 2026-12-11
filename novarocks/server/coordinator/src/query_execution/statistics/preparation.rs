@@ -321,7 +321,8 @@ impl StatisticsPlanCpuInput {
         access: FinalPlanRuntimeAccess<FrozenProviderRead>,
     ) -> Self {
         use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
-        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
+        use novarocks_connector_types::{StatisticsScanColumn};
+        use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
                 ConnectorInstanceId::parse("catalog.analytics").unwrap(),
@@ -638,7 +639,8 @@ mod tests {
         use arrow::datatypes::DataType;
         use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
         use novarocks_connector_api::connector::StatisticsArtifactIdentity;
-        use novarocks_connector_api::connector::{StatisticsRequiredAggregation, StatisticsScanColumn};
+        use novarocks_connector_types::{StatisticsScanColumn};
+        use novarocks_connector_api::connector::{StatisticsRequiredAggregation};
         let instance = ConnectorInstanceId::parse(catalog).unwrap();
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(

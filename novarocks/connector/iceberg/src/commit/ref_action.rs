@@ -75,7 +75,8 @@ pub fn lower_ref_action(
     catalog: &str,
 ) -> Result<RefActionPlan, novarocks_connector_types::ConnectorError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_connector_api::connector::{ConnectorRefAction, ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
+    use novarocks_connector_api::connector::ConnectorRefAction;
+    use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
 
     fn assert_kind(
         metadata: &crate::iceberg::spec::TableMetadata,

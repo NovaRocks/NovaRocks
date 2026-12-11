@@ -27,10 +27,8 @@ use crate::view::{
     ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
 use crate::view_service::QueryViewService;
-use novarocks_connector_api::connector::{
-    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorObjectKind,
-    ConnectorRequestContext, ConnectorStopOwner, ConnectorStorageTableIdentifier,
-};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_types::{ConnectorObjectKind, ConnectorStorageTableIdentifier};
 use novarocks_sql_parser::ast::{Query, SetExpr, ShowCreateKind, TrinoStatement};
 
 #[derive(Default)]
@@ -104,13 +102,13 @@ impl ViewEngine for FakeViewEngine {
         &self,
         target: &ViewTarget,
         _context: &ConnectorRequestContext,
-        policy: novarocks_connector_api::connector::DropPolicy,
+        policy: novarocks_connector_types::DropPolicy,
     ) -> Result<(), crate::api::CommandError> {
         if let Some(error) = &self.mutation_error {
             return Err(error.clone());
         }
         if self.views.lock().unwrap().remove(target).is_some()
-            || policy == novarocks_connector_api::connector::DropPolicy::NoOpIfMissing
+            || policy == novarocks_connector_types::DropPolicy::NoOpIfMissing
         {
             Ok(())
         } else {

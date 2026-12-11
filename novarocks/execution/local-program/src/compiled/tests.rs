@@ -16,6 +16,7 @@
 // under the License.
 
 //! Final-owner correspondence tests, not complete compiler/distributed acceptance.
+use novarocks_connector_api::{ConnectorWriteRecipeCompiler};
 use super::*;
 use crate::SlotId;
 use crate::*;

@@ -117,7 +117,7 @@ pub(crate) fn statistics_publication_owned_bytes(
         .and_then(|n| n.checked_mul(6))
         .and_then(|n| n.checked_add(body))
         .and_then(|n| {
-            n.checked_add(2 * novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
+            n.checked_add(2 * novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
         })
         .ok_or_else(overflow)?;
     std::num::NonZeroU64::new(u64::try_from(peak).map_err(|_| overflow())?).ok_or_else(overflow)

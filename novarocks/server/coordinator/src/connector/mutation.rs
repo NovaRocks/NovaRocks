@@ -584,7 +584,8 @@ mod tests {
 
     use bytes::Bytes;
     use novarocks_query::api::StatementExternalEffectDisposition;
-    use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, CreatePolicy, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+    use novarocks_connector_api::connector::{ConnectorCatalogMutation, ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest, ConnectorCatalogMutationResolver, ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+    use novarocks_connector_types::CreatePolicy;
     use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
 
     use super::*;
@@ -955,7 +956,7 @@ mod tests {
     #[tokio::test]
     async fn namespace_drop_reconciles_once_only_after_validated_unknown() {
         use novarocks_connector_types::ConnectorNamespaceIdentity;
-        use novarocks_connector_api::connector::DropPolicy;
+        use novarocks_connector_types::DropPolicy;
         use std::sync::atomic::Ordering;
         for mode in [
             NamespaceReconciliation::DefiniteRejection,
@@ -1128,7 +1129,7 @@ mod tests {
     #[test]
     fn classified_object_failure_retains_the_mutation_and_connector_source() {
         use novarocks_connector_types::ConnectorErrorKind;
-        use novarocks_connector_api::connector::ConnectorObjectKind;
+        use novarocks_connector_types::ConnectorObjectKind;
         use std::error::Error;
 
         let source = ConnectorError::new(ConnectorErrorKind::InvalidRequest, "original source");

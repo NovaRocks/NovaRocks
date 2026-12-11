@@ -23,6 +23,7 @@ use novarocks_config_declaration::{
     ValueSyntax,
 };
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorNamespaceIdentity, ConnectorProviderBinding, ConnectorProviderId, ConnectorReadSelector, ConnectorScanHandle, ConnectorScanSelection, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectSelector, ProviderBindingEpoch};
 use std::sync::Arc;
 pub const PAIMON_CATALOG_TYPE_KEY: &str = "paimon.catalog.type";
 pub const PAIMON_WAREHOUSE_KEY: &str = "warehouse";

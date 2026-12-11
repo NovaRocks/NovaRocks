@@ -20,12 +20,8 @@
 use super::*;
 use crate::catalog::CatalogNamespaceName;
 use crate::rest_protocol::http::RequestContext;
-use novarocks_connector_api::connector::{
-    ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
-    ConnectorIcebergViewVersion, ConnectorListingCollector, ConnectorRequestContext,
-    ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage,
-    ConnectorViewPageRequest,
-};
+use novarocks_connector_types::{ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage};
+use novarocks_connector_api::connector::{ConnectorListingCollector, ConnectorRequestContext, ConnectorViewPageRequest};
 
 pub(super) async fn capabilities(
     provider: &IcebergMetadata,
@@ -126,7 +122,7 @@ pub(super) fn preview(
     definition: &ConnectorViewDefinition,
     storage_table: &ConnectorStorageTableIdentifier,
     context: &ConnectorRequestContext,
-) -> Result<Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>, ConnectorError> {
+) -> Result<Arc<[novarocks_connector_types::ConnectorViewColumn]>, ConnectorError> {
     let (definition, _) = prepare_definition(definition, None, &[], context)?;
     crate::catalog::view_request::owned_storage_table(storage_table).map_err(|error| {
         ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.message())
@@ -137,7 +133,7 @@ pub(super) fn preview(
 pub(in crate::catalog_control) fn declaration_columns(
     schema: &crate::iceberg::spec::Schema,
     context: &ConnectorRequestContext,
-) -> Result<Arc<[novarocks_connector_api::connector::ConnectorViewColumn]>, ConnectorError> {
+) -> Result<Arc<[novarocks_connector_types::ConnectorViewColumn]>, ConnectorError> {
     crate::metadata::with_pure_schema_creation(context, |creation| {
         declaration_projection::columns(schema, creation)
             .map(Into::into)

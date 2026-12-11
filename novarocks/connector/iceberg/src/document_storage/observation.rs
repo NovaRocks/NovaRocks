@@ -16,7 +16,8 @@
 // under the License.
 
 use bytes::Bytes;
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest, ConnectorDocumentStorageObservation, KeyedDocumentDefinition, KeyedDocumentDefinitionRequest, KeyedDocumentObservationRequest, KeyedDocumentReadError};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::{ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest, ConnectorDocumentStorageObservation, KeyedDocumentDefinition, KeyedDocumentDefinitionRequest, KeyedDocumentObservationRequest, KeyedDocumentReadError};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ProviderBindingEpoch};
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

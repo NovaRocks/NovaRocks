@@ -28,7 +28,8 @@ use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersion
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken};
-use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
+use novarocks_connector_types::{StatisticsScanColumn};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
     RootDistributionRequirement, SessionOptimizerSettings, SqlAnalyzeRequest, SqlCompileControl,

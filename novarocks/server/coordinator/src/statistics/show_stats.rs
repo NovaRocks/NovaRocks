@@ -28,9 +28,7 @@ use novarocks_query::{
     api::{LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, ResultField},
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_connector_api::connector::{
-    StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
-};
+use novarocks_connector_types::{StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary};
 use std::{alloc::Layout, fmt::Write, sync::Arc};
 
 #[derive(Debug, PartialEq)]

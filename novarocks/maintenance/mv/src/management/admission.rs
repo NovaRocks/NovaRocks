@@ -21,7 +21,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 
 use novarocks_connector_types::{CatalogHandle, ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId};
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorDocumentManagementOperation};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::ConnectorDocumentManagementOperation;
 
 use crate::activity::{
     CanonicalMvTarget, MvActivityAdmissionError, MvActivityGate, MvActivityGateError,

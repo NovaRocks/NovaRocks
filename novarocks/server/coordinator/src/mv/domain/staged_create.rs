@@ -117,7 +117,7 @@ async fn install_current_projection_async_in(
     published: Option<PublishedOutput>,
     convergence: MvConvergence,
     context: ConnectorRequestContext,
-    public: Option<&novarocks_connector_api::connector::ConnectorCurrentView>,
+    public: Option<&novarocks_connector_types::ConnectorCurrentView>,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
     let CurrentProjectionServices {
         entrance,
@@ -152,7 +152,7 @@ pub(crate) async fn install_created_current_projection_async_in(
     context: ConnectorRequestContext,
     metadata_cpu: &CurrentProjectionMetadataCpu,
     registration: &CurrentProjectionCapture,
-    public: Option<&novarocks_connector_api::connector::ConnectorCurrentView>,
+    public: Option<&novarocks_connector_types::ConnectorCurrentView>,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
     install_current_projection_async_in(
         CurrentProjectionServices {
@@ -183,7 +183,7 @@ pub(crate) async fn install_admitted_current_projection_async_in(
     context: ConnectorRequestContext,
     metadata_cpu: &CurrentProjectionMetadataCpu,
     registration: &CurrentProjectionCapture,
-    public: Option<&novarocks_connector_api::connector::ConnectorCurrentView>,
+    public: Option<&novarocks_connector_types::ConnectorCurrentView>,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
     install_current_projection_async_in(
         CurrentProjectionServices {
@@ -211,7 +211,7 @@ pub(crate) async fn install_published_current_projection_async_in(
     operation_id: uuid::Uuid,
     published: Option<PublishedOutput>,
     context: ConnectorRequestContext,
-    public: &novarocks_connector_api::connector::ConnectorCurrentView,
+    public: &novarocks_connector_types::ConnectorCurrentView,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
     install_current_projection_async_in(
         services,
@@ -241,7 +241,7 @@ pub(crate) async fn install_marked_current_projection_async_in(
     expected: Arc<novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection>,
     marker: CommittedMvMarker,
     context: ConnectorRequestContext,
-    public: &novarocks_connector_api::connector::ConnectorCurrentView,
+    public: &novarocks_connector_types::ConnectorCurrentView,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
     install_current_projection_async_in(
         services,
@@ -327,7 +327,7 @@ fn validate_current_capture_target(
 fn current_for_captured_view(
     lease: &ConnectorControlPlanningPin,
     binding: &novarocks_connector_api::connector::ConnectorTableObjectBinding,
-    public: &novarocks_connector_api::connector::ConnectorCurrentView,
+    public: &novarocks_connector_types::ConnectorCurrentView,
     context: ConnectorRequestContext,
 ) -> Result<
     Option<novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments>,
@@ -423,7 +423,7 @@ impl CurrentProjectionCapture {
 }
 
 struct OriginalManagedTargetCurrentSource<'a> {
-    public: Option<&'a novarocks_connector_api::connector::ConnectorCurrentView>,
+    public: Option<&'a novarocks_connector_types::ConnectorCurrentView>,
     entrance: &'a ManagementEntrance,
     connector_control: &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
     published: Option<PublishedOutput>,
@@ -613,7 +613,7 @@ impl AdmittedMvPublication {
     pub(crate) async fn recheck_current_dependencies_async(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
-        public: &novarocks_connector_api::connector::ConnectorCurrentView,
+        public: &novarocks_connector_types::ConnectorCurrentView,
         context: &ConnectorRequestContext,
         metadata_cpu: &CurrentProjectionMetadataCpu,
         registration: &CurrentProjectionCapture,
@@ -1080,7 +1080,7 @@ impl AdmittedMvDataPublication {
     pub(crate) async fn recheck_current_dependencies_async(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
-        public: &novarocks_connector_api::connector::ConnectorCurrentView,
+        public: &novarocks_connector_types::ConnectorCurrentView,
         context: &ConnectorRequestContext,
         metadata_cpu: &CurrentProjectionMetadataCpu,
         registration: &CurrentProjectionCapture,

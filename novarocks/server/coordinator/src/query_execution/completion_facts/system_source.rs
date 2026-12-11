@@ -26,7 +26,7 @@ use crate::catalog_application::query_catalog::relation::{
     NamedViewStorage, observe_public_view, observe_public_view_storage,
 };
 use crate::mv::domain::iceberg_guard::inventory::PublicMvViewCursor;
-use novarocks_connector_api::connector::{ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity};
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity};
 
 use crate::mv::domain::{
     freshness::{
@@ -1143,10 +1143,10 @@ impl CoordinatorSystemTableFacts {
 fn validate_current_mv_storage_properties(
     provider: &dyn novarocks_connector_api::connector::ConnectorMetadata,
     original: &novarocks_connector_api::connector::ConnectorTableMetadata,
-    definition: &novarocks_connector_api::connector::ConnectorViewDefinition,
+    definition: &novarocks_connector_types::ConnectorViewDefinition,
     context: &ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
-    use novarocks_connector_api::connector::ConnectorColumnDefinition;
+    use novarocks_connector_types::ConnectorColumnDefinition;
     let mut columns = Vec::with_capacity(definition.columns.len());
     let mut types = Vec::with_capacity(definition.columns.len());
     let error = |message: String| ConnectorError::new(ConnectorErrorKind::Unsupported, message);

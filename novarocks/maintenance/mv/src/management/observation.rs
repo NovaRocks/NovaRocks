@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use novarocks_connector_api::connector::ConnectorCommittedVersion;
+use novarocks_connector_types::ConnectorCommittedVersion;
 
 use super::{
     CreateIntent, DeploymentOwner, EffectIdentity, ManagedMvTarget, ManagementOwnershipError,

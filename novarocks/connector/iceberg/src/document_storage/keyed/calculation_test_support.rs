@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_connector_types::ConnectorCommittedVersion;
 use super::{
     envelope::encode_version,
     keys::{record_key, version_key},
@@ -27,6 +28,7 @@ use crate::iceberg::spec::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorProviderBinding, ConnectorTableIdentity, ConnectorTableObjectId};
 use std::collections::HashMap;
 
 pub(super) fn document(

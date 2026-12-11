@@ -295,7 +295,7 @@ impl NameLifecycle {
 /// modifying operation owns them. No record survives the original operation.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum PublicMvMutationKey {
-    Name(novarocks_connector_api::connector::ConnectorViewIdentity),
+    Name(novarocks_connector_types::ConnectorViewIdentity),
     View {
         catalog: CatalogHandle,
         uuid: [u8; 16],
@@ -365,7 +365,7 @@ impl Drop for PublicMvMutationObligation {
 #[tokio::test]
 async fn overlapping_public_name_turns_wait_and_a_cancelled_wait_does_not_own_the_name() {
     use novarocks_connector_types::ConnectorInstanceId;
-    use novarocks_connector_api::connector::ConnectorViewIdentity;
+    use novarocks_connector_types::ConnectorViewIdentity;
     use std::future::pending;
 
     let owner = Arc::new(PublicMvMutations::default());

@@ -66,7 +66,9 @@ use novarocks_connector_api::connector::write_stack::{
 use novarocks_connector_api::connector::write_stack::{RootRowKind, RootWriteResultMembershipValidator, RootWriteResultRowShape, WriteRowCountAccumulator, WriteStatisticsArtifact, row_count_from_wire, target_ordinal_from_wire, validate_artifact_draft_nested_values};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, StatisticsArtifactDraft, StatisticsArtifactIdentity};
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_connector_types::{MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity};
 
 /// Source-preserving rejection from the original write decoder.
 #[derive(Debug)]

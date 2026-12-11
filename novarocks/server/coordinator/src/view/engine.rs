@@ -35,7 +35,8 @@ use novarocks_query::view::{
 };
 #[cfg(test)]
 use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewService, ViewStatementResult};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorRequestContext, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewRequest, CreateOrReplacePolicy, DropPolicy};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorRequestContext, ConnectorViewRequest};
+use novarocks_connector_types::{ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity, CreateOrReplacePolicy, DropPolicy};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -115,10 +116,10 @@ impl ViewEngine for CoordinatorViewEngine {
         request: CreateExternalViewRequest,
         context: &ConnectorRequestContext,
     ) -> Result<(), novarocks_query::api::CommandError> {
-        let columns: Arc<[novarocks_connector_api::connector::ConnectorViewColumn]> = request
+        let columns: Arc<[novarocks_connector_types::ConnectorViewColumn]> = request
             .columns
             .into_iter()
-            .map(|column| novarocks_connector_api::connector::ConnectorViewColumn {
+            .map(|column| novarocks_connector_types::ConnectorViewColumn {
                 name: column.name,
                 value_type: column.value_type,
             })
@@ -301,7 +302,7 @@ impl ViewEngine for CoordinatorViewEngine {
 
 fn resolved_external_view(
     target: &ViewTarget,
-    view: novarocks_connector_api::connector::ConnectorViewMetadataValue,
+    view: novarocks_connector_types::ConnectorViewMetadataValue,
 ) -> Result<ResolvedExternalView, String> {
     let default_catalog = view
         .definition

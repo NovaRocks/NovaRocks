@@ -54,7 +54,9 @@ use novarocks_connector_api::connector::write_stack::session::{
 use novarocks_connector_api::connector::write_stack::{ConnectorCommitFragment, ConnectorManagedPublicationShape, ConnectorWriteAbortProduction, ConnectorWriteFinishPublication, ConnectorWriteNeededReady, ConnectorWriteProductionProof, ConnectorWritePublicationCompletion, ConnectorWriteQueryIdentity, WriteStatisticsContract};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest, ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome, StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn};
+use novarocks_connector_api::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest, ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome};
+use novarocks_connector_types::{StatisticsScanColumn};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -3442,7 +3444,7 @@ pub fn write_control_io_geometry()
     .ok_or_else(|| internal("write source geometry is empty"))?;
     // The payload identity strings and their one JSON output buffer can coexist.
     // The existing SPI carrier limit bounds this encoding estimate; it adds no quota.
-    let initial = novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+    let initial = novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
         .checked_mul(2)
         .and_then(|bytes| bytes.checked_add(std::mem::size_of::<IcebergWriteSessionEvidenceV5>()))
         .ok_or_else(|| internal("write initial evidence geometry overflow"))?;

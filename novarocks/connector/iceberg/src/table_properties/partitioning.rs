@@ -18,7 +18,8 @@
 //! The provider's partition-field string grammar, without schema binding.
 
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorPartitionTransform};
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorPartitionTransform;
 use std::sync::Arc;
 
 /// Parse an already evaluated ARRAY<VARCHAR>, retaining input order.

@@ -21,7 +21,8 @@
 use super::*;
 use crate::fixtures::recipe::ReadCloseGate;
 use crate::statistics::attempt_executor::publication_fixture::OriginalStatisticsPublication;
-use novarocks_connector_api::connector::{AsyncStatisticsCollectionSession, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization, StatisticsArtifactDraft, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsPublicationClose, StatisticsPublicationReady, StatisticsReceipt, StatisticsSessionFuture};
+use novarocks_connector_api::connector::{AsyncStatisticsCollectionSession, ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization, StatisticsArtifactDraft, StatisticsPublicationClose, StatisticsPublicationReady, StatisticsSessionFuture};
+use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt};
 use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderId, ProviderBindingEpoch};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

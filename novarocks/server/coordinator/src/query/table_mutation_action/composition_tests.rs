@@ -46,6 +46,7 @@ use novarocks_query::{
     session_error::QueryServiceErrorKind,
 };
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorError, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue};
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl};
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, ResultWindowAlias, WorkClass, WorkOwner, WorkRequest,

@@ -29,7 +29,7 @@ use novarocks_scalar_types::{
     ValueLayout, ValueLogicalType, ValueTypeRef,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_api::connector::{ConnectorViewColumn, ConnectorViewDefinition};
+use novarocks_connector_types::{ConnectorViewColumn, ConnectorViewDefinition};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use std::sync::Arc;
 

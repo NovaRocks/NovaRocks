@@ -29,7 +29,8 @@ use novarocks_query::system_tables::SystemTableError;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias};
 
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId};
-use novarocks_connector_api::connector::{ConnectorObjectKind, ConnectorOperationControl, ConnectorRequestContext, KeyedDocumentReadError, is_aggregate_state_table_name, is_mv_storage_table_name};
+use novarocks_connector_types::ConnectorObjectKind;
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, KeyedDocumentReadError, is_aggregate_state_table_name, is_mv_storage_table_name};
 
 struct Obs {
     identity: ConnectorTableIdentity,

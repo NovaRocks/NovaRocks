@@ -147,7 +147,8 @@ mod tests {
     use bytes::Bytes;
     use novarocks_mv::persistence::codec::PhysicalFieldLogicalIdentity;
     use novarocks_mv::product::MvTarget;
-    use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorRequestContext, MvObservedSourceField, MvSchemaValidationObservation as SpiObservation, MvSourceFormatVersion};
+    use novarocks_connector_types::ConnectorCommittedVersion;
+    use novarocks_connector_api::connector::{ConnectorRequestContext, MvObservedSourceField, MvSchemaValidationObservation as SpiObservation, MvSourceFormatVersion};
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
     use std::collections::BTreeSet;
     use std::sync::Arc;

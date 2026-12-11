@@ -1563,7 +1563,8 @@ mod publication_migration_tests {
     use novarocks_mv::publication::{
         MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
     };
-    use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
+    use novarocks_connector_types::ConnectorCommittedVersion;
+    use novarocks_connector_api::connector::{ConnectorWriteReceipt, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome};
     use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
     pub(super) fn committed_version(snapshot_id: i64) -> ConnectorCommittedVersion {
         ConnectorCommittedVersion::try_new(

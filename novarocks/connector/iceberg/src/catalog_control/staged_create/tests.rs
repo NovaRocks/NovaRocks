@@ -22,7 +22,7 @@ use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::resources::IcebergMetadataResources;
 use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES};
-use novarocks_connector_api::connector::CreatePolicy;
+use novarocks_connector_types::CreatePolicy;
 
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
@@ -386,7 +386,7 @@ fn document_managed_target_cannot_publish_without_application_documents() {
 fn stateless_mv_output_declaration_preserves_nested_required_fields() {
     use arrow::datatypes::{DataType, Field};
     use novarocks_scalar_types::FunctionValueType;
-    use novarocks_connector_api::connector::{ConnectorDataType, ConnectorStructField};
+    use novarocks_connector_types::{ConnectorDataType, ConnectorStructField};
 
     use crate::catalog_control::type_mapping::{
         schema_fields, schema_fields_with_output_declarations,
@@ -482,7 +482,7 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
     use crate::iceberg::spec::{PrimitiveType, Type};
     use arrow::datatypes::{DataType, Field};
     use novarocks_scalar_types::FunctionValueType;
-    use novarocks_connector_api::connector::ConnectorDataType;
+    use novarocks_connector_types::ConnectorDataType;
 
     let columns = [
         ConnectorColumnDefinition {
@@ -536,7 +536,7 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
 #[test]
 fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_connector_api::connector::{ConnectorDataType, ConnectorStructField};
+    use novarocks_connector_types::{ConnectorDataType, ConnectorStructField};
     let server = TestServer::start(Script::new());
     let (executor, adapter) = stage_http_adapter(&server);
     let mut data_type = ConnectorDataType::Int;
@@ -576,7 +576,7 @@ fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
 #[test]
 fn variant_and_json_columns_and_shredding_properties_refuse_ctas_before_any_request() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use novarocks_connector_api::connector::{ConnectorDataType, ConnectorStructField};
+    use novarocks_connector_types::{ConnectorDataType, ConnectorStructField};
 
     let server = TestServer::start(Script::new());
     let executor = tokio::runtime::Runtime::new().expect("runtime");
@@ -737,7 +737,7 @@ pub(super) fn stage_http_request(
             },
             vec![ConnectorColumnDefinition {
                 name: Arc::from("id"),
-                data_type: novarocks_connector_api::connector::ConnectorDataType::BigInt,
+                data_type: novarocks_connector_types::ConnectorDataType::BigInt,
                 nullable: false,
                 default: None,
             }],
@@ -1313,7 +1313,8 @@ fn ordinary_typed_ctas_preserves_pre_source_and_bound_schema_failures() {
 fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partition() {
     use crate::rest_protocol::test_server::{Script, TestServer};
     use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, DdlPropertyValue, InvalidTableProperty};
-    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDataType, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding};
+    use novarocks_connector_api::connector::{ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding};
+    use novarocks_connector_types::ConnectorDataType;
 
     let server = TestServer::start(Script::new());
     let (executor, adapter) = stage_http_adapter(&server);

@@ -23,7 +23,8 @@ use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementOperation,
     ConnectorDocumentPublicationSlotUpdate,
 };
-use novarocks_connector_api::connector::{ConnectorCommittedPartitioning, ConnectorCommittedVersion, ConnectorManagedPartitionSpecReplacement, ConnectorWriteReceipt};
+use novarocks_connector_api::connector::{ConnectorCommittedPartitioning, ConnectorManagedPartitionSpecReplacement, ConnectorWriteReceipt};
+use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
 
 /// The application publication technique selected before provider execution.

@@ -201,7 +201,7 @@ impl TableNominalDocument {
     }
     pub(crate) fn from_columns(
         schema: &Schema,
-        columns: &[novarocks_connector_api::connector::ConnectorColumnDefinition],
+        columns: &[novarocks_connector_types::ConnectorColumnDefinition],
     ) -> Result<Self, ConnectorError> {
         let nominals = from_columns(schema, columns)?;
         let integers = schema
@@ -211,7 +211,7 @@ impl TableNominalDocument {
             .zip(columns)
             .filter_map(|(field, column)| {
                 use crate::scalar_integer_domain::ScalarIntegerDomain as I;
-                use novarocks_connector_api::connector::ConnectorDataType as D;
+                use novarocks_connector_types::ConnectorDataType as D;
                 match column.data_type {
                     D::TinyInt => Some((field.id, I::Int8)),
                     D::SmallInt => Some((field.id, I::Int16)),
@@ -606,7 +606,7 @@ pub(crate) fn encode_views(
 /// come from the exact schema being published, including every anonymous role.
 pub(crate) fn from_columns(
     schema: &Schema,
-    columns: &[novarocks_connector_api::connector::ConnectorColumnDefinition],
+    columns: &[novarocks_connector_types::ConnectorColumnDefinition],
 ) -> Result<NominalSourceDeclarations, ConnectorError> {
     if schema.as_struct().fields().len() != columns.len() {
         return Err(corrupt("Iceberg nominal definition field count differs"));
@@ -622,11 +622,11 @@ pub(crate) fn from_columns(
 }
 pub(crate) fn append_definition(
     field: &crate::iceberg::spec::NestedField,
-    definition: &novarocks_connector_api::connector::ConnectorDataType,
+    definition: &novarocks_connector_types::ConnectorDataType,
     declarations: &mut NominalSourceDeclarations,
     depth: usize,
 ) -> Result<(), ConnectorError> {
-    use novarocks_connector_api::connector::ConnectorDataType as D;
+    use novarocks_connector_types::ConnectorDataType as D;
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,

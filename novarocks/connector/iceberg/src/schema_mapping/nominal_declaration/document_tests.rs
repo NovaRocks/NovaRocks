@@ -20,7 +20,7 @@ use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, SortOrder, TableMetadataBuilder,
 };
 use crate::scalar_integer_domain::ScalarIntegerDomain;
-use novarocks_connector_api::connector::{ConnectorColumnPath, ConnectorSchemaChange};
+use novarocks_connector_types::{ConnectorColumnPath, ConnectorSchemaChange};
 use std::sync::Arc;
 
 fn metadata() -> TableMetadata {
@@ -307,7 +307,7 @@ fn planning_semantic_kind_follows_external_rename_by_source_id() {
 
 #[test]
 fn declared_smallint_modify_refuses_other_domains_before_publication() {
-    use novarocks_connector_api::connector::ConnectorDataType as D;
+    use novarocks_connector_types::ConnectorDataType as D;
     let metadata = metadata();
     let change = |data_type| ConnectorSchemaChange::ModifyColumn {
         path: ConnectorColumnPath {

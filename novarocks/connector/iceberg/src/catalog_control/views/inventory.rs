@@ -21,7 +21,8 @@ use super::{IcebergMetadata, ensure_request};
 use crate::iceberg::NamespaceIdent;
 use crate::rest_protocol::http::RequestContext;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity};
-use novarocks_connector_api::connector::{ConnectorIcebergViewVersion, ConnectorListingPageSize, ConnectorMvInventoryTablePage, ConnectorMvInventoryTablePageRequest, ConnectorMvStorageReferenceRequest, ConnectorMvStorageReferenceSearch, ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorIcebergViewVersion, ConnectorMvInventoryTablePage, ConnectorMvStorageReferenceSearch};
+use novarocks_connector_api::connector::{ConnectorListingPageSize, ConnectorMvInventoryTablePageRequest, ConnectorMvStorageReferenceRequest, ConnectorOperationControl, ConnectorRequestContext};
 
 struct Continuation {
     current: Option<String>,

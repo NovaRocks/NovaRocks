@@ -22,7 +22,7 @@
 use crate::iceberg::spec::{FormatVersion, TableMetadata};
 use crate::iceberg::table::Table;
 use arrow::datatypes::SchemaRef as ArrowSchemaRef;
-use novarocks_connector_api::connector::{ConnectorColumnDefinition, ConnectorDataType};
+use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 /// A data-file writer cannot encode these logical types, regardless of their

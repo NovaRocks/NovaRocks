@@ -19,12 +19,9 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
-    StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest, StatisticsMetricSource,
-    StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
-    read_stack::ConnectorReadSourcePreparationRequest,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata};
+use novarocks_connector_types::{StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature};
+use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
 use novarocks_sql::{
     binding::SqlTableBindingId,
     compiler::{

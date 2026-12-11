@@ -25,7 +25,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_types::{CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectSelector, LakePublicationId};
-use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorRequestContext, ConnectorTableObjectCaptureRequest, ConnectorTableResolution, StatisticsDataVersion};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlRegistry, ConnectorRequestContext, ConnectorTableObjectCaptureRequest, ConnectorTableResolution};
+use novarocks_connector_types::StatisticsDataVersion;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

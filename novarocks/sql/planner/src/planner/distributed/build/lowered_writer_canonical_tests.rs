@@ -38,9 +38,8 @@ use novarocks_iceberg_functions::{
 };
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode};
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
-use novarocks_connector_api::connector::{
-    StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
-};
+use novarocks_connector_types::{StatisticsScanColumn};
+use novarocks_connector_api::connector::{StatisticsArtifactIdentity, StatisticsRequiredAggregation};
 use std::sync::Mutex;
 
 #[derive(Default)]

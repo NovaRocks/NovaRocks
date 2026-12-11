@@ -22,7 +22,8 @@ use crate::persistence::identity::DocumentRevision;
 use crate::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use apache_avro::{from_avro_datum, from_value, to_avro_datum, to_value};
 use bytes::Bytes;
-use novarocks_connector_api::connector::{ConnectorCommittedVersion, ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_api::connector::{ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState};
 use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId};
 use novarocks_state_store::{Key, Value};
 use serde::Serialize;
@@ -164,9 +165,8 @@ impl PublicMvViewAvro {
         self,
         catalog: novarocks_connector_types::ConnectorInstanceId,
     ) -> Result<crate::persistence::keyed_documents::MvPublicViewObservation, String> {
-        use novarocks_connector_api::connector::{
-            ConnectorIcebergViewVersion, ConnectorViewIdentity, DocumentIdentity,
-        };
+        use novarocks_connector_types::{ConnectorIcebergViewVersion, ConnectorViewIdentity};
+        use novarocks_connector_api::connector::DocumentIdentity;
         if self.namespace.is_empty() || self.view.is_empty() {
             return Err("MV Accelerator public view identity must be qualified".into());
         }

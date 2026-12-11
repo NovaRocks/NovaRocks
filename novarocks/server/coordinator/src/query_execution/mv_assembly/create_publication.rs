@@ -32,7 +32,8 @@ use novarocks_connector_api::connector::document_storage::{
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteNeededReady, ConnectorWriteSessionFlavor,
 };
-use novarocks_connector_api::connector::{ConnectorColumnDefinition, ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationFinalization};
+use novarocks_connector_types::ConnectorColumnDefinition;
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationFinalization};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, DdlPropertyValue};
 use std::{
     collections::BTreeMap,

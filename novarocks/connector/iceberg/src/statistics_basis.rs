@@ -28,7 +28,7 @@
 //! neither is a lineage this cannot fully classify. Guessing would let a stale
 //! NDV be presented as describing rows it never saw.
 
-use novarocks_connector_api::connector::StatisticsBasisRelation;
+use novarocks_connector_types::StatisticsBasisRelation;
 
 use crate::iceberg::spec::TableMetadata;
 use crate::snapshot_history::{SnapshotDataEffect, SnapshotHistory};

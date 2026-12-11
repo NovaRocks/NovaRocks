@@ -55,7 +55,8 @@ use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementOperation, ConnectorDocumentStorage, KeyedCreateIntent,
 };
 use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector, LakePublicationId};
-use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorControlPlanningPin, ConnectorMaterializedViewMutation, ConnectorMutationFailure, ConnectorMvTablePurgeCondition, ConnectorObservedSlot, ConnectorRequestContext, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest, ConnectorStagedCreateNeededCommitted, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload, ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle, ConnectorTableObjectCaptureRequest, ConnectorTableResolution, ConnectorViewRequest, CreatePolicy, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome, MV_RESULT_DOCUMENT_OWNER};
+use novarocks_connector_api::connector::{ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorControlPlanningPin, ConnectorMaterializedViewMutation, ConnectorMutationFailure, ConnectorMvTablePurgeCondition, ConnectorObservedSlot, ConnectorRequestContext, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest, ConnectorStagedCreateNeededCommitted, ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload, ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle, ConnectorTableObjectCaptureRequest, ConnectorTableResolution, ConnectorViewRequest, ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome, MV_RESULT_DOCUMENT_OWNER};
+use novarocks_connector_types::CreatePolicy;
 use novarocks_state_store::StateStoreExecutionRequests;
 use std::{
     future::{Future, poll_fn},
@@ -192,7 +193,7 @@ struct Body {
     documents: Option<MvCreateDocuments>,
     publication: Option<ConnectorStagedCreatePublication>,
     publication_result: Option<Result<ConnectorStagedCreatePublishOutcome, ConnectorError>>,
-    committed_public_view: Option<novarocks_connector_api::connector::ConnectorCurrentView>,
+    committed_public_view: Option<novarocks_connector_types::ConnectorCurrentView>,
     abort_result: Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>,
     terminal: Option<Result<(), CreatePhaseFailure>>,
     project: Option<ProjectInput>,
@@ -1475,7 +1476,7 @@ impl Body {
     async fn compensate_created_view(
         &mut self,
         state: &State,
-        unexpected: &novarocks_connector_api::connector::ConnectorCurrentView,
+        unexpected: &novarocks_connector_types::ConnectorCurrentView,
     ) -> bool {
         let context = self.create_compensation_context(state);
         let operation = ConnectorCatalogMutationOperation::MaterializedView(
@@ -2054,6 +2055,7 @@ mod original_stage_tests {
     use bytes::Bytes;
     use novarocks_mv::management::{DeploymentOwner, MvManagementPhase, ProcessIncarnation};
     use novarocks_connector_api::connector::*;
+    use novarocks_connector_types::{CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorReadSelector, ConnectorTablePlanningFacts, ProviderBindingEpoch};
     use novarocks_sql::column_value_type::ColumnValueType;
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,
@@ -2453,7 +2455,7 @@ mod original_stage_tests {
         use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
         use crate::mv::domain::refresh::target::IcebergMvTarget;
         use crate::query_execution::mv_assembly::create_publication::CreateStorageDeclarations;
-        use novarocks_connector_api::connector::ConnectorDataType;
+        use novarocks_connector_types::ConnectorDataType;
         use novarocks_connector_types::DdlPropertyValue;
 
         let stop = ConnectorStopOwner::new();

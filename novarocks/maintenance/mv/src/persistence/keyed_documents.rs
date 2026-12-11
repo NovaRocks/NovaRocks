@@ -24,6 +24,7 @@ use super::{
 use crate::management::{DeploymentOwner, ManagedMvTarget, ProcessIncarnation};
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectId, LakePublicationDisposition, LakePublicationFamily, LakePublicationId, LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal, ProviderBindingEpoch};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MV_DOCUMENT_OWNER: &str = "novarocks.mv";

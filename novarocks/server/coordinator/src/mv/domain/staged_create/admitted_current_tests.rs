@@ -32,6 +32,7 @@ use novarocks_mv::readiness::{
     MvProjectionErrorKind,
 };
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector, ProviderBindingEpoch};
 use std::sync::{Arc, Mutex};
 
 type CurrentResult = Result<
@@ -420,7 +421,7 @@ struct Fixture {
     catalog: CatalogHandle,
     target: MvTarget,
     managed: ManagedMvTarget,
-    public: novarocks_connector_api::connector::ConnectorCurrentView,
+    public: novarocks_connector_types::ConnectorCurrentView,
 }
 
 impl Fixture {

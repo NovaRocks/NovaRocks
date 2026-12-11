@@ -133,7 +133,7 @@ where
 pub(crate) fn load_coordinator_view(
     metadata: &dyn novarocks_connector_api::connector::ConnectorViewMetadata,
     request: novarocks_connector_api::connector::ConnectorViewRequest,
-) -> Result<novarocks_connector_api::connector::ConnectorViewMetadataValue, ConnectorError> {
+) -> Result<novarocks_connector_types::ConnectorViewMetadataValue, ConnectorError> {
     let control = request.context.original_operation_control();
     with_original_control(control, |creation| metadata.load_view(request, creation))
         .map_err(connector_schema_error)
@@ -143,7 +143,7 @@ pub(crate) fn load_coordinator_view(
 pub(crate) async fn load_coordinator_view_async(
     metadata: &dyn novarocks_connector_api::connector::ConnectorViewMetadata,
     request: novarocks_connector_api::connector::ConnectorViewRequest,
-) -> Result<novarocks_connector_api::connector::ConnectorViewMetadataValue, ConnectorError> {
+) -> Result<novarocks_connector_types::ConnectorViewMetadataValue, ConnectorError> {
     let control = request.context.original_operation_control();
     observe_schema_control(&control).map_err(ConnectorError::compile_interruption)?;
     let preparation = metadata.prepare_view(request).await?;

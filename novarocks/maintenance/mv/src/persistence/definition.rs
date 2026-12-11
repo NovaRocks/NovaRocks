@@ -17,7 +17,7 @@
 
 use crate::management::ManagementDependencySet;
 use crate::persistence::identity::DocumentRevision;
-use novarocks_connector_api::connector::ConnectorCommittedVersion;
+use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId};
 
 use novarocks_query::persisted_query_definition::PersistedQueryDefinition;

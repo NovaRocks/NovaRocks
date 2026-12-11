@@ -2058,7 +2058,7 @@ mod recovery_tests {
         let checked = publisher.checked.lock().unwrap().clone().unwrap();
         assert!(
             checked.provider_payload().len()
-                <= novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+                <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
         );
         let payload: RecoveryPayload = serde_json::from_slice(checked.provider_payload()).unwrap();
         payload.validate_facts(&fixture.template).unwrap();
@@ -2121,7 +2121,7 @@ mod recovery_tests {
             );
             assert!(
                 evidence.provider_payload().len()
-                    <= novarocks_connector_api::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+                    <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
             );
             let records = fixture.operation.artifacts().unwrap();
             assert_eq!(records.len(), count + 4);

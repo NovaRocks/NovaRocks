@@ -34,7 +34,8 @@ use crate::statistics::application::{
     StatisticsApplicationError, StatisticsAttemptRequest, StatisticsColumnIntent,
 };
 use novarocks_connector_types::ConnectorMutationOperationId;
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization, ExternalMutationOutcome, StatisticsCollectionStartRequest, StatisticsColumnSelection};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext, ExternalMutationFinalization, ExternalMutationOutcome, StatisticsCollectionStartRequest};
+use novarocks_connector_types::StatisticsColumnSelection;
 
 /// Exact Coordinator composition leaves retained by the original ANALYZE action.
 /// The same capture supplies the binding, data version and schema to collection.
@@ -657,7 +658,7 @@ impl CoordinatorStatisticsAttemptExecutor {
 
     #[cfg(test)]
     fn publication_outcome(
-        outcome: ExternalMutationOutcome<novarocks_connector_api::connector::StatisticsReceipt>,
+        outcome: ExternalMutationOutcome<novarocks_connector_types::StatisticsReceipt>,
     ) -> StatisticsPublicationOutcome {
         Self::publication_outcome_ref(&outcome)
     }
@@ -735,7 +736,7 @@ impl CoordinatorStatisticsAttemptExecutor {
         }
     }
     fn publication_outcome_ref(
-        outcome: &ExternalMutationOutcome<novarocks_connector_api::connector::StatisticsReceipt>,
+        outcome: &ExternalMutationOutcome<novarocks_connector_types::StatisticsReceipt>,
     ) -> StatisticsPublicationOutcome {
         match outcome {
             ExternalMutationOutcome::KnownCommitted {
@@ -983,7 +984,9 @@ pub(super) mod tests {
     use bytes::Bytes;
     use novarocks_failure_types::FailureProjection;
     use novarocks_connector_types::{ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
-    use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsArtifactIdentity, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt, StatisticsSessionFuture};
+    use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsSessionFuture};
+    use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt};
+    use novarocks_connector_api::connector::{StatisticsArtifactIdentity};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]

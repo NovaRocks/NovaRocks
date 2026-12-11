@@ -245,7 +245,7 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
         _catalog: &str,
         _schema: &str,
         _name: &str,
-    ) -> Result<Option<novarocks_connector_api::connector::ConnectorCurrentView>, SystemTableError> {
+    ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, SystemTableError> {
         Ok(None)
     }
     async fn discover_relation(
