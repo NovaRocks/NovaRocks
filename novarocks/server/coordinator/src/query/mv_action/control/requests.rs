@@ -15,18 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The same DROP guard keeps this request choice; no physical owner is replaced.
+//! MV control borrows business or Applied-settlement requests from the same StateStore owner.
 use novarocks_state_store::{
     StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
     StateStoreReadExecution,
 };
 use std::sync::{Arc, OnceLock};
 
-pub(super) struct DropProjectionRequests {
+pub(super) struct ControlProjectionRequests {
     business: Arc<dyn StateStoreExecutionRequests>,
     obligation: OnceLock<Arc<dyn StateStoreExecutionRequests>>,
 }
-impl DropProjectionRequests {
+impl ControlProjectionRequests {
     pub(super) fn new(business: Arc<dyn StateStoreExecutionRequests>) -> Self {
         Self {
             business,
@@ -77,7 +77,7 @@ impl DropProjectionRequests {
         // transaction still derives its own deadline under this fixed cap.
         assert!(
             self.obligation.set(requests).is_ok(),
-            "one original DROP continuation selection"
+            "one original MV control continuation selection"
         );
         Ok(context)
     }
@@ -85,14 +85,14 @@ impl DropProjectionRequests {
         self.obligation.get().unwrap_or(&self.business).as_ref()
     }
 }
-impl StateStoreReadExecution for DropProjectionRequests {
+impl StateStoreReadExecution for ControlProjectionRequests {
     fn read_transaction_context(
         &self,
     ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
         self.current().read_transaction_context()
     }
 }
-impl StateStoreExecutionRequests for DropProjectionRequests {
+impl StateStoreExecutionRequests for ControlProjectionRequests {
     fn write_operation_context(
         &self,
     ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {

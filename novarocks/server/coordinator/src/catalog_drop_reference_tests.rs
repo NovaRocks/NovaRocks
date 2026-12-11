@@ -15,27 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A development catalog DROP observes the MV Accelerator's references before
-//! removing its exact local definition. The observation never writes MV state.
+//! Development catalog removal owns one local generation and one mutation receipt.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 
-use crate::catalog_application::{CatalogRuntimeProjection, MvCatalogReferenceReader};
-use crate::state_store::testing as state_store_fixture;
 use bytes::Bytes;
-use novarocks_catalog::ConnectorControlHost;
 use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationErrorKind, CatalogApplicationPort,
-    CatalogApplicationService, CatalogCreateCommand, CatalogDesiredStateSource,
-    CatalogDesiredStateSourceInput, CatalogDropCommand,
+    CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogApplicationService,
+    CatalogCreateCommand, CatalogDesiredStateSource, CatalogDesiredStateSourceInput,
+    CatalogDropCommand, CatalogMutationReceipt, CatalogRuntimeObservation,
+    CatalogRuntimePublisherSink, ConnectorControlHost,
 };
 use novarocks_mv::dependency::{
     MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
 };
-use novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY;
-use novarocks_mv::state_store_repository::StateStoreMvRepository;
 use novarocks_mv::state_store_repository::key::{dependency_by_upstream_key, target_lookup_key};
 use novarocks_spi::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver, ConnectorError,
@@ -45,13 +39,8 @@ use novarocks_spi::connector::{
     ConnectorScanPlanning, ConnectorSplitPlanningRequest, ConnectorTableHandle,
     ConnectorTableMetadata, ConnectorTableRequest, ProviderBindingEpoch,
 };
-use novarocks_state_store::{
-    AttemptId, AttemptSupervisor, CommitOutcome, Direction, Key, KeyRange, Precondition, RangePage,
-    RangeRequest, ReadTransaction, StateRecord, StateStore, StateStoreError, StateStoreErrorKind,
-    StateStoreLimits, StoreIdentity, Value, WriteAttempt, WriteTransaction,
-};
-use novarocks_state_store_runtime::StateStoreHost;
-use uuid::Uuid;
+use novarocks_state_store::{CommitOutcome, Key, Precondition, StateStore};
+use novarocks_state_store_testkit::testing::InMemoryStateStore;
 
 // ---------------------------------------------------------------------------
 // Minimal connector control fixture
@@ -245,194 +234,6 @@ impl novarocks_spi::connector::ProviderCatalogControlFactory for ReadyCatalogFac
     }
 }
 
-// ---------------------------------------------------------------------------
-// A store whose MV Accelerator prefix cannot be scanned
-// ---------------------------------------------------------------------------
-
-/// Range scans that start inside the MV Accelerator prefix fail; every other
-/// read, and every write, passes straight through.
-///
-/// This is the sharp form of "the Accelerator cannot be consulted", and it is
-/// deliberately narrower than a broken store: the catalog attachment family
-/// stays fully readable and writable, so a failing `DROP CATALOG` here could
-/// only mean the delete still depends on reading MV prefixes.
-struct AcceleratorUnreadableStore {
-    inner: Arc<dyn StateStore>,
-}
-
-fn accelerator_prefix_bytes() -> &'static [u8] {
-    MV_ACCELERATOR_STATE_FAMILY.prefix().as_bytes()
-}
-
-struct AcceleratorUnreadableRead {
-    inner: Box<dyn ReadTransaction>,
-}
-
-#[async_trait::async_trait]
-impl ReadTransaction for AcceleratorUnreadableRead {
-    async fn get(&mut self, key: &Key) -> Result<Option<StateRecord>, StateStoreError> {
-        self.inner.get(key).await
-    }
-
-    async fn range(&mut self, request: &RangeRequest) -> Result<RangePage, StateStoreError> {
-        if request
-            .range
-            .start
-            .as_bytes()
-            .starts_with(accelerator_prefix_bytes())
-        {
-            return Err(StateStoreError::new(
-                StateStoreErrorKind::ProviderUnavailable,
-                "injected MV accelerator scan failure",
-            ));
-        }
-        self.inner.range(request).await
-    }
-
-    async fn abort(self: Box<Self>) -> Result<(), StateStoreError> {
-        self.inner.abort().await
-    }
-}
-
-#[async_trait::async_trait]
-impl StateStore for AcceleratorUnreadableStore {
-    fn limits(&self) -> &StateStoreLimits {
-        self.inner.limits()
-    }
-
-    /// Attempts belong to the wrapped instance: an identity minted here has to
-    /// be one the store that will run the write actually issued.
-    fn attempts(&self) -> &AttemptSupervisor {
-        self.inner.attempts()
-    }
-
-    async fn begin_read(&self) -> Result<Box<dyn ReadTransaction>, StateStoreError> {
-        Ok(Box::new(AcceleratorUnreadableRead {
-            inner: self.inner.begin_read().await?,
-        }))
-    }
-
-    async fn begin_write(
-        &self,
-        attempt: WriteAttempt,
-        purpose: &str,
-    ) -> Result<Box<dyn WriteTransaction>, StateStoreError> {
-        self.inner.begin_write(attempt, purpose).await
-    }
-
-    async fn identity(&self) -> Result<StoreIdentity, StateStoreError> {
-        self.inner.identity().await
-    }
-}
-
-// ---------------------------------------------------------------------------
-// A store that records MV Accelerator scans issued inside write transactions
-// ---------------------------------------------------------------------------
-
-/// Counts range requests over the MV Accelerator prefix that are issued on a
-/// *write* transaction.
-///
-/// This separates the two things an empty prefix cannot: the best-effort check
-/// reads the same prefixes, but it reads them on its own read transaction, so
-/// only a scan inside a write transaction means the attachment delete is still
-/// coupled to the MV family. Counting is what makes the wiped-prefix case
-/// decisive — an emptied prefix returns "no references" to a transactional
-/// fence just as happily as to a check that never ran.
-struct WriteScanRecordingStore {
-    inner: Arc<dyn StateStore>,
-    accelerator_write_scans: Arc<AtomicUsize>,
-}
-
-struct RecordingWrite {
-    inner: Box<dyn WriteTransaction>,
-    accelerator_write_scans: Arc<AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl ReadTransaction for RecordingWrite {
-    async fn get(&mut self, key: &Key) -> Result<Option<StateRecord>, StateStoreError> {
-        self.inner.get(key).await
-    }
-
-    async fn range(&mut self, request: &RangeRequest) -> Result<RangePage, StateStoreError> {
-        if request
-            .range
-            .start
-            .as_bytes()
-            .starts_with(accelerator_prefix_bytes())
-        {
-            self.accelerator_write_scans.fetch_add(1, Ordering::Relaxed);
-        }
-        self.inner.range(request).await
-    }
-
-    async fn abort(self: Box<Self>) -> Result<(), StateStoreError> {
-        self.inner.abort().await
-    }
-}
-
-#[async_trait::async_trait]
-impl WriteTransaction for RecordingWrite {
-    fn attempt(&self) -> AttemptId {
-        self.inner.attempt()
-    }
-
-    async fn put(
-        &mut self,
-        key: Key,
-        value: Value,
-        precondition: Precondition,
-    ) -> Result<(), StateStoreError> {
-        self.inner.put(key, value, precondition).await
-    }
-
-    async fn delete(
-        &mut self,
-        key: Key,
-        precondition: Precondition,
-    ) -> Result<(), StateStoreError> {
-        self.inner.delete(key, precondition).await
-    }
-
-    async fn commit(self: Box<Self>) -> CommitOutcome {
-        self.inner.commit().await
-    }
-}
-
-#[async_trait::async_trait]
-impl StateStore for WriteScanRecordingStore {
-    fn limits(&self) -> &StateStoreLimits {
-        self.inner.limits()
-    }
-
-    fn attempts(&self) -> &AttemptSupervisor {
-        self.inner.attempts()
-    }
-
-    async fn begin_read(&self) -> Result<Box<dyn ReadTransaction>, StateStoreError> {
-        self.inner.begin_read().await
-    }
-
-    async fn begin_write(
-        &self,
-        attempt: WriteAttempt,
-        purpose: &str,
-    ) -> Result<Box<dyn WriteTransaction>, StateStoreError> {
-        Ok(Box::new(RecordingWrite {
-            inner: self.inner.begin_write(attempt, purpose).await?,
-            accelerator_write_scans: Arc::clone(&self.accelerator_write_scans),
-        }))
-    }
-
-    async fn identity(&self) -> Result<StoreIdentity, StateStoreError> {
-        self.inner.identity().await
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
-
 fn catalog(name: &str) -> ConnectorInstanceId {
     ConnectorInstanceId::parse(name).expect("instance ID")
 }
@@ -461,44 +262,65 @@ fn drop_command(name: &str) -> CatalogDropCommand {
     }
 }
 
-fn port_with(
-    store: Arc<dyn StateStore>,
-) -> (Arc<ConnectorControlHost>, Arc<CatalogApplicationService>) {
-    let control = Arc::new(
-        ConnectorControlHost::with_role_factories(vec![Arc::new(ReadyFactory::new())])
-            .expect("control host"),
-    );
-    let source = CatalogDesiredStateSource::from_input(
-        CatalogDesiredStateSourceInput::DevMemory,
-        novarocks_types::CoordinatorProcessId::new_v7(),
-    )
-    .expect("development catalog source");
-    let port = Arc::new(
-        CatalogApplicationService::new(
-            source,
-            Arc::clone(&control),
-            CatalogRuntimeProjection::new().publisher(),
-            tokio::runtime::Handle::current(),
-            Arc::new(MvCatalogReferenceReader),
+#[derive(Default)]
+struct RuntimePublisher {
+    retired: Mutex<Vec<(ConnectorInstanceId, u64)>>,
+}
+
+impl CatalogRuntimePublisherSink for RuntimePublisher {
+    fn publish_catalog_runtime(
+        &self,
+        _: CatalogRuntimeObservation,
+    ) -> Result<(), CatalogApplicationError> {
+        Ok(())
+    }
+
+    fn unpublish_catalog_runtime(
+        &self,
+        instance_id: &ConnectorInstanceId,
+        generation: u64,
+    ) -> Result<(), CatalogApplicationError> {
+        self.retired
+            .lock()
+            .unwrap()
+            .push((instance_id.clone(), generation));
+        Ok(())
+    }
+}
+
+struct DevelopmentCatalogs {
+    control: Arc<ConnectorControlHost>,
+    publisher: Arc<RuntimePublisher>,
+    application: CatalogApplicationService,
+}
+
+impl DevelopmentCatalogs {
+    fn new() -> Self {
+        let control = Arc::new(
+            ConnectorControlHost::with_role_factories(vec![Arc::new(ReadyFactory::new())])
+                .expect("control host"),
+        );
+        let source = CatalogDesiredStateSource::from_input(
+            CatalogDesiredStateSourceInput::DevMemory,
+            novarocks_types::CoordinatorProcessId::new_v7(),
         )
-        .with_development_reference_store(Some(store)),
-    );
-    (control, port)
+        .expect("development catalog source");
+        let publisher = Arc::new(RuntimePublisher::default());
+        let application = CatalogApplicationService::new(
+            source,
+            control.clone(),
+            publisher.clone(),
+            tokio::runtime::Handle::current(),
+        );
+        Self {
+            control,
+            publisher,
+            application,
+        }
+    }
 }
 
-/// Writes one MV Accelerator index key naming `name` as an MV target.
-async fn seed_target_reference(store: &Arc<dyn StateStore>, name: &str) {
-    let key = target_lookup_key(name, "sales", "orders_mv").expect("MV target lookup key");
-    put_marker(store, key, "target lookup marker").await;
-}
-
-/// Writes one MV Accelerator index key naming `name` as an MV upstream.
-///
-/// The key is addressed exactly the way the production writer addresses it in
-/// `put_dependency_pair`: upstream object, downstream MV id, and that MV's own
-/// relation occurrence id. Relation occurrence ids are minted 0-based per
-/// definition, so occurrence 0 is the first relation of downstream MV 1.
-async fn seed_dependency_reference(store: &Arc<dyn StateStore>, name: &str) {
+fn mv_reference_keys(name: &str) -> [Key; 2] {
     let upstream = MvDependencyObjectRef {
         catalog: Some(name.to_string()),
         database_or_namespace: "sales".to_string(),
@@ -506,302 +328,121 @@ async fn seed_dependency_reference(store: &Arc<dyn StateStore>, name: &str) {
         object_type: MvDependencyObjectType::Table,
         storage_engine: MvDependencyStorageEngine::Iceberg,
     };
-    let key = dependency_by_upstream_key(&upstream, 1, 0).expect("MV upstream dependency key");
-    put_marker(store, key, "dependency index marker").await;
+    [
+        target_lookup_key(name, "sales", "orders_mv").expect("MV target lookup key"),
+        dependency_by_upstream_key(&upstream, 1, 0).expect("MV upstream dependency key"),
+    ]
 }
 
-async fn put_marker(store: &Arc<dyn StateStore>, key: Key, purpose: &str) {
-    // A write identity is issued by the store that will run it; seeding used to
-    // mint one from a fresh UUID, which is exactly what the attempt contract
-    // removed.
-    let attempt = store
-        .attempts()
-        .reserve()
-        .expect("reserve a seeding write attempt")
-        .0;
-    let mut transaction = store
-        .begin_write(attempt, purpose)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_drop_with_mv_references_commits_once_and_preserves_the_references() {
+    let fixture = DevelopmentCatalogs::new();
+    let name = "catalog.analytics";
+    let instance_id = catalog(name);
+    let original = fixture
+        .application
+        .create_catalog(create_command(name))
+        .expect("CREATE CATALOG");
+    let store = InMemoryStateStore::new("catalog-drop-with-mv-references");
+    let keys = mv_reference_keys(name);
+    let marker = Bytes::from_static(b"MV reference");
+    let (attempt, _) = store.attempts().reserve().expect("reserve a seed attempt");
+    let mut seed = store
+        .begin_write(attempt, "seed MV reference indexes")
         .await
-        .expect("begin seed transaction");
-    transaction
-        .put(
-            key,
-            Bytes::copy_from_slice(purpose.as_bytes())
-                .try_into()
-                .expect("StateStore value"),
+        .expect("begin a seed transaction");
+    for key in &keys {
+        seed.put(
+            key.clone(),
+            marker.clone().try_into().expect("StateStore value"),
             Precondition::Absent,
         )
         .await
-        .expect("write MV accelerator index marker");
-    assert!(matches!(
-        transaction.commit().await,
-        CommitOutcome::Committed(_)
-    ));
-}
-
-async fn accelerator_key_count(store: &Arc<dyn StateStore>) -> usize {
-    let range = KeyRange::for_prefix(
-        MV_ACCELERATOR_STATE_FAMILY
-            .key()
-            .expect("accelerator prefix key"),
-    )
-    .expect("accelerator prefix range");
-    let mut read = store.begin_read().await.expect("begin read transaction");
-    let mut count = 0;
-    let mut continuation = None;
-    loop {
-        let page = read
-            .range(&RangeRequest {
-                range: range.clone(),
-                direction: Direction::Forward,
-                page_size: store.limits().max_page_size.min(256),
-                continuation,
-            })
-            .await
-            .expect("scan the accelerator prefix");
-        count += page.records.len();
-        continuation = page.continuation;
-        if continuation.is_none() {
-            break;
-        }
+        .expect("seed an MV reference");
     }
-    read.abort().await.expect("abort read transaction");
-    count
-}
+    assert!(matches!(seed.commit().await, CommitOutcome::Committed(_)));
 
-async fn shutdown(mut host: StateStoreHost) {
-    host.shutdown(Instant::now() + Duration::from_secs(5))
+    let receipt = CatalogMutationReceipt::default();
+    fixture
+        .application
+        .drop_catalog_in_memory(drop_command(name), &receipt)
         .await
-        .expect("state store shutdown");
-}
-
-// ---------------------------------------------------------------------------
-// 1. An observed reference still refuses the drop, as an operational check
-// ---------------------------------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_observed_materialized_view_reference_refuses_the_drop_as_an_operational_check() {
-    let host = state_store_fixture::open_persistent(format!(
-        "catalog-drop-guard-refuse-{}",
-        Uuid::now_v7()
-    ))
-    .await;
-    let store = host.state_store().expect("test StateStore");
-    let (_control, port) = port_with(Arc::clone(&store));
-    let original = port
-        .create_catalog(create_command("catalog.analytics"))
-        .expect("CREATE CATALOG");
-    let receipt = novarocks_catalog::CatalogMutationReceipt::default();
-    let failure = port
-        .drop_catalog_in_memory(drop_command("catalog.analytics"), &receipt)
-        .await
-        .expect_err("DROP with an MV StateStore requires the original read port");
-    use novarocks_failure_types::FailureProjection;
-    assert_eq!(
-        failure
-            .source_failure()
-            .expect("typed missing original capability")
-            .failure_fact(),
-        novarocks_state_store::StateStoreOriginalUnsupported.failure_fact()
-    );
-    assert!(!receipt.has_committed_effect());
-
-    seed_dependency_reference(&store, "catalog.analytics").await;
-
-    let error = port
-        .drop_catalog(drop_command("catalog.analytics"))
-        .expect_err("a referenced catalog must not drop");
-    assert_eq!(error.kind(), CatalogApplicationErrorKind::Conflict);
-    assert_eq!(accelerator_key_count(&store).await, 1);
-    // The wording is load-bearing: an operator reading this must not conclude
-    // that the engine serializes DROP CATALOG against MV DDL.
-    assert!(
-        error.to_string().contains("best-effort operational check"),
-        "the refusal must name itself an operational check: {error}"
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("not a cross-system serializability guarantee"),
-        "the refusal must disclaim the guarantee it no longer provides: {error}"
-    );
-    assert!(
-        error.to_string().contains("catalog.analytics"),
-        "the refusal must name the catalog it refused: {error}"
-    );
-
-    assert!(
-        matches!(
-            port.admit_catalog(&catalog("catalog.analytics")),
-            CatalogAdmission::Ready(current) if current == original
-        ),
-        "a refused drop must not retire the local projection either"
-    );
-
-    drop(port);
-    drop(_control);
-    drop(store);
-    shutdown(host).await;
-}
-
-// ---------------------------------------------------------------------------
-// 2. A wiped Accelerator does not stop the in-memory removal
-// ---------------------------------------------------------------------------
-
-/// Observe real references, wipe the Accelerator through its owner, then
-/// prove the exact removal runs without beginning a write transaction.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(novarocks_dev_controls)]
-async fn an_entirely_wiped_accelerator_still_lets_the_catalog_drop() {
-    let host = state_store_fixture::open_persistent(format!(
-        "catalog-drop-guard-wiped-{}",
-        Uuid::now_v7()
-    ))
-    .await;
-    let inner = host.state_store().expect("test StateStore");
-    let accelerator_write_scans = Arc::new(AtomicUsize::new(0));
-    let store = Arc::new(WriteScanRecordingStore {
-        inner: Arc::clone(&inner),
-        accelerator_write_scans: Arc::clone(&accelerator_write_scans),
-    }) as Arc<dyn StateStore>;
-    let (_control, port) = port_with(Arc::clone(&store));
-    port.create_catalog(create_command("catalog.analytics"))
-        .expect("CREATE CATALOG");
-
-    // Both index shapes, so the wipe below removes content the check really
-    // would have observed rather than an already-empty prefix.
-    seed_target_reference(&store, "catalog.analytics").await;
-    seed_dependency_reference(&store, "catalog.analytics").await;
-    assert_eq!(accelerator_key_count(&store).await, 2);
-    assert_eq!(
-        port.drop_catalog(drop_command("catalog.analytics"))
-            .expect_err("while the references are observable the drop is refused")
-            .kind(),
-        CatalogApplicationErrorKind::Conflict
-    );
-
-    let mv_repository = StateStoreMvRepository::open(Arc::clone(&store), host.run_policy())
-        .await
-        .expect("open MV accelerator repository");
-    mv_repository
-        .wipe_accelerator(Uuid::now_v7())
-        .await
-        .expect("wipe the whole MV accelerator family");
-    assert_eq!(
-        accelerator_key_count(&store).await,
-        0,
-        "the wipe must leave no key under the accelerator prefix"
-    );
-
-    let scans_before_drop = accelerator_write_scans.load(Ordering::Relaxed);
-    port.drop_catalog(drop_command("catalog.analytics"))
-        .expect("a wiped accelerator must not block the in-memory removal");
-    assert_eq!(
-        accelerator_write_scans.load(Ordering::Relaxed),
-        scans_before_drop,
-        "DROP must not scan an MV prefix in a write transaction"
-    );
+        .expect("DROP CATALOG with target and upstream references");
+    assert!(receipt.has_committed_effect());
+    assert!(receipt.durable_commit_receipt().is_none());
+    assert!(receipt.commit_observation().is_none());
     assert!(matches!(
-        port.admit_catalog(&catalog("catalog.analytics")),
+        fixture.application.admit_catalog(&instance_id),
         CatalogAdmission::Absent
     ));
 
-    drop(mv_repository);
-    drop(port);
-    drop(_control);
-    drop(store);
-    drop(inner);
-    shutdown(host).await;
-}
-
-// ---------------------------------------------------------------------------
-// 3. An unreadable Accelerator does not stop the in-memory removal either
-// ---------------------------------------------------------------------------
-
-/// The same property from the other side, and the honest cost of the
-/// downgrade: the reference here is present and real, the Accelerator simply
-/// cannot be scanned, so the check produces no observation and the catalog
-/// drops out from under a live MV reference. That is the accepted bound — the
-/// MV then names a catalog that is gone, which its own unavailable/fail-closed
-/// paths refuse; it is not a wrong lake publication.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreadable_accelerator_does_not_block_drop() {
-    let host = state_store_fixture::open_persistent(format!(
-        "catalog-drop-guard-unreadable-{}",
-        Uuid::now_v7()
-    ))
-    .await;
-    let inner = host.state_store().expect("test StateStore");
-    seed_target_reference(&inner, "catalog.analytics").await;
-
-    let store = Arc::new(AcceleratorUnreadableStore {
-        inner: Arc::clone(&inner),
-    }) as Arc<dyn StateStore>;
-    let (_control, port) = port_with(Arc::clone(&store));
-    port.create_catalog(create_command("catalog.analytics"))
-        .expect("CREATE CATALOG");
-
-    port.drop_catalog(drop_command("catalog.analytics"))
-        .expect("an unreadable accelerator must not block the in-memory removal");
+    let missing_receipt = CatalogMutationReceipt::default();
+    fixture
+        .application
+        .drop_catalog_in_memory(
+            CatalogDropCommand {
+                instance_id: instance_id.clone(),
+                if_exists: true,
+            },
+            &missing_receipt,
+        )
+        .await
+        .expect("DROP CATALOG IF EXISTS on the removed catalog");
+    assert!(!missing_receipt.has_committed_effect());
     assert_eq!(
-        accelerator_key_count(&inner).await,
-        1,
-        "DROP must leave the MV family untouched"
+        *fixture.publisher.retired.lock().unwrap(),
+        [(instance_id, original.generation)]
     );
-    assert!(matches!(
-        port.admit_catalog(&catalog("catalog.analytics")),
-        CatalogAdmission::Absent
-    ));
 
-    drop(port);
-    drop(_control);
-    drop(store);
-    drop(inner);
-    shutdown(host).await;
+    let mut read = store.begin_read().await.expect("read MV references");
+    for key in &keys {
+        let record = read
+            .get(key)
+            .await
+            .expect("read a seeded key")
+            .expect("DROP CATALOG retains MV state");
+        assert_eq!(record.value.as_bytes(), marker.as_ref());
+    }
+    read.abort().await.expect("close the observation");
 }
-
-// ---------------------------------------------------------------------------
-// 4. An unreferenced catalog drops, and its projection is retired
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
-    let host = state_store_fixture::open_persistent(format!(
-        "catalog-drop-guard-plain-{}",
-        Uuid::now_v7()
-    ))
-    .await;
-    let store = host.state_store().expect("test StateStore");
-    let (control, port) = port_with(Arc::clone(&store));
-    port.create_catalog(create_command("catalog.analytics"))
+    let fixture = DevelopmentCatalogs::new();
+    let instance_id = catalog("catalog.analytics");
+    let other_instance = catalog("catalog.raw");
+    let original = fixture
+        .application
+        .create_catalog(create_command(instance_id.as_str()))
         .expect("CREATE CATALOG");
-    port.create_catalog(create_command("catalog.raw"))
+    let other = fixture
+        .application
+        .create_catalog(create_command(other_instance.as_str()))
         .expect("CREATE CATALOG");
-    // A reference to a *different* catalog must not be read as a reference to
-    // this one: the check is scoped to the exact catalog identity.
-    seed_dependency_reference(&store, "catalog.raw").await;
 
-    port.drop_catalog(drop_command("catalog.analytics"))
-        .expect("an unreferenced catalog drops");
-
+    let receipt = CatalogMutationReceipt::default();
+    fixture
+        .application
+        .drop_catalog_in_memory(drop_command(instance_id.as_str()), &receipt)
+        .await
+        .expect("DROP CATALOG");
+    assert!(receipt.has_committed_effect());
     assert!(matches!(
-        port.admit_catalog(&catalog("catalog.analytics")),
+        fixture.application.admit_catalog(&instance_id),
         CatalogAdmission::Absent
     ));
     assert!(
-        control
-            .observe_current_binding(&catalog("catalog.analytics"))
-            .is_err(),
-        "the local Connector control projection is retired after the in-memory removal"
+        fixture
+            .control
+            .observe_current_binding(&instance_id)
+            .is_err()
     );
-    // The still-referenced catalog is untouched by its neighbour's drop.
     assert!(matches!(
-        port.admit_catalog(&catalog("catalog.raw")),
-        CatalogAdmission::Ready(_)
+        fixture.application.admit_catalog(&other_instance),
+        CatalogAdmission::Ready(current) if current == other
     ));
-
-    drop(port);
-    drop(control);
-    drop(store);
-    shutdown(host).await;
+    assert_eq!(
+        *fixture.publisher.retired.lock().unwrap(),
+        [(instance_id, original.generation)]
+    );
 }

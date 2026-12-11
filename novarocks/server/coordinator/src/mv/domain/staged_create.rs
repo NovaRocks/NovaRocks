@@ -72,29 +72,6 @@ pub(crate) fn now_unix_millis() -> Result<u64, String> {
     u64::try_from(now.as_millis()).map_err(|_| "system clock exceeds u64 milliseconds".to_string())
 }
 
-/// Re-observe Current at the exact target after the finite expiry operation.
-#[cfg(novarocks_dev_controls)]
-pub(crate) fn install_configured_current_projection(
-    entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlResolver,
-    request: MvCurrentProjectionRequest,
-    public: &novarocks_spi::connector::ConnectorCurrentView,
-    operation_id: uuid::Uuid,
-) -> Result<(), String> {
-    let source = ManagedTargetCurrentSource {
-        entrance,
-        connector_control,
-        public,
-        published: None,
-        convergence: MvConvergence::CommittedEffect,
-    };
-    readiness
-        .observe_current_and_install(operation_id, request, &source)
-        .map(|_| ())
-        .map_err(|error| format!("install the configured MV Current projection: {error}"))
-}
-
 pub(crate) fn metadata_only_current_matches(
     expected: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
     observed: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
@@ -283,23 +260,6 @@ pub(crate) async fn install_marked_current_projection_async_in(
         Some(public),
     )
     .await
-}
-
-/// Observe one target through the same management entrance, using the
-/// convergence requirement appropriate to its current admission state.
-///
-/// The same sealed observation both mints the management admission and
-/// supplies the documents, so readiness can never be installed from one read
-/// and admitted by another.
-#[cfg(novarocks_dev_controls)]
-struct ManagedTargetCurrentSource<'a> {
-    entrance: &'a ManagementEntrance,
-    connector_control: &'a dyn novarocks_spi::connector::ConnectorControlResolver,
-    public: &'a novarocks_spi::connector::ConnectorCurrentView,
-    /// The output this observation must read back, absent when the effect
-    /// published nothing.
-    published: Option<PublishedOutput>,
-    convergence: MvConvergence,
 }
 
 /// Why management is being reopened, which decides how the entrance is asked.
@@ -556,79 +516,6 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
                 observed
             }
         };
-        validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
-        self.convergence
-            .verify_marker(&observed)
-            .map_err(conflict)?;
-        let admission = self
-            .entrance
-            .bind_named_current(&observed, lease.control_runtime_id());
-        Ok((observed, admission))
-    }
-}
-
-#[cfg(novarocks_dev_controls)]
-#[async_trait::async_trait]
-impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource for ManagedTargetCurrentSource<'_> {
-    async fn observe_current_keyed(
-        &self,
-        request: novarocks_mv::readiness::MvCurrentProjectionRequest,
-    ) -> Result<
-        (
-            novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            novarocks_mv::management::MvCurrentManagementAdmission,
-        ),
-        novarocks_mv::readiness::MvProjectionError,
-    > {
-        use novarocks_mv::readiness::{MvProjectionError, MvProjectionErrorKind};
-        let conflict = |e: String| MvProjectionError::new(MvProjectionErrorKind::SourceConflict, e);
-        let catalog = request
-            .target()
-            .catalog()
-            .ok_or_else(|| conflict("MV target has no catalog".into()))?;
-        let instance = novarocks_spi::connector::ConnectorInstanceId::parse(catalog)
-            .map_err(|e| conflict(e.to_string()))?;
-        let lease = self
-            .connector_control
-            .acquire_current(&instance)
-            .map_err(|e| conflict(e.to_string()))?;
-        if lease
-            .binding()
-            .catalog_handle()
-            .map_err(|e| conflict(e.to_string()))?
-            != request.catalog()
-        {
-            return Err(conflict(
-                "MV catalog generation changed before Current observation".into(),
-            ));
-        }
-        let table = ConnectorTableIdentity {
-            instance_id: instance,
-            namespace: request.target().namespace().into(),
-            table: request.target().name().into(),
-        };
-        let binding = lease
-            .binding()
-            .metadata()
-            .capture_table_object_binding(
-                novarocks_spi::connector::ConnectorTableObjectCaptureRequest {
-                    table: table.clone(),
-                    resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
-                    selector: novarocks_spi::connector::ConnectorTableObjectSelector::Current,
-                    context: request.context().clone(),
-                },
-            )
-            .map_err(|e| conflict(e.to_string()))?;
-        validate_current_capture_target(&table, &binding).map_err(conflict)?;
-        let observed =
-            current_for_captured_view(&lease, &binding, self.public, request.context().clone())?
-                .ok_or_else(|| {
-                    MvProjectionError::from(
-                        novarocks_mv::persistence::documents::MvDocumentError::Contract(
-                            "Materialized view storage has no managed binding".into(),
-                        ),
-                    )
-                })?;
         validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
         self.convergence
             .verify_marker(&observed)

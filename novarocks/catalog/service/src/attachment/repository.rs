@@ -30,7 +30,7 @@ use novarocks_state_store::{
     AttemptOutcome, CommitObservation, CommitReceipt, Direction, Key, KeyRange,
     OriginalReadTransaction, OriginalWriteTransaction, Precondition, RangePage, RangeRequest,
     ReadTransaction, StateRecord, StateStore, StateStoreError, StateStoreErrorKind,
-    StateStoreExecutionContext, StateStoreOriginalUnsupported, VersionToken, WriteTransaction,
+    StateStoreExecutionContext, VersionToken, WriteTransaction,
 };
 use novarocks_state_store_runtime::{
     DurableRecordError, DurableRecordStore, EncodedRecord, RunFailure, RunSuccess,
@@ -39,7 +39,6 @@ use novarocks_state_store_runtime::{
 };
 use uuid::Uuid;
 
-use super::CatalogReferenceReader;
 use super::codec::{
     CATALOG_ATTACHMENT_SCHEMA_VERSION, StoredCatalogAttachment, StoredCredentialBinding,
     StoredProperty, decode, encode,
@@ -839,98 +838,6 @@ impl CatalogAttachmentRepository {
         }
     }
 
-    /// Best-effort operational check: refuse the drop while the MV Accelerator
-    /// still names this catalog.
-    ///
-    /// This is the honest replacement for a scan that used to run inside the
-    /// attachment delete transaction. Two facts make a transaction the wrong
-    /// tool here, and the error text says so rather than letting a caller
-    /// inherit a guarantee that is not being provided:
-    ///
-    /// * The family read here is an `Accelerator`. It is rebuildable and may
-    ///   legitimately be wiped in whole, so a wiped, still-rebuilding or
-    ///   unreadable Accelerator lets a real reference slip straight past this
-    ///   check. An unreadable read is therefore *not* an error: it produced no
-    ///   observation, and this check refuses only on an observation.
-    /// * The concurrency it appeared to exclude was never excluded. MV DDL on
-    ///   another coordinator and an external catalog desired-state controller are
-    ///   not participants in the attachment transaction, so a reference could
-    ///   always appear immediately after the scan.
-    ///
-    /// What escapes the check is bounded: an MV whose catalog is gone. The MV
-    /// side already reports that through its existing unavailable/fail-closed
-    /// paths, so the outcome is a refused refresh, never a wrong lake
-    /// publication.
-    pub async fn observe_references_before_drop(
-        &self,
-        reader: &dyn CatalogReferenceReader,
-        instance_id: &ConnectorInstanceId,
-        page_size: usize,
-    ) -> Result<(), CatalogAttachmentError> {
-        Self::observe_references_from(self.store.as_ref(), reader, instance_id, page_size, None)
-            .await
-    }
-    pub async fn observe_references_before_drop_in(
-        &self,
-        reader: &dyn CatalogReferenceReader,
-        instance_id: &ConnectorInstanceId,
-        page_size: usize,
-        execution: &StateStoreExecutionContext,
-    ) -> Result<(), CatalogAttachmentError> {
-        Self::observe_references_from(
-            self.store.as_ref(),
-            reader,
-            instance_id,
-            page_size,
-            Some(execution),
-        )
-        .await
-    }
-    pub(crate) async fn observe_references_from(
-        store: &dyn novarocks_state_store::StateStore,
-        reader: &dyn CatalogReferenceReader,
-        instance_id: &ConnectorInstanceId,
-        page_size: usize,
-        execution: Option<&StateStoreExecutionContext>,
-    ) -> Result<(), CatalogAttachmentError> {
-        let observed = match execution {
-            None => reader
-                .observe_references(store, instance_id, page_size)
-                .await
-                .map_err(|error| {
-                    CatalogAttachmentError::new(CatalogAttachmentErrorKind::Unavailable, error)
-                }),
-            Some(execution) => reader
-                .observe_references_in(store, instance_id, page_size, execution)
-                .await
-                .map_err(store_source),
-        };
-        match observed {
-            Ok(None) => Ok(()),
-            Ok(Some(reference_description)) => Err(CatalogAttachmentError::new(
-                CatalogAttachmentErrorKind::Conflict,
-                format!(
-                    "catalog {} still has {reference_description}; this is a best-effort operational check, not a cross-system serializability guarantee: drop the referencing materialized views before dropping the catalog",
-                    instance_id.as_str()
-                ),
-            )),
-            // Missing the selected original capability is not an unreadable
-            // accelerator. Refuse explicitly instead of hiding a migration gap.
-            Err(error)
-                if error.source_failure().is_some_and(|source| {
-                    source.failure_fact() == StateStoreOriginalUnsupported.failure_fact()
-                }) =>
-            {
-                Err(error)
-            }
-            Err(error) => {
-                tracing::warn!(%error, catalog = instance_id.as_str(),
-                    "catalog reference check could not read its observation; the catalog drop proceeds without an observation");
-                Ok(())
-            }
-        }
-    }
-
     /// Confirms a committed create against the authoritative record and wakes
     /// the local reconciler.
     ///
@@ -1300,7 +1207,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use futures::future::BoxFuture;
     use novarocks_state_store::StateStore;
     use novarocks_state_store_testkit::conformance::{FaultGate, FaultInjectingStateStore};
     use novarocks_state_store_testkit::testing::InMemoryStateStore;
@@ -1783,90 +1689,8 @@ mod tests {
             .expect("shutdown SQLite StateStore");
     }
 
-    struct ReportingReferenceReader;
-
-    impl CatalogReferenceReader for ReportingReferenceReader {
-        fn observe_references<'a>(
-            &'a self,
-            _: &'a dyn StateStore,
-            _: &'a ConnectorInstanceId,
-            _: usize,
-        ) -> BoxFuture<'a, Result<Option<&'static str>, String>> {
-            Box::pin(async { Ok(Some("a materialized view upstream dependency")) })
-        }
-    }
-
-    /// The refusal remains an observation, not a transaction spanning Catalog
-    /// and MV. The MV owner supplies the narrow reader at composition.
-    #[tokio::test]
-    async fn an_observed_product_reference_refuses_the_drop_and_keeps_attachment() {
-        let directory = tempfile::tempdir().expect("temporary SQLite StateStore directory");
-        builtin_state_store_provider_registry().expect("builtin StateStore registry");
-        let mut host = StateStoreHost::open(
-            &(),
-            StateStoreHostConfig {
-                state_store: StateStoreAppConfig {
-                    store: StateStoreConfig {
-                        cluster_id: "catalog-attachment-mv-fence-test".to_string(),
-                        limits: StateStoreLimitOverrides::default(),
-                        provider: StateStoreProviderConfig::Sqlite {
-                            path: directory.path().join("state-store.sqlite"),
-                        },
-                    },
-                    mysql_client: None,
-                },
-                foundationdb_client: None,
-            },
-            Instant::now() + Duration::from_secs(5),
-        )
-        .await
-        .expect("open SQLite StateStore");
-        let store = host.state_store().expect("ready StateStore");
-        let repository = CatalogAttachmentRepository::open(Arc::clone(&store), host.run_policy())
-            .await
-            .expect("open catalog attachment repository");
-        let created = repository
-            .create(attachment(vec![("type".into(), "iceberg".into())]))
-            .await
-            .expect("create catalog attachment");
-
-        let refusal = repository
-            .observe_references_before_drop(
-                &ReportingReferenceReader,
-                &created.attachment.instance_id,
-                256,
-            )
-            .await
-            .expect_err("referenced catalog drop must conflict");
-        assert_eq!(refusal.kind(), CatalogAttachmentErrorKind::Conflict);
-        assert!(
-            refusal
-                .to_string()
-                .contains("best-effort operational check")
-                && refusal
-                    .to_string()
-                    .contains("not a cross-system serializability guarantee"),
-            "the refusal must not advertise a guarantee it no longer provides: {refusal}"
-        );
-        assert_eq!(
-            repository
-                .get(&created.attachment.instance_id)
-                .await
-                .expect("read attachment after rejected drop"),
-            Some(created)
-        );
-
-        drop(repository);
-        drop(store);
-        host.shutdown(Instant::now() + Duration::from_secs(5))
-            .await
-            .expect("shutdown SQLite StateStore");
-    }
-
-    /// The writer-first half of the DROP/MV race closure. A DROP that commits
-    /// first must make the MV writer's frozen observation fail, and a same-name
-    /// recreate must fail it too so an ABA cannot smuggle a dangling reference
-    /// into a durable MV definition.
+    /// A frozen attachment observation fails after the observed attachment is
+    /// removed, even when a later attachment reuses the same name.
     #[tokio::test]
     async fn mv_attachment_assertion_rejects_a_dropped_or_recreated_attachment() {
         let directory = tempfile::tempdir().expect("temporary SQLite StateStore directory");

@@ -245,6 +245,7 @@ struct CoordinatorCatalogCommandConsumer {
     view: ViewCommandExecutor,
     iceberg_ref: IcebergRefCommandExecutor,
     executor: DispatchExecutor,
+    connector_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
 }
 
 impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
@@ -286,7 +287,8 @@ impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
     > {
         crate::catalog_application::drop_action::prepare(
             &self.catalog,
-            self.state_store.clone(),
+            self.state_store.as_ref(),
+            &self.connector_io,
             command,
             request_context,
             command_context,
@@ -302,7 +304,6 @@ impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
     {
         crate::catalog_application::statement_action::prepare(
             &self.catalog,
-            self.state_store.clone(),
             command,
             command_context,
         )
@@ -510,6 +511,7 @@ pub(crate) fn product_command_router(
     iceberg_ref: IcebergRefCommandExecutor,
     statistics: StatisticsCommandExecutor,
     executor: DispatchExecutor,
+    connector_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
 ) -> ProductCommandRouter {
     ProductCommandRouter::new(
@@ -519,6 +521,7 @@ pub(crate) fn product_command_router(
             view,
             iceberg_ref,
             executor,
+            connector_io,
         }),
         Arc::new(CoordinatorStatisticsCommandConsumer { statistics }),
     )

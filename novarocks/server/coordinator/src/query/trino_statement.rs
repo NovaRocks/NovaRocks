@@ -434,6 +434,15 @@ fn preparation_plan(
         }
         Prep::Update(_) => CommandPlan::write(Update, true),
         Prep::Merge(_) => CommandPlan::write(Merge, true),
+        #[cfg(novarocks_dev_controls)]
+        Prep::Call(node) if crate::mv::domain::document_expiry::is_document_expiry(&node.name) => {
+            CommandPlan {
+                // Applied expiry uses the original internal window for
+                // metadata CPU while settling its Current projection.
+                window_class: ResultWindowClass::Internal,
+                ..management(Call)
+            }
+        }
         Prep::Call(_) => CommandPlan::management(Call, UndeterminedCall),
         Prep::KillQuery(_) => CommandPlan::management(Call, Empty),
         Prep::CreateView(_) => management(CreateView),
@@ -548,7 +557,7 @@ impl CoordinatorQuerySession {
                         .map_err(product_command_service_error);
                     return self.run_trino_action(statement, action).await;
                 }
-                command @ (CatalogSqlCommand::DropDatabase { force: true, .. }
+                command @ (CatalogSqlCommand::DropDatabase { .. }
                 | CatalogSqlCommand::DropTable { .. }) => {
                     match router.prepare_catalog_drop_action(
                         &command,
@@ -1393,6 +1402,21 @@ impl CoordinatorQuerySession {
                 );
             }
         };
+        #[cfg(novarocks_dev_controls)]
+        match self
+            .service
+            .command_executor
+            .mv_call
+            .prepare_document_expiry_call(&command, &input.request, &input.command)
+        {
+            Ok(Some(action)) => return self.run_trino_action(statement, Ok(action)).await,
+            Err(error) => {
+                return self
+                    .run_trino_action(statement, Err(product_command_service_error(error)))
+                    .await;
+            }
+            Ok(None) => {}
+        }
         let execution_owner = statement
             .take_execution_owner()
             .expect("one original CALL owner");
@@ -1848,6 +1872,43 @@ mod call_routing_tests {
             panic!("expected CALL");
         };
         call.name
+    }
+
+    #[test]
+    fn document_expiry_uses_the_original_management_root_for_projection_settlement() {
+        for (procedure, expected_window, expected_shape) in [
+            (
+                "novarocks_mv_document_expiry",
+                if cfg!(novarocks_dev_controls) {
+                    ResultWindowClass::Internal
+                } else {
+                    ResultWindowClass::Local
+                },
+                if cfg!(novarocks_dev_controls) {
+                    StatementOutputShape::Empty
+                } else {
+                    StatementOutputShape::UndeterminedCall
+                },
+            ),
+            (
+                "novarocks_imv_stateless_rebuild",
+                ResultWindowClass::Local,
+                StatementOutputShape::UndeterminedCall,
+            ),
+        ] {
+            let sql = format!("CALL ice.system.{procedure}()");
+            let ast::TrinoStatement::Call(call) =
+                novarocks_sql_parser::parser::parse_statement(&sql).unwrap()
+            else {
+                panic!("expected CALL");
+            };
+            let plan = preparation_plan(&TrinoStatementPreparation::Call(call)).unwrap();
+            assert_eq!(plan.work_class, WorkClass::Management);
+            assert_eq!(plan.window_class, expected_window);
+            assert_eq!(plan.admission.kind, StatementKind::Call);
+            assert_eq!(plan.admission.shape, expected_shape);
+            assert!(!plan.waits_for_topology);
+        }
     }
 
     #[test]

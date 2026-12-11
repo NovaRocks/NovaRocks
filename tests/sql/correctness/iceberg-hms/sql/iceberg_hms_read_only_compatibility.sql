@@ -266,33 +266,41 @@ USE ice_hms.iru7_${uuid0};
 CREATE MATERIALIZED VIEW agg_mv AS SELECT p, SUM(id) AS s FROM ice_hms.iru7_${uuid0}.v3 GROUP BY p;
 
 -- query 53
+-- Capability admission precedes the existence and occupancy probes.
+-- @expect_error=Hive Metastore catalog is a read-only compatibility entry
+DROP SCHEMA ice_hms.iru7_${uuid0} RESTRICT;
+
+-- query 54
+-- The initial inventory proved the sibling absent, and query 14 was refused.
+-- @expect_error=Hive Metastore catalog is a read-only compatibility entry
+DROP SCHEMA IF EXISTS ice_hms.iru7_${uuid0}_new RESTRICT;
+
+-- query 55
 -- @result_contains=INVENTORY_UNCHANGED
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-hms/fixture.py" after iru7_${uuid0}
 
--- query 54
+-- query 56
 SELECT id, p FROM ice_hms.iru7_${uuid0}.v3 ORDER BY id;
 
--- query 55
+-- query 57
 SELECT name FROM system.metadata.materialized_views
 WHERE catalog_name = 'ice_hms' AND schema_name = 'iru7_${uuid0}' AND name = 'agg_mv';
 
--- query 56
+-- query 58
 -- Spark's prepare action creates exactly v1, v2 and v3, with no views.
--- Static expectation: NOT_RECORDED / NOT_VERIFIED; HMS runs deferred by user.
 SELECT table_name AS table_name, table_type AS table_type
 FROM ice_hms.information_schema.tables
 WHERE table_catalog = 'ice_hms' AND table_schema = 'iru7_${uuid0}'
 ORDER BY table_name;
 
--- query 57
+-- query 59
 -- HMS has no view enumeration capability, so it supplies no VIEW rows.
--- Static expectation only: the private HMS fixture is not run in this task.
 SELECT table_name
 FROM ice_hms.information_schema.tables
 WHERE table_schema = 'iru7_${uuid0}' AND table_type = 'VIEW'
 ORDER BY table_name;
 
--- query 58
+-- query 60
 -- @cleanup=true
 -- @result_contains=HMS_CLEANUP_OK
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-hms/fixture.py" cleanup iru7_${uuid0}

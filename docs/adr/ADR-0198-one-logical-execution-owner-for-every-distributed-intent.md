@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0316
+  - id: ADR-0317
     scope: "Fixed blocking capacity for coordinator synchronous work; original operation and actual-exit custody remain active."
-    link: "ADR-0316-own-coordinator-executors-by-responsibility.md"
+    link: "ADR-0317-own-coordinator-executors-by-responsibility.md"
   - id: ADR-0262
     scope: "Treatment of the unanchored CTAS scan as a conditional participant in scan-based garbage collection."
     link: "ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md"

@@ -37,6 +37,14 @@ pub struct ConnectorListViewsRequest {
     pub context: ConnectorRequestContext,
 }
 
+/// First registered relation in the namespace's physical table and view lists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorNamespaceOccupancy {
+    Empty,
+    PublicRelation,
+    PrivateMvStorage,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorStorageTableIdentifier {
     pub namespace: Arc<[Arc<str>]>,
@@ -484,6 +492,15 @@ pub trait ConnectorViewMetadata: Send + Sync {
         &self,
         request: ConnectorListViewsRequest,
     ) -> Result<Vec<ConnectorViewIdentity>, ConnectorError>;
+
+    /// Probe physical occupancy, including private storage, without exposing names.
+    fn namespace_occupancy_async(
+        &self,
+        _request: ConnectorListViewsRequest,
+        _cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorNamespaceOccupancy, ConnectorError>> {
+        Box::pin(async { Err(unsupported_view_observation()) })
+    }
 
     /// Enumerate with the same request facts without a synchronous bridge.
     /// Providers must explicitly support this path; there is no sync fallback.

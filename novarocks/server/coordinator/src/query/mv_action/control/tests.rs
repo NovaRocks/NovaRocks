@@ -108,7 +108,7 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
         Default::default(),
     )
     .unwrap();
-    let requests = Arc::new(requests::DropProjectionRequests::new(Arc::new(
+    let requests = Arc::new(requests::ControlProjectionRequests::new(Arc::new(
         original
             .execution_requests(store.limits().transaction_deadline, None)
             .unwrap(),

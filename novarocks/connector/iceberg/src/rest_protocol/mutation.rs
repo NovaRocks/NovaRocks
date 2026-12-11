@@ -664,6 +664,9 @@ mod tests {
             status if status == success => Expected::Applied,
             // `status_reply` answers a drop's 200 with an error body: unknown.
             200 if endpoint.is_drop() => Expected::Unknown,
+            409 if matches!(endpoint, Endpoint::DropNamespace) => {
+                Expected::Rejected(Kind::NamespaceNotEmpty)
+            }
             409 if endpoint.creates() => Expected::Rejected(Kind::AlreadyExists),
             409 => Expected::Rejected(Kind::Conflict),
             401 | 419 => Expected::Rejected(Kind::Unauthenticated),

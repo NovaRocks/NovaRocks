@@ -1,5 +1,5 @@
 ---
-id: ADR-0316
+id: ADR-0317
 title: "Coordinator executors own work by responsibility"
 domain: [runtime-role]
 status: active
@@ -9,7 +9,7 @@ partially-supersedes:
   - id: ADR-0198
     scope: "Fixed worker and queue capacity for synchronous coordinator command and Connector I/O. Original authorization, publication and actual convergence remain active."
     link: "ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md"
-related: [ADR-0147, ADR-0218]
+related: [ADR-0147, ADR-0218, ADR-0316]
 date: 2026-12-10
 provenance:
   - "discussion: 2026-12-10 coordinator executor ownership and leaf work"
@@ -45,7 +45,7 @@ FE 怎样给语句分派、同步 Connector I/O、StateStore 与定长计算提�
 ## 裁决
 
 1. **按职责分派。** 已获准语句沿原 Work 或 Source 认领弹性线程。Store 打开、清扫和关闭由原宿主授权。并发继续由 ADR-0147 的语句准入决定。弹性实例无待运行 FIFO；提交者保管原作业，直到与关闭互斥的一次性发布。
-2. **叶子作业。** 线程可等本作业的同步 SDK、事务阶段或阻塞 I/O。依赖另一个作业、语句或进程内发布推进的等待由原异步 owner 承担，跨实例同样适用。已知待迁出点有 DROP TABLE、普通 DROP SCHEMA、DROP COLUMN 及开发 CALL 经 `MvReadinessPort::block_on` 的等待，也有 Iceberg `AlterRef` 与受保护 `FastForwardBranch` 的表级协调。DevMemory DROP CATALOG 的依赖检查沿异步 Action。
+2. **叶子作业。** 线程可等本作业的同步 SDK、事务阶段或阻塞 I/O。依赖另一个作业、语句或进程内发布推进的等待由原异步 owner 承担，跨实例同样适用。已知待迁出点为 Iceberg `AlterRef` 与受保护 `FastForwardBranch` 的表级协调。普通 DDL、开发文档过期 CALL 和 DevMemory DROP CATALOG 的路径见 [ADR-0316](ADR-0316-drop-uses-catalog-facts.md)。
 3. **定长 CPU 统一等位。** 实际执行线程数为 W，队列提供 W 个待接位置。各类共用位置，类内 FIFO，积压类轮转；一类可独用空位。取消、到期或丢弃撤回同一登记。位置交付后由接收者保管；实际出队归还位置，已开始作业按原回执观察退出。
 4. **按 owner 关闭。** Root 和控制工作排空后，Connector 收齐操作退出并 join 本实例，StateStore 结清原 Store 并 join 本实例，最后关闭 dispatcher 和固定 CPU。关闭期限到达时保留原 join 和未结义务。已承担的 Store 回滚、关闭、证据读取和证据释放遇暂时建线程失败，由原阶段退避重试。
 

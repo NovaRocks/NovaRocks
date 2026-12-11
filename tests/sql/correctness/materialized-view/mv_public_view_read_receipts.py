@@ -54,15 +54,17 @@ def trino_sql(version):
     return representation["sql"]
 
 
-def capture(base, namespace, name):
+def capture(base, namespace, name, *, storage_namespace=None):
     view, version = current_view(base, namespace, name)
     schema = member(view["schemas"], "schema-id", version["schema-id"])
     storage = version["storage-table"]
     assert storage.get("catalog") is None, storage
-    assert storage["namespace"] == [namespace], storage
+    if storage_namespace is None:
+        storage_namespace = namespace
+    assert storage["namespace"] == [storage_namespace], storage
     assert storage["name"].startswith("__novarocks_mv_storage_"), storage
 
-    table_response = read_json(base, "v1", "namespaces", namespace, "tables", storage["name"])
+    table_response = read_json(base, "v1", "namespaces", storage_namespace, "tables", storage["name"])
     table = table_response["metadata"]
     assert view["view-uuid"] != table["table-uuid"], (view["view-uuid"], table["table-uuid"])
     snapshot = table["current-snapshot-id"]

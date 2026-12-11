@@ -228,12 +228,13 @@ impl IcebergMetadataCpuOriginal {
     pub(crate) fn view_listing(
         provider: IcebergMetadata,
         request: novarocks_spi::connector::ConnectorListViewsRequest,
+        listing: crate::catalog_control::views::async_listing::Listing,
     ) -> Arc<Self> {
         Self::new(
             provider.descriptor().clone(),
             provider.incarnation(),
             CpuBody::ViewListing(Box::new(
-                crate::catalog_control::views::async_listing::Work::new(provider, request),
+                crate::catalog_control::views::async_listing::Work::new(provider, request, listing),
             )),
         )
     }

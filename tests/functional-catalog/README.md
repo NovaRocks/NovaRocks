@@ -395,6 +395,8 @@ Writer placement, partition routing, batching, and result delivery
 - `system-scenario:connector/distributed-writer-faults` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-wide-fragment` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/distributed-writer-wide-fragment-refusal` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
 **System secondary**
 
@@ -1014,7 +1016,7 @@ Materialized view creation, discovery, administration, and dependency lifecycle
 
 **System primary**
 
-- `system-scenario:catalog-state/drop-blocked-by-mv` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
+- `system-scenario:catalog-state/drop-with-mv-reference` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
 - `system-scenario:mv/base-identity-replacement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.publication`

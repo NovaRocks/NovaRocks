@@ -37,14 +37,11 @@ use std::time::{Duration, Instant};
 
 use crate::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
-    CatalogAttachmentError, CatalogAttachmentErrorKind, CatalogAttachmentRepository,
     CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogCreateCommand,
     CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceMode, CatalogDropCommand, CatalogLogicalConfig,
-    CatalogReferenceReader, CatalogRuntimeObservation, CatalogRuntimePublisherSink,
+    CatalogRuntimeObservation, CatalogRuntimePublisherSink,
 };
-#[cfg(test)]
-use futures::future::BoxFuture;
 use novarocks_spi::connector::{
     CatalogHandle, ConnectorControlResolver, ConnectorInstanceId,
     ConnectorMaterializationRetryDisposition, ConnectorProviderId, MaterializationContext,
@@ -232,8 +229,6 @@ pub struct CatalogApplicationService {
     complete_reachable_catalogs: Mutex<Option<BTreeSet<CatalogHandle>>>,
     next_generation: AtomicU64,
     scheduler: ProjectionScheduler,
-    reference_reader: Arc<dyn CatalogReferenceReader>,
-    development_reference_store: Option<Arc<dyn novarocks_state_store::StateStore>>,
 }
 
 impl CatalogApplicationService {
@@ -241,7 +236,6 @@ impl CatalogApplicationService {
         control: Arc<ConnectorControlHost>,
         runtime_publisher: Arc<dyn CatalogRuntimePublisherSink>,
         runtime: Handle,
-        reference_reader: Arc<dyn CatalogReferenceReader>,
     ) -> Self {
         Self {
             source: None,
@@ -253,8 +247,6 @@ impl CatalogApplicationService {
             complete_reachable_catalogs: Mutex::new(None),
             next_generation: AtomicU64::new(1),
             scheduler: ProjectionScheduler::new(CatalogMaterializationConfig::default()),
-            reference_reader,
-            development_reference_store: None,
         }
     }
 
@@ -263,7 +255,6 @@ impl CatalogApplicationService {
         control: Arc<ConnectorControlHost>,
         runtime_publisher: Arc<dyn CatalogRuntimePublisherSink>,
         runtime: Handle,
-        reference_reader: Arc<dyn CatalogReferenceReader>,
     ) -> Self {
         Self::new_with_materialization_config(
             source,
@@ -271,7 +262,6 @@ impl CatalogApplicationService {
             runtime_publisher,
             runtime,
             CatalogMaterializationConfig::default(),
-            reference_reader,
         )
     }
 
@@ -281,7 +271,6 @@ impl CatalogApplicationService {
         runtime_publisher: Arc<dyn CatalogRuntimePublisherSink>,
         runtime: Handle,
         materialization_config: CatalogMaterializationConfig,
-        reference_reader: Arc<dyn CatalogReferenceReader>,
     ) -> Self {
         Self {
             source: Some(source),
@@ -293,17 +282,7 @@ impl CatalogApplicationService {
             complete_reachable_catalogs: Mutex::new(None),
             next_generation: AtomicU64::new(1),
             scheduler: ProjectionScheduler::new(materialization_config),
-            reference_reader,
-            development_reference_store: None,
         }
-    }
-
-    pub fn with_development_reference_store(
-        mut self,
-        store: Option<Arc<dyn novarocks_state_store::StateStore>>,
-    ) -> Self {
-        self.development_reference_store = store;
-        self
     }
 
     fn source(&self) -> Result<&CatalogDesiredStateSource, CatalogApplicationError> {
@@ -1252,7 +1231,7 @@ impl CatalogApplicationPort for CatalogApplicationService {
     }
 
     fn drop_catalog(&self, command: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-        self.block_on_catalog(self.drop_development_catalog(command, None, None))
+        self.drop_development_catalog(command, None)
     }
 
     fn create_catalog_in_memory<'a>(
@@ -1276,26 +1255,7 @@ impl CatalogApplicationPort for CatalogApplicationService {
         command: CatalogDropCommand,
         receipt: &'a crate::CatalogMutationReceipt,
     ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
-        Box::pin(async move {
-            self.source()?.require_development_authority()?;
-            if self.development_reference_store.is_some() {
-                return Err(CatalogApplicationError::from_domain(
-                    CatalogApplicationErrorKind::Unavailable,
-                    novarocks_state_store::StateStoreOriginalUnsupported,
-                ));
-            }
-            self.drop_development_catalog(command, None, Some(receipt))
-                .await
-        })
-    }
-
-    fn drop_catalog_in<'a>(
-        &'a self,
-        command: CatalogDropCommand,
-        execution: &'a novarocks_state_store::StateStoreExecutionContext,
-        receipt: &'a crate::CatalogMutationReceipt,
-    ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
-        Box::pin(self.drop_development_catalog(command, Some(execution), Some(receipt)))
+        Box::pin(async move { self.drop_development_catalog(command, Some(receipt)) })
     }
 
     fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission {
@@ -1417,10 +1377,9 @@ impl CatalogApplicationService {
         .await
     }
 
-    async fn drop_development_catalog(
+    fn drop_development_catalog(
         &self,
         command: CatalogDropCommand,
-        execution: Option<&novarocks_state_store::StateStoreExecutionContext>,
         receipt: Option<&crate::CatalogMutationReceipt>,
     ) -> Result<(), CatalogApplicationError> {
         crate::validate_catalog_drop_name(&command.instance_id)?;
@@ -1435,17 +1394,6 @@ impl CatalogApplicationService {
                 ))
             };
         };
-        if let Some(store) = &self.development_reference_store {
-            CatalogAttachmentRepository::observe_references_from(
-                store.as_ref(),
-                self.reference_reader.as_ref(),
-                &command.instance_id,
-                256,
-                execution,
-            )
-            .await
-            .map_err(repository_error)?;
-        }
         source.remove_exact_with(observed.properties().handle(), || {
             if let Some(receipt) = receipt {
                 receipt.record_memory_commit();
@@ -1507,20 +1455,6 @@ fn parse_catalog_provider_id(
     })
 }
 
-fn repository_error(error: CatalogAttachmentError) -> CatalogApplicationError {
-    let kind = match error.kind() {
-        CatalogAttachmentErrorKind::InvalidRequest => CatalogApplicationErrorKind::InvalidRequest,
-        CatalogAttachmentErrorKind::NotFound => CatalogApplicationErrorKind::NotFound,
-        CatalogAttachmentErrorKind::AlreadyExists => CatalogApplicationErrorKind::AlreadyExists,
-        CatalogAttachmentErrorKind::Conflict => CatalogApplicationErrorKind::Conflict,
-        CatalogAttachmentErrorKind::Unavailable | CatalogAttachmentErrorKind::CommitUnknown => {
-            CatalogApplicationErrorKind::Unavailable
-        }
-        CatalogAttachmentErrorKind::Corruption => CatalogApplicationErrorKind::Internal,
-    };
-    CatalogApplicationError::from_domain(kind, error)
-}
-
 fn connector_error(error: novarocks_spi::connector::ConnectorError) -> CatalogApplicationError {
     use novarocks_spi::connector::ConnectorErrorKind;
 
@@ -1575,7 +1509,6 @@ mod tests {
             Arc::new(ConnectorControlHost::new()),
             Arc::new(TestRuntimePublisher),
             tokio::runtime::Handle::current(),
-            Arc::new(TestReferenceReader),
         );
         for name in ["system", "SyStEm"] {
             for conditional in [false, true] {
@@ -1601,9 +1534,7 @@ mod tests {
                             if_exists: conditional,
                         },
                         None,
-                        None,
                     )
-                    .await
                     .unwrap_err();
                 assert_eq!(
                     drop.kind(),
@@ -1654,19 +1585,6 @@ mod tests {
             _generation: u64,
         ) -> Result<(), CatalogApplicationError> {
             Ok(())
-        }
-    }
-
-    struct TestReferenceReader;
-
-    impl CatalogReferenceReader for TestReferenceReader {
-        fn observe_references<'a>(
-            &'a self,
-            _store: &'a dyn novarocks_state_store::StateStore,
-            _instance_id: &'a ConnectorInstanceId,
-            _page_size: usize,
-        ) -> BoxFuture<'a, Result<Option<&'static str>, String>> {
-            Box::pin(async { Ok(None) })
         }
     }
 
@@ -1756,7 +1674,6 @@ mod tests {
             control,
             Arc::new(TestRuntimePublisher),
             tokio::runtime::Handle::current(),
-            Arc::new(TestReferenceReader),
         ))
     }
 
@@ -1908,7 +1825,6 @@ mod tests {
             Arc::clone(&control),
             Arc::new(TestRuntimePublisher),
             tokio::runtime::Handle::current(),
-            Arc::new(TestReferenceReader),
         ));
         let entry = scheduler_entry("catalog.steady");
         let instance_id = entry.config().instance_id().clone();
@@ -2124,7 +2040,6 @@ mod tests {
             control.clone(),
             Arc::new(TestRuntimePublisher),
             handle,
-            Arc::new(TestReferenceReader),
         );
         service.scheduler = ProjectionScheduler::new(
             CatalogMaterializationConfig::try_new(
@@ -2306,7 +2221,6 @@ mod tests {
             Arc::clone(&control),
             Arc::new(TestRuntimePublisher),
             runtime,
-            Arc::new(TestReferenceReader),
         ));
         let instance = ConnectorInstanceId::parse("catalog.lifecycle").unwrap();
         let identity = Uuid::now_v7();
@@ -2880,7 +2794,6 @@ mod tests {
                 control.clone(),
                 Arc::new(TestRuntimePublisher),
                 runtime,
-                Arc::new(TestReferenceReader),
             ));
             let instance = ConnectorInstanceId::parse("catalog.generation-race").unwrap();
             let identity = Uuid::now_v7();
@@ -3140,7 +3053,6 @@ mod tests {
                 control,
                 Arc::new(TestRuntimePublisher),
                 tokio::runtime::Handle::current(),
-                Arc::new(TestReferenceReader),
             )
         }
 

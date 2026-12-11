@@ -64,7 +64,6 @@ use novarocks_state_store_runtime::{
 };
 use novarocks_types::{CoordinatorProcessId, QueryProcessNamespace};
 
-use crate::catalog_application::MvCatalogReferenceReader;
 use crate::catalog_prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
 use crate::control_runtime::{
     CoordinatorAttemptRuntime, CoordinatorControlRuntime, CoordinatorControlRuntimeConfig,
@@ -1591,21 +1590,14 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         };
-        let catalog_application = Arc::new(
-            CatalogApplicationService::new_with_materialization_config(
+        let catalog_application =
+            Arc::new(CatalogApplicationService::new_with_materialization_config(
                 catalog_source,
                 Arc::clone(&connector_control),
                 host.catalog_runtime_projection.publisher(),
                 tokio::runtime::Handle::current(),
                 catalog_materialization,
-                Arc::new(MvCatalogReferenceReader),
-            )
-            .with_development_reference_store(
-                (catalog_source_mode == CatalogDesiredStateSourceMode::DevMemory)
-                    .then(|| host.state_store())
-                    .flatten(),
-            ),
-        );
+            ));
         host.catalog_role_runtime = Some(CoordinatorCatalogRoleRuntime::new(
             connector_control,
             catalog_application,
