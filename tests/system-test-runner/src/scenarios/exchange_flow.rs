@@ -58,7 +58,9 @@ const DATABASE: &str = "flow";
 const TABLE: &str = "rows";
 const BROADCAST_BUILD: &str = "broadcast_build";
 const FILES: i64 = 6;
-const ROWS_PER_FILE: i64 = 4096;
+// With two minimum-weight files per sender, a sorted output exceeds one
+// 8192-row Task page and the sealed backlog still fits 128 KiB of credit.
+const ROWS_PER_FILE: i64 = 4608;
 const BROADCAST_BUILD_ROWS_PER_FILE: i64 = 2048;
 const ROWS: i64 = FILES * ROWS_PER_FILE;
 const TRANSPORT_MILLIS: u64 = 1000;
@@ -66,9 +68,8 @@ const RECEIVE_WINDOW_BYTES: u64 = 32 * 1024;
 const BOUNDED_RECEIVE_WINDOW_BYTES: u64 = 16 * 1024;
 const REPLAY_RECEIVE_WINDOW_BYTES: u64 = 128 * 1024;
 const SEND_BUFFER_BYTES: u64 = 256 * 1024;
-// Each minimum-weight file supplies one 4096-row BIGINT page. On a
-// three-destination shuffle the 8 KiB budget gives each group a target of
-// about 2.7 KiB, below the roughly 10.7 KiB supplied per group by that page.
+// One 4608-row BIGINT file supplies about 12 KiB per group on a
+// three-destination shuffle, above its share of the 8 KiB budget.
 // Each sender scans two files, so its successor can wait for receive credit.
 const PARTITIONING_BUFFER_BYTES: u64 = 8192;
 const REPLAY_DISPATCH_HOLD: &str =

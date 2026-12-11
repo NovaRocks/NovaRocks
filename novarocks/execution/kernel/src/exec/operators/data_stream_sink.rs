@@ -3229,23 +3229,25 @@ impl DataStreamSinkOperator {
         if self.observe_writer_results
             && let Some(scope) = self.writer_diagnostics.as_ref()
             && let Some(destination) = dest.task_identity()
-            && chunk.len() == 1
+            && (payload_bytes <= self.max_unit_payload_bytes || row_count == 1)
             && let [kind, _, _, fragment, ..] = chunk.record_batch().columns()
             && let Some(kind) = kind.as_any().downcast_ref::<arrow::array::Int8Array>()
-            && !kind.is_null(0)
-            && kind.value(0)
-                == novarocks_spi::connector::write_stack::WriterRowKind::CommitFragment.to_wire()
             && let Some(fragment) = fragment
                 .as_any()
                 .downcast_ref::<arrow::array::BinaryArray>()
-            && !fragment.is_null(0)
         {
-            scope.observe_fragment_unit(
-                destination,
-                fragment.value(0),
-                payload_bytes,
-                self.max_unit_payload_bytes,
-            );
+            let commit_kind =
+                novarocks_spi::connector::write_stack::WriterRowKind::CommitFragment.to_wire();
+            for row in 0..row_count {
+                if !kind.is_null(row) && kind.value(row) == commit_kind && !fragment.is_null(row) {
+                    scope.observe_fragment_unit(
+                        destination,
+                        fragment.value(row),
+                        payload_bytes,
+                        self.max_unit_payload_bytes,
+                    );
+                }
+            }
         }
         if payload_bytes > self.max_unit_payload_bytes {
             let rows = row_count;
