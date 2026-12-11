@@ -209,7 +209,6 @@ mod keyed_publication_trace_tests {
         ConnectorWriteIntent, ConnectorWriteTargetRef, ExternalMutationEffect,
         ExternalMutationFinalization, ExternalMutationOutcome,
     };
-    use novarocks_connector_types::ConnectorDocumentFormat;
     use novarocks_connector_types::{
         CatalogProperties, ConnectorMutationOperationId, ConnectorProviderBindingKey,
         ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteFieldRequest,
