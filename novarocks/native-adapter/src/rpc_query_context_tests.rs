@@ -3,6 +3,7 @@ mod tests {
     use crate::rpc_query_context::{
         QueryMemoryRequest, RpcQueryContextRuntime, RpcTaskAdmissionResources,
     };
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::execution_runtime::{
         ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
     };
@@ -13,7 +14,6 @@ mod tests {
     use novarocks_execution::runtime::participation_resources::ParticipationResources;
     use novarocks_execution::runtime::query_options::QueryOptions;
     use novarocks_execution::runtime::runtime_state::RuntimeState;
-    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::QueryId;
     use novarocks_memory::{LocalMemoryManager, MemoryScope};
     use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};

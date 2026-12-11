@@ -58,7 +58,6 @@ use std::{
 const WORKERS: usize = 3;
 const PAGING_ROWS: usize = 64;
 const PAYLOAD_BYTES: usize = 65_536;
-const ABANDON_MS: u64 = 2_500;
 const POLL: Duration = Duration::from_millis(25);
 const ROW_DELETE: &str = "DELETE FROM trc1_catalog.first.row_delete WHERE p = 10 AND v = 100";
 const METADATA_DELETE: &str = "DELETE FROM trc1_catalog.first.metadata_delete WHERE p = 10";
@@ -75,7 +74,6 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Case::Interrupted,
         Case::Session,
         Case::Delete,
-        Case::Abandon,
         Case::Drain,
         Case::Refusals,
         Case::RowBudget,
@@ -102,7 +100,6 @@ enum Case {
     Interrupted,
     Session,
     Delete,
-    Abandon,
     Drain,
     Refusals,
     RowBudget,
@@ -160,7 +157,7 @@ impl Scenario for TrinoProtocol {
         let (primary, secondary): (&str, &[&str]) = match self.case {
             Case::Session => ("trino.protocol", &["sql.session"]),
             Case::Delete => ("query.cancel", &["task.lifecycle", "trino.protocol"]),
-            Case::Abandon | Case::QueryObservation => ("query.cancel", &["trino.protocol"]),
+            Case::QueryObservation => ("query.cancel", &["trino.protocol"]),
             Case::Drain => ("coordinator.lifecycle", &["trino.protocol"]),
             Case::Paging
             | Case::Interrupted
@@ -181,7 +178,6 @@ impl Scenario for TrinoProtocol {
             Case::Interrupted => "trino-protocol/interrupted-response-retry",
             Case::Session => "trino-protocol/session-effects",
             Case::Delete => "trino-protocol/delete-cancels",
-            Case::Abandon => "trino-protocol/abandon-releases",
             Case::Drain => "trino-protocol/drain",
             Case::Refusals => "trino-protocol/refusals",
             Case::RowBudget => "trino-protocol/row-exceeds-page-budget",
@@ -216,12 +212,6 @@ impl Scenario for TrinoProtocol {
         let mut launch = ScenarioLaunchConfig::default();
         let overlay = &mut launch.config_overlay;
         match self.case {
-            Case::Abandon => overlay.set(
-                RoleTarget::Fe,
-                RoleFile::Config,
-                "query.client.timeout",
-                format!("{ABANDON_MS}ms"),
-            ),
             Case::Session => {
                 for (key, value) in [
                     ("query.max-run-time", "45000ms"),
@@ -335,7 +325,6 @@ impl Scenario for TrinoProtocol {
                 session_effects(context, &actor)
             }
             Case::Delete => cancel(context, &actor, &self.statement_controls),
-            Case::Abandon => abandon(context, &actor),
             Case::Drain => drain(context, &actor),
             Case::Refusals => refusals(context, &actor),
             Case::RowBudget => row_budget(context, &actor),
@@ -464,7 +453,7 @@ fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
     Ok(detail)
 }
 
-fn query_detail_tasks(detail: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn query_detail_tasks(detail: &Value) -> impl Iterator<Item = &Value> {
     detail["nova"]["executions"]
         .as_array()
         .into_iter()
@@ -1984,43 +1973,6 @@ fn lose_running_backend(
     Ok(())
 }
 
-fn abandon(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
-    let before = observation(context, "abandon-before")?;
-    let queued = actor.submit("SELECT 1")?;
-    let queued_uri = queued.next_uri()?.context("POST omitted registered URI")?;
-    thread::sleep(Duration::from_millis(ABANDON_MS + 300));
-    ensure!(
-        actor.get(&queued_uri)?.status == 404,
-        "POST-only query was not removed after abandonment"
-    );
-    ensure!(
-        observation(context, "abandon-post-only")?.active == 0,
-        "POST-only query acquired execution ownership"
-    );
-    let post = actor.submit("SELECT sleep(60)")?;
-    let running = actor.get(&post.next_uri()?.context("POST omitted initial URI")?)?;
-    let uri = running
-        .next_uri()?
-        .context("abandon input ended before polling stopped")?;
-    ensure!(
-        observation(context, "abandon-running")?.active == 1,
-        "abandon input did not enter execution"
-    );
-    require_original_statement_held(context, "abandon-running")?;
-    thread::sleep(Duration::from_millis(ABANDON_MS + 300));
-    let result = actor.get(&uri)?;
-    if result.status != 404 {
-        require_error(&result, (2, "ABANDONED_QUERY", "USER_ERROR"))?;
-    }
-    let after = await_observation(context, "abandon-after", |snapshot| snapshot.active == 0)?;
-    ensure!(
-        after.abandoned == before.abandoned + 1,
-        "executing abandonment did not settle once"
-    );
-    context
-        .action("verified POST-only expiry and executing-client abandonment release independently");
-    Ok(())
-}
 fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let post = actor.submit("SELECT sleep(5)")?;
     let details = actor.bind_query_details(&post)?;
@@ -3161,7 +3113,7 @@ fn info(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     );
     Ok(())
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(super) struct Observation {
     pub(super) active: u64,
     pub(super) complete: u64,
@@ -3170,9 +3122,17 @@ pub(super) struct Observation {
     pub(super) abandoned: u64,
 }
 pub(super) fn observation(context: &mut ScenarioContext, label: &str) -> Result<Observation> {
+    timed_observation(context, label).map(|(snapshot, _)| snapshot)
+}
+
+pub(super) fn timed_observation(
+    context: &mut ScenarioContext,
+    label: &str,
+) -> Result<(Observation, Instant)> {
     let response = context
         .handle()
         .coordinator_management_get("/metrics?type=json", Duration::from_secs(1))?;
+    let returned = Instant::now();
     ensure!(
         response.status == 200,
         "Trino metric source unavailable: HTTP {}",
@@ -3216,9 +3176,12 @@ pub(super) fn observation(context: &mut ScenarioContext, label: &str) -> Result<
         .create_new(true)
         .open(directory.join(format!("snapshot-{sequence:06}.json")))?;
     raw.write_all(response.body.as_bytes())?;
-    Ok(observation)
+    Ok((observation, returned))
 }
-fn require_original_statement_held(context: &mut ScenarioContext, label: &str) -> Result<()> {
+pub(super) fn require_original_statement_held(
+    context: &mut ScenarioContext,
+    label: &str,
+) -> Result<()> {
     let response = context
         .handle()
         .coordinator_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;

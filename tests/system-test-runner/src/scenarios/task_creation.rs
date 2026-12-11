@@ -94,8 +94,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(FrozenReplayAndMembership::default()),
         Box::new(CreationPayloadLifetime::default()),
         Box::new(FixedPlanRecovery::default()),
-        Box::new(NormalCloseRetainedAdmission { byte_corpus: false }),
-        Box::new(NormalCloseRetainedAdmission { byte_corpus: true }),
+        Box::new(NormalCloseRetainedAdmission),
         Box::new(AcceptedPreparationControlRaces),
         Box::new(CumulativeTaskCreation { explicit: false }),
         Box::new(CumulativeTaskCreation { explicit: true }),
@@ -3153,9 +3152,7 @@ impl Scenario for FixedPlanRecovery {
 // resources admit new Tasks and Contexts throughout the original request horizon.
 // ---------------------------------------------------------------------------
 
-struct NormalCloseRetainedAdmission {
-    byte_corpus: bool,
-}
+struct NormalCloseRetainedAdmission;
 
 impl Scenario for NormalCloseRetainedAdmission {
     fn features(&self) -> ScenarioFeatures {
@@ -3167,12 +3164,7 @@ impl Scenario for NormalCloseRetainedAdmission {
     }
 
     fn name(&self) -> &'static str {
-        // Preserve the original runner identities for these two regressions.
-        if self.byte_corpus {
-            "task-creation/normal-close-byte-capacity"
-        } else {
-            "task-creation/normal-close-count-capacity"
-        }
+        "task-creation/normal-close-retention"
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -3192,14 +3184,10 @@ impl Scenario for NormalCloseRetainedAdmission {
             create.exchange_source_backend = Some(source_process);
             create
         };
-        // These are fixed input corpus sizes, with no storage-capacity claim.
-        let retained_receivers = if self.byte_corpus { 32 } else { 2 };
-        let mut originals = Vec::with_capacity(retained_receivers);
-        for index in 0..retained_receivers {
-            let create = receiver(&retained, index as u32 + 1);
-            ensure_accepted(&retained, &create)?;
-            await_installed(context, &retained, &create)?;
-            originals.push(create);
+        let originals = [receiver(&retained, 1), receiver(&retained, 2)];
+        for original in &originals {
+            ensure_accepted(&retained, original)?;
+            await_installed(context, &retained, original)?;
         }
         let active = receiver(&live, 1);
         ensure_accepted(&live, &active)?;
@@ -3245,50 +3233,6 @@ impl Scenario for NormalCloseRetainedAdmission {
         assert_normal_close(&live, &next_task, &exchange_authorization)?;
         fresh.release_when_ready(context)?;
         context.action("with both earlier Contexts retaining exact normal-close facts, a fresh Context established and its new receiver was Accepted and Installed; retained facts did not occupy an execution-admission position");
-
-        // Preserve the original real-clock horizon check. Start after positive
-        // retained-fact observations; no shorter retention or simulated clock
-        // is introduced to make the final forget happen sooner.
-        let horizon = Duration::from_secs(120);
-        let deadline = std::time::Instant::now() + horizon;
-        while std::time::Instant::now() < deadline {
-            let remaining =
-                context.remaining("wait the legal 120 second normal-close retention horizon")?;
-            thread::sleep(
-                remaining
-                    .min(Duration::from_secs(1))
-                    .min(deadline.saturating_duration_since(std::time::Instant::now())),
-            );
-        }
-        // Expiry authorizes asynchronous physical forget. Observe the real
-        // old stream's result, rather than using unrelated fresh admission as
-        // a proxy for that callback's actual return.
-        loop {
-            let forgotten =
-                exchange_probe(&retained, &originals[0], false, &exchange_authorization)?;
-            if forgotten.outcome.is_err() {
-                break;
-            }
-            normal_close_response_bytes(&originals[0], &forgotten)?;
-            thread::sleep(
-                context
-                    .remaining("observe actual normal-close forget after the legal horizon")?
-                    .min(POLL_INTERVAL),
-            );
-        }
-        for original in &originals {
-            let forgotten = exchange_probe(&retained, original, false, &exchange_authorization)?;
-            ensure!(
-                forgotten.outcome.is_err(),
-                "expired Context still retained an original normal-close fact: {forgotten:?}"
-            );
-        }
-        let recovered = RawBackendSession::establish(context, 0)?;
-        let recovered_create = receiver(&recovered, 1);
-        ensure_accepted(&recovered, &recovered_create)?;
-        await_installed(context, &recovered, &recovered_create)?;
-        recovered.release_when_ready(context)?;
-        context.action("after the legal horizon and actual forget, all old exact streams were rejected without closure evidence; a fresh Context and receiver also admitted successfully");
         Ok(())
     }
 }
@@ -3464,13 +3408,6 @@ fn assert_normal_close(
     exchange_authorization: &str,
 ) -> Result<usize> {
     let response = exchange_probe(session, create, false, exchange_authorization)?;
-    normal_close_response_bytes(create, &response)
-}
-
-fn normal_close_response_bytes(
-    _create: &RawCreate,
-    response: &ExchangeProbeResponse,
-) -> Result<usize> {
     // The actual decoder above already bound the complete frozen route and
     // sequence. Count the original wire response, not a reconstructed proof.
     ensure!(

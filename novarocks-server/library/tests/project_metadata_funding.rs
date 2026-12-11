@@ -427,6 +427,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
 }
 #[test]
 fn native_install_refuses_retained_projection_metadata_at_the_original_task_limit() {
+    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::execution_runtime::{
         DEFAULT_DRIVER_TIME_SLICE, ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
     };

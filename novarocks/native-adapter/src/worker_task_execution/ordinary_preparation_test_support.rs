@@ -27,7 +27,9 @@ use novarocks_execution::runtime::{
     query_options::QueryOptions,
     task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
 };
-use novarocks_execution_types::{ExchangeTopology, FrozenBytes, ParticipationDomainUpdate, StageId, TaskId};
+use novarocks_execution_types::{
+    ExchangeTopology, FrozenBytes, ParticipationDomainUpdate, StageId, TaskId,
+};
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
 use novarocks_spi::connector::{

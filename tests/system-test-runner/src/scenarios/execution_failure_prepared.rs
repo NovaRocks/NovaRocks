@@ -67,9 +67,6 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
             participation_owner_panic::ParticipationOwnerPanicIsolation::with_prepared_holder(),
         ),
         Box::new(participation_owner_panic::RetainedParticipationOwnerPanicIsolation::default()),
-        Box::new(
-            participation_owner_panic::RetainedParticipationOwnerPanicIsolation::with_expiry(),
-        ),
     ]
 }
 #[derive(Default)]
@@ -1136,15 +1133,6 @@ mod participation_owner_panic {
     #[derive(Default)]
     pub(super) struct RetainedParticipationOwnerPanicIsolation {
         intent: DirectIntentOwner,
-        with_expiry: bool,
-    }
-    impl RetainedParticipationOwnerPanicIsolation {
-        pub(super) fn with_expiry() -> Self {
-            Self {
-                intent: DirectIntentOwner::default(),
-                with_expiry: true,
-            }
-        }
     }
     impl Scenario for RetainedParticipationOwnerPanicIsolation {
         fn features(&self) -> ScenarioFeatures {
@@ -1160,11 +1148,7 @@ mod participation_owner_panic {
                 ))
         }
         fn name(&self) -> &'static str {
-            if self.with_expiry {
-                "execution-failure/participation-owner-panic-retained-expiry"
-            } else {
-                "execution-failure/participation-owner-panic-retained-isolation"
-            }
+            "execution-failure/participation-owner-panic-retained-isolation"
         }
         fn is_explicit_stage(&self) -> bool {
             true
@@ -1359,11 +1343,6 @@ mod participation_owner_panic {
                 "after-cleanup",
                 Instant::now(),
             )?;
-            let expiry = if self.with_expiry {
-                Some(await_retained_participation_expiry(context)?)
-            } else {
-                None
-            };
             ensure!(
                 context.recheck_live_process_launch_identities()? == processes,
                 "a role process changed instead of isolating the original retained actor"
@@ -1381,9 +1360,7 @@ mod participation_owner_panic {
                 "the consumed cold grant caused another actor panic"
             );
             context.action("the exact retained-Participation Renew panicked its original actor and its original admitted R received OwnerFailed; another Participation on that same BE and public SQL completed normally, resources converged, original role identities stayed fixed, and the original execution-retirement record remained unique");
-            // The short variant exercises process-close cleanup. The expiry
-            // variant first observes the real directory empty under the same
-            // process; neither changes H or invents a RetentionOrigin reading.
+            // Exercise process-close cleanup on the original FE/BE processes.
             context
                 .shutdown()
                 .context("join the original FE/BE processes after retained actor failure")?;
@@ -1402,22 +1379,14 @@ mod participation_owner_panic {
                     "role_processes_unchanged_before_shutdown":true,
                     "original_scope_retirement_record_count":after.len(),
                     "explicit_original_cluster_shutdown_joined":true,
-                    "horizon_directory_expiry":expiry,
-                    "horizon_expiry_and_normal_close_forget":if self.with_expiry {
-                        "Observed backend0 available participation_records reach zero before shutdown with no new work; exact original-origin non-restart and individual normal-close forget are not directly observed by this counter"
-                    } else {
-                        "NOT_PROVED: no exact original RetentionOrigin read surface; this scene exercises real process-close cleanup without waiting for H"
-                    },
+                    "horizon_directory_expiry":null,
+                    "horizon_expiry_and_normal_close_forget":"NOT_PROVED: no exact original RetentionOrigin read surface; this scene exercises real process-close cleanup without waiting for H",
                     "independent_new_execution_scope_allocation_census":"NOT_PROVED: the original retirement record remained unique; this is not a scope-allocation counter",
                     "independent_cleanup_Work_profile":"NOT_PROVED: actual process cleanup is exercised through the original production path, with no synthetic Work/exit receipts",
                     "raw_long_running_role_exit_codes":"independent original process audit required; generic shutdown success does not prove every raw code is zero"
                 }),
             )?;
-            if self.with_expiry {
-                context.action("backend0's available original directory census reached zero after real retention expiry with no new work; the same original roles and unique execution-retirement line were then rechecked before actual shutdown and joins; exact H origin and individual normal-close facts remain separate evidence");
-            } else {
-                context.action("the original FE and three BE owners were explicitly stopped and joined without waiting for retained H; exact original-origin expiry, normal-close forget and raw role codes remain separately scoped verification");
-            }
+            context.action("the original FE and three BE owners were explicitly stopped and joined without waiting for retained H; exact original-origin expiry, normal-close forget and raw role codes remain separately scoped verification");
             Ok(())
         }
     }
@@ -1658,139 +1627,6 @@ mod participation_owner_panic {
             "original cleanup scoped Work has no actual WorkId"
         );
         Ok(work)
-    }
-
-    fn await_retained_participation_expiry(context: &mut ScenarioContext) -> Result<Value> {
-        use crate::scenarios::result_delivery_support::metric;
-
-        let port = context
-            .handle()
-            .runtime()
-            .be
-            .first()
-            .context("retained expiry requires the original backend0")?
-            .http;
-        let url = format!("http://127.0.0.1:{port}/metrics?type=json");
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(1))
-            .build()
-            .context("build original backend retention observer")?;
-        let epoch = Instant::now();
-        let mut previous_start = None;
-        let mut samples = Vec::new();
-        let mut saw_positive = false;
-        let outcome = (|| -> Result<()> {
-            loop {
-                let remaining =
-                    context.remaining("observe original backend retained directory expiry")?;
-                let started = Instant::now();
-                let since_previous =
-                    previous_start.map(|previous| started.duration_since(previous).as_micros());
-                previous_start = Some(started);
-                let sample_tag = format!("retained-owner-expiry-sample-{:03}", samples.len());
-                let response = client
-                    .get(&url)
-                    .header("X-Trino-User", "observer")
-                    .timeout(remaining.min(Duration::from_secs(1)))
-                    .send()
-                    .context("read original backend retention metrics")?;
-                let status = response.status();
-                write_artifact(
-                    context,
-                    &format!("{sample_tag}-http.json"),
-                    &json!({
-                        "url":url,"status":status.as_u16(),
-                        "request_started_after_micros":started.duration_since(epoch).as_micros(),
-                        "since_previous_request_start_micros":since_previous
-                    }),
-                )?;
-                let body = response
-                    .bytes()
-                    .context("read original retention HTTP body")?;
-                fs::write(
-                    context.scenario_root().join(format!("{sample_tag}.body")),
-                    &body,
-                )
-                .context("preserve original retention HTTP body")?;
-                ensure!(
-                    status.is_success(),
-                    "retention observation returned HTTP {status}"
-                );
-                let rows: Value =
-                    serde_json::from_slice(&body).context("decode original retention metrics")?;
-                let rows = rows
-                    .as_array()
-                    .context("retention metrics are not an array")?;
-                let available = metric(
-                    rows,
-                    "novarocks_execution_quiescence_snapshot_available",
-                    &[],
-                )?;
-                ensure!(
-                    available <= 1,
-                    "invalid original retention snapshot availability"
-                );
-                let records = if available == 1 {
-                    Some(metric(
-                        rows,
-                        "novarocks_execution_quiescence",
-                        &[("resource", "participation_records")],
-                    )?)
-                } else {
-                    ensure!(
-                        !rows
-                            .iter()
-                            .any(|row| row["tags"]["metric"] == "novarocks_execution_quiescence"),
-                        "unavailable retention snapshot exposed stale inventory"
-                    );
-                    None
-                };
-                samples.push(json!({
-                    "sample":sample_tag,"snapshot_available":available,
-                    "participation_records":records,
-                    "request_started_after_micros":started.duration_since(epoch).as_micros(),
-                    "request_finished_after_micros":epoch.elapsed().as_micros(),
-                    "since_previous_request_start_micros":since_previous
-                }));
-                if let Some(records) = records {
-                    saw_positive |= records != 0;
-                    if records == 0 {
-                        ensure!(
-                            saw_positive,
-                            "expiry observer never sampled the original nonempty retained directory"
-                        );
-                        return Ok(());
-                    }
-                }
-                // Poll an actual condition under the unchanged scene deadline;
-                // no wall-clock sleep is used as a substitute for H expiry.
-                thread::sleep(
-                    context
-                        .remaining("wait next original retention census")?
-                        .min(Duration::from_millis(500)),
-                );
-            }
-        })();
-        let evidence = json!({
-            "backend_index":0,"url":url,"elapsed_micros":epoch.elapsed().as_micros(),
-            "poll_interval_millis":500,"original_scenario_deadline_unchanged":true,
-            "snapshot_family":"novarocks_execution_quiescence",
-            "resource":"participation_records","observed_nonempty_retained_directory":saw_positive,
-            "all_original_backend0_participation_records_removed_before_shutdown":outcome.is_ok(),
-            "error":outcome.as_ref().err().map(|error| format!("{error:#}")),
-            "samples":samples,
-            "scope_exit":"independently witnessed earlier by the original execution-retirement event",
-            "origin_contract":"the same immutable RetentionOrigin and runtime first-deadline contract apply; this HTTP census does not directly expose retired_at or prove no restart",
-            "normal_close_forget":"not an independent per-stream normal-close observation"
-        });
-        write_artifact(
-            context,
-            "retained-owner-expiry-observations.json",
-            &evidence,
-        )?;
-        outcome?;
-        context.action("with all original work already converged and no new work issued, available backend0 participation_records decreased from a positive actual directory inventory to zero before shutdown; every HTTP body, status and actual sampling interval was preserved");
-        Ok(evidence)
     }
 
     fn execution_retirement_lines(

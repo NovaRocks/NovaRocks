@@ -1219,6 +1219,10 @@ mod tests {
             claim(&capabilities, first.task_key(), first_source, 0, 1),
             InboundFrameClaim::NormallyClosed(_)
         ));
+        assert!(matches!(
+            claim(&capabilities, second.task_key(), second_source, 0, 1),
+            InboundFrameClaim::NormallyClosed(_)
+        ));
         capabilities.remove(&third);
         assert_eq!(capabilities.inbound_retention(), both_retained);
         capabilities.forget_participation(ParticipationRef::new(
@@ -1226,6 +1230,10 @@ mod tests {
             novarocks_cluster_types::testkit::coordinator_process_id(),
             first.identity().worker_process_id(),
         ));
+        assert_eq!(
+            claim(&capabilities, first.task_key(), first_source, 0, 1),
+            InboundFrameClaim::NotHeld
+        );
         assert_eq!(capabilities.inbound_retention().0, 1);
         let remaining = capabilities.inbound_retention();
         assert_eq!(
@@ -1244,6 +1252,10 @@ mod tests {
             novarocks_cluster_types::testkit::coordinator_process_id(),
             second.identity().worker_process_id(),
         ));
+        assert_eq!(
+            claim(&capabilities, second.task_key(), second_source, 0, 1),
+            InboundFrameClaim::NotHeld
+        );
         assert_eq!(capabilities.inbound_retention(), (0, 0));
         assert_eq!(
             capabilities.try_inbound_retention_snapshot(),
