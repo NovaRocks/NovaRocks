@@ -28,6 +28,7 @@ mod kernel_control;
 mod legacy_catalogue;
 mod listagg;
 mod public_function_metadata;
+mod registration;
 mod scalar_rows;
 mod string_reverse;
 mod synopse;

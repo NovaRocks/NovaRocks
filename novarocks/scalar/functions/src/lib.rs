@@ -59,6 +59,7 @@ pub mod approx_percentile_aggregate_core;
 pub mod approx_percentile_core;
 mod arithmetic;
 pub mod array_projection;
+pub mod authoring;
 mod binding;
 mod binding_control;
 pub mod bit_array;
@@ -1579,6 +1580,18 @@ pub struct EngineFunctionCatalogBuilder {
 impl EngineFunctionCatalogBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Introduce one builtin scalar author's ordered part.
+    pub fn register_partial_scalar(
+        &mut self,
+        _bundle: &'static str,
+        part: authoring::ScalarPartialDefinition,
+    ) -> Result<(), FunctionCatalogError> {
+        Err(FunctionCatalogError::InvalidStableIdentity {
+            subject: "partial scalar author is not installed",
+            value: part.facts.name.into(),
+        })
     }
 
     pub fn register(&mut self, definition: FunctionDefinition) -> Result<(), FunctionCatalogError> {
