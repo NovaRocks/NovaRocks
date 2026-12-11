@@ -53,3 +53,25 @@ SELECT typeof(concat(CAST('a' AS CHAR(32768)), CAST('b' AS CHAR(32769))));
 -- query 9
 -- @expect_trino_error=TYPE_NOT_FOUND,USER_ERROR
 SELECT typeof(concat(CAST(NULL AS CHAR(32768)), CAST(NULL AS CHAR(32769))));
+
+-- query 10
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.string_reverse_inputs (
+    id INTEGER,
+    text_value VARCHAR,
+    byte_value VARBINARY
+) WITH (format_version = 3);
+
+-- query 11
+-- @skip_result_check=true
+INSERT INTO ${case_db}.string_reverse_inputs VALUES
+    (1, U&'a\0301中', X'00FF61'),
+    (2, '  é中', X'AA'),
+    (3, NULL, NULL);
+
+-- query 12
+SELECT id,
+       to_hex(to_utf8(reverse(text_value))) AS text_hex,
+       to_hex(reverse(byte_value)) AS byte_hex
+FROM ${case_db}.string_reverse_inputs
+ORDER BY id;
