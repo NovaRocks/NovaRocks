@@ -681,14 +681,16 @@ impl MaintenanceEngine {
                 .observe_preparation_async(
                     async {
                         context.check_active()?;
-                        let (guard, loaded) = self
+                        let loaded = self
                             .runtime
-                            .coordinate_table_for_request_async(
+                            .observe_table_classified_for_request_with_snapshots_async(
                                 &payload.namespace,
                                 &payload.table,
                                 context,
+                                SnapshotLoading::All,
                             )
-                            .await?;
+                            .await
+                            .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
                         let metadata = loaded.table.metadata();
                         if metadata.uuid().to_string() != payload.table_uuid {
                             return Err(invalid("Iceberg expiration table UUID was replaced"));
@@ -749,12 +751,12 @@ impl MaintenanceEngine {
                             context,
                         )
                         .map_err(iceberg_error)?;
-                        Ok((guard, retention, request))
+                        Ok((retention, request))
                     },
                     connector_failure,
                 )
                 .await;
-            let (guard, retention, request) = match prepared {
+            let (retention, request) = match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => return Ok(rejected(error)),
             };
@@ -813,9 +815,6 @@ impl MaintenanceEngine {
                     .await
             }
             .await;
-            // The in-process table lock covers this round's fresh decision
-            // and dispatch conclusion. It never covers backoff or reclamation.
-            drop(guard);
             let outcome = match published {
                 Ok(entry) => public_outcome(journal.catalog_entry_outcome(entry)),
                 Err(error) => public_outcome(journal.catalog_bridge_failure(error.to_string())),

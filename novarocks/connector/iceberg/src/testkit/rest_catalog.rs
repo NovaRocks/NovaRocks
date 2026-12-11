@@ -20,12 +20,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, mpsc};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Mutex, OnceCell, oneshot};
 
 use crate::iceberg::io::FileIO;
 use crate::iceberg::memory::MemoryCatalogBuilder;
@@ -47,6 +48,7 @@ pub struct RestTestCatalog {
     server: TestServer,
     warehouse: String,
     directory: tempfile::TempDir,
+    responses: Arc<StdMutex<Vec<(RecordedRequest, u16)>>>,
 }
 
 impl RestTestCatalog {
@@ -79,6 +81,8 @@ impl RestTestCatalog {
             .to_owned();
         let warehouse_for_handler = warehouse.clone();
         let state = OnceCell::new();
+        let responses = Arc::new(StdMutex::new(Vec::new()));
+        let record = Arc::clone(&responses);
         let server = TestServer::start(script.otherwise(move |request| {
             if let Some(reply) = intercept(request) {
                 return reply;
@@ -89,18 +93,25 @@ impl RestTestCatalog {
                         Mutex::new(CatalogState::new(warehouse_for_handler.clone()).await)
                     })
                     .await;
-                state
-                    .lock()
-                    .await
-                    .handle(request)
-                    .await
-                    .unwrap_or_else(error_reply)
+                let mut catalog = state.lock().await;
+                let reply = catalog.handle(request).await.unwrap_or_else(error_reply);
+                if request.method == "POST"
+                    && request.path().contains("/tables/")
+                    && let Reply::Respond(response) = &reply
+                {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push((request.clone(), response.status));
+                }
+                reply
             })
         }));
         Self {
             server,
             warehouse,
             directory,
+            responses,
         }
     }
 
@@ -230,6 +241,62 @@ impl RestTestCatalog {
     pub fn requests_to(&self, method: &str, path: &str) -> Vec<RecordedRequest> {
         self.server.requests_to(method, path)
     }
+
+    /// Table commit responses in handler completion order, paired with their requests.
+    pub fn responses_to(&self, method: &str, path: &str) -> Vec<(RecordedRequest, u16)> {
+        self.responses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(request, _)| request.method == method && request.path() == path)
+            .cloned()
+            .collect()
+    }
+}
+
+/// One intercepted request that proceeds to the normal handler on release.
+pub struct HeldRequest {
+    reached: oneshot::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+impl HeldRequest {
+    /// Wait until the selected request is held before catalog state is locked.
+    pub async fn reached(&mut self) {
+        tokio::time::timeout(Duration::from_secs(15), &mut self.reached)
+            .await
+            .expect("selected catalog request reached the interceptor")
+            .expect("catalog interceptor is still running");
+    }
+
+    /// Dropping the request also disconnects the channel and releases the handler.
+    pub fn release(self) {
+        let _ = self.release.send(());
+    }
+}
+
+/// Hold the first matching request, then let the real catalog check and apply it.
+pub fn hold_request(
+    predicate: impl Fn(&RecordedRequest) -> bool + Send + Sync + 'static,
+) -> (
+    impl Fn(&RecordedRequest) -> Option<Reply> + Send + Sync + 'static,
+    HeldRequest,
+) {
+    let (signal, reached) = oneshot::channel();
+    let (release, released) = mpsc::channel();
+    let barrier = StdMutex::new(Some((signal, released)));
+    let intercept = move |request: &RecordedRequest| {
+        if predicate(request) {
+            let first = barrier.lock().unwrap().take();
+            if let Some((signal, released)) = first
+                && signal.send(()).is_ok()
+            {
+                let _ = released.recv();
+            }
+        }
+        None
+    };
+    (intercept, HeldRequest { reached, release })
 }
 
 fn runtime() -> &'static tokio::runtime::Runtime {

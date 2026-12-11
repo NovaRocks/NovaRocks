@@ -15,6 +15,459 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::iceberg::{TableRequirement, TableUpdate};
+use crate::rest_protocol::wire::CommitTableRequest;
+use crate::testkit::http::RecordedRequest;
+use crate::testkit::rest_catalog::hold_request;
+use novarocks_connector_api::connector::{
+    ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession, ConnectorRefAction,
+};
+use novarocks_connector_types::{
+    ConnectorRefKind, ConnectorTableIdentity, CreateOrReplacePolicy, DropPolicy,
+};
+
+const EXPIRY_RACE_TABLE_PATH: &str = "/v1/namespaces/maintenance_test/tables/t";
+
+#[test]
+fn expiry_reprepares_when_a_real_drop_removes_an_observed_branch() {
+    let (intercept, held) = hold_request(is_expiry_race_commit);
+    let (executor, warehouse, base, key) =
+        adapter_with_catalog(RestTestCatalog::with_interceptor(intercept));
+    let (before, old_snapshot) = expiry_race_table(&executor, &base);
+    let head = before.metadata().current_snapshot_id().unwrap();
+    let refs = expiry_race_ref_session(&base);
+    let create = expiry_race_create_ref(&refs, ConnectorRefKind::Branch, "dev", head);
+    assert!(matches!(
+        refs.execute_operation(
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            create,
+            context(),
+        )
+        .unwrap(),
+        ExternalMutationOutcome::KnownCommitted {
+            effect: ExternalMutationEffect::Applied,
+            ..
+        }
+    ));
+    let initial_posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len();
+    let lease = expiry_race_maintenance_session(&base);
+    let plan = executor
+        .block_on(lease.plan_maintenance(explicit_expiry_request(&key, false)))
+        .unwrap();
+    let execute =
+        ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap();
+    let drop_operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
+    let outcome = std::thread::scope(|scope| {
+        let mut held = held;
+        let expire = scope.spawn(|| executor.block_on(lease.execute(execute)).unwrap());
+        executor.block_on(held.reached());
+        let drop = ConnectorCatalogMutationOperation::AlterRef {
+            table: expiry_race_table_identity(&refs),
+            action: ConnectorRefAction::Drop {
+                kind: ConnectorRefKind::Branch,
+                name: "dev".into(),
+                policy: DropPolicy::FailIfMissing,
+            },
+        };
+        let removed = refs.execute_operation(drop_operation_id, drop, context());
+        held.release();
+        let expired = expire.join().unwrap();
+        (removed.unwrap(), expired)
+    });
+    let (removed, expired) = outcome;
+    assert!(matches!(
+        removed,
+        ExternalMutationOutcome::KnownCommitted {
+            effect: ExternalMutationEffect::Applied,
+            receipt,
+            ..
+        } if receipt.operation_id() == drop_operation_id
+    ));
+    let ExternalMutationOutcome::KnownCommitted {
+        effect: ExternalMutationEffect::Applied,
+        receipt,
+        finalization: ExternalMutationFinalization::Complete,
+        cleanup: ExternalMutationFinalization::Complete,
+    } = expired
+    else {
+        panic!(
+            "expiration must commit after removing the obsolete branch requirement: {expired:?}"
+        );
+    };
+    assert_eq!(receipt.operation_id(), plan.operation_id());
+    assert_eq!(receipt.intent_digest(), plan.intent_digest());
+    assert_eq!(receipt.summary().affected_versions, 1);
+    let evidence: IcebergMetadataMaintenanceReceiptV1 =
+        serde_json::from_slice(receipt.provider_payload()).unwrap();
+    assert_eq!(evidence.attempt_ordinal, 1);
+    assert_eq!(evidence.base_snapshot_id, Some(head));
+    assert_eq!(evidence.snapshot_id, Some(head));
+
+    let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH);
+    let [first, drop, second] = &posts[initial_posts..] else {
+        panic!("expected two expiration attempts and one competing DROP");
+    };
+    let responses = warehouse.responses_to("POST", EXPIRY_RACE_TABLE_PATH);
+    let [(drop_wire, 200), (first_wire, 409), (second_wire, 200)] = &responses[initial_posts..]
+    else {
+        panic!("the REST handler must commit DROP, reject stale expire, then commit fresh expire");
+    };
+    assert_eq!(first.body, first_wire.body);
+    assert_eq!(drop.body, drop_wire.body);
+    assert_eq!(second.body, second_wire.body);
+    let [first, drop, second] = [first, drop, second].map(expiry_race_request);
+    let uuid = TableRequirement::UuidMatch {
+        uuid: before.metadata().uuid(),
+    };
+    let main = ref_requirement("main", Some(head));
+    let dev = ref_requirement("dev", Some(head));
+    assert!(first.requirements.contains(&uuid));
+    assert!(first.requirements.contains(&main));
+    assert!(first.requirements.contains(&dev));
+    assert!(drop.requirements.contains(&dev));
+    assert_eq!(
+        drop.updates,
+        vec![TableUpdate::RemoveSnapshotRef {
+            ref_name: "dev".into()
+        }]
+    );
+    assert!(second.requirements.contains(&uuid));
+    assert!(second.requirements.contains(&main));
+    assert!(!second.requirements.iter().any(|requirement| matches!(
+        requirement,
+        TableRequirement::RefSnapshotIdMatch { r#ref, .. } if r#ref == "dev"
+    )));
+    assert!(first.updates.contains(&TableUpdate::RemoveSnapshots {
+        snapshot_ids: vec![old_snapshot],
+    }));
+    assert_eq!(first.updates, second.updates);
+
+    let after = read_expiry_race_table(&executor, &base, before.identifier());
+    assert!(!after.metadata().refs().contains_key("dev"));
+    assert!(after.metadata().snapshot_by_id(old_snapshot).is_none());
+    assert_eq!(after.metadata().current_snapshot_id(), Some(head));
+}
+
+#[test]
+fn expiry_audits_a_late_tag_and_protects_its_manifest_list() {
+    let (intercept, held) = hold_request(is_expiry_race_commit);
+    let (executor, warehouse, base, key) =
+        adapter_with_catalog(RestTestCatalog::with_interceptor(intercept));
+    let (before, old_snapshot) = expiry_race_table(&executor, &base);
+    let manifest_list = before
+        .metadata()
+        .snapshot_by_id(old_snapshot)
+        .unwrap()
+        .manifest_list();
+    let manifest_path = novarocks_fs::FsLocation::parse(manifest_list).unwrap();
+    let content = std::fs::read(manifest_path.path()).unwrap();
+    assert!(before.metadata().snapshots().all(|snapshot| {
+        snapshot.snapshot_id() == old_snapshot || snapshot.manifest_list() != manifest_list
+    }));
+    let initial_posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len();
+    let refs = expiry_race_ref_session(&base);
+    let lease = expiry_race_maintenance_session(&base);
+    let plan = executor
+        .block_on(lease.plan_maintenance(explicit_expiry_request(&key, false)))
+        .unwrap();
+    let execute =
+        ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap();
+    let tag_operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
+    let ((created, predecessor), expired) = std::thread::scope(|scope| {
+        // Keep release custody in this closure so unwinding also unblocks the
+        // scoped worker before the scope joins it.
+        let mut held = held;
+        let expire = scope.spawn(|| executor.block_on(lease.execute(execute)).unwrap());
+        executor.block_on(held.reached());
+        let created = refs
+            .execute_operation(
+                tag_operation_id,
+                expiry_race_create_ref(&refs, ConnectorRefKind::Tag, "late_tag", old_snapshot),
+                context(),
+            )
+            .unwrap();
+        let predecessor = read_expiry_race_table(&executor, &base, before.identifier());
+        assert_eq!(
+            predecessor.metadata().refs()["late_tag"].snapshot_id,
+            old_snapshot
+        );
+        held.release();
+        ((created, predecessor), expire.join().unwrap())
+    });
+    assert!(matches!(
+        created,
+        ExternalMutationOutcome::KnownCommitted {
+            effect: ExternalMutationEffect::Applied,
+            receipt,
+            ..
+        } if receipt.operation_id() == tag_operation_id
+    ));
+    let ExternalMutationOutcome::KnownCommitted {
+        effect: ExternalMutationEffect::Applied,
+        receipt,
+        finalization: ExternalMutationFinalization::Complete,
+        cleanup: ExternalMutationFinalization::Failed(cleanup),
+    } = expired
+    else {
+        panic!("lost tag cleanup must be reported separately from confirmed expiry: {expired:?}");
+    };
+    assert_eq!(receipt.operation_id(), plan.operation_id());
+    assert_eq!(receipt.summary().affected_versions, 1);
+    let diagnostic = format!("late_tag: snapshot={old_snapshot}, manifest-list={manifest_list}");
+    assert!(
+        cleanup
+            .message()
+            .contains("Expiration Applied with unexpectedly lost refs (files protected)")
+    );
+    assert!(cleanup.message().contains(&diagnostic), "{cleanup:?}");
+
+    let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH);
+    let [expire, tag] = &posts[initial_posts..] else {
+        panic!("expected exactly one expiration and one tag creation request");
+    };
+    let responses = warehouse.responses_to("POST", EXPIRY_RACE_TABLE_PATH);
+    let [(tag_wire, 200), (expire_wire, 200)] = &responses[initial_posts..] else {
+        panic!("the REST handler must apply both requests in tag, expire order");
+    };
+    assert_eq!(expire.body, expire_wire.body);
+    assert_eq!(tag.body, tag_wire.body);
+    let expire = expiry_race_request(expire);
+    assert!(!expire.requirements.iter().any(|requirement| matches!(
+        requirement,
+        TableRequirement::RefSnapshotIdMatch { r#ref, .. } if r#ref == "late_tag"
+    )));
+    assert!(expire.updates.contains(&TableUpdate::RemoveSnapshots {
+        snapshot_ids: vec![old_snapshot],
+    }));
+    let tag = expiry_race_request(tag);
+    assert!(
+        tag.requirements
+            .contains(&ref_requirement("late_tag", None))
+    );
+    assert!(tag.updates.iter().any(|update| matches!(
+        update,
+        TableUpdate::SetSnapshotRef { ref_name, reference }
+            if ref_name == "late_tag" && reference.snapshot_id == old_snapshot
+    )));
+
+    let after = read_expiry_race_table(&executor, &base, before.identifier());
+    assert_eq!(
+        after
+            .metadata()
+            .metadata_log()
+            .last()
+            .unwrap()
+            .metadata_file,
+        predecessor.metadata_location().unwrap()
+    );
+    assert!(!after.metadata().refs().contains_key("late_tag"));
+    assert!(after.metadata().snapshot_by_id(old_snapshot).is_none());
+    assert_eq!(
+        after.metadata().current_snapshot_id(),
+        before.metadata().current_snapshot_id()
+    );
+    assert_eq!(std::fs::read(manifest_path.path()).unwrap(), content);
+}
+
+#[test]
+fn expiry_distinguishes_a_missing_snapshot_from_a_late_ref_http_rejection() {
+    let (intercept, held) = hold_request(|request| {
+        request.method == "POST"
+            && request.path() == EXPIRY_RACE_TABLE_PATH
+            && expiry_race_request(request).updates.iter().any(|update| {
+                matches!(
+                    update,
+                    TableUpdate::SetSnapshotRef { ref_name, .. } if ref_name == "late_tag"
+                )
+            })
+    });
+    let (executor, warehouse, base, key) =
+        adapter_with_catalog(RestTestCatalog::with_interceptor(intercept));
+    let (before, old_snapshot) = expiry_race_table(&executor, &base);
+    let initial_posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len();
+    let refs = expiry_race_ref_session(&base);
+    let tag_operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
+    let lease = expiry_race_maintenance_session(&base);
+    let plan = executor
+        .block_on(lease.plan_maintenance(explicit_expiry_request(&key, false)))
+        .unwrap();
+    let execute =
+        ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap();
+    let (expired, late) = std::thread::scope(|scope| {
+        let mut held = held;
+        let refs = &refs;
+        let tag = scope.spawn(move || {
+            refs.execute_operation(
+                tag_operation_id,
+                expiry_race_create_ref(refs, ConnectorRefKind::Tag, "late_tag", old_snapshot),
+                context(),
+            )
+            .unwrap()
+        });
+        executor.block_on(held.reached());
+        let expired = executor.block_on(lease.execute(execute)).unwrap();
+        held.release();
+        (expired, tag.join().unwrap())
+    });
+    assert!(matches!(
+        expired,
+        ExternalMutationOutcome::KnownCommitted {
+            effect: ExternalMutationEffect::Applied,
+            receipt,
+            finalization: ExternalMutationFinalization::Complete,
+            ..
+        } if receipt.operation_id() == plan.operation_id()
+    ));
+    let ExternalMutationOutcome::CommitUnknown { evidence, .. } = late else {
+        panic!("the previously dispatched ref must retain its unknown result: {late:?}");
+    };
+    assert_eq!(evidence.operation_id(), tag_operation_id);
+    let after = read_expiry_race_table(&executor, &base, before.identifier());
+    assert!(after.metadata().snapshot_by_id(old_snapshot).is_none());
+    assert!(!after.metadata().refs().contains_key("late_tag"));
+    assert_eq!(
+        after.metadata().current_snapshot_id(),
+        before.metadata().current_snapshot_id()
+    );
+    let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH);
+    let [tag, expire] = &posts[initial_posts..] else {
+        panic!("expected exactly one late ref dispatch and one expiry");
+    };
+    let responses = warehouse.responses_to("POST", EXPIRY_RACE_TABLE_PATH);
+    let [(expire_wire, 200), (tag_wire, 400)] = &responses[initial_posts..] else {
+        panic!("the real REST handler must apply expiry and then reject the dangling reference");
+    };
+    assert_eq!(tag.body, tag_wire.body);
+    assert_eq!(expire.body, expire_wire.body);
+    let tag = expiry_race_request(tag);
+    assert!(
+        tag.requirements
+            .contains(&ref_requirement("late_tag", None))
+    );
+    assert!(tag.updates.iter().any(|update| matches!(
+        update,
+        TableUpdate::SetSnapshotRef { ref_name, reference }
+            if ref_name == "late_tag" && reference.snapshot_id == old_snapshot
+    )));
+    let missing = refs
+        .execute_operation(
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            expiry_race_create_ref(&refs, ConnectorRefKind::Tag, "late_tag", old_snapshot),
+            context(),
+        )
+        .unwrap();
+    assert!(matches!(
+        missing,
+        ExternalMutationOutcome::KnownUncommitted { failure, .. }
+            if failure.kind() == ConnectorMutationFailureKind::NotFound
+    ));
+    assert_eq!(
+        warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len(),
+        posts.len()
+    );
+}
+
+fn expiry_race_table(
+    executor: &tokio::runtime::Runtime,
+    base: &IcebergMetadataMaintenanceAdapter,
+) -> (crate::iceberg::table::Table, i64) {
+    let table = create_local_table(executor, base);
+    let ident = table.identifier();
+    append_local_file(executor, base, ident, "old");
+    let old = read_expiry_race_table(executor, base, ident)
+        .metadata()
+        .current_snapshot_id()
+        .unwrap();
+    append_local_file(executor, base, ident, "current");
+    let current = read_expiry_race_table(executor, base, ident);
+    assert_eq!(current.metadata().snapshots().len(), 2);
+    assert_ne!(current.metadata().current_snapshot_id(), Some(old));
+    (current, old)
+}
+
+fn read_expiry_race_table(
+    executor: &tokio::runtime::Runtime,
+    base: &IcebergMetadataMaintenanceAdapter,
+    ident: &crate::iceberg::TableIdent,
+) -> crate::iceberg::table::Table {
+    executor.block_on(
+        crate::catalog::admission_test_support::load_static_fixture_table(&base.runtime, ident),
+    )
+}
+
+fn expiry_race_maintenance_session(
+    base: &IcebergMetadataMaintenanceAdapter,
+) -> novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession {
+    let adapter =
+        IcebergMetadataMaintenanceAdapter::new(base.key.clone(), Arc::clone(&base.runtime))
+            .unwrap();
+    real_maintenance_lease(adapter)
+}
+
+fn expiry_race_ref_session(
+    base: &IcebergMetadataMaintenanceAdapter,
+) -> ConnectorCatalogMutationSession {
+    let descriptor = base.descriptor.clone();
+    let generation = base.key.incarnation;
+    ConnectorCatalogMutationSession::new(
+        descriptor.clone(),
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
+        generation,
+        Arc::new(crate::metadata::IcebergMetadata::new(
+            descriptor,
+            generation,
+            Arc::clone(&base.runtime),
+        )),
+        || {},
+    )
+    .unwrap()
+}
+
+fn expiry_race_table_identity(refs: &ConnectorCatalogMutationSession) -> ConnectorTableIdentity {
+    ConnectorTableIdentity {
+        instance_id: refs.descriptor().instance_id.clone(),
+        namespace: "maintenance_test".into(),
+        table: "t".into(),
+    }
+}
+
+fn expiry_race_create_ref(
+    refs: &ConnectorCatalogMutationSession,
+    kind: ConnectorRefKind,
+    name: &str,
+    snapshot_id: i64,
+) -> ConnectorCatalogMutationOperation {
+    ConnectorCatalogMutationOperation::AlterRef {
+        table: expiry_race_table_identity(refs),
+        action: ConnectorRefAction::Create {
+            kind,
+            name: name.into(),
+            snapshot_id: Some(snapshot_id),
+            policy: CreateOrReplacePolicy::FailIfExists,
+        },
+    }
+}
+
+fn is_expiry_race_commit(request: &RecordedRequest) -> bool {
+    request.method == "POST"
+        && request.path() == EXPIRY_RACE_TABLE_PATH
+        && expiry_race_request(request)
+            .updates
+            .iter()
+            .any(|update| matches!(update, TableUpdate::RemoveSnapshots { .. }))
+}
+
+fn expiry_race_request(request: &RecordedRequest) -> CommitTableRequest {
+    serde_json::from_slice(&request.body).unwrap()
+}
+
+fn ref_requirement(name: &str, snapshot_id: Option<i64>) -> TableRequirement {
+    TableRequirement::RefSnapshotIdMatch {
+        r#ref: name.into(),
+        snapshot_id,
+    }
+}
+
 #[test]
 fn committed_expiry_keeps_cleanup_failure_and_replays_without_republishing() {
     use std::sync::atomic::{AtomicUsize, Ordering};

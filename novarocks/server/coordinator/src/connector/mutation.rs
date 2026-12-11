@@ -286,6 +286,16 @@ impl FailureProjection for CatalogMutationCommandFailure {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn original_catalog_command_outcome(error: &CommandError) -> &ResolvedCatalogMutation {
+    &error
+        .failure_cause()
+        .expect("catalog command failure")
+        .downcast_ref::<CatalogMutationCommandFailure>()
+        .expect("original catalog mutation outcome")
+        .outcome
+}
+
 /// A schema admission code can only be projected from the exact original
 /// uncommitted namespace verdict, never a source or effect-unknown error.
 pub(crate) fn namespace_already_exists(

@@ -42,7 +42,6 @@ mod manifest_transform;
 pub(crate) mod model;
 pub(crate) mod mv_dispatch;
 pub mod mv_publication_fence;
-pub mod mv_refresh_ref;
 pub(crate) mod mv_view_version_carry;
 mod new_manifests;
 pub(crate) use new_manifests::PendingNewFiles;
@@ -91,10 +90,6 @@ pub(crate) use write_preparation::{
 pub(crate) mod write_shared;
 pub mod write_stack;
 
-pub use mv_refresh_ref::{
-    MV_PUBLICATION_ID_PROP, MV_PUBLICATION_STAGING_REF_PREFIX, MvPublicationSnapshotMarker,
-    MvRefreshPublishPlan, snapshot_matches_publication_marker,
-};
 pub use position_delete_writer::{PositionDeleteGroup, write_position_delete_files};
 pub use puffin_dv::{
     DeletionVector, DeletionVectorBlobInput, WrittenPuffinDv, read_deletion_vector_puffin,

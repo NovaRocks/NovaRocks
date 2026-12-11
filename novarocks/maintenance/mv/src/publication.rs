@@ -238,10 +238,6 @@ impl MvRefreshPublicationIntent {
         }
     }
 
-    pub fn staging_branch(&self) -> String {
-        format!("__novarocks_mv_publication_{}", self.publication_id)
-    }
-
     pub fn with_partition_spec_replacement(
         mut self,
         replacement: ConnectorManagedPartitionSpecReplacement,

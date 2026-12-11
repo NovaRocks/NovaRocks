@@ -155,17 +155,6 @@ pub enum IcebergMutationEvidenceTarget {
         ref_name: String,
         expected_snapshot_id: Option<i64>,
     },
-    GuardedFastForward {
-        namespace: String,
-        table: String,
-        table_uuid: String,
-        before_metadata_location: Option<String>,
-        source_branch: String,
-        target_branch: String,
-        source_snapshot_id: i64,
-        expected_target_snapshot_id: Option<i64>,
-        guard_digest: [u8; 32],
-    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

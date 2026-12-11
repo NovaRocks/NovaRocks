@@ -1011,7 +1011,6 @@ mod tests {
                 snapshot_id: seed,
                 replace: false,
                 if_not_exists: false,
-                expected_table_uuid: Some(seeded.metadata().uuid()),
             },
         };
         let outcome = crate::catalog::admission_test_support::publish_ref_change(

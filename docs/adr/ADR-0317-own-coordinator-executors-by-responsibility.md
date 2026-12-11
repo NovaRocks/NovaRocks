@@ -5,6 +5,7 @@ domain: [runtime-role]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0321]
 partially-supersedes:
   - id: ADR-0198
     scope: "Fixed worker and queue capacity for synchronous coordinator command and Connector I/O. Original authorization, publication and actual convergence remain active."

@@ -2391,12 +2391,11 @@ mod tests {
     mod generation_expiry_ref {
         use super::*;
         use novarocks_connector_api::connector::{
-            CatalogActivityPhase, ConnectorCatalogMutationOperation,
-            ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession,
-            ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation,
-            ConnectorMetadataMaintenanceResolver, ConnectorMutationFailureKind, ConnectorRefAction,
-            ConnectorRequestContext, ConnectorStopOwner, ExternalMutationEffect,
-            ExternalMutationOutcome,
+            ConnectorCatalogMutationOperation, ConnectorCatalogMutationResolver,
+            ConnectorCatalogMutationSession, ConnectorMetadataMaintenanceExecuteRequest,
+            ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceResolver,
+            ConnectorRefAction, ConnectorRequestContext, ConnectorStopOwner,
+            ExternalMutationEffect, ExternalMutationOutcome,
         };
         use novarocks_connector_types::{
             ConnectorError, ConnectorTableHandle, ConnectorTableIdentity,
@@ -2408,7 +2407,7 @@ mod tests {
         use serde_json::{Value, json};
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
-        use std::sync::{Condvar, atomic::AtomicBool};
+        use std::sync::atomic::AtomicBool;
 
         #[derive(Clone)]
         struct Request {
@@ -2420,12 +2419,10 @@ mod tests {
         struct State {
             tables: BTreeMap<String, Value>,
             records: Vec<Request>,
-            expiry_entered: bool,
         }
         struct Server {
             address: std::net::SocketAddr,
             state: Arc<Mutex<State>>,
-            release: Arc<(Mutex<bool>, Condvar)>,
             stop: Arc<AtomicBool>,
             acceptor: Option<std::thread::JoinHandle<()>>,
             connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
@@ -2438,26 +2435,19 @@ mod tests {
                 let state = Arc::new(Mutex::new(State {
                     tables,
                     records: vec![],
-                    expiry_entered: false,
                 }));
-                let release = Arc::new((Mutex::new(false), Condvar::new()));
                 let stop = Arc::new(AtomicBool::new(false));
                 let connections = Arc::new(Mutex::new(vec![]));
-                let (s, r, done, joins) = (
-                    state.clone(),
-                    release.clone(),
-                    stop.clone(),
-                    connections.clone(),
-                );
+                let (s, done, joins) = (state.clone(), stop.clone(), connections.clone());
                 let acceptor = std::thread::spawn(move || {
                     while !done.load(Ordering::SeqCst) {
                         match listener.accept() {
                             Ok((stream, _)) => {
-                                let (s, r) = (s.clone(), r.clone());
+                                let s = s.clone();
                                 joins
                                     .lock()
                                     .unwrap()
-                                    .push(std::thread::spawn(move || Self::respond(stream, s, r)));
+                                    .push(std::thread::spawn(move || Self::respond(stream, s)));
                             }
                             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                                 std::thread::sleep(Duration::from_millis(1))
@@ -2469,17 +2459,12 @@ mod tests {
                 Self {
                     address,
                     state,
-                    release,
                     stop,
                     acceptor: Some(acceptor),
                     connections,
                 }
             }
-            fn respond(
-                mut stream: TcpStream,
-                state: Arc<Mutex<State>>,
-                release: Arc<(Mutex<bool>, Condvar)>,
-            ) {
+            fn respond(mut stream: TcpStream, state: Arc<Mutex<State>>) {
                 // Accepted sockets can inherit the listener's nonblocking mode
                 // on macOS. Each owned connection uses blocking, bounded I/O.
                 stream.set_nonblocking(false).unwrap();
@@ -2539,20 +2524,7 @@ mod tests {
                         .unwrap()
                         .iter()
                         .any(|update| update["action"] == "remove-snapshot-ref");
-                {
-                    let mut state = state.lock().unwrap();
-                    state.records.push(request.clone());
-                    if expiry {
-                        state.expiry_entered = true;
-                    }
-                }
-                if expiry {
-                    let (lock, changed) = &*release;
-                    let mut released = lock.lock().unwrap();
-                    while !*released {
-                        released = changed.wait(released).unwrap();
-                    }
-                }
+                state.lock().unwrap().records.push(request.clone());
                 let response = if path == "/v1/config" {
                     json!({"defaults":{},"overrides":{}})
                 } else {
@@ -2592,8 +2564,7 @@ mod tests {
                             }
                         }
                         if expiry {
-                            // A refreshed success may include a later writer's head.
-                            // The waiting G2 must use 3, never its pre-lock head 2.
+                            // Publish a later head alongside the expiry response.
                             let mut snapshot = response["metadata"]["snapshots"][1].clone();
                             snapshot["snapshot-id"] = json!(3);
                             snapshot["parent-snapshot-id"] = json!(2);
@@ -2628,11 +2599,6 @@ mod tests {
                 let body = serde_json::to_vec(&response).unwrap();
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|_| stream.write_all(&body));
             }
-            fn release(&self) {
-                let (lock, changed) = &*self.release;
-                *lock.lock().unwrap() = true;
-                changed.notify_all();
-            }
             fn posts(&self, name: &str) -> Vec<Request> {
                 self.state
                     .lock()
@@ -2646,7 +2612,6 @@ mod tests {
         }
         impl Drop for Server {
             fn drop(&mut self) {
-                self.release();
                 self.stop.store(true, Ordering::SeqCst);
                 self.acceptor.take().unwrap().join().unwrap();
                 let mut panicked = false;
@@ -2666,15 +2631,6 @@ mod tests {
                 1024 * 1024,
             )
             .unwrap()
-        }
-        async fn until(mut predicate: impl FnMut() -> bool) {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !predicate() {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("controlled stage did not arrive");
         }
         fn tag(
             lease: ConnectorCatalogMutationSession,
@@ -2700,7 +2656,6 @@ mod tests {
                     name: name.into(),
                     snapshot_id: None,
                     policy: CreateOrReplacePolicy::FailIfExists,
-                    expected_table_uuid: None,
                 },
             };
             move || {
@@ -2711,28 +2666,14 @@ mod tests {
                 )
             }
         }
-        fn assert_stopped(
-            outcome: Result<
-                ExternalMutationOutcome<
-                    novarocks_connector_api::connector::ConnectorCatalogMutationReceipt,
-                >,
-                ConnectorError,
-            >,
-            expected: ConnectorMutationFailureKind,
-        ) {
-            let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome.unwrap() else {
-                panic!("waiting mutation must be definitely undispatched")
-            };
-            assert_eq!(failure.kind(), expected);
-        }
-
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn real_service_generations_serialize_expiry_and_refs_with_fresh_authenticated_observations()
-         {
+        async fn generations_observe_current_metadata_with_their_own_credentials() {
             let warehouse = tempfile::tempdir().unwrap();
             let io = iceberg::io::FileIO::new_with_fs();
             let mut tables = BTreeMap::new();
-            for (name, uuid) in [("t", Uuid::from_u128(1)), ("other", Uuid::from_u128(2))] {
+            {
+                let name = "t";
+                let uuid = Uuid::from_u128(1);
                 let location = warehouse.path().canonicalize().unwrap().join(name);
                 std::fs::create_dir_all(&location).unwrap();
                 for id in 1..=3 {
@@ -2876,15 +2817,6 @@ mod tests {
                 .await
                 .unwrap();
             let first_id = first.control_runtime_id();
-            let mut execution = first
-                .begin_execute(
-                    ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, planning).unwrap(),
-                )
-                .unwrap();
-            drop(first);
-            let expiry = tokio::spawn(async move { execution.wait().await });
-            until(|| server.state.lock().unwrap().expiry_entered).await;
-            assert_eq!(server.posts("t").len(), 1);
             port.unpublish_all();
             let (_, work) = port
                 .submit_materialization(entry("v2"), mode, None)
@@ -2892,101 +2824,35 @@ mod tests {
             port.run_materialization(work.unwrap()).await;
             let second_generation = control.acquire_current(&instance).unwrap();
             assert_ne!(second_generation.binding().control_runtime_id(), first_id);
-            let second_epoch =
-                Uuid::from_bytes(second_generation.binding().incarnation().to_bytes());
             let second = control.acquire_current_mutation(&instance).unwrap();
-            let waiting_count = || {
-                port.catalog_activity_sources()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|source| source.reader.as_ref())
-                    .flat_map(|reader| reader.snapshot().generations)
-                    .filter(|generation| generation.generation == Some(second_epoch))
-                    .map(|generation| {
-                        generation
-                            .phases
-                            .iter()
-                            .find(|phase| phase.phase == CatalogActivityPhase::TableCoordination)
-                            .unwrap()
-                            .inflight
-                    })
-                    .sum::<u64>()
-            };
-            let waiting = tokio::task::spawn_blocking(tag(
-                second.clone(),
-                instance.clone(),
+            let start_index = server.state.lock().unwrap().records.len();
+            let mut execution = first
+                .begin_execute(
+                    ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, planning).unwrap(),
+                )
+                .unwrap();
+            assert!(matches!(
+                execution.wait().await.unwrap(),
+                ExternalMutationOutcome::KnownCommitted {
+                    effect: ExternalMutationEffect::Applied,
+                    ..
+                }
+            ));
+            let second_start = server.state.lock().unwrap().records.len();
+            let tagged = tokio::task::spawn_blocking(tag(
+                second,
+                instance,
                 "t",
                 "after",
                 context(&stop, Duration::from_secs(20)),
             ));
-            until(|| waiting_count() == 1).await;
-            assert!(!waiting.is_finished());
-            assert_eq!(
-                server.posts("t").len(),
-                1,
-                "G2 must not dispatch through G1's live lock"
-            );
-            let other = tokio::task::spawn_blocking(tag(
-                second.clone(),
-                instance.clone(),
-                "other",
-                "parallel",
-                context(&stop, Duration::from_secs(10)),
-            ));
             assert!(matches!(
-                other.await.unwrap().unwrap(),
+                tagged.await.unwrap().unwrap(),
                 ExternalMutationOutcome::KnownCommitted {
                     effect: ExternalMutationEffect::Applied,
                     ..
                 }
             ));
-            assert_eq!(server.posts("other").len(), 1);
-            assert_eq!(server.posts("t").len(), 1);
-            let cancelled = ConnectorStopOwner::new();
-            let cancel_task = tokio::task::spawn_blocking(tag(
-                second.clone(),
-                instance.clone(),
-                "t",
-                "cancelled",
-                context(&cancelled, Duration::from_secs(10)),
-            ));
-            until(|| waiting_count() == 2).await;
-            cancelled.request_stop();
-            assert_stopped(
-                cancel_task.await.unwrap(),
-                ConnectorMutationFailureKind::Cancelled,
-            );
-            let deadline_task = tokio::task::spawn_blocking(tag(
-                second,
-                instance.clone(),
-                "t",
-                "expired-waiter",
-                context(&stop, Duration::from_millis(200)),
-            ));
-            until(|| waiting_count() == 2).await;
-            assert_stopped(
-                deadline_task.await.unwrap(),
-                ConnectorMutationFailureKind::DeadlineExceeded,
-            );
-            assert_eq!(waiting_count(), 1);
-            assert_eq!(server.posts("t").len(), 1);
-            let release_index = server.state.lock().unwrap().records.len();
-            server.release();
-            assert!(matches!(
-                expiry.await.unwrap().unwrap(),
-                ExternalMutationOutcome::KnownCommitted {
-                    effect: ExternalMutationEffect::Applied,
-                    ..
-                }
-            ));
-            assert!(matches!(
-                waiting.await.unwrap().unwrap(),
-                ExternalMutationOutcome::KnownCommitted {
-                    effect: ExternalMutationEffect::Applied,
-                    ..
-                }
-            ));
-            assert_eq!(waiting_count(), 0);
             let posts = server.posts("t");
             assert_eq!(posts.len(), 2);
             assert_eq!(posts[0].authorization, "Bearer generation-v1");
@@ -3000,11 +2866,11 @@ mod tests {
             assert_eq!(set_ref["ref-name"], "after");
             assert_eq!(
                 set_ref["snapshot-id"], 3,
-                "G2 must lower from the post-lock fresh head"
+                "G2 must lower from the head published after it opened"
             );
             let state = server.state.lock().unwrap();
             assert!(
-                state.records[release_index..]
+                state.records[second_start..]
                     .iter()
                     .any(|r| r.method == "GET"
                         && r.path.ends_with("/tables/t")
@@ -3015,17 +2881,14 @@ mod tests {
                 3
             );
             assert!(
-                state.tables["t"]["metadata"]["refs"]
-                    .get("cancelled")
-                    .is_none()
-            );
-            assert!(
-                state.tables["t"]["metadata"]["refs"]
-                    .get("expired-waiter")
-                    .is_none()
+                state.records[start_index..second_start]
+                    .iter()
+                    .any(|r| r.method == "GET"
+                        && r.path.ends_with("/tables/t")
+                        && r.authorization == "Bearer generation-v1")
             );
             drop(state);
-            // Server Drop releases any gate and joins every actual HTTP thread.
+            // Server Drop joins every actual HTTP thread.
             drop(server);
         }
     }

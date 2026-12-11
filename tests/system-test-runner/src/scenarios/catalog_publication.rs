@@ -28,11 +28,8 @@ use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::publication::PublicationFixture;
 use novarocks_cluster_harness::publication_service::{CommitOutcome, Hold, HoldStage};
 use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, QueryLifecycleStatementObservation, StatementObservationOnly,
-    TestClusterOwner,
-    test_sessions::{ClusterTestSessionPlan, RoleSlot},
+    CrossProcessChildEnvironment, RoleFile, RoleTarget, TestClusterOwner,
 };
-use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_iceberg::catalog_config::PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use novarocks_test_trino_client::{CancelHandle, PendingStatement, TrinoError};
 use serde_json::{Value, json};
@@ -93,7 +90,6 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(PublicationScenario {
             property,
             fixture: Mutex::new(None),
-            statement_observer: Mutex::new(None),
         }) as Box<dyn Scenario>
     })
     .collect()
@@ -101,7 +97,6 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 struct PublicationScenario {
     property: Property,
     fixture: Mutex<Option<PublicationFixture>>,
-    statement_observer: Mutex<Option<StatementObservationOnly>>,
 }
 impl Scenario for PublicationScenario {
     fn features(&self) -> ScenarioFeatures {
@@ -114,8 +109,8 @@ impl Scenario for PublicationScenario {
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "Freeze the original stream deadline and publication race statement controls",
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Capture original SQL outcomes and exact proxy or JDBC request exits",
             ))
     }
 
@@ -165,40 +160,6 @@ impl Scenario for PublicationScenario {
         *slot = Some(fixture);
         Ok(launch)
     }
-    fn test_session_plan(
-        &self,
-        _: &ScenarioLaunchConfig,
-        _: &Path,
-        size: usize,
-        deadline: Instant,
-    ) -> Result<Option<ClusterTestSessionPlan>> {
-        if !matches!(self.property, Property::ExpiryConcurrency) {
-            return Ok(None);
-        }
-        ensure!(size == 3, "publication observation requires 1FE+3BE");
-        let mut observer = self
-            .statement_observer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("publication statement observer poisoned"))?;
-        ensure!(observer.is_none(), "publication observer already reserved");
-        let mut plan = ClusterTestSessionPlan::new(deadline)?;
-        let (owner, grant) = StatementObservationOnly::reserve(&plan)?;
-        let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
-        plan.authorize_launch(
-            &coordinator,
-            vec![grant],
-            vec![
-                ("novarocks-server".into(), "test-controls".into()),
-                ("novarocks-coordinator".into(), "test-controls".into()),
-            ],
-        )?;
-        for index in 0..size {
-            let backend = plan.reserve_launch(RoleSlot::Backend(index))?;
-            plan.authorize_ordinary_launch(&backend)?;
-        }
-        *observer = Some(owner);
-        Ok(Some(plan))
-    }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == WORKERS,
@@ -235,13 +196,7 @@ impl Scenario for PublicationScenario {
                 }
                 maintenance_race(context, fixture, self.property)?;
                 if matches!(self.property, Property::ExpiryConcurrency) {
-                    let observer = self
-                        .statement_observer
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("publication statement observer poisoned"))?
-                        .take()
-                        .context("publication statement observer not reserved")?;
-                    expiry_properties(context, fixture, observer)?;
+                    expiry_properties(context, fixture)?;
                 }
                 Ok(())
             }
@@ -411,7 +366,6 @@ struct PublicationSqlActor {
     deadline: Instant,
     join: Option<JoinHandle<std::result::Result<StatementResult, StatementFailure>>>,
     join_succeeded: Option<bool>,
-    settled: Option<Result<Result<StatementResult>>>,
 }
 impl PublicationSqlActor {
     fn start(
@@ -429,7 +383,6 @@ impl PublicationSqlActor {
                 deadline,
                 join: Some(join),
                 join_succeeded: None,
-                settled: None,
             }),
             Err(error) => both(
                 Err(anyhow::Error::from(error)),
@@ -438,26 +391,13 @@ impl PublicationSqlActor {
             .map(|(actor, ())| actor),
         }
     }
-    fn is_finished(&self) -> bool {
-        self.join.as_ref().is_none_or(JoinHandle::is_finished)
-    }
     fn cancel_active(&self) -> Result<()> {
         if self.join.as_ref().is_some_and(|join| !join.is_finished()) {
             self.cancel.delete(self.deadline)?;
         }
         Ok(())
     }
-    fn prejoin_finished(&mut self) {
-        if self.settled.is_none() && self.join.as_ref().is_some_and(JoinHandle::is_finished) {
-            // This consumes the actual reader once, including same-query DELETE
-            // on non-Trino refusal. Keep its original outcome for the owner.
-            self.settled = Some(self.join());
-        }
-    }
     fn join(&mut self) -> Result<Result<StatementResult>> {
-        if let Some(settled) = self.settled.take() {
-            return settled;
-        }
         let joined = self
             .join
             .take()
@@ -494,7 +434,7 @@ impl PublicationSqlActor {
 }
 impl Drop for PublicationSqlActor {
     fn drop(&mut self) {
-        if self.join.is_some() || self.settled.is_some() {
+        if self.join.is_some() {
             let cancelled = self.cancel_active();
             let joined = self.join().and_then(|outcome| outcome);
             if let Err(error) = both(joined, cancelled) {
@@ -551,36 +491,6 @@ fn spawn_sql(
     let session = session.map_or_else(|| new_session(context), Ok)?;
     let pending = session.submit(statement)?;
     PublicationSqlActor::start(session, pending, context.deadline())
-}
-fn spawn_observed_sql(
-    context: &mut ScenarioContext,
-    statement: String,
-    observer: StatementObservationOnly,
-    observation_slot: &mut Option<QueryLifecycleStatementObservation>,
-) -> Result<PublicationSqlActor> {
-    ensure!(
-        observation_slot.is_none(),
-        "publication local reference was already nominated"
-    );
-    let deadline = context.deadline();
-    let session = new_session(context)?;
-    let pending = session.submit(&statement)?;
-    let cancel = pending.cancel_handle();
-    let observation = match observer.arm(context.handle(), &pending.query_id, &statement, deadline)
-    {
-        Ok(observation) => observation,
-        Err(primary) => {
-            return both(
-                Err::<(), _>(primary),
-                cancel.delete(deadline).map_err(Into::into),
-            )
-            .map(|_| unreachable!());
-        }
-    };
-    // The successful nomination remains owned even if its original reader
-    // cannot start. Cleanup must drain only this actual arm, after settlement.
-    *observation_slot = Some(observation);
-    PublicationSqlActor::start(session, pending, deadline)
 }
 fn service_sql(
     context: &ScenarioContext,
@@ -671,7 +581,6 @@ fn finish_service<T>(
     phase: Result<T>,
     mut query: PublicationSqlActor,
     join_while_held: bool,
-    peer: Option<&mut PublicationSqlActor>,
     inspect_while_held: impl FnOnce(&Result<StatementResult>) -> Result<()>,
 ) -> Result<(T, Result<StatementResult>, CommitOutcome)> {
     let mut outcome = None;
@@ -690,32 +599,7 @@ fn finish_service<T>(
     } else {
         Ok(())
     };
-    // The local reference is a separately owned live peer. Release the exact
-    // Java hold first, then cancel it immediately on phase/cleanup failure.
-    let peer_cancellation = if failed_before_join {
-        peer.as_deref()
-            .map_or(Ok(()), PublicationSqlActor::cancel_active)
-    } else {
-        Ok(())
-    };
     let outcome = outcome.unwrap_or_else(|| query.join());
-    let unresolved_reader = match &outcome {
-        Err(_) => true,
-        Ok(Err(error)) => public_sql_error(error).is_err(),
-        Ok(Ok(_)) => false,
-    };
-    let peer_cancellation_after_join = if !failed_before_join && unresolved_reader {
-        peer.as_deref()
-            .map_or(Ok(()), PublicationSqlActor::cancel_active)
-    } else {
-        Ok(())
-    };
-    let peer_cancellation = both(peer_cancellation, peer_cancellation_after_join).map(|_| ());
-    if let Some(peer) = peer {
-        // A finished non-Trino peer still owns its exact pending capability.
-        // Settle it before waiting for the independent original Java exit.
-        peer.prejoin_finished();
-    }
     let exited = hold.wait_for_original_exit(context.deadline());
     let trace = hold.trace().and_then(|trace| {
         fs::write(
@@ -729,7 +613,7 @@ fn finish_service<T>(
         &format!("{name}-actors.json"),
         &json!({
             "phase_error":failure(&phase),"held_inspection_error":failure(&inspection),"release_error":failure(&release),
-            "cancel_error":failure(&cancellation),"peer_cancel_error":failure(&peer_cancellation),"join_error":failure(&outcome),"sql_actor_actual_exit":true,"sql_actor_join_succeeded":query.join_succeeded,
+            "cancel_error":failure(&cancellation),"join_error":failure(&outcome),"sql_actor_actual_exit":true,"sql_actor_join_succeeded":query.join_succeeded,
             "sql_actor_settlement_succeeded":outcome.is_ok(),
             "sql_result":outcome.as_ref().ok().map(|result| format!("{result:?}")),
             "original_exit":format!("{exited:?}"),"trace_error":failure(&trace)
@@ -737,10 +621,7 @@ fn finish_service<T>(
     );
     let cleanup = both(
         inspection,
-        both(
-            release,
-            both(cancellation, both(peer_cancellation, both(trace, receipt))),
-        ),
+        both(release, both(cancellation, both(trace, receipt))),
     )
     .map(|_| ());
     let phase = both(both(phase, exited), cleanup).map(|(value, ())| value);
@@ -778,7 +659,6 @@ fn late_commit(context: &mut ScenarioContext, fixture: &PublicationFixture) -> R
         phase,
         query,
         true,
-        None,
         |query_result| {
             require_unknown(query_result)?;
             ensure!(
@@ -858,7 +738,6 @@ fn post_commit_reload(context: &mut ScenarioContext, fixture: &PublicationFixtur
         phase,
         query,
         false,
-        None,
         |_| Ok(()),
     )?;
     outcome.context("post-commit response should preserve Applied evidence")?;
@@ -1088,8 +967,7 @@ fn maintenance_race(
                 &json!({"before":before,"competitor":competitor,"previous_target":protected_before,"moved_target":candidate}),
             )?;
         } else {
-            // A distinct logical catalog is deliberately an external writer relative
-            // to this catalog's local expiry/ref coordination domain.
+            // Use a separate logical catalog for the competing append.
             sql(
                 context,
                 "INSERT INTO publication_competitor.ns.orders VALUES ROW(99)",
@@ -1115,7 +993,6 @@ fn maintenance_race(
         phase,
         query,
         false,
-        None,
         |_| Ok(()),
     )?;
     let traffic_after = control.traffic_snapshot();
@@ -1460,11 +1337,7 @@ fn finish_proxy<T>(
     finish_query(both(phase, cleanup).map(|(value, ())| value), outcome)
 }
 
-fn expiry_properties(
-    context: &mut ScenarioContext,
-    fixture: &PublicationFixture,
-    observer: StatementObservationOnly,
-) -> Result<()> {
+fn expiry_properties(context: &mut ScenarioContext, fixture: &PublicationFixture) -> Result<()> {
     for case in ["ref_move", "new_branch", "lost_tag"] {
         let table = format!("expiry_{case}");
         // Branch writes are admitted only for format v3; the other races
@@ -1525,8 +1398,7 @@ fn expiry_properties(
                         Value::Null,
                         candidate,
                     )?;
-                    // This alias is a distinct logical catalog: an external writer
-                    // relative to the expiry catalog's local coordination domain.
+                    // Use a separate logical catalog for the competing branch append.
                     let append_before =
                         control.mutation_counts("ns", &table).table_commit_forwarded;
                     sql(
@@ -1544,15 +1416,26 @@ fn expiry_properties(
                     );
                     branch_append_forwarded = Some(append_forwarded);
                 }
-                "lost_tag" => set_ref(
-                    fixture,
-                    &table,
-                    &before,
-                    "unexpected_tag",
-                    "tag",
-                    Value::Null,
-                    candidate,
-                )?,
+                "lost_tag" => {
+                    let before_tag = control.mutation_counts("ns", &table).table_commit_forwarded;
+                    let statement = format!(
+                        "ALTER TABLE {CATALOG}.ns.{table} EXECUTE create_tag(name => 'unexpected_tag', snapshot_id => {candidate})"
+                    );
+                    let result =
+                        execute_sql(&mut new_session(context)?, &statement, context.deadline());
+                    let after_tag = control.mutation_counts("ns", &table).table_commit_forwarded;
+                    let receipt = save(
+                        context,
+                        "lost_tag-tag-result.json",
+                        &json!({"statement": statement, "sql_result": format!("{result:?}"),
+                            "forwarded_before": before_tag, "forwarded_after": after_tag}),
+                    );
+                    both(result, receipt)?;
+                    ensure!(
+                        before_tag == count && after_tag == count + 1,
+                        "expected exactly one same-catalog tag commit before forwarding expiry"
+                    );
+                }
                 _ => unreachable!(),
             }
             let competitor = table_metadata(fixture, &table)?;
@@ -1563,6 +1446,12 @@ fn expiry_properties(
                 &json!({"before":before,"competitor":competitor,
                 "candidate":candidate,"candidate_manifest_list":candidate_list,"independent_source":source}),
             )?;
+            if case == "lost_tag" {
+                ensure!(
+                    competitor["refs"]["unexpected_tag"]["snapshot-id"] == candidate,
+                    "same-catalog tag was absent before forwarding the held expiry"
+                );
+            }
             Ok((competitor, branch))
         })();
         let ((competitor, branch), outcome) = finish_proxy(context, case, guard, phase, query)?;
@@ -1668,7 +1557,10 @@ fn expiry_properties(
                     &json!({"diagnostic":diagnostic,"candidate":candidate,
                         "candidate_manifest_list":candidate_list}),
                 )?;
-                ensure!(forwarded == 1, "Applied lost-tag mutation was replayed");
+                ensure!(
+                    forwarded == 2,
+                    "expected one expiry and one same-catalog tag commit"
+                );
                 ensure!(
                     after["refs"].get("unexpected_tag").is_none(),
                     "fixture did not produce a lost tag"
@@ -1697,155 +1589,20 @@ fn expiry_properties(
             "expiry changed main source rows"
         );
         context.action(format!("expiry {case}: exact snapshot/ref IDs, reachable manifest list and independent source read verified"));
+        if case == "lost_tag" {
+            context.action("Both same-catalog SQL statements reached success; the held expiry removed the tag and logged the cleanup warning");
+        }
     }
-    local_expiry_serialization(context, fixture, observer)
+    expiry_unknown_window(context, fixture)
 }
-fn local_expiry_serialization(
+
+fn expiry_unknown_window(
     context: &mut ScenarioContext,
     fixture: &PublicationFixture,
-    observer: StatementObservationOnly,
 ) -> Result<()> {
-    let table = "expiry_local_serial";
-    let before = seed(context, fixture, table, 2)?;
-    let candidate = oldest(&before)?;
+    // A new local ref can publish after SQL has reported Unknown and before
+    // the already dispatched expiration takes effect.
     let control = fixture.proxy()?;
-    let initial_count = control.mutation_counts("ns", table).table_commit_forwarded;
-    let session = expiry_session(context, CATALOG)?;
-    let mut hold = fixture.service().arm(&format!("ns.{table}"))?;
-    let query = service_sql(
-        context,
-        "local-serialization",
-        &mut hold,
-        expire(CATALOG, table),
-        Some(session),
-    )?;
-    let mut reference = None;
-    let mut reference_observation = None;
-    let phase = (|| -> Result<()> {
-        hold.wait_until_held(context.deadline())?;
-        let count = control.mutation_counts("ns", table).table_commit_forwarded;
-        let statement = format!(
-            "ALTER TABLE {CATALOG}.ns.{table} EXECUTE create_tag(name => 'local_waiter', snapshot_id => {candidate})"
-        );
-        reference = Some(spawn_observed_sql(
-            context,
-            statement,
-            observer,
-            &mut reference_observation,
-        )?);
-        let observation = reference_observation
-            .as_ref()
-            .context("local reference nomination missing")?;
-        let deadline = context.deadline();
-        context
-            .handle()
-            .await_query_lifecycle_statement_owned(observation, deadline)?;
-        std::thread::sleep(Duration::from_millis(250));
-        ensure!(
-            !reference.as_ref().unwrap().is_finished(),
-            "local ref did not wait for expiry conclusion"
-        );
-        ensure!(
-            control.mutation_counts("ns", table).table_commit_forwarded == count,
-            "same-catalog ref dispatched while definite expiry was held"
-        );
-        ensure!(
-            table_metadata(fixture, table)?["refs"]
-                .get("local_waiter")
-                .is_none(),
-            "local ref became visible before expiry conclusion"
-        );
-        Ok(())
-    })();
-    let expired = finish_service(
-        context,
-        "local-serialization",
-        &mut hold,
-        phase,
-        query,
-        false,
-        reference.as_mut(),
-        |_| Ok(()),
-    );
-    // Join the waiting ref even if release, the expiry actor or wrapper failed.
-    let mut reference_join_succeeded = None;
-    let reference = reference
-        .map(|mut actor| {
-            let cancellation = if expired.is_err() {
-                actor.cancel_active()
-            } else {
-                Ok(())
-            };
-            let outcome = actor.join();
-            reference_join_succeeded = actor.join_succeeded;
-            finish_query(cancellation, outcome).map(|((), outcome)| outcome)
-        })
-        .transpose();
-    // Both actual SQL actors have settled (or no ref reader started). Drain
-    // only a successful original nomination, with the same absolute deadline.
-    let binding_drain = match reference_observation.as_ref() {
-        Some(observation) => {
-            let deadline = context.deadline();
-            context
-                .handle()
-                .drain_query_lifecycle_statement_binding(observation, deadline)
-        }
-        None => Ok(()),
-    };
-    let receipt = save(
-        context,
-        "local-serialization-ref.json",
-        &json!({
-            "expiry":format!("{expired:?}"),"ref_actor":format!("{reference:?}"),
-            "ref_actor_actual_exit":reference_join_succeeded.is_some(),
-            "ref_actor_join_succeeded":reference_join_succeeded,
-            "observer_nominated":reference_observation.is_some(),
-            "binding_drain_error":failure(&binding_drain)
-        }),
-    );
-    let expired = both(expired, both(binding_drain, receipt)).map(|(expired, _)| expired);
-    let reference = match expired {
-        Ok(expired) => (expired, reference?),
-        Err(primary) => {
-            let peer = reference.and_then(|peer| peer.map_or(Ok(()), |result| result.map(drop)));
-            return both(Err::<(), _>(primary), peer).map(|_| ());
-        }
-    };
-    let ((_, expired, original), reference) = reference;
-    expired.context("local serialized expiry did not apply")?;
-    ensure!(
-        original == CommitOutcome::Succeeded,
-        "local expiry did not actually commit"
-    );
-    let rejected = reference
-        .context("ref actor not started")?
-        .err()
-        .context("ref planned against an already expired snapshot after lock release")?;
-    let diagnostic = &public_sql_error(&rejected)?.message;
-    if !(diagnostic.to_ascii_lowercase().contains("snapshot")
-        && diagnostic.contains(&candidate.to_string()))
-    {
-        return Err(
-            rejected.context("local ref failed for a reason other than the removed snapshot")
-        );
-    }
-    ensure!(
-        control.mutation_counts("ns", table).table_commit_forwarded == initial_count + 1,
-        "local ref dispatched against the removed snapshot"
-    );
-    let after = table_metadata(fixture, table)?;
-    ensure!(
-        after["refs"].get("local_waiter").is_none() && snapshot_list(&after, candidate).is_err(),
-        "serialized ref restored an expired snapshot"
-    );
-    ensure!(
-        rows(context, table, None)? == vec![4],
-        "serialized expiry changed source rows"
-    );
-    context.action("same-catalog ref was FE-owned, did not dispatch while expiry was held, then rejected the removed snapshot");
-
-    // Unknown releases the same logical catalog lock. A new local ref can
-    // publish before the original, already dispatched request takes effect.
     let table = "expiry_unknown_window";
     let before = seed(context, fixture, table, 2)?;
     let candidate = oldest(&before)?;
@@ -1887,7 +1644,6 @@ fn local_expiry_serialization(
         phase,
         query,
         true,
-        None,
         |outcome| {
             require_unknown(outcome)?;
             ensure!(
@@ -1896,18 +1652,30 @@ fn local_expiry_serialization(
                     .contains("[CommitUnknown]"),
                 "Unknown window SQL lost the canonical CommitUnknown code"
             );
-            sql(
+            let before_tag = control.mutation_counts("ns", table).table_commit_forwarded;
+            let statement = format!(
+                "ALTER TABLE publication_unknown.ns.{table} EXECUTE create_tag(name => 'after_unknown', snapshot_id => {candidate})"
+            );
+            let result = execute_sql(&mut new_session(context)?, &statement, context.deadline());
+            let after_tag = control.mutation_counts("ns", table).table_commit_forwarded;
+            let receipt = save(
                 context,
-                &format!(
-                    "ALTER TABLE publication_unknown.ns.{table} EXECUTE create_tag(name => 'after_unknown', snapshot_id => {candidate})"
-                ),
-            )?;
+                "unknown-window-tag-result.json",
+                &json!({"statement": statement, "sql_result": format!("{result:?}"),
+                    "forwarded_before": before_tag, "forwarded_after": after_tag}),
+            );
+            both(result, receipt)?;
+            ensure!(
+                before_tag == unknown_count + 1 && after_tag == unknown_count + 2,
+                "expected one original expiry request followed by one tag request before release"
+            );
             let tagged = table_metadata(fixture, table)?;
+            save(context, "unknown-window-before-release.json", &tagged)?;
             ensure!(
                 tagged["refs"]["after_unknown"]["snapshot-id"] == candidate,
-                "same-catalog ref did not publish after Unknown released the lock"
+                "same-catalog tag was absent after SQL reported Unknown and before releasing expiry"
             );
-            save(context, "unknown-window-before-release.json", &tagged)
+            Ok(())
         },
     );
     // The original wrapper's exit is only the first Java CAS attempt. The
@@ -2068,7 +1836,7 @@ fn local_expiry_serialization(
             "after":after.as_ref().ok(),"candidate":candidate,"manifest_list":list,
             "forwarded":forwarded,
             "sql_actor_actual_exit":true,"original_and_retry_actual_exit":retry.is_ok(),
-            "guarantee":"local serialization ends at Unknown; late application remains possible"
+            "guarantee":"An expiration with an unknown result can apply after a subsequent tag commit"
         }),
     );
     let (_, (_, (_, (after, ())))) =
@@ -2093,7 +1861,7 @@ fn local_expiry_serialization(
         rows(context, table, None)? == vec![4],
         "late expiry changed main source rows"
     );
-    context.action("Unknown unlocked the same catalog; local tag applied before original late expiry removed it, while physical files remained readable");
+    context.action("Same-catalog tag applied after SQL reported Unknown and before the original expiry removed it; the old snapshot's files remained readable");
     Ok(())
 }
 

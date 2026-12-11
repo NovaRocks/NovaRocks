@@ -377,7 +377,6 @@ mod tests {
             DropBranch,
             CreateTag,
             DropTag,
-            FastForwardBranch,
             CreateView,
             ReplaceView,
             DropView,
