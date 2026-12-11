@@ -3971,6 +3971,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-numeric-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-paimon"
 version = "0.1.0"
 dependencies = [
@@ -4489,6 +4499,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-string-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-system-test-cli"
 version = "0.1.0"
 dependencies = [
@@ -4568,6 +4588,16 @@ dependencies = [
  "novarocks-spi",
  "prost 0.13.5",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "novarocks-temporal-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]
