@@ -40,17 +40,18 @@ fn check_reverse(catalog: &PureEngineFunctionCatalog, input: ArrayRef, expected:
         ExpectedRow::Value,
         ExpectedRow::SqlNull,
         ExpectedRow::Value,
+        ExpectedRow::SqlNull,
     ];
     let mut case = ScalarCase::new(call, input.len(), &runtime, &result, Some(&expected), &rows);
-    case.additional_selection = Some(&[0, 2, 3]);
+    case.additional_selection = Some(&[0, 2, 3, 4]);
     check_scalar(&case).unwrap();
 }
 
 #[test]
 fn reverse_preserves_code_point_order_and_carrier() {
     let catalog = shared_installed_builtin_owner_catalogue();
-    let input = vec![Some("a\u{301}"), Some(""), None, Some("  é中👩‍💻")];
-    let expected = vec![Some("\u{301}a"), Some(""), None, Some("💻‍👩中é  ")];
+    let input = vec![Some("a\u{301}"), Some(""), None, Some("  é中👩‍💻"), None];
+    let expected = vec![Some("\u{301}a"), Some(""), None, Some("💻‍👩中é  "), None];
     check_reverse(
         &catalog,
         Arc::new(StringArray::from(input.clone())),
@@ -66,17 +67,19 @@ fn reverse_preserves_code_point_order_and_carrier() {
 #[test]
 fn reverse_preserves_arbitrary_bytes_and_carrier() {
     let catalog = shared_installed_builtin_owner_catalogue();
-    let input: [Option<&[u8]>; 4] = [
+    let input: [Option<&[u8]>; 5] = [
         Some(b"0123456789abcdef\0\xff"),
         Some(b""),
         None,
         Some(b"\xffa"),
+        None,
     ];
-    let expected: [Option<&[u8]>; 4] = [
+    let expected: [Option<&[u8]>; 5] = [
         Some(b"\xff\0fedcba9876543210"),
         Some(b""),
         None,
         Some(b"a\xff"),
+        None,
     ];
     check_reverse(
         &catalog,

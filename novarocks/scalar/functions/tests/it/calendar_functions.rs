@@ -45,10 +45,12 @@ fn last_day_of_month_keeps_date_results_and_selected_errors() {
         Some(19397), // 2023-02-09
         None,
         Some(i32::MAX), // 5881580-07-11
+        None,
     ]));
     let expected: ArrayRef = Arc::new(Date32Array::from(vec![
         Some(19782), // 2024-02-29
         Some(19416), // 2023-02-28
+        None,
         None,
         None,
     ]));
@@ -59,8 +61,9 @@ fn last_day_of_month_keeps_date_results_and_selected_errors() {
         ExpectedRow::RowError {
             reason: DataFailureReason::Domain(DATE_RESULT_OUT_OF_RANGE),
             message: "Day ordinal 2147483667 exceeds the range for DATE",
-            public_diagnostic: Some("Day ordinal 2147483667 exceeds the range for DATE"),
+            public_diagnostic: None,
         },
+        ExpectedRow::SqlNull,
     ];
     let call = CallCase::scalar(
         "last_day_of_month",
@@ -70,7 +73,7 @@ fn last_day_of_month_keeps_date_results_and_selected_errors() {
     );
     let runtime = [EvaluatedArgument::Column(&input)];
     let mut case = ScalarCase::new(call, rows.len(), &runtime, &date, Some(&expected), &rows);
-    case.additional_selection = Some(&[0, 2, 3]);
+    case.additional_selection = Some(&[0, 2, 3, 4]);
     check_scalar(&case).unwrap();
 }
 
