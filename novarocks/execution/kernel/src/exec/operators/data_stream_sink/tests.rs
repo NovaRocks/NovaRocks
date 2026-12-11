@@ -107,10 +107,15 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         be_number: 0,
         send_group: send_group.clone(),
         random_next: 0,
-        pending_per_dest: Vec::new(),
-        pending_bytes_per_dest: Vec::new(),
-        pending_payloads_per_dest: Vec::new(),
-        max_transmit_batched_bytes: 1,
+        output_policy: StreamOutputPolicy {
+            eager: true,
+            ..StreamOutputPolicy::TEST
+        },
+        output_groups: Arc::new(OnceLock::new()),
+        private_builders: Vec::new(),
+        held: VecDeque::new(),
+        inflight: None,
+        next_tail: 0,
         max_unit_payload_bytes:
             novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
         finished: AtomicBool::new(false),
@@ -129,6 +134,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         multicast_enqueue_observer: None,
         finish_state: Arc::new(DataStreamSinkFinishState::default()),
         profile_initialized: false,
+        profile_identity: None,
         profiles: None,
         pending_chunks_mem_tracker: None,
         pending_payload_mem_tracker: None,
@@ -306,11 +312,7 @@ fn blocked_eos_sink(
 fn normal_eos_does_not_finish_until_blocked_transmit_returns() {
     let fixture = Fixture::new();
     let (mut sink, transmitter, entered, release) = blocked_eos_sink(&fixture);
-    let data = SinkKernel::finish_for_test(&mut sink, &fixture.state()).expect("enqueue EOS");
-    assert!(
-        matches!(data.next, NextStep::Finished),
-        "the marker is enqueued, not yet transmitted"
-    );
+    finish_without_wait(&mut sink, &fixture);
     entered
         .recv_timeout(Duration::from_secs(2))
         .expect("EOS transmit started");
@@ -337,8 +339,7 @@ fn normal_eos_does_not_finish_until_blocked_transmit_returns() {
 fn cancellation_revokes_eos_debt_but_waits_for_blocked_transmit() {
     let fixture = Fixture::new();
     let (mut sink, transmitter, entered, release) = blocked_eos_sink(&fixture);
-    let data = SinkKernel::finish_for_test(&mut sink, &fixture.state()).expect("enqueue EOS");
-    assert!(matches!(data.next, NextStep::Finished));
+    finish_without_wait(&mut sink, &fixture);
     entered
         .recv_timeout(Duration::from_secs(2))
         .expect("EOS transmit started");
@@ -372,7 +373,7 @@ fn task_shutdown_waits_for_the_inflight_send_before_publishing_stopped() {
     use crate::exec::pipeline::task_context::TaskContext;
 
     let (mut sink, transmitter, entered, release) = blocked_eos_sink(&fixture);
-    SinkKernel::finish_for_test(&mut sink, &fixture.state()).expect("enqueue EOS");
+    finish_without_wait(&mut sink, &fixture);
     entered
         .recv_timeout(Duration::from_secs(2))
         .expect("EOS transmit started");
@@ -488,13 +489,27 @@ fn cancel_edge(op: &DataStreamSinkOperator, edge: ExchangeEdgeId) {
     );
 }
 
-fn test_payload(bytes: usize) -> PendingPayload {
-    PendingPayload {
-        be_number: 0,
-        payload: ExchangeRetainedPayload::new(vec![7; bytes], None),
-        payload_bytes: bytes,
-        rows: 0,
+fn push_batch(op: &mut DataStreamSinkOperator, fixture: &Fixture, chunk: Chunk) {
+    SinkKernel::consume_for_test(op, &fixture.state(), chunk).expect("append sink input");
+}
+
+fn advance(op: &mut DataStreamSinkOperator, fixture: &Fixture) {
+    SinkKernel::poll_for_test(op, &fixture.state()).expect("advance exchange output");
+}
+
+fn finish_without_wait(op: &mut DataStreamSinkOperator, fixture: &Fixture) {
+    let state = fixture.state();
+    let mut result = SinkKernel::finish_for_test(op, &state).expect("signal EOS");
+    for _ in 0..=(op.destinations().len() + op.held.len() + 2) {
+        match result.next {
+            NextStep::Finished => return,
+            NextStep::Runnable => {
+                result = SinkKernel::poll_for_test(op, &state).expect("drain exchange output")
+            }
+            _ => panic!("open sink cannot park during the fixture's EOS"),
+        }
     }
+    panic!("the original finishing obligations did not drain");
 }
 
 fn zero_column_chunk_with_rows(row_count: usize) -> Chunk {
@@ -562,81 +577,106 @@ fn bind_runtime_state_uses_backend_num_as_be_number() {
 }
 
 #[test]
-fn zero_byte_pending_chunks_are_tracked_for_force_flush() {
+fn zero_column_rows_accumulate_and_are_published_at_eof() {
     let fixture = Fixture::new();
     let mut op = make_test_operator(&fixture);
+    op.output_policy = StreamOutputPolicy::TEST;
+    let input = zero_column_chunk_with_rows(1);
+    op.frozen_output = Some(frozen_test_output(input.chunk_schema()));
     op.input.destinations = vec![make_test_destination(&fixture)];
-
     prepare_test_operator(&fixture, &mut op);
-    op.buffer_chunk(zero_column_chunk_with_rows(1))
-        .expect("buffer chunk");
+    push_batch(&mut op, &fixture, input.clone());
+    assert!(op.held.is_empty());
+    assert_eq!(fixture.transport().call_count(), 0);
 
-    assert_eq!(op.pending_chunk_bytes_total(), 0);
-    assert_eq!(op.pending_chunk_count_total(), 1);
-    assert!(op.has_pending_chunks());
-    assert!(op.has_pending_data());
-    assert!(!op.should_flush_pending_dest(0, false));
-    assert!(op.should_flush_pending_dest(0, true));
+    finish_without_wait(&mut op, &fixture);
+    let frames = fixture.transport().take_frames();
+    let [frame] = frames.as_slice() else {
+        panic!("one zero-column data frame");
+    };
+    let [unit] = frame.receiver.units.as_slice() else {
+        panic!("one data Unit");
+    };
+    let decoded = crate::runtime::exchange::online_unit::decode(
+        op.recipe.as_deref().unwrap(),
+        &unit.payload,
+        &input.chunk_schema_ref(),
+        op.construction_factory.as_deref().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].len(), 1);
+    assert!(decoded[0].columns().is_empty());
+    assert_eq!(fixture.transport().take_ends()[0].1.sequence.get(), 2);
 }
 
 #[test]
-fn queued_payload_preserves_encoded_backend_number() {
+fn published_unit_keeps_the_bound_backend_number() {
     let fixture = Fixture::new();
     let mut op = make_test_operator(&fixture);
     op.be_number = 7;
     gate_destinations(&mut op, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut op);
-    op.buffer_chunk(typed_int64_chunk(2)).unwrap();
-    op.flush_pending(true).unwrap();
-    let payload = op.pending_payloads_per_dest[0].as_ref().unwrap();
-    let original = payload.payload.bytes().clone();
-    assert_eq!(
-        payload.be_number, 7,
-        "pending payload must keep its encoded backend number, not current operator state"
-    );
-    op.be_number = 8;
+    push_batch(&mut op, &fixture, typed_int64_chunk(2));
+    assert!(fixture.transport().frames().is_empty());
     open_edges(&op, &[edge_id(1)]);
-    op.flush_pending(true).unwrap();
+    advance(&mut op, &fixture);
     let frames = fixture.transport().frames();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].receiver.backend_number, 7);
     assert_eq!(
-        frames[0].receiver.units[0].payload.as_ptr(),
-        original.as_ptr()
+        decoded_int64_rows(&op, &frames[0].receiver.units[0].payload),
+        [0, 1]
     );
 }
 
 #[test]
-fn closed_edge_keeps_original_encoded_bytes_without_consuming_a_unit_sequence() {
+fn closed_edge_keeps_arrow_without_encoding_or_consuming_a_unit_sequence() {
     let fixture = Fixture::new();
     let mut sink = make_test_operator(&fixture);
     gate_destinations(&mut sink, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut sink);
-    sink.buffer_chunk(typed_int64_chunk(8)).unwrap();
-    sink.flush_pending(true).unwrap();
-    let original = sink.pending_payloads_per_dest[0]
-        .as_ref()
-        .unwrap()
-        .payload
-        .bytes()
-        .clone();
+    let profiles = crate::runtime::profile::OperatorProfiles::new(
+        crate::runtime::profile::RuntimeProfile::new("sink"),
+    );
+    sink.set_profiles(profiles.clone());
+    push_batch(&mut sink, &fixture, typed_int64_chunk(8));
     for _ in 0..3 {
-        sink.flush_pending(true).unwrap();
-        let pending = sink.pending_payloads_per_dest[0].as_ref().unwrap();
-        assert_eq!(pending.payload.bytes().as_ptr(), original.as_ptr());
-        assert_eq!(pending.payload.bytes(), &original);
+        advance(&mut sink, &fixture);
+        assert_eq!(sink.held.len(), 1);
+        assert!(sink.inflight.is_none());
+        assert_eq!(sink.send_buffer.snapshot().0, 0);
+        assert_eq!(
+            profiles
+                .common
+                .counter_value("SerializedBytes")
+                .unwrap_or(0),
+            0
+        );
+        assert_eq!(
+            profiles.common.counter_value("UnitsPublished").unwrap_or(0),
+            0
+        );
+        assert!(!sink.input_admissible());
     }
     assert_eq!(fixture.transport().call_count(), 0);
     assert!(fixture.transport().demands().is_empty());
     open_edges(&sink, &[edge_id(1)]);
-    sink.flush_pending(true).unwrap();
+    advance(&mut sink, &fixture);
     let frames = fixture.transport().frames();
     assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].receiver.units[0].range.sequence.get(), 1);
+    let unit = &frames[0].receiver.units[0];
+    assert_eq!(unit.range.sequence.get(), 1);
     assert_eq!(
-        frames[0].receiver.units[0].payload.as_ptr(),
-        original.as_ptr()
+        decoded_int64_rows(&sink, &unit.payload),
+        (0..8).collect::<Vec<_>>()
     );
+    assert_eq!(
+        profiles.common.counter_value("SerializedBytes"),
+        Some(unit.payload.len() as i64)
+    );
+    assert_eq!(profiles.common.counter_value("UnitsPublished"), Some(1));
+    assert_eq!(profiles.common.counter_value("RowsPublished"), Some(8));
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -663,14 +703,14 @@ fn multicast_observer_records_only_the_first_successful_positive_enqueue() {
     let events = Arc::new(Events::default());
     sink.multicast_enqueue_observer = Some(events.clone());
 
-    sink.buffer_chunk(typed_int64_chunk(8)).unwrap();
-    sink.flush_pending(true).unwrap();
+    push_batch(&mut sink, &fixture, typed_int64_chunk(8));
+    advance(&mut sink, &fixture);
     assert!(events.0.lock().unwrap().is_empty());
 
     open_edges(&sink, &[edge_id(1)]);
-    sink.flush_pending(true).unwrap();
-    sink.buffer_chunk(typed_int64_chunk(4)).unwrap();
-    sink.flush_pending(true).unwrap();
+    advance(&mut sink, &fixture);
+    push_batch(&mut sink, &fixture, typed_int64_chunk(4));
+    advance(&mut sink, &fixture);
 
     assert_eq!(fixture.transport().frames().len(), 2);
     let events = events.0.lock().unwrap();
@@ -691,20 +731,11 @@ fn cumulative_grant_releases_multiple_original_payloads_in_one_message_without_a
     let fixture = Fixture::new();
     let transport = fixture.transport();
     transport.withhold_grants();
-    let mut sink = make_test_operator(&fixture);
-    gate_destinations(&mut sink, vec![make_test_destination(&fixture)]);
-    prepare_test_operator(&fixture, &mut sink);
-    open_edges(&sink, &[edge_id(1)]);
-    let destination = sink.destinations()[0].clone();
-    let first = test_payload(3);
-    let second = test_payload(4);
-    let original = second.payload.bytes().clone();
-    for pending in [first, second] {
-        assert!(matches!(
-            sink.try_enqueue_payload(&destination, pending),
-            Ok(PayloadEnqueue::Enqueued)
-        ));
-    }
+    let mut sink = prepared_destination(&fixture);
+    push_batch(&mut sink, &fixture, typed_int64_chunk_from(10, 2));
+    advance(&mut sink, &fixture);
+    push_batch(&mut sink, &fixture, typed_int64_chunk_from(20, 3));
+    advance(&mut sink, &fixture);
     assert_eq!(transport.call_count(), 0);
     transport.grant_pending();
     let frames = transport.frames();
@@ -717,11 +748,12 @@ fn cumulative_grant_releases_multiple_original_payloads_in_one_message_without_a
         units[1].range.start_offset,
         units[0].range.end_offset().unwrap()
     );
-    assert_eq!(units[1].payload.as_ptr(), original.as_ptr());
+    assert_eq!(decoded_int64_rows(&sink, &units[0].payload), [10, 11]);
+    assert_eq!(decoded_int64_rows(&sink, &units[1].payload), [20, 21, 22]);
 }
 
 #[test]
-fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
+fn coupled_outputs_charge_each_broadcast_unit_once_and_resume_when_its_last_stream_grants() {
     use crate::runtime::execution_runtime::{
         ExchangeFlowLimits, ExecutionRuntime, test_execution_function_set, test_execution_runtime,
     };
@@ -729,8 +761,8 @@ fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
     let payload_bytes = {
         let fixture = Fixture::new();
         let mut probe = prepared_destination(&fixture);
-        probe.buffer_chunk(typed_int64_chunk(2)).unwrap();
-        probe.flush_pending(true).unwrap();
+        push_batch(&mut probe, &fixture, typed_int64_chunk(2));
+        advance(&mut probe, &fixture);
         fixture.transport().frames()[0].receiver.units[0]
             .payload
             .len()
@@ -759,9 +791,10 @@ fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
     gate_destinations(&mut first, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut first);
     open_edges(&first, &[edge_id(1)]);
-    first.buffer_chunk(typed_int64_chunk(2)).unwrap();
-    first.flush_pending(true).unwrap();
+    push_batch(&mut first, &fixture, typed_int64_chunk(2));
+    advance(&mut first, &fixture);
     assert_eq!(send_buffer.snapshot(), (payload_bytes, payload_bytes + 1));
+    let first_stream = first.groups().streams[0].stream;
 
     let mut broadcast = make_test_operator(&fixture);
     broadcast.send_buffer = send_buffer.clone();
@@ -770,36 +803,149 @@ fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
         vec![
             destination_with_task_key(&fixture, 21),
             destination_with_task_key(&fixture, 22),
+            destination_with_task_key(&fixture, 23),
         ],
     );
     prepare_test_operator(&fixture, &mut broadcast);
-    open_edges(&broadcast, &[edge_id(1), edge_id(2)]);
-    broadcast.buffer_chunk(typed_int64_chunk(2)).unwrap();
-    broadcast.flush_pending(true).unwrap();
+    let profiles = crate::runtime::profile::OperatorProfiles::new(
+        crate::runtime::profile::RuntimeProfile::new("broadcast"),
+    );
+    broadcast.set_profiles(profiles.clone());
+    open_edges(&broadcast, &[edge_id(1), edge_id(2), edge_id(3)]);
+    let &[p, q, r] = broadcast.groups().streams.as_slice() else {
+        panic!("three streams");
+    };
+    push_batch(&mut broadcast, &fixture, typed_int64_chunk(2));
+    advance(&mut broadcast, &fixture);
     assert!(!broadcast.has_pending_data());
     assert_eq!(
         send_buffer.snapshot(),
-        (3 * payload_bytes, payload_bytes + 1)
+        (2 * payload_bytes, payload_bytes + 1)
     );
     assert_eq!(
         runtime.exchange_send_buffer_retained_bytes(),
-        3 * payload_bytes
+        2 * payload_bytes
     );
+    assert_eq!(
+        profiles.common.counter_value("SerializedBytes"),
+        Some(payload_bytes as i64)
+    );
+    assert_eq!(profiles.common.counter_value("UnitsPublished"), Some(1));
+    assert_eq!(profiles.common.counter_value("RowsPublished"), Some(2));
 
-    first.buffer_chunk(typed_int64_chunk(2)).unwrap();
+    push_batch(&mut first, &fixture, typed_int64_chunk_from(2, 2));
     let waiting = first.send_observable.generation();
-    first.flush_pending(true).unwrap();
-    assert_eq!(first.pending_chunk_count_total(), 1);
-    assert!(!first.has_pending_payloads());
-    assert!(!first.input_admissible());
+    advance(&mut first, &fixture);
+    assert_eq!(first.held.len(), 1);
+    assert!(first.inflight.is_none());
 
-    transport.grant_pending();
+    for stream in [p.stream, r.stream] {
+        transport.grant_stream(stream);
+        assert_eq!(send_buffer.snapshot().0, 2 * payload_bytes);
+    }
+    let frames = transport.frames();
+    assert_eq!(frames.len(), 2);
+    for (frame, stream) in frames.iter().zip([p.stream, r.stream]) {
+        assert_eq!(frame.receiver.stream, stream);
+        assert_eq!(
+            decoded_int64_rows(&broadcast, &frame.receiver.units[0].payload),
+            [0, 1]
+        );
+    }
+    let backing = frames[0].receiver.units[0].payload.as_ptr();
+    assert_eq!(frames[1].receiver.units[0].payload.as_ptr(), backing);
+
+    transport.grant_stream(q.stream);
+    let frames = transport.frames();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[2].receiver.stream, q.stream);
+    assert_eq!(frames[2].receiver.units[0].payload.as_ptr(), backing);
     assert!(first.send_observable.generation() > waiting);
-    assert_eq!(send_buffer.snapshot(), (0, payload_bytes + 1));
-    assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
-    assert!(first.input_admissible());
-    first.flush_pending(true).unwrap();
+    assert_eq!(send_buffer.snapshot().0, payload_bytes);
+    assert!(
+        !first.input_admissible(),
+        "this driver still holds an Arrow batch"
+    );
+    advance(&mut first, &fixture);
     assert!(!first.has_pending_data());
+
+    transport.grant_stream(first_stream);
+    assert_eq!(send_buffer.snapshot().0, 0);
+    assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
+}
+
+#[test]
+fn broadcast_to_a_fenced_stream_stops_once_and_waits_for_task_exit() {
+    let fixture = Fixture::new();
+    let transport = fixture.transport();
+    let mut sink = make_test_operator(&fixture);
+    let destinations = (1..=3)
+        .map(|index| destination_with_task_key(&fixture, index))
+        .collect();
+    gate_destinations(&mut sink, destinations);
+    prepare_test_operator(&fixture, &mut sink);
+    let profiles = crate::runtime::profile::OperatorProfiles::new(
+        crate::runtime::profile::RuntimeProfile::new("broadcast with fenced route"),
+    );
+    sink.set_profiles(profiles.clone());
+    open_edges(&sink, &[edge_id(1), edge_id(2), edge_id(3)]);
+    let &[first, fenced, last] = sink.groups().streams.as_slice() else {
+        panic!("three streams in stable identity order");
+    };
+    // Report the destination's failure fence through the original demand call.
+    transport.fence(fenced.stream);
+    let EncodedBatch::Ready(seed) = sink
+        .encode_batch(fenced.destination, &typed_int64_chunk(1))
+        .unwrap()
+    else {
+        panic!("the seed must fit the original Unit limit");
+    };
+    assert!(matches!(
+        sink.publish_payload(fenced, &seed).unwrap(),
+        GroupPublication::Published
+    ));
+    drop(seed);
+    assert!(!sink.send_group.can_publish(fenced.stream));
+    assert!(transport.frames().is_empty());
+
+    push_batch(&mut sink, &fixture, typed_int64_chunk(2));
+    advance(&mut sink, &fixture);
+    let blocked = sink
+        .inflight
+        .as_ref()
+        .expect("the original allocation is held");
+    assert_eq!(blocked.stream, fenced.stream);
+    let frames = transport.frames();
+    let [frame] = frames.as_slice() else {
+        panic!("the first stream accepted the batch and the last one was never attempted");
+    };
+    assert_eq!(frame.receiver.stream, first.stream);
+    assert_eq!(
+        frame.receiver.units[0].payload.as_ptr(),
+        blocked.payload.payload.bytes().as_ptr(),
+        "the accepted stream aliases the same encoded allocation"
+    );
+    assert_eq!(profiles.common.counter_value("UnitsPublished"), Some(1));
+    assert_eq!(profiles.common.counter_value("RowsPublished"), Some(2));
+
+    for _ in 0..3 {
+        let step = SinkKernel::poll_for_test(&mut sink, &fixture.state()).unwrap();
+        assert!(matches!(step.next, NextStep::Wait(wait) if wait.reason == WaitReason::Output));
+        assert_eq!(transport.frames().len(), 1);
+        assert!(
+            !transport
+                .demands()
+                .iter()
+                .any(|demand| demand.stream == last.stream)
+        );
+        assert!(!sink.input_admissible());
+    }
+    sink.cancel();
+    assert!(sink.inflight.is_none());
+    assert!(sink.held.is_empty());
+    assert_eq!(sink.send_buffer.snapshot().0, 0);
+    sink.begin_exit().unwrap();
+    assert!(matches!(sink.observe_exit().progress, ExitProgress::Exited));
 }
 
 #[test]
@@ -812,7 +958,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     let mut config = test_execution_runtime().config().clone();
     config.exchange_send_buffer_bytes = 1;
-    config.exchange_max_transmit_batched_bytes = 1;
+    config.partitioning_buffer_bytes = 1;
     let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 16 << 20, 4 << 20).unwrap());
     let runtime = Arc::new(
         ExecutionRuntime::new_worker(
@@ -873,11 +1019,18 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
             vec![target],
         )
         .unwrap();
-        let mut operator =
-            DataStreamSinkFactory::new(input, UniqueId::new(1, 2), Some(11), 1, transport, buffer)
-                .with_frozen_output(&layout)
-                .with_edge_gates(gates)
-                .create(1, 0);
+        let mut operator = DataStreamSinkFactory::new(
+            input,
+            UniqueId::new(1, 2),
+            Some(11),
+            1,
+            transport,
+            buffer,
+            StreamOutputPolicy::TEST,
+        )
+        .with_frozen_output(&layout)
+        .with_edge_gates(gates)
+        .create(1, 0);
         operator.bind_runtime_state(&state).unwrap();
         operator.set_construction_factory(creator.clone());
         operator.prepare().unwrap();
@@ -958,11 +1111,8 @@ fn exchange_unit_carries_distinct_destination_and_sender_task_keys() {
     gate_destinations(&mut sink, vec![destination]);
     prepare_test_operator(&fixture, &mut sink);
     open_edges(&sink, &[edge_id(1)]);
-    let destination = sink.destinations()[0].clone();
-    assert!(matches!(
-        sink.try_enqueue_payload(&destination, test_payload(3)),
-        Ok(PayloadEnqueue::Enqueued)
-    ));
+    push_batch(&mut sink, &fixture, typed_int64_chunk(3));
+    advance(&mut sink, &fixture);
     let frames = fixture.transport().frames();
     let frame = &frames[0].receiver;
     assert_eq!(frame.stream.destination_task_key(), UniqueId::new(91, 92));
@@ -978,22 +1128,21 @@ fn every_nonempty_payload_is_an_independent_prepared_unit() {
     let mut sink = make_test_operator(&fixture);
     gate_destinations(&mut sink, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut sink);
-    sink.buffer_chunk(typed_int64_chunk(2)).unwrap();
-    sink.flush_pending(true).unwrap();
-    let payload = sink.pending_payloads_per_dest[0].as_ref().unwrap();
-    assert_eq!(&payload.payload.bytes()[..4], b"NRU1");
-    let schema = typed_int64_chunk(0).chunk_schema_ref();
-    let recipe = sink.recipe.as_ref().unwrap();
-    let factory = sink.construction_factory.as_ref().unwrap();
-    let decoded = crate::runtime::exchange::online_unit::decode(
-        recipe,
-        payload.payload.bytes(),
-        &schema,
-        factory.as_ref(),
-    )
-    .unwrap();
-    assert_eq!(decoded.len(), 1);
-    assert_eq!(decoded[0].len(), 2);
+    open_edges(&sink, &[edge_id(1)]);
+    for (sequence, start) in [(1, 0), (2, 2)] {
+        push_batch(&mut sink, &fixture, typed_int64_chunk_from(start, 2));
+        advance(&mut sink, &fixture);
+        let frames = fixture.transport().take_frames();
+        let [frame] = frames.as_slice() else {
+            panic!("one separately delivered data frame");
+        };
+        let [unit] = frame.receiver.units.as_slice() else {
+            panic!("one independently encoded Unit");
+        };
+        assert_eq!(unit.range.sequence.get(), sequence);
+        assert_eq!(&unit.payload[..4], b"NRU1");
+        assert_eq!(decoded_int64_rows(&sink, &unit.payload), [start, start + 1]);
+    }
 }
 
 #[test]
@@ -1003,19 +1152,21 @@ fn multicast_empty_output_preserves_producer_rows_without_sending_its_columns() 
     sink.multicast_branch = true;
     gate_destinations(&mut sink, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut sink);
+    open_edges(&sink, &[edge_id(1)]);
     assert!(sink.empty_projection.is_some());
 
     let input = typed_int64_chunk(7);
     assert_eq!(input.columns().len(), 1);
-    sink.buffer_chunk(input).unwrap();
-    sink.flush_pending(true).unwrap();
+    push_batch(&mut sink, &fixture, input);
+    advance(&mut sink, &fixture);
 
-    let payload = sink.pending_payloads_per_dest[0].as_ref().unwrap();
+    let frames = fixture.transport().frames();
+    let payload = &frames[0].receiver.units[0].payload;
     let schema = zero_column_chunk_with_rows(0).chunk_schema_ref();
     let factory = sink.construction_factory.as_ref().unwrap();
     let decoded = crate::runtime::exchange::online_unit::decode(
         sink.recipe.as_deref().unwrap(),
-        payload.payload.bytes(),
+        payload,
         &schema,
         factory.as_ref(),
     )
@@ -1026,7 +1177,7 @@ fn multicast_empty_output_preserves_producer_rows_without_sending_its_columns() 
 }
 
 #[test]
-fn multicast_stream_sinks_keep_shared_backing_at_the_source_and_charge_new_partitions() {
+fn multicast_routes_keep_whole_input_backing_and_release_source_after_sparse_copy() {
     let fixture = Fixture::new();
     let mut broadcast = make_test_operator(&fixture);
     let mut random = make_test_operator(&fixture);
@@ -1058,20 +1209,13 @@ fn multicast_stream_sinks_keep_shared_backing_at_the_source_and_charge_new_parti
     let source_bytes = source.current();
     assert!(source_bytes > 0);
     chunk.retain_shared_accounting();
-    random.buffer_chunk(chunk.clone()).unwrap();
-    broadcast.buffer_chunk(chunk).unwrap();
+    push_batch(&mut random, &fixture, chunk.clone());
+    push_batch(&mut broadcast, &fixture, chunk);
     assert_eq!(source.current(), source_bytes);
     assert_eq!(broadcast_memory.current(), 0);
-    assert!(random_memory.current() > 0);
-
-    // Retire the branch's actual buffered work. The other branch still owns
-    // its original batch, so the shared charge survives the cancellation.
-    random.cancel();
-    assert_eq!(random_memory.current(), 0);
-    assert_eq!(source.current(), source_bytes);
+    assert_eq!(random.held.len(), 2);
     open_edges(&broadcast, &[edge_id(1)]);
-    let state = fixture.state();
-    SinkKernel::finish_for_test(&mut broadcast, &state).unwrap();
+    finish_without_wait(&mut broadcast, &fixture);
     let frames = fixture.transport().take_frames();
     assert_eq!(fixture.transport().take_ends().len(), 1);
     broadcast.begin_exit().unwrap();
@@ -1079,66 +1223,112 @@ fn multicast_stream_sinks_keep_shared_backing_at_the_source_and_charge_new_parti
         broadcast.observe_exit().progress,
         crate::exec::pipeline::operator::ExitProgress::Exited
     ));
-    assert_eq!(source.current(), 0);
+    assert_eq!(
+        source.current(),
+        0,
+        "the sparse batches no longer borrow the input"
+    );
+    assert_eq!(random.held.len(), 2);
     assert!(
         broadcast_memory.current() > 0,
         "recorded calls still retain the wire bytes"
     );
     drop(frames);
     assert_eq!(memory.current(), 0);
+    open_edges(&random, &[edge_id(1), edge_id(2)]);
+    finish_without_wait(&mut random, &fixture);
+    let frames = fixture.transport().take_frames();
+    let mut rows = frames
+        .iter()
+        .flat_map(|frame| &frame.receiver.units)
+        .flat_map(|unit| decoded_int64_rows(&random, &unit.payload))
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    assert_eq!(rows, (0..8).collect::<Vec<_>>());
+    drop(frames);
+    assert_eq!(memory.current(), 0);
 }
 
 #[test]
-fn a_closed_edge_never_hands_its_payload_to_the_stream_sender() {
+fn opening_an_edge_allows_new_units_and_replaying_the_open_is_idempotent() {
     let fixture = Fixture::new();
-    let mut op = make_test_operator(&fixture);
-    let dest = make_test_destination(&fixture);
-    gate_destinations(&mut op, vec![dest.clone()]);
-    prepare_test_operator(&fixture, &mut op);
-
-    assert!(matches!(
-        op.try_enqueue_payload(&dest, test_payload(4)),
-        Ok(PayloadEnqueue::NoCapacity(_))
-    ));
-    assert!(
-        op.send_group.is_idle(),
-        "a closed edge must hand nothing to the send queue"
-    );
-    assert_eq!(
-        op.send_group.retained_payload_bytes(),
-        0,
-        "a parked payload has no stream sequence yet"
-    );
+    let mut op = prepared_destination(&fixture);
+    for start in [0, 4] {
+        open_edges(&op, &[edge_id(1)]);
+        push_batch(&mut op, &fixture, typed_int64_chunk_from(start, 4));
+        advance(&mut op, &fixture);
+    }
+    let frames = fixture.transport().frames();
+    assert_eq!(frames.len(), 2);
+    for (index, frame) in frames.iter().enumerate() {
+        let unit = &frame.receiver.units[0];
+        assert_eq!(unit.range.sequence.get(), index as u64 + 1);
+        assert_eq!(
+            decoded_int64_rows(&op, &unit.payload),
+            (index as i64 * 4..(index as i64 + 1) * 4).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]
-fn opening_an_edge_lets_the_sinks_frames_through() {
-    let fixture = Fixture::new();
-    let mut op = make_test_operator(&fixture);
-    let dest = make_test_destination(&fixture);
-    gate_destinations(&mut op, vec![dest.clone()]);
-    prepare_test_operator(&fixture, &mut op);
+fn exchange_output_profiles_keep_distinct_destination_counts_in_task_statistics() {
+    use crate::runtime::operator_statistics::project_operator_statistics;
+    use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
+    use crate::runtime::task_control::test_support::Owner;
+    use novarocks_execution_types::TaskFailurePhase;
+    use novarocks_local_program::DiagnosticSourceNodeId;
 
-    open_edges(&op, &[edge_id(1)]);
-    assert!(matches!(
-        op.try_enqueue_payload(&dest, test_payload(4)),
-        Ok(PayloadEnqueue::Enqueued)
-    ));
-
-    // Opening is monotonic and idempotent, so a replay changes nothing.
-    open_edges(&op, &[edge_id(1)]);
-    assert!(matches!(
-        op.try_enqueue_payload(&dest, test_payload(4)),
-        Ok(PayloadEnqueue::Enqueued)
-    ));
+    let owner = Owner::new_measured();
+    let control = Arc::new(owner.view(TaskFailurePhase::Execution));
+    let fixture = Fixture::with_error(Arc::new(RuntimeErrorState::for_task(control.clone())));
+    let profile = RuntimeProfile::new("Task");
+    for destination in [7, 8] {
+        let mut op = make_test_operator(&fixture);
+        op.input.dest_node_id = destination;
+        op.profile_identity = Some(Arc::new(CompiledOperatorProfile {
+            sources: vec![DiagnosticSourceNodeId::new(23)].into_boxed_slice(),
+            label: format!("ExchangeSink to {destination}"),
+        }));
+        op.set_profiles(OperatorProfiles::new(
+            profile.child(format!("Branch{destination}")),
+        ));
+        gate_destinations(&mut op, vec![make_test_destination(&fixture)]);
+        prepare_test_operator(&fixture, &mut op);
+        open_edges(&op, &[edge_id(1)]);
+        if destination == 7 {
+            push_batch(&mut op, &fixture, typed_int64_chunk(3));
+            advance(&mut op, &fixture);
+        }
+    }
+    let measurements = control.execution_measurements().unwrap();
+    measurements.attach_profile_diagnostics(
+        project_operator_statistics(&profile.to_tree()).into_statistics(),
+    );
+    let (rows, truncated) = measurements.operator_snapshot();
+    assert!(!truncated);
+    assert_eq!(rows.len(), 2);
+    for (row, destination, units, count) in [(&rows[0], 7, 1, 3), (&rows[1], 8, 0, 0)] {
+        assert_eq!(row.plan_node_id(), 23);
+        assert_eq!(
+            row.operator().as_str(),
+            format!("ExchangeSink to {destination}")
+        );
+        let value = |name| {
+            row.counters()
+                .iter()
+                .find(|counter| counter.name().as_str() == name)
+                .map(|counter| counter.value())
+        };
+        assert_eq!(value("UnitsPublished"), Some(units));
+        assert_eq!(value("RowsPublished"), Some(count));
+    }
 }
 
 #[test]
 fn multicast_measurement_counts_only_published_nonempty_payloads() {
     let fixture = Fixture::new();
     let mut op = make_test_operator(&fixture);
-    let destination = make_test_destination(&fixture);
-    gate_destinations(&mut op, vec![destination.clone()]);
+    gate_destinations(&mut op, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut op);
     let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
     let node = novarocks_execution_types::PlanNodeId::new(23).unwrap();
@@ -1155,151 +1345,103 @@ fn multicast_measurement_counts_only_published_nonempty_payloads() {
         assert_eq!(counter.name().as_str(), "rowsPublished");
         counter.value()
     };
-    let mut payload = test_payload(4);
-    payload.rows = 3;
-    let PayloadEnqueue::NoCapacity(payload) =
-        op.try_enqueue_payload(&destination, payload).unwrap()
-    else {
-        panic!("the original edge is still closed");
-    };
+    push_batch(&mut op, &fixture, typed_int64_chunk(3));
+    advance(&mut op, &fixture);
     assert_eq!(published_rows(), 0);
     open_edges(&op, &[edge_id(1)]);
-    assert!(matches!(
-        op.try_enqueue_payload(&destination, payload).unwrap(),
-        PayloadEnqueue::Enqueued
-    ));
-    assert!(matches!(
-        op.try_enqueue_payload(&destination, test_payload(4))
-            .unwrap(),
-        PayloadEnqueue::Enqueued
-    ));
+    advance(&mut op, &fixture);
+    push_batch(&mut op, &fixture, typed_int64_chunk(0));
+    advance(&mut op, &fixture);
     assert_eq!(published_rows(), 3);
     cancel_edge(&op, edge_id(1));
-    let mut payload = test_payload(4);
-    payload.rows = 11;
-    assert!(matches!(
-        op.try_enqueue_payload(&destination, payload).unwrap(),
-        PayloadEnqueue::Discarded
-    ));
+    push_batch(&mut op, &fixture, typed_int64_chunk(11));
+    advance(&mut op, &fixture);
     assert_eq!(published_rows(), 3);
 }
 
 #[test]
-fn a_normally_cancelled_edge_discards_its_payload_and_its_pending_chunks() {
+fn a_withdrawn_destination_discards_held_arrow_and_subsequent_routed_rows() {
     let fixture = Fixture::new();
-    let mut op = make_test_operator(&fixture);
-    let dest = make_test_destination(&fixture);
-    gate_destinations(&mut op, vec![dest.clone()]);
-    prepare_test_operator(&fixture, &mut op);
-    open_edges(&op, &[edge_id(1)]);
-
-    op.buffer_chunk(typed_int64_chunk(8)).expect("buffer chunk");
-    assert!(op.has_pending_chunks());
+    let mut op = prepared_destination(&fixture);
+    push_batch(&mut op, &fixture, typed_int64_chunk(8));
+    assert_eq!(op.held.len(), 1);
 
     cancel_edge(&op, edge_id(1));
-    assert!(matches!(
-        op.try_enqueue_payload(&dest, test_payload(4)),
-        Ok(PayloadEnqueue::Discarded)
-    ));
+    advance(&mut op, &fixture);
+    push_batch(&mut op, &fixture, typed_int64_chunk(4));
 
-    op.flush_pending(true).expect("flush pending");
-    assert_eq!(op.pending_chunk_count_total(), 0);
-    assert_eq!(op.pending_payload_count(), 0);
-    assert!(
-        !op.has_pending_data(),
-        "abandoned data must not hold the sink open"
-    );
-    assert!(op.send_group.is_idle(), "no frame reaches the send queue");
+    assert!(op.held.is_empty());
+    assert!(op.inflight.is_none());
+    assert!(op.groups().shared[0].lock().unwrap().is_none());
+    assert!(op.send_group.is_idle());
     assert_eq!(op.send_group.retained_payload_bytes(), 0);
-    assert_eq!(
-        op.current_error(),
-        None,
-        "a destination's normal departure is not this producer's failure"
-    );
+    assert_eq!(fixture.transport().call_count(), 0);
+    assert!(op.current_error().is_none());
 }
 
 #[test]
-fn a_normally_cancelled_edge_leaves_the_other_destinations_sending() {
+fn withdrawing_one_broadcast_destination_preserves_the_other_destination() {
     let fixture = Fixture::new();
     let mut op = make_test_operator(&fixture);
     let abandoned = destination_with_task_key(&fixture, 1);
     let healthy = destination_with_task_key(&fixture, 2);
-    gate_destinations(&mut op, vec![abandoned.clone(), healthy.clone()]);
+    gate_destinations(&mut op, vec![abandoned, healthy.clone()]);
     prepare_test_operator(&fixture, &mut op);
     open_edges(&op, &[edge_id(1), edge_id(2)]);
 
-    op.buffer_chunk(typed_int64_chunk(8)).expect("buffer chunk");
-    assert_eq!(op.pending_per_dest.len(), 2);
-    assert!(!op.pending_per_dest[0].is_empty() && !op.pending_per_dest[1].is_empty());
+    push_batch(&mut op, &fixture, typed_int64_chunk(8));
+    assert_eq!(op.held.len(), 1);
 
     cancel_edge(&op, edge_id(1));
-    op.flush_pending(true).expect("flush pending");
-
-    assert!(
-        op.pending_per_dest[0].is_empty(),
-        "the abandoned edge's chunks are dropped"
+    advance(&mut op, &fixture);
+    assert!(!op.has_pending_data());
+    let frames = fixture.transport().take_frames();
+    let [frame] = frames.as_slice() else {
+        panic!("one accepted frame");
+    };
+    assert_eq!(
+        &frame.receiver.stream.destination_task_key(),
+        healthy.task_key()
     );
-    assert!(
-        op.pending_per_dest[1].is_empty() && op.pending_payloads_per_dest[1].is_none(),
-        "the healthy edge's chunks are handed to the send queue, not dropped or parked"
+    assert_eq!(
+        decoded_int64_rows(&op, &frame.receiver.units[0].payload),
+        (0..8).collect::<Vec<_>>()
     );
-    assert!(matches!(
-        op.try_enqueue_payload(&abandoned, test_payload(4)),
-        Ok(PayloadEnqueue::Discarded)
-    ));
-    assert!(
-        op.edge_gates
-            .as_ref()
-            .expect("gated sink")
-            .gate(edge_id(2))
-            .expect("edge two")
-            .may_send(),
-        "the healthy edge keeps its send permission"
-    );
-    assert_eq!(op.current_error(), None);
+    assert!(op.current_error().is_none());
 }
 
 #[test]
-fn a_closed_edge_does_not_stall_a_destination_that_can_send() {
+fn a_closed_output_edge_does_not_stall_another_output() {
     let fixture = Fixture::new();
-    let mut op = make_test_operator(&fixture);
-    let closed = destination_with_task_key(&fixture, 1);
-    let open = destination_with_task_key(&fixture, 2);
-    gate_destinations(&mut op, vec![closed, open]);
-    prepare_test_operator(&fixture, &mut op);
-    open_edges(&op, &[edge_id(2)]);
+    let mut waiting = make_test_operator(&fixture);
+    gate_destinations(&mut waiting, vec![destination_with_task_key(&fixture, 1)]);
+    prepare_test_operator(&fixture, &mut waiting);
+    let mut ready = make_test_operator(&fixture);
+    ready.send_buffer = waiting.send_buffer.clone();
+    let destination = destination_with_task_key(&fixture, 2);
+    gate_destinations(&mut ready, vec![destination.clone()]);
+    prepare_test_operator(&fixture, &mut ready);
+    open_edges(&ready, &[edge_id(1)]);
 
-    op.buffer_chunk(typed_int64_chunk(8)).expect("buffer chunk");
-    op.buffer_chunk(typed_int64_chunk(9))
-        .expect("buffer buffered tail");
-    op.advance_finish().expect("start finishing");
+    push_batch(&mut waiting, &fixture, typed_int64_chunk(8));
+    advance(&mut waiting, &fixture);
+    push_batch(&mut ready, &fixture, typed_int64_chunk(9));
+    advance(&mut ready, &fixture);
 
-    assert!(
-        op.pending_payloads_per_dest[0].is_some(),
-        "the closed edge parks its own payload"
-    );
-    assert_eq!(op.pending_per_dest[0].len(), 1);
-    assert!(op.pending_payloads_per_dest[1].is_none());
-    assert_eq!(op.pending_per_dest[1].len(), 1);
-    assert!(matches!(
-        op.next_work(op.send_observable.generation()),
-        NextStep::Runnable
-    ));
-    op.advance_finish()
-        .expect("continue flushing the open edge");
-    assert_eq!(op.pending_per_dest[0].len(), 1);
-    assert!(
-        op.pending_payloads_per_dest[1].is_none() && op.pending_per_dest[1].is_empty(),
-        "one edge waiting for permission must not block another edge's flush"
+    assert_eq!(waiting.held.len(), 1);
+    assert!(waiting.inflight.is_none());
+    assert!(!ready.has_pending_data());
+    let frames = fixture.transport().take_frames();
+    let [frame] = frames.as_slice() else {
+        panic!("only the ready output publishes");
+    };
+    assert_eq!(
+        &frame.receiver.stream.destination_task_key(),
+        destination.task_key()
     );
     assert_eq!(
-        fixture
-            .transport()
-            .frames()
-            .iter()
-            .map(|frame| frame.receiver.units.len())
-            .sum::<usize>(),
-        2
+        decoded_int64_rows(&ready, &frame.receiver.units[0].payload),
+        (0..9).collect::<Vec<_>>()
     );
 }
 
@@ -1308,18 +1450,12 @@ fn a_destination_no_edge_claims_fails_closed() {
     let fixture = Fixture::new();
     let mut op = make_test_operator(&fixture);
     gate_destinations(&mut op, vec![destination_with_task_key(&fixture, 1)]);
-    prepare_test_operator(&fixture, &mut op);
-
-    let Err(error) =
-        op.try_enqueue_payload(&destination_with_task_key(&fixture, 7), test_payload(4))
-    else {
-        panic!("an unattributed destination must not send");
-    };
+    op.input
+        .destinations
+        .push(destination_with_task_key(&fixture, 7));
+    let error = op.bind_runtime_state(&fixture.state()).unwrap_err();
     use novarocks_failure_types::{FailureClass, FailureProjection};
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-    assert_eq!(error.failure_fact().reason().code(), 358);
-    // The factory's exact stream roster rejects this destination before a
-    // per-driver gate lookup; retain that owner's nominal source.
     assert!(matches!(
         error.cause(),
         crate::runtime::task::ExecutionFailureCause::Domain(_)
@@ -1328,133 +1464,69 @@ fn a_destination_no_edge_claims_fails_closed() {
 }
 
 #[test]
-fn a_closed_edge_holds_at_most_one_payload_and_stops_taking_input() {
+fn each_finishing_step_drains_one_of_256_tails_then_sends_one_end_per_stream() {
+    const DESTINATIONS: usize = 256;
     let fixture = Fixture::new();
-    let mut op = make_test_operator(&fixture);
-    let dest = make_test_destination(&fixture);
-    gate_destinations(&mut op, vec![dest]);
-    // One byte batches every buffered chunk, so each push offers the
-    // closed edge a payload.
-    op.max_transmit_batched_bytes = 1;
-    let state = fixture.state();
-
-    prepare_test_operator(&fixture, &mut op);
-    op.max_transmit_batched_bytes = 1;
-    let mut pushed = 0;
-    while op.input_admissible() && pushed < 8 {
-        SinkKernel::consume_for_test(&mut op, &state, typed_int64_chunk(8)).expect("push chunk");
-        pushed += 1;
-    }
-
+    let runtime = fixture.state();
+    let transport = fixture.transport();
+    let mut sink = make_test_operator(&fixture);
+    sink.output_policy = StreamOutputPolicy::TEST;
+    sink.input.output_partition_type = DataStreamPartitionType::Random;
+    let destinations = (0..DESTINATIONS)
+        .map(|index| destination_with_task_key(&fixture, index as i64 + 1))
+        .collect::<Vec<_>>();
+    let expected: std::collections::HashMap<_, _> = destinations
+        .iter()
+        .enumerate()
+        .map(|(ordinal, dest)| (*dest.task_key(), ordinal as i64))
+        .collect();
+    gate_destinations(&mut sink, destinations);
+    prepare_test_operator(&fixture, &mut sink);
+    let edges = (1..=DESTINATIONS as u32).map(edge_id).collect::<Vec<_>>();
+    open_edges(&sink, &edges);
+    push_batch(&mut sink, &fixture, typed_int64_chunk(DESTINATIONS));
     assert!(
-        pushed < 8,
-        "a closed edge must stop the sink from taking more input"
+        sink.held.is_empty(),
+        "each destination starts with one tail row"
     );
-    assert!(
-        op.pending_payload_count() <= op.destinations().len(),
-        "the single per-destination payload slot is the whole bound"
-    );
-    assert_eq!(
-        op.send_group.retained_payload_bytes(),
-        0,
-        "the producer still owns the unpublished payload"
-    );
-    assert!(op.send_group.is_idle(), "nothing was handed to the queue");
-    assert!(
-        op.pending_payload_bytes_total() > 0,
-        "the original encoded payload remains on its driver"
-    );
-    assert_eq!(
-        op.send_buffer.snapshot().0,
-        op.pending_payload_bytes_total(),
-        "the parked allocation is part of its output send buffer"
-    );
-    assert_eq!(fixture.transport().call_count(), 0);
-
-    open_edges(&op, &[edge_id(1)]);
-    assert!(
-        op.input_admissible(),
-        "opening the edge releases the backpressure"
-    );
-}
-
-#[test]
-fn each_finishing_step_publishes_one_unit_per_stream_before_end() {
-    for partition in [
-        DataStreamPartitionType::Unpartitioned,
-        DataStreamPartitionType::Random,
-    ] {
-        let fixture = Fixture::new();
-        let runtime = fixture.state();
-        let transport = fixture.transport();
-        let mut sink = make_test_operator(&fixture);
-        let broadcast = partition == DataStreamPartitionType::Unpartitioned;
-        sink.input.output_partition_type = partition;
-        gate_destinations(
-            &mut sink,
-            vec![
-                destination_with_task_key(&fixture, 1),
-                destination_with_task_key(&fixture, 2),
-            ],
+    let mut seen = std::collections::HashSet::new();
+    for turn in 0..DESTINATIONS {
+        let phase = if turn == 0 {
+            SinkKernel::finish_for_test(&mut sink, &runtime)
+        } else {
+            SinkKernel::poll_for_test(&mut sink, &runtime)
+        }
+        .unwrap();
+        assert!(matches!(phase.next, NextStep::Runnable));
+        let frames = transport.take_frames();
+        let [frame] = frames.as_slice() else {
+            panic!("one tail frame per callback");
+        };
+        let [unit] = frame.receiver.units.as_slice() else {
+            panic!("one tail Unit per callback");
+        };
+        let destination = frame.receiver.stream.destination_task_key();
+        assert!(seen.insert(destination));
+        assert_eq!(unit.range.sequence.get(), 1);
+        assert_eq!(
+            decoded_int64_rows(&sink, &unit.payload),
+            [expected[&destination]]
         );
-        prepare_test_operator(&fixture, &mut sink);
-        open_edges(&sink, &[edge_id(1), edge_id(2)]);
-        let destinations = sink
-            .destinations()
-            .iter()
-            .map(|destination| *destination.task_key())
-            .collect::<Vec<_>>();
-        for value in 0..if broadcast { 3 } else { 6 } {
-            sink.buffer_chunk(typed_int64_chunk_from(value, 1)).unwrap();
-        }
-        assert_eq!(sink.pending_per_dest[0].len(), 3);
-        assert_eq!(sink.pending_per_dest[1].len(), 3);
-
-        for sequence in 1..=3 {
-            let phase = if sequence == 1 {
-                SinkKernel::finish_for_test(&mut sink, &runtime)
-            } else {
-                SinkKernel::poll_for_test(&mut sink, &runtime)
-            }
-            .unwrap();
-            let frames = transport.take_frames();
-            for (ordinal, destination) in destinations.iter().enumerate() {
-                let [unit] = frames
-                    .iter()
-                    .filter(|frame| frame.receiver.stream.destination_task_key() == *destination)
-                    .flat_map(|frame| &frame.receiver.units)
-                    .collect::<Vec<_>>()[..]
-                else {
-                    panic!("each stream advances exactly one Unit per ending callback")
-                };
-                assert_eq!(unit.range.sequence.get(), sequence);
-                let value = if broadcast {
-                    sequence as i64 - 1
-                } else {
-                    2 * (sequence as i64 - 1) + ordinal as i64
-                };
-                assert_eq!(decoded_int64_rows(&sink, &unit.payload), [value]);
-            }
-            let ends = transport.take_ends();
-            if sequence < 3 {
-                assert!(matches!(phase.next, NextStep::Runnable));
-                assert!(ends.is_empty());
-            } else {
-                assert!(matches!(phase.next, NextStep::Finished));
-                assert_eq!(ends.len(), destinations.len());
-                for destination in &destinations {
-                    let (_, end) = ends
-                        .iter()
-                        .find(|(stream, _)| stream.destination_task_key() == *destination)
-                        .unwrap();
-                    assert_eq!(end.sequence.get(), sequence + 1);
-                }
-            }
-        }
-        assert!(!sink.has_pending_data());
-        assert!(SinkKernel::poll_for_test(&mut sink, &runtime).is_ok());
         assert!(transport.take_ends().is_empty());
     }
+
+    let ended = SinkKernel::poll_for_test(&mut sink, &runtime).unwrap();
+    assert!(matches!(ended.next, NextStep::Finished));
+    assert!(transport.take_frames().is_empty());
+    let ends = transport.take_ends();
+    assert_eq!(ends.len(), DESTINATIONS);
+    for (stream, end) in ends {
+        assert!(seen.remove(&stream.destination_task_key()));
+        assert_eq!(end.sequence.get(), 2);
+    }
+    assert!(seen.is_empty());
+    advance(&mut sink, &fixture);
+    assert!(transport.take_ends().is_empty());
 }
 
 /// A producer whose input drains before its edge opens is a normal race,
@@ -1466,11 +1538,12 @@ fn finishing_before_an_edge_opens_waits_instead_of_failing() {
     let fixture = Fixture::new();
     let runtime = fixture.state();
     let mut op = make_test_operator(&fixture);
+    op.output_policy = StreamOutputPolicy::TEST;
+    op.output_policy.policy.max_rows = std::num::NonZeroU32::new(8).unwrap();
     gate_destinations(&mut op, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut op);
-    op.buffer_chunk(typed_int64_chunk(8)).expect("buffer chunk");
-    op.buffer_chunk(typed_int64_chunk_from(8, 2))
-        .expect("buffer next window");
+    push_batch(&mut op, &fixture, typed_int64_chunk(10));
+    assert_eq!(op.held.len(), 1, "two tail rows remain in the group");
     let parked =
         SinkKernel::finish_for_test(&mut op, &runtime).expect("closed edge parks finalization");
     let NextStep::Wait(wait) = parked.next else {
@@ -1504,8 +1577,8 @@ fn finishing_before_an_edge_opens_waits_instead_of_failing() {
     let resumed =
         SinkKernel::poll_for_test(&mut op, &runtime).expect("resume the same finalization");
     assert!(matches!(resumed.next, NextStep::Runnable));
-    assert_eq!(op.pending_per_dest[0].len(), 1);
-    assert!(op.pending_payloads_per_dest[0].is_none());
+    assert!(op.held.is_empty());
+    assert!(op.inflight.is_none());
     let frames = transport.take_frames();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].receiver.units.len(), 1);
@@ -1514,7 +1587,7 @@ fn finishing_before_an_edge_opens_waits_instead_of_failing() {
 
     let completed =
         SinkKernel::poll_for_test(&mut op, &runtime).expect("finish the next original window");
-    assert!(matches!(completed.next, NextStep::Finished));
+    assert!(matches!(completed.next, NextStep::Runnable));
     let frames = transport.take_frames();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].receiver.units.len(), 1);
@@ -1523,6 +1596,9 @@ fn finishing_before_an_edge_opens_waits_instead_of_failing() {
         decoded_int64_rows(&op, &frames[0].receiver.units[0].payload),
         [8, 9]
     );
+    assert!(transport.take_ends().is_empty());
+    let completed = SinkKernel::poll_for_test(&mut op, &runtime).expect("send End after the tail");
+    assert!(matches!(completed.next, NextStep::Finished));
     let ends = transport.take_ends();
     assert_eq!(ends.len(), 1);
     assert_eq!(ends[0].1.sequence.get(), 3);
@@ -1625,8 +1701,8 @@ fn an_edge_opening_must_not_finish_a_sink_before_its_end_of_stream_is_sent() {
 #[test]
 fn a_drained_sink_must_count_its_driver_before_finishing() {
     let fixture = Fixture::new();
-    let runtime = fixture.state();
     let mut op = make_test_operator(&fixture);
+    let runtime = fixture.state();
     gate_destinations(&mut op, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut op);
     open_edges(&op, &[edge_id(1)]);
@@ -1636,8 +1712,10 @@ fn a_drained_sink_must_count_its_driver_before_finishing() {
     assert!(!op.finish_counted.load(Ordering::SeqCst));
     assert!(!op.has_pending_data());
     assert!(!op.end_of_stream_sent.load(Ordering::SeqCst));
-    let completed =
-        SinkKernel::poll_for_test(&mut op, &runtime).expect("count and seal in the work step");
+    let mut completed = SinkKernel::poll_for_test(&mut op, &runtime).unwrap();
+    if matches!(completed.next, NextStep::Runnable) {
+        completed = SinkKernel::poll_for_test(&mut op, &runtime).unwrap();
+    }
     assert!(matches!(completed.next, NextStep::Finished));
     assert!(op.finish_counted.load(Ordering::SeqCst));
     assert!(op.end_of_stream_sent.load(Ordering::SeqCst));
@@ -1734,10 +1812,8 @@ fn a_driver_still_holding_rows_is_not_counted_against_the_driver_set() {
     prepare_test_operator(&fixture, &mut sibling);
 
     // One driver finishes holding rows it has not been able to hand over.
-    holder
-        .buffer_chunk(typed_int64_chunk(8))
-        .expect("buffer chunk");
-    assert!(holder.has_pending_chunks());
+    push_batch(&mut holder, &fixture, typed_int64_chunk(8));
+    assert_eq!(holder.held.len(), 1);
     SinkKernel::finish_for_test(&mut holder, &runtime)
         .expect("a closed edge parks the drain rather than failing");
     assert!(
@@ -1764,8 +1840,10 @@ fn a_driver_still_holding_rows_is_not_counted_against_the_driver_set() {
     // counts, completes the set, and only then does the marker follow the
     // frames it seals.
     open_edges(&holder, &[edge_id(1)]);
-    SinkKernel::finish_for_test(&mut holder, &runtime)
-        .expect("the parked rows and then the seal go out");
+    advance(&mut holder, &fixture);
+    assert!(fixture.transport().take_ends().is_empty());
+    assert_eq!(state.remaining_drivers.load(Ordering::SeqCst), 1);
+    finish_without_wait(&mut holder, &fixture);
     assert!(!holder.has_pending_data());
     assert_eq!(state.remaining_drivers.load(Ordering::SeqCst), 0);
     assert!(
@@ -1844,12 +1922,7 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
                 .committed_rows,
             1
         );
-        assert!(matches!(
-            SinkKernel::finish_for_test(&mut last_claim, &runtime)
-                .unwrap()
-                .next,
-            NextStep::Finished
-        ));
+        finish_without_wait(&mut last_claim, &fixture);
         assert!(holding.has_pending_data());
         let frames = transport.frames();
         assert_eq!(frames.len(), 1);
@@ -1864,12 +1937,7 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
             // exact stream while B still owned two untransmitted rows.
             cancel_edge(&holding, edge_id(1));
         }
-        assert!(matches!(
-            SinkKernel::finish_for_test(&mut holding, &runtime)
-                .unwrap()
-                .next,
-            NextStep::Finished
-        ));
+        finish_without_wait(&mut holding, &fixture);
         assert!(!holding.has_pending_data());
         assert!(matches!(
             SinkKernel::poll_for_test(&mut holding, &runtime)
@@ -2122,10 +2190,26 @@ fn split_target_follows_a_unit_bound_below_the_memory_granularity() {
     op.input.destinations = vec![make_test_destination(&fixture)];
     prepare_test_operator(&fixture, &mut op);
     op.max_unit_payload_bytes = 1024;
-    op.buffer_chunk(typed_int64_chunk(10_000)).unwrap();
-    assert!(op.pending_chunk_count_total() > 1);
-    let rows: usize = op.pending_per_dest[0].iter().map(|chunk| chunk.len()).sum();
-    assert_eq!(rows, 10_000);
+    push_batch(&mut op, &fixture, typed_int64_chunk(10_000));
+    assert_eq!(
+        op.held.len(),
+        2,
+        "Task row limit splits before any encoding"
+    );
+    advance(&mut op, &fixture);
+    advance(&mut op, &fixture);
+    let frames = fixture.transport().frames();
+    let mut rows = Vec::new();
+    for (index, unit) in frames
+        .iter()
+        .flat_map(|frame| &frame.receiver.units)
+        .enumerate()
+    {
+        assert_eq!(unit.range.sequence.get(), index as u64 + 1);
+        assert!(unit.payload.len() <= 1024);
+        rows.extend(decoded_int64_rows(&op, &unit.payload));
+    }
+    assert_eq!(rows, (0..10_000).collect::<Vec<_>>());
 }
 
 fn decoded_int64_rows(sink: &DataStreamSinkOperator, payload: &[u8]) -> Vec<i64> {
@@ -2160,25 +2244,13 @@ fn prepared_destination(fixture: &Fixture) -> DataStreamSinkOperator {
     op
 }
 
-fn flush_split_windows(sink: &mut DataStreamSinkOperator, rows: usize) {
-    // Every oversized attempt splits one window into at least two shorter
-    // windows. A binary split tree has at most twice as many nodes as rows.
-    for _ in 0..2 * rows {
-        if !sink.has_pending_data() {
-            return;
-        }
-        sink.flush_pending(true).unwrap();
-    }
-    panic!("the original split windows did not fully drain");
-}
-
 #[test]
 fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_sequence() {
     let one_row = {
         let fixture = Fixture::new();
         let mut probe = prepared_destination(&fixture);
-        probe.buffer_chunk(typed_int64_chunk(1)).unwrap();
-        probe.flush_pending(true).unwrap();
+        push_batch(&mut probe, &fixture, typed_int64_chunk(1));
+        advance(&mut probe, &fixture);
         let frames = fixture.transport().frames();
         assert_eq!(frames.len(), 1);
         frames[0].receiver.units[0].payload.len()
@@ -2186,8 +2258,8 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
     let many_rows = {
         let fixture = Fixture::new();
         let mut wide = prepared_destination(&fixture);
-        wide.buffer_chunk(typed_int64_chunk(32)).unwrap();
-        wide.flush_pending(true).unwrap();
+        push_batch(&mut wide, &fixture, typed_int64_chunk(32));
+        advance(&mut wide, &fixture);
         let frames = fixture.transport().frames();
         assert_eq!(frames.len(), 1);
         frames[0].receiver.units[0].payload.len()
@@ -2196,12 +2268,17 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
 
     let fixture = Fixture::new();
     let mut sink = prepared_destination(&fixture);
+    let profiles = crate::runtime::profile::OperatorProfiles::new(
+        crate::runtime::profile::RuntimeProfile::new("split sink output"),
+    );
+    sink.set_profiles(profiles.clone());
     sink.max_unit_payload_bytes = many_rows - 1;
-    sink.buffer_chunk(typed_int64_chunk(32)).unwrap();
-    sink.flush_pending(true).unwrap();
-    assert!(fixture.transport().frames().is_empty());
-    assert!(sink.pending_per_dest[0].len() > 1);
-    flush_split_windows(&mut sink, 32);
+    push_batch(&mut sink, &fixture, typed_int64_chunk(32));
+    advance(&mut sink, &fixture);
+    assert!(
+        sink.held.is_empty(),
+        "the original granted step includes all of its split Units"
+    );
     let frames = fixture.transport().frames();
     assert!(
         frames.len() > 1,
@@ -2224,12 +2301,22 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
         rows.extend(decoded_int64_rows(&sink, &unit.payload));
     }
     assert_eq!(rows, (0..32).collect::<Vec<_>>());
+    let units = frames.iter().flat_map(|frame| &frame.receiver.units);
+    assert_eq!(
+        profiles.common.counter_value("UnitsPublished"),
+        Some(units.clone().count() as i64)
+    );
+    assert_eq!(profiles.common.counter_value("RowsPublished"), Some(32));
+    assert_eq!(
+        profiles.common.counter_value("SerializedBytes"),
+        Some(units.map(|unit| unit.payload.len() as i64).sum()),
+    );
 
     let fixture = Fixture::new();
     let mut sink = prepared_destination(&fixture);
     sink.max_unit_payload_bytes = one_row - 1;
-    sink.buffer_chunk(typed_int64_chunk(1)).unwrap();
-    let error = sink.flush_pending(true).unwrap_err();
+    push_batch(&mut sink, &fixture, typed_int64_chunk(1));
+    let error = SinkKernel::poll_for_test(&mut sink, &fixture.state()).unwrap_err();
     use novarocks_failure_types::FailureProjection;
     assert_eq!(
         error.failure_fact().class(),
@@ -2294,12 +2381,6 @@ fn prepared_nested_destination(fixture: &Fixture, chunk: &Chunk) -> DataStreamSi
     sink
 }
 
-fn queue_selected_window(sink: &mut DataStreamSinkOperator, chunk: Chunk) {
-    sink.ensure_pending_buffers_initialized();
-    sink.pending_bytes_per_dest[0] = chunk.record_batch().get_array_memory_size();
-    sink.pending_per_dest[0].push_back(chunk);
-}
-
 #[test]
 fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometry() {
     use arrow::array::{ListArray, StringViewArray};
@@ -2311,8 +2392,8 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
     let minimum = {
         let fixture = Fixture::new();
         let mut sink = prepared_nested_destination(&fixture, &one_row);
-        queue_selected_window(&mut sink, one_row.clone());
-        sink.flush_pending(true).unwrap();
+        push_batch(&mut sink, &fixture, one_row.clone());
+        advance(&mut sink, &fixture);
         let frames = fixture.transport().frames();
         assert_eq!(frames.len(), 1);
         frames[0].receiver.units[0].payload.len()
@@ -2323,8 +2404,8 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
     let fixture = Fixture::new();
     let mut sink = prepared_nested_destination(&fixture, &selected);
     sink.max_unit_payload_bytes = minimum + 256;
-    queue_selected_window(&mut sink, selected);
-    flush_split_windows(&mut sink, 6);
+    push_batch(&mut sink, &fixture, selected);
+    advance(&mut sink, &fixture);
     let frames = fixture.transport().frames();
     assert!(frames.len() > 1);
     let mut labels = Vec::new();
@@ -2374,8 +2455,8 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
     let fixture = Fixture::new();
     let mut sink = prepared_nested_destination(&fixture, &one_row);
     sink.max_unit_payload_bytes = minimum - 1;
-    queue_selected_window(&mut sink, one_row);
-    let error = sink.flush_pending(true).unwrap_err();
+    push_batch(&mut sink, &fixture, one_row);
+    let error = SinkKernel::poll_for_test(&mut sink, &fixture.state()).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Resource);
     assert!(fixture.transport().frames().is_empty());
 }
@@ -3534,13 +3615,10 @@ fn async_send_failure_remains_visible_while_task_conclusion_owner_is_deferred() 
     gate_destinations(&mut sink, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut sink);
     open_edges(&sink, &[edge_id(1)]);
-    let destination = sink.destinations()[0].clone();
+    push_batch(&mut sink, &fixture, typed_int64_chunk(3));
+    advance(&mut sink, &fixture);
     sink.end_of_stream_sent.store(true, Ordering::Release);
     sink.finishing.store(true, Ordering::Release);
-    assert!(matches!(
-        sink.try_enqueue_payload(&destination, test_payload(3)),
-        Ok(PayloadEnqueue::Enqueued)
-    ));
     assert!(sink.send_group.is_idle());
     assert!(owner.accepted().is_none());
     assert!(state.error().is_none());
@@ -3574,9 +3652,10 @@ fn required_withdrawal_cannot_skip_parked_payload_or_end_even_after_earlier_poll
         gate_destinations(&mut sink, vec![destination]);
         prepare_test_operator(&fixture, &mut sink);
         let gates = sink.edge_gates.as_ref().unwrap().clone();
-        sink.ensure_pending_buffers_initialized();
         if pending {
-            sink.pending_payloads_per_dest[0] = Some(test_payload(3));
+            push_batch(&mut sink, &fixture, typed_int64_chunk(3));
+            advance(&mut sink, &fixture);
+            assert_eq!(sink.held.len(), 1);
         }
         let gate = gates
             .gate_for_destination(ExchangeDestinationKey::new(
@@ -3585,20 +3664,16 @@ fn required_withdrawal_cannot_skip_parked_payload_or_end_even_after_earlier_poll
             ))
             .unwrap();
         gate.close_for_normal_cancellation();
-        assert!(
-            if pending {
-                sink.flush_pending(true)
-            } else {
-                sink.send_eos()
-            }
-            .is_err()
-        );
+        assert!(SinkKernel::finish_for_test(&mut sink, &fixture.state()).is_err());
         assert!(!sink.end_of_stream_sent.load(Ordering::Acquire));
         if pending {
-            assert!(sink.pending_payloads_per_dest[0].is_some());
+            assert_eq!(sink.held.len(), 1);
         }
     }
 }
 
 #[path = "worker_stack_tests.rs"]
 mod worker_stack_tests;
+
+#[path = "output_group_tests.rs"]
+mod output_group_tests;

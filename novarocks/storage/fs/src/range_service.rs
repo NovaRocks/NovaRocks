@@ -19,7 +19,7 @@
 //! window slots represent physical segments and survive until task exit.
 
 // Design: ADR-0158 (docs/adr/ADR-0158-bounded-parquet-range-preparation.md)
-// Design: ADR-0319 (docs/adr/ADR-0319-cancel-scan-reads-without-waiting-for-file-io.md)
+// Design: ADR-0320 (docs/adr/ADR-0320-cancel-scan-reads-without-waiting-for-file-io.md)
 
 use std::alloc::Layout;
 use std::collections::{HashMap, VecDeque};

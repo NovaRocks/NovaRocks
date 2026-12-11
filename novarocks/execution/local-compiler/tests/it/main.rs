@@ -23,4 +23,5 @@ mod ordering;
 mod output_layouts;
 mod placement;
 mod set_operations;
+mod stream_sink;
 mod unit_layouts;

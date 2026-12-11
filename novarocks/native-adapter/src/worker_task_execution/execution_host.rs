@@ -4091,7 +4091,7 @@ pub(crate) mod tests {
                     driver_time_slice:
                         novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1,
-                    exchange_max_transmit_batched_bytes: 1,
+                    partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1,
                     local_exchange_max_buffered_rows: 1,

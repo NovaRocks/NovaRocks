@@ -1254,6 +1254,7 @@ pub(crate) fn result_sink(
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
         &crate::runtime::execution_runtime::test_execution_runtime(),
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     )
     .expect("compiled result sink")
 }

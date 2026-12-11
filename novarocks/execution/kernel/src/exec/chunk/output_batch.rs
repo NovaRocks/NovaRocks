@@ -20,7 +20,7 @@
 use std::{alloc::Layout, collections::VecDeque, ops::Range, sync::Arc};
 
 use arrow::{
-    array::{Array, ArrayRef, StringViewArray, UInt64Array},
+    array::{Array, ArrayRef, StringViewArray},
     datatypes::DataType,
     record_batch::RecordBatch,
 };
@@ -42,12 +42,15 @@ use novarocks_scalar_types::{
 };
 
 use super::{
-    Chunk, ChunkConstructionFailure,
+    Chunk, ChunkConstructionFailure, ChunkSchemaRef,
     selected_window::{SelectedWindow, funded_vec},
 };
 use crate::{
-    exec::pipeline::operator::{
-        ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
+    exec::{
+        node::table_writer::PositionShardChunkSource,
+        pipeline::operator::{
+            ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
+        },
     },
     runtime::{
         kernel_memory::{self, KernelMemoryAdmission},
@@ -60,7 +63,10 @@ use crate::{
 mod compact;
 #[path = "output_batch/size.rs"]
 mod size;
-use size::{BatchSize, RowSizer};
+#[path = "output_batch/sparse.rs"]
+mod sparse;
+use size::{BatchSize, RowSizer, SelectedDictionaryValues, reserve_dictionary_values};
+use sparse::SparseBatch;
 
 /// The remaining caller-owned row selection. The returned append count
 /// advances this selection; sparse order and repeated indices are preserved.
@@ -68,15 +74,7 @@ pub(crate) enum OutputBatchRows<'a> {
     /// Keep a complete second Unit intact. If it needs a new view to fit
     /// beside an existing prefix, flush that prefix first.
     ContiguousOrFlush(Range<usize>),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "shared partition-output selection")
-    )]
     Contiguous(Range<usize>),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "shared partition-output selection")
-    )]
     Selected(&'a [u32]),
 }
 
@@ -129,11 +127,30 @@ pub(crate) struct OutputBatchObservation {
 }
 
 struct Window {
-    chunk: Chunk,
+    data: Part,
     size: BatchSize,
     sliced: bool,
-    #[cfg(novarocks_dev_controls)]
-    sparse: bool,
+}
+
+enum Part {
+    Chunk(Chunk),
+    Sparse(SparseBatch),
+    Consumed,
+}
+
+impl Window {
+    fn chunk(&self) -> &Chunk {
+        match &self.data {
+            Part::Chunk(chunk) => chunk,
+            _ => unreachable!("concat requires decoded windows"),
+        }
+    }
+}
+
+pub(crate) struct SealedParts {
+    head: Window,
+    tail: VecDeque<Window>,
+    _tail_storage: Option<ValueTypeStorageLifetime>,
 }
 
 pub(crate) struct OutputBatchBuilder {
@@ -144,6 +161,9 @@ pub(crate) struct OutputBatchBuilder {
     rows: usize,
     size: BatchSize,
     boundary: bool,
+    plain: bool,
+    input_schema: Option<ChunkSchemaRef>,
+    selected_dictionary_values: SelectedDictionaryValues,
     #[cfg(novarocks_dev_controls)]
     observe_flush: bool,
     #[cfg(novarocks_dev_controls)]
@@ -160,6 +180,9 @@ impl OutputBatchBuilder {
             rows: 0,
             size: BatchSize::default(),
             boundary: false,
+            plain: false,
+            input_schema: None,
+            selected_dictionary_values: SelectedDictionaryValues::new(),
             #[cfg(novarocks_dev_controls)]
             observe_flush: false,
             #[cfg(novarocks_dev_controls)]
@@ -194,13 +217,18 @@ impl OutputBatchBuilder {
     /// expanding it when the next producer has authored a plain carrier.
     pub(crate) fn would_flush_before(&self, input: &Chunk) -> bool {
         self.is_full()
-            || self.head.as_ref().is_some_and(|window| {
-                let schema = window.chunk.chunk_schema();
+            || self.input_schema.as_ref().is_some_and(|schema| {
+                let schema = schema.as_ref();
                 !std::ptr::eq(schema, input.chunk_schema()) && schema != input.chunk_schema()
             })
     }
 
-    #[cfg(test)]
+    pub(crate) fn remaining_rows(&self) -> usize {
+        self.policy.max_rows.get() as usize - self.rows
+    }
+
+    /// Append a complete selection segment up to the remaining hard row limit.
+    /// A zero result for a nonempty selection seals the current prefix first.
     pub(crate) fn append(
         &mut self,
         input: &mut Option<Chunk>,
@@ -208,7 +236,176 @@ impl OutputBatchBuilder {
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<usize> {
-        self.append_with_memory(input, selection, factory, control, None)
+        control.checkpoint(0)?;
+        let chunk = input.as_ref().ok_or_else(invalid_selection)?;
+        let offered = selection.len()?.min(self.remaining_rows());
+        validate_rows(&selection, chunk.len(), offered)?;
+        if offered == 0 || self.would_flush_before(chunk) {
+            return Ok(0);
+        }
+
+        let dictionary_change = self.dictionary_change(chunk);
+        if dictionary_change && self.size.expanded_at_target(self.policy) {
+            return Ok(0);
+        }
+        let source_schema = chunk.chunk_schema_ref();
+        let plain = self.plain || dictionary_change;
+        let contiguous = selection.contiguous().is_some();
+        let sizing = || {
+            RowSizer::new(chunk, control, contiguous)
+                .with_dictionary_prefix(&self.selected_dictionary_values, plain)
+        };
+        let measure = |count| -> ExecutionResult<_> {
+            let mut sizer = sizing();
+            let size = sizer.segment((0..count).map(|ordinal| selection.row(ordinal)), count)?;
+            Ok((size, sizer.finish()?))
+        };
+        let (mut accepted, mut new_values) = measure(offered)?;
+        let measured_prefix = if plain {
+            self.size.expanded_as_plain()
+        } else {
+            self.size
+        };
+        let mut take = offered;
+        if has_narrow_extent(chunk) && measured_prefix.add(accepted).over_narrow_extent() {
+            if !self.is_empty() {
+                return Ok(0);
+            }
+            if !contiguous && offered > 1 {
+                // Repeated sparse positions can cross an Arrow offset field
+                // even when their original source is fully representable.
+                // Find that prefix before growing any destination buffers.
+                take =
+                    sizing().narrow_prefix((0..offered).map(|ordinal| selection.row(ordinal)))?;
+                if take != offered {
+                    (accepted, new_values) = measure(take)?;
+                }
+            }
+        }
+        if dictionary_change {
+            self.flatten_pending(factory, control)?;
+        }
+        if matches!(&selection, OutputBatchRows::Selected(_)) {
+            let owner = factory.begin_input_construction(chunk)?;
+            // Adjacent sparse selections fill the same destination buffers.
+            if let Some(Window {
+                data: Part::Sparse(sparse),
+                size,
+                ..
+            }) = self.tail.back_mut().or(self.head.as_mut())
+            {
+                sparse.append(
+                    chunk.columns(),
+                    (0..take).map(|ordinal| selection.row(ordinal)),
+                    take,
+                    owner.as_ref(),
+                    control,
+                )?;
+                *size = size.add(accepted);
+            } else {
+                let mut sparse = SparseBatch::new(chunk, plain, owner.as_ref())?;
+                sparse.append(
+                    chunk.columns(),
+                    (0..take).map(|ordinal| selection.row(ordinal)),
+                    take,
+                    owner.as_ref(),
+                    control,
+                )?;
+                self.push_window(Window {
+                    data: Part::Sparse(sparse),
+                    size: accepted,
+                    sliced: false,
+                })?;
+            }
+        } else {
+            let entire = selection
+                .contiguous()
+                .is_some_and(|range| range.start == 0 && take == chunk.len());
+            let window = if entire {
+                input.take().expect("validated whole input")
+            } else {
+                make_window(chunk, &selection, take, factory, control)?
+            };
+            let window = if plain {
+                plain_window(&window, factory, control)?
+            } else {
+                window
+            };
+            self.push_window(Window {
+                data: Part::Chunk(window),
+                size: accepted,
+                sliced: !entire,
+            })?;
+        }
+        self.rows += take;
+        self.boundary = take < offered;
+        self.size = measured_prefix.add(accepted);
+        reserve_dictionary_values(&mut self.selected_dictionary_values, new_values.len())?;
+        self.selected_dictionary_values.extend(new_values);
+        self.input_schema.get_or_insert(source_schema);
+        Ok(take)
+    }
+
+    fn dictionary_change(&self, chunk: &Chunk) -> bool {
+        !self.plain
+            && self.head.as_ref().is_some_and(|head| match &head.data {
+                Part::Chunk(first) => !first
+                    .columns()
+                    .iter()
+                    .zip(chunk.columns())
+                    .all(|(x, y)| sparse::same_dictionaries(x.as_ref(), y.as_ref())),
+                Part::Sparse(first) => !first.dictionaries_match(chunk.columns()),
+                Part::Consumed => unreachable!("a buffered part has storage"),
+            })
+    }
+
+    fn flatten_pending(
+        &mut self,
+        factory: &dyn InputConstructionFactory,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<()> {
+        for window in self.head.iter_mut().chain(self.tail.iter_mut()) {
+            match &mut window.data {
+                Part::Chunk(chunk) => *chunk = plain_window(chunk, factory, control)?,
+                Part::Sparse(sparse) => sparse.flatten(factory, control)?,
+                Part::Consumed => unreachable!("a buffered part has storage"),
+            }
+            window.size = window.size.expanded_as_plain();
+        }
+        self.plain = true;
+        self.selected_dictionary_values = SelectedDictionaryValues::new();
+        Ok(())
+    }
+
+    fn push_window(&mut self, window: Window) -> ExecutionResult<()> {
+        if self.head.is_none() {
+            self.head = Some(window);
+        } else {
+            if !self.reserve_one_tail_window(None)? {
+                return Err(ExecutionFailure::from_domain(
+                    novarocks_value_arrays::ValueError::Arrow(
+                        arrow::error::ArrowError::MemoryError(
+                            "output batch window allocation refused".into(),
+                        ),
+                    ),
+                ));
+            }
+            self.tail.push_back(window);
+        }
+        Ok(())
+    }
+
+    /// Move the accepted prefix out of the group. No data is assembled or copied here.
+    pub(crate) fn take_sealed(&mut self) -> Option<SealedParts> {
+        let head = self.head.take()?;
+        let tail = std::mem::take(&mut self.tail);
+        let tail_storage = self.tail_storage.take();
+        self.clear();
+        Some(SealedParts {
+            head,
+            tail,
+            _tail_storage: tail_storage,
+        })
     }
 
     /// Queue only accepted rows. A whole input is moved out of `input`;
@@ -216,7 +413,7 @@ impl OutputBatchBuilder {
     ///
     /// A zero count with a pending prefix lets the caller flush without
     /// committing any of this input's rows to the current output.
-    pub(crate) fn append_with_memory(
+    pub(crate) fn append_for_receiver(
         &mut self,
         input: &mut Option<Chunk>,
         selection: OutputBatchRows<'_>,
@@ -237,6 +434,16 @@ impl OutputBatchBuilder {
             return Ok(0);
         }
 
+        let dictionary_change = self.dictionary_change(chunk);
+        if dictionary_change && self.size.expanded_at_target(self.policy) {
+            return Ok(0);
+        }
+        let plain = self.plain || dictionary_change;
+        let prefix_size = if plain {
+            self.size.expanded_as_plain()
+        } else {
+            self.size
+        };
         let cap = count.min(self.policy.max_rows.get() as usize - self.rows);
         let whole_if_buffered =
             !self.is_empty() && matches!(&selection, OutputBatchRows::ContiguousOrFlush(_));
@@ -246,12 +453,11 @@ impl OutputBatchBuilder {
             return Ok(0);
         }
         let (take, accepted) = {
-            let mut sizing = RowSizer::new(chunk.columns(), control);
+            let mut sizing = RowSizer::new(chunk, control, true);
             let (take, accepted) = if selection.contiguous().is_some()
                 && let Some(width) = sizing.fixed_width()?
             {
-                self.size
-                    .fixed_prefix(width, cap, self.is_empty(), self.policy)
+                prefix_size.fixed_prefix(width, cap, self.is_empty(), self.policy)
             } else {
                 let mut accepted = BatchSize::default();
                 let mut take = 0;
@@ -261,11 +467,16 @@ impl OutputBatchBuilder {
                         return Err(invalid_selection());
                     }
                     let next = match sizing.row(row) {
-                        Ok(bytes) => accepted.add(bytes),
+                        Ok(bytes) => accepted.add(if plain {
+                            bytes.expanded_as_plain()
+                        } else {
+                            bytes
+                        }),
                         Err(cause) if !self.is_empty() && is_resource(&cause) => return Ok(0),
                         Err(cause) => return Err(cause),
                     };
-                    if (self.rows != 0 || take != 0) && self.size.add(next).over_target(self.policy)
+                    if (self.rows != 0 || take != 0)
+                        && prefix_size.add(next).over_target(self.policy)
                     {
                         break;
                     }
@@ -277,7 +488,7 @@ impl OutputBatchBuilder {
             sizing.finish()?;
             (take, accepted)
         };
-        if take == 0 {
+        if take == 0 || would_overflow_representation(prefix_size, accepted, chunk) {
             return Ok(0);
         }
 
@@ -292,6 +503,7 @@ impl OutputBatchBuilder {
         if !self.is_empty() && !self.reserve_one_tail_window(memory)? {
             return Ok(0);
         }
+        let source_schema = chunk.chunk_schema_ref();
         let window = if entire {
             input.take().expect("validated whole input")
         } else {
@@ -301,12 +513,18 @@ impl OutputBatchBuilder {
                 Err(cause) => return Err(cause),
             }
         };
+        let window = if plain {
+            plain_window(&window, factory, control)?
+        } else {
+            window
+        };
+        if dictionary_change {
+            self.flatten_pending(factory, control)?;
+        }
         let window = Window {
-            chunk: window,
+            data: Part::Chunk(window),
             size: accepted,
             sliced: !entire,
-            #[cfg(novarocks_dev_controls)]
-            sparse: selection.contiguous().is_none(),
         };
         if self.is_empty() {
             self.head = Some(window);
@@ -314,8 +532,9 @@ impl OutputBatchBuilder {
             self.tail.push_back(window);
         }
         self.rows += take;
-        self.size = self.size.add(accepted);
+        self.size = prefix_size.add(accepted);
         self.boundary = take < count;
+        self.input_schema.get_or_insert(source_schema);
         Ok(take)
     }
 
@@ -373,7 +592,7 @@ impl OutputBatchBuilder {
     /// Flush an actual prefix. Where funding for optional concatenation is
     /// unavailable, the first self-contained window is immediately publishable
     /// and later windows stay in selection order for subsequent calls.
-    pub(crate) fn flush(
+    pub(crate) fn flush_for_receiver(
         &mut self,
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
@@ -388,13 +607,13 @@ impl OutputBatchBuilder {
             std::mem::take(&mut self.observe_flush).then(|| OutputBatchObservation {
                 path: OutputBatchPath::Direct,
                 logical_bytes: head.size.logical_bytes(),
-                copied_value_bytes: (!head.sparse).then_some(0),
+                copied_value_bytes: Some(0),
                 materialized_backing_upper_bytes: None,
             });
-        let output = if self.tail.is_empty() {
-            if head.sliced {
+        let result = if self.tail.is_empty() {
+            let compacted = if head.sliced {
                 compact::try_compact_view_window(
-                    &head.chunk,
+                    head.chunk(),
                     self.policy,
                     factory,
                     control,
@@ -404,10 +623,18 @@ impl OutputBatchBuilder {
                 )
             } else {
                 Ok(None)
+            };
+            match compacted {
+                Ok(Some(chunk)) => {
+                    self.clear();
+                    Ok(Some(chunk))
+                }
+                Ok(None) => self.assemble_receiver_prefix(factory, control),
+                Err(cause) if is_resource(&cause) => Ok(self.take_front()),
+                Err(cause) => Err(cause),
             }
         } else {
-            self.coalesce(
-                head,
+            self.flush_receiver_concat(
                 factory,
                 control,
                 memory,
@@ -415,7 +642,6 @@ impl OutputBatchBuilder {
                 observation.as_mut(),
             )
         };
-        let result = self.finish_flush(output);
         #[cfg(novarocks_dev_controls)]
         if observation.is_some() {
             self.last_flush = if matches!(&result, Ok(Some(_))) {
@@ -427,19 +653,14 @@ impl OutputBatchBuilder {
         result
     }
 
-    fn finish_flush(
+    fn assemble_receiver_prefix(
         &mut self,
-        output: ExecutionResult<Option<Chunk>>,
+        factory: &dyn InputConstructionFactory,
+        control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<Option<Chunk>> {
-        match output {
-            Ok(Some(chunk)) => {
-                self.clear();
-                Ok(Some(chunk))
-            }
-            Ok(None) => Ok(self.take_front()),
-            Err(cause) if optional_composition_refusal(&cause) => Ok(self.take_front()),
-            Err(cause) => Err(cause),
-        }
+        self.take_sealed()
+            .map(|parts| parts.assemble(factory, control))
+            .transpose()
     }
 
     fn take_front(&mut self) -> Option<Chunk> {
@@ -448,12 +669,15 @@ impl OutputBatchBuilder {
         if self.head.is_none() {
             self.clear();
         } else {
-            self.rows -= head.chunk.len();
+            self.rows -= head.chunk().len();
             self.size = self.size.subtract(head.size);
             // A refused combined materialization already decided to flush.
             self.boundary = true;
         }
-        Some(head.chunk)
+        match head.data {
+            Part::Chunk(chunk) => Some(chunk),
+            _ => unreachable!("receiver only holds windows"),
+        }
     }
 
     fn clear(&mut self) {
@@ -463,17 +687,24 @@ impl OutputBatchBuilder {
         self.rows = 0;
         self.size = BatchSize::default();
         self.boundary = false;
+        self.plain = false;
+        self.input_schema = None;
+        self.selected_dictionary_values = SelectedDictionaryValues::new();
     }
 
-    fn coalesce(
-        &self,
-        head: &Window,
+    fn flush_receiver_concat(
+        &mut self,
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
         memory: Option<&QueryMemoryBinding>,
         #[cfg(novarocks_dev_controls)] observe: Option<&mut OutputBatchObservation>,
     ) -> ExecutionResult<Option<Chunk>> {
-        let source = &head.chunk;
+        // This optional funding and first-window fallback are receiver-only
+        // migration behavior. MEM2-02 retires the complete-operation grant.
+        let head = self.head.as_ref().expect("receiver has a prefix");
+        let source = head.chunk();
+        #[cfg(novarocks_dev_controls)]
+        let logical_bytes = self.size.logical_bytes();
         #[cfg(novarocks_dev_controls)]
         let mut materialized_backing_upper_bytes = observe.is_some().then_some(0_usize);
         let retained = factory.begin_input_construction(source)?;
@@ -500,7 +731,7 @@ impl OutputBatchBuilder {
                 let mut refs = funded_vec(scratch.as_ref(), count)?;
                 for column in 0..channels {
                     refs.clear();
-                    refs.extend(windows().map(|window| &window.chunk.columns()[column]));
+                    refs.extend(windows().map(|window| &window.chunk().columns()[column]));
                     let mut temporary_request = |layout| scratch.request(layout);
                     let mut temporary_opaque = |bytes| scratch.observe_opaque_upper_bound(bytes);
                     let mut result_request = |layout| retained.request(layout);
@@ -548,64 +779,173 @@ impl OutputBatchBuilder {
         }
         let peak = if let Some(scratch) = preflight {
             let Some((peak, _)) = optionally_funded(memory, scratch, calculate_peak)? else {
-                return Ok(None);
+                return Ok(self.take_front());
             };
             peak
         } else {
             calculate_peak()?
         };
 
-        let construct = || -> ExecutionResult<RecordBatch> {
-            control.checkpoint(0)?;
-            let batch = arrow::compute::concat_batches(
-                source.record_batch().schema_ref(),
-                windows().map(|window| window.chunk.record_batch()),
-            )
-            .map_err(ChunkConstructionFailure::record_batch)?;
-            control.checkpoint(0)?;
-            Ok(batch)
-        };
-        let publish = |batch: RecordBatch, backing: Option<ValueTypeStorageLifetime>| {
-            let (_, mut columns, rows) = batch.into_parts();
-            if let Some(backing) = backing {
-                // A later Arrow alias can outlive the output Chunk.
-                for column in &mut columns {
-                    control.checkpoint(0)?;
-                    *column = factory.retain_decoded_source(
-                        Arc::clone(column),
-                        backing.clone(),
-                        retained.as_ref(),
-                    )?;
-                }
-            }
-            wrap_output(source, columns, rows, retained.as_ref(), control)
-        };
         let output = if preflight.is_some() {
-            let adoption = flat_concat_adoption_peak(windows, source)?;
-            let Some(output) =
-                optionally_funded_with_backing(memory, add(peak, adoption)?, |backing| {
-                    publish(construct()?, backing)
-                })?
-            else {
-                return Ok(None);
-            };
-            output
+            let peak = add(peak, flat_concat_adoption_peak(windows, source)?)?;
+            optionally_funded_with_backing(memory, peak, |backing| {
+                let parts = self
+                    .take_sealed()
+                    .expect("funded receiver prefix remains buffered");
+                let batch = parts.concat_chunks(control)?;
+                publish_concat(
+                    parts.head.chunk(),
+                    batch,
+                    backing,
+                    retained.as_ref(),
+                    retained.storage_lifetime(),
+                    factory,
+                    control,
+                )
+            })?
         } else {
-            let Some((batch, backing)) = optionally_funded(memory, peak, construct)? else {
-                return Ok(None);
-            };
-            publish(batch, backing)?
+            let funded = optionally_funded(memory, peak, || {
+                let parts = self
+                    .take_sealed()
+                    .expect("funded receiver prefix remains buffered");
+                let batch = parts.concat_chunks(control)?;
+                Ok((parts, batch))
+            })?;
+            match funded {
+                Some(((parts, batch), backing)) => Some(publish_concat(
+                    parts.head.chunk(),
+                    batch,
+                    backing,
+                    retained.as_ref(),
+                    retained.storage_lifetime(),
+                    factory,
+                    control,
+                )?),
+                None => None,
+            }
+        };
+        let Some(output) = output else {
+            return Ok(self.take_front());
         };
         #[cfg(novarocks_dev_controls)]
         if let Some(observe) = observe {
             *observe = OutputBatchObservation {
                 path: OutputBatchPath::Concatenated,
-                logical_bytes: self.size.logical_bytes(),
+                logical_bytes,
                 copied_value_bytes: (channels == 0).then_some(0),
                 materialized_backing_upper_bytes,
             };
         }
         Ok(Some(output))
+    }
+}
+
+impl SealedParts {
+    pub(crate) fn assemble(
+        mut self,
+        factory: &dyn InputConstructionFactory,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<Chunk> {
+        control.checkpoint(0)?;
+        if self.tail.is_empty() {
+            return assemble_part(self.head, factory, control);
+        }
+        // Assembly of each sparse run moves its buffers into Arrow. Only
+        // mixed runs then need a concat to preserve intervening windows.
+        for window in std::iter::once(&mut self.head).chain(self.tail.iter_mut()) {
+            if let Part::Sparse(_) = &window.data {
+                let Part::Sparse(sparse) = std::mem::replace(&mut window.data, Part::Consumed)
+                else {
+                    unreachable!("checked sparse part");
+                };
+                window.data = Part::Chunk(sparse.into_chunk(factory, control)?);
+            }
+        }
+        let source = self.head.chunk();
+        let retained = factory.begin_input_construction(source)?;
+        let storage = if source
+            .columns()
+            .iter()
+            .any(|column| sparse::concat_aliases_source(column.data_type()))
+        {
+            let mut sources = funded_vec(retained.as_ref(), 1 + self.tail.len())?;
+            sources.extend(
+                std::iter::once(&self.head)
+                    .chain(self.tail.iter())
+                    .map(|window| window.chunk().clone()),
+            );
+            Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
+                &sources,
+                retained.storage_lifetime(),
+                |layout| retained.request(layout),
+            )?
+        } else {
+            retained.storage_lifetime()
+        };
+        let batch = self.concat_chunks(control)?;
+        publish_concat(
+            source,
+            batch,
+            None,
+            retained.as_ref(),
+            storage,
+            factory,
+            control,
+        )
+    }
+
+    fn concat_chunks(&self, control: &dyn KernelEvaluationControl) -> ExecutionResult<RecordBatch> {
+        control.checkpoint(0)?;
+        let batch = arrow::compute::concat_batches(
+            self.head.chunk().record_batch().schema_ref(),
+            std::iter::once(&self.head)
+                .chain(self.tail.iter())
+                .map(|window| window.chunk().record_batch()),
+        )
+        .map_err(ChunkConstructionFailure::record_batch)?;
+        control.checkpoint(0)?;
+        Ok(batch)
+    }
+}
+
+fn publish_concat(
+    source: &Chunk,
+    batch: RecordBatch,
+    backing: Option<ValueTypeStorageLifetime>,
+    retained: &dyn InputConstructionOwner,
+    storage: ValueTypeStorageLifetime,
+    factory: &dyn InputConstructionFactory,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<Chunk> {
+    let (_, mut columns, rows) = batch.into_parts();
+    if let Some(backing) = backing {
+        // An Arrow alias can outlive both the grant and the output Chunk.
+        for column in &mut columns {
+            control.checkpoint(0)?;
+            *column =
+                factory.retain_decoded_source(Arc::clone(column), backing.clone(), retained)?;
+        }
+    }
+    wrap_schema_output(
+        source.chunk_schema_ref(),
+        source.position_shard_source().cloned(),
+        columns,
+        rows,
+        retained,
+        storage,
+        control,
+    )
+}
+
+fn assemble_part(
+    window: Window,
+    factory: &dyn InputConstructionFactory,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<Chunk> {
+    match window.data {
+        Part::Chunk(chunk) => Ok(chunk),
+        Part::Sparse(sparse) => sparse.into_chunk(factory, control),
+        Part::Consumed => unreachable!("a sealed part has storage"),
     }
 }
 
@@ -623,24 +963,7 @@ fn make_window(
                 control.checkpoint(0)?;
                 Ok(owner.observe(0, &[], step)?)
             }),
-        OutputBatchRows::Selected(selected) => {
-            let scratch = factory.begin_input_construction(input)?;
-            let mut indices = funded_vec(scratch.as_ref(), rows)?;
-            indices.extend(selected[..rows].iter().map(|row| u64::from(*row)));
-            let indices = UInt64Array::from(indices);
-            let mut columns = funded_vec(owner.as_ref(), input.columns().len())?;
-            for (column, array) in input.columns().iter().enumerate() {
-                let window = SelectedWindow {
-                    retained: owner.as_ref(),
-                    scratch: scratch.as_ref(),
-                    control,
-                    column,
-                    copy_view_backing: false,
-                };
-                columns.push(window.take(array, &indices)?);
-            }
-            wrap_output(input, columns, rows, owner.as_ref(), control)
-        }
+        OutputBatchRows::Selected(_) => Err(invalid_selection()),
     }
 }
 
@@ -651,20 +974,127 @@ fn wrap_output(
     owner: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<Chunk> {
-    let mut output = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
+    wrap_schema_output(
         source.chunk_schema_ref(),
+        source.position_shard_source().cloned(),
         columns,
         rows,
+        owner,
         owner.storage_lifetime(),
+        control,
+    )
+}
+
+fn wrap_schema_output(
+    schema: ChunkSchemaRef,
+    position: Option<PositionShardChunkSource>,
+    columns: Vec<ArrayRef>,
+    rows: usize,
+    owner: &dyn InputConstructionOwner,
+    storage: ValueTypeStorageLifetime,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<Chunk> {
+    let mut output = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
+        schema,
+        columns,
+        rows,
+        storage,
         |step| {
             control.checkpoint(0)?;
             Ok(owner.observe(0, &[], step)?)
         },
     )?;
-    if let Some(position) = source.position_shard_source() {
-        output.set_position_shard_source(position.clone());
+    if let Some(position) = position {
+        output.set_position_shard_source(position);
     }
     Ok(output)
+}
+
+fn validate_rows(selection: &OutputBatchRows<'_>, rows: usize, take: usize) -> ExecutionResult<()> {
+    match selection {
+        OutputBatchRows::ContiguousOrFlush(range) | OutputBatchRows::Contiguous(range)
+            if range.end <= rows =>
+        {
+            Ok(())
+        }
+        OutputBatchRows::Selected(selected)
+            if selected[..take].iter().all(|row| (*row as usize) < rows) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid_selection()),
+    }
+}
+
+fn would_overflow_representation(existing: BatchSize, incoming: BatchSize, source: &Chunk) -> bool {
+    existing.has_values()
+        && existing.add(incoming).over_narrow_extent()
+        && has_narrow_extent(source)
+}
+
+fn has_narrow_extent(source: &Chunk) -> bool {
+    source
+        .columns()
+        .iter()
+        .any(|column| sparse::has_narrow_extent(column.data_type()))
+}
+
+fn plain_window(
+    source: &Chunk,
+    factory: &dyn InputConstructionFactory,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<Chunk> {
+    if !source
+        .columns()
+        .iter()
+        .any(|array| sparse::has_dictionary(array.data_type()))
+    {
+        return Ok(source.clone());
+    }
+    let owner = factory.begin_input_construction(source)?;
+    let scratch = factory.begin_input_construction(source)?;
+    let mut columns = funded_vec(owner.as_ref(), source.columns().len())?;
+    for (column, (array, slot)) in source
+        .columns()
+        .iter()
+        .zip(source.chunk_schema().slots())
+        .enumerate()
+    {
+        control.checkpoint(0)?;
+        if sparse::has_dictionary(array.data_type()) {
+            let target =
+                sparse::plain_type(array.data_type(), slot.typed_binding().layout().data_type())?;
+            columns.push(
+                SelectedWindow {
+                    retained: owner.as_ref(),
+                    scratch: scratch.as_ref(),
+                    control,
+                    column,
+                    copy_view_backing: false,
+                }
+                .project_column(array, &target)?,
+            );
+        } else {
+            columns.push(Arc::clone(array));
+        }
+    }
+    let schema =
+        sparse::rebind_schema(source.chunk_schema_ref(), &columns, owner.as_ref(), control)?;
+    // Untransformed columns and views materialized from dictionaries can
+    // still address the original backing and its attached provider charge.
+    let storage = source.source_storage_lifetime_observed::<ConstructionFailure>(
+        owner.storage_lifetime(),
+        |layout| owner.request(layout),
+    )?;
+    wrap_schema_output(
+        schema,
+        source.position_shard_source().cloned(),
+        columns,
+        source.len(),
+        owner.as_ref(),
+        storage,
+        control,
+    )
 }
 
 fn flat_concat_adoption_peak<'a, I>(
@@ -698,7 +1128,7 @@ where
                 let mut variadic = 0usize;
                 if column.data_type() == &DataType::Utf8View {
                     for window in windows() {
-                        let array = window.chunk.columns()[ordinal]
+                        let array = window.chunk().columns()[ordinal]
                             .as_any()
                             .downcast_ref::<StringViewArray>()
                             .ok_or_else(invalid_selection)?;
@@ -777,13 +1207,6 @@ fn invalid_selection() -> ExecutionFailure {
 
 fn is_resource(cause: &ExecutionFailure) -> bool {
     cause.failure_fact().class() == FailureClass::Resource
-}
-
-fn optional_composition_refusal(cause: &ExecutionFailure) -> bool {
-    matches!(
-        cause.failure_fact().class(),
-        FailureClass::Resource | FailureClass::Representation
-    )
 }
 
 fn memory_failure(cause: CapacityError) -> ExecutionFailure {

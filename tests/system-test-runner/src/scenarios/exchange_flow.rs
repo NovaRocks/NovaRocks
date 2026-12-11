@@ -58,7 +58,9 @@ const DATABASE: &str = "flow";
 const TABLE: &str = "rows";
 const BROADCAST_BUILD: &str = "broadcast_build";
 const FILES: i64 = 6;
-const ROWS_PER_FILE: i64 = 4096;
+// With two minimum-weight files per sender, a sorted output exceeds one
+// 8192-row Task page and the sealed backlog still fits 128 KiB of credit.
+const ROWS_PER_FILE: i64 = 4608;
 const BROADCAST_BUILD_ROWS_PER_FILE: i64 = 2048;
 const ROWS: i64 = FILES * ROWS_PER_FILE;
 const TRANSPORT_MILLIS: u64 = 1000;
@@ -66,6 +68,10 @@ const RECEIVE_WINDOW_BYTES: u64 = 32 * 1024;
 const BOUNDED_RECEIVE_WINDOW_BYTES: u64 = 16 * 1024;
 const REPLAY_RECEIVE_WINDOW_BYTES: u64 = 128 * 1024;
 const SEND_BUFFER_BYTES: u64 = 256 * 1024;
+// One 4608-row BIGINT file supplies about 12 KiB per group on a
+// three-destination shuffle, above its share of the 8 KiB budget.
+// Each sender scans two files, so its successor can wait for receive credit.
+const PARTITIONING_BUFFER_BYTES: u64 = 8192;
 const REPLAY_DISPATCH_HOLD: &str =
     novarocks_failpoint::QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold.as_str();
 const HOLD: Duration = Duration::from_millis(2500);
@@ -889,6 +895,10 @@ fn exchange_launch_config(receive_window_bytes: u64) -> Result<ScenarioLaunchCon
     for (key, bytes) in [
         ("exchange.max-buffer-size", receive_window_bytes),
         ("sink.max-buffer-size", SEND_BUFFER_BYTES),
+        (
+            "driver.max-page-partitioning-buffer-size",
+            PARTITIONING_BUFFER_BYTES,
+        ),
     ] {
         config.config_overlay.set(
             RoleTarget::AllBe,
@@ -898,20 +908,12 @@ fn exchange_launch_config(receive_window_bytes: u64) -> Result<ScenarioLaunchCon
         );
     }
 
-    for (key, value) in [
-        (
-            "novarocks.runtime.exchange-transport-timeout-ms",
-            TRANSPORT_MILLIS.to_string().as_str(),
-        ),
-        (
-            "novarocks.runtime.exchange-max-transmit-batched-bytes",
-            "8192",
-        ),
-    ] {
-        config
-            .config_overlay
-            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
-    }
+    config.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.exchange-transport-timeout-ms",
+        TRANSPORT_MILLIS.to_string(),
+    );
     config.rpc_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
         backend_indices: (0..3).collect(),
         bounds: RootReplyFaultBounds::default(),
@@ -2857,16 +2859,10 @@ mod tests {
             RoleTarget::AllBe,
             RoleFile::Sidecar,
         );
-        let fields = [
-            ("novarocks.runtime.exchange-transport-timeout-ms", "1000"),
-            (
-                "novarocks.runtime.exchange-max-transmit-batched-bytes",
-                "8192",
-            ),
-        ];
-        for (key, value) in fields {
-            assert_eq!(actual.remove(key), Some(Some(value)));
-        }
+        assert_eq!(
+            actual.remove("novarocks.runtime.exchange-transport-timeout-ms"),
+            Some(Some("1000")),
+        );
         assert_eq!(actual, expected);
         let mut properties = crate::scenario::override_values(
             &configured.config_overlay,
@@ -2882,6 +2878,10 @@ mod tests {
             Some(Some("262144B"))
         );
         assert_eq!(
+            properties.remove("driver.max-page-partitioning-buffer-size"),
+            Some(Some("8192B"))
+        );
+        assert_eq!(
             properties,
             crate::scenario::override_values(
                 &base.config_overlay,
@@ -2891,7 +2891,7 @@ mod tests {
         );
         assert_eq!(
             configured.config_overlay.role_overrides.len(),
-            base.config_overlay.role_overrides.len() + fields.len() + 2
+            base.config_overlay.role_overrides.len() + 4
         );
         assert_eq!(
             configured.rpc_root_reply_fault.unwrap().backend_indices,

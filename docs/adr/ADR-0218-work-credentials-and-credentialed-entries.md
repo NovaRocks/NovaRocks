@@ -5,9 +5,9 @@ domain: [pipeline-execution, distributed-query-lifecycle, crate-boundary]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0319]
+partially-superseded-by: [ADR-0320]
 partially-superseded-by-scope:
-  ADR-0319: "Connector background file reads as Task exit descendants."
+  ADR-0320: "Connector background file reads as Task exit descendants."
 date: 2026-11-06
 provenance:
   - "discussion: 2026-11-06 accepted work credentials, credentialed execution entries and actual-exit boundaries"

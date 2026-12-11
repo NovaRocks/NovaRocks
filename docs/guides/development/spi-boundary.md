@@ -9,7 +9,7 @@
 
 ## 扫描与清理
 
-Worker 将原 Task 的范围、取消视图、期限与内存入口交给扫描，Iceberg 为 split 派生停止令牌。Driver 关闭直接管理的页流，并继续收敛自己管理的准备工作。底层文件 future 按冻结的期限与停止令牌运行，并持有实际 I/O 槽位。结果缓冲按最后一个持有者的生命周期退款。读失败沿原结果通道返回，等待者已经离开时由文件服务记录迟到的错误。提交清理使用独立上下文，继续持有原预算、resolver 和 writer permit。见 [ADR-0319](../../adr/ADR-0319-cancel-scan-reads-without-waiting-for-file-io.md)。
+Worker 将原 Task 的范围、取消视图、期限与内存入口交给扫描，Iceberg 为 split 派生停止令牌。Driver 关闭直接管理的页流，并继续收敛自己管理的准备工作。底层文件 future 按冻结的期限与停止令牌运行，并持有实际 I/O 槽位。结果缓冲按最后一个持有者的生命周期退款。读失败沿原结果通道返回，等待者已经离开时由文件服务记录迟到的错误。提交清理使用独立上下文，继续持有原预算、resolver 和 writer permit。见 [ADR-0320](../../adr/ADR-0320-cancel-scan-reads-without-waiting-for-file-io.md)。
 
 ## 依赖审查
 

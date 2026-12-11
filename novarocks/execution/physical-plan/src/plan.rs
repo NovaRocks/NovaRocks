@@ -1658,7 +1658,7 @@ pub enum ExchangeInputOrder {
 }
 
 impl ExchangeInputOrder {
-    pub(crate) const fn for_output_role(role: crate::OutputRole) -> Self {
+    pub const fn for_output_role(role: crate::OutputRole) -> Self {
         match role {
             crate::OutputRole::PositionShards { .. } => Self::OrderedPerStream,
             crate::OutputRole::Relational

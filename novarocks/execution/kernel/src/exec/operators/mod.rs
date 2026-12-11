@@ -96,10 +96,10 @@ pub(crate) mod write_layout_key;
 mod write_spread;
 
 pub use assert_num_rows_processor::AssertNumRowsProcessorFactory;
-pub(crate) use data_stream_sink::CompiledPartitionKeys;
 pub use data_stream_sink::DataStreamSinkFactory;
 #[cfg(test)]
 pub(crate) use data_stream_sink::partition_chunk_by_hash_arrays;
+pub(crate) use data_stream_sink::{CompiledPartitionKeys, StreamOutputPolicy};
 pub use exchange_source::ExchangeSourceFactory;
 pub use limit_processor::LimitProcessorFactory;
 pub use local_exchange_sink::LocalExchangeSinkFactory;

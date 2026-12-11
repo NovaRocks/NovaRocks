@@ -51,7 +51,8 @@ pub(super) fn build_table_writer(
             ),
         )
     })?;
-    let factory = compiled_table_writer_factory(program, id, node_id, binding, error)?;
+    let factory =
+        compiled_table_writer_factory(program, id, node_id, binding, error, ctx.work_pages)?;
     let mut build = build_node(program, input, ctx, error, ordered)?;
     if matches!(
         program.graph().nodes()[input.index()].kind(),

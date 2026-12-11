@@ -3455,6 +3455,7 @@ mod tests {
                 vec![],
                 vec![SlotId::new(1)],
                 crate::StaticStreamContract {
+                    order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
                     delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: crate::StaticStreamRouting::Ordinary,
@@ -3819,6 +3820,7 @@ mod tests {
                 vec![],
                 vec![SlotId::new(1)],
                 crate::StaticStreamContract {
+                    order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
                     delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: crate::StaticStreamRouting::Ordinary,

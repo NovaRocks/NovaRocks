@@ -234,6 +234,15 @@ impl TaskExecutionMeasurements {
         Some(measurement)
     }
 
+    pub(crate) fn register_profile_operator(
+        &self,
+        identity: &crate::runtime::profile::CompiledOperatorProfile,
+    ) {
+        if let Some(node) = identity.single_plan_node_id() {
+            self.register(node, &identity.label);
+        }
+    }
+
     /// Attach optional diagnostics produced by the original requested profile.
     /// No profile counter supplies the independently measured row positions.
     pub fn attach_profile_diagnostics(&self, rows: Vec<OperatorStatistics>) {

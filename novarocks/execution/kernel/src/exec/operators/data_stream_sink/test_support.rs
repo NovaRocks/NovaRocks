@@ -23,7 +23,7 @@ use crate::runtime::execution_runtime::ExecutionRuntime;
 use crate::runtime::task::io::exchange_unit::*;
 use novarocks_execution_types::{ExchangeStreamIdentity, TaskFailurePhase, TaskIdentity};
 use novarocks_failure_types::FailureFact;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio_util::sync::CancellationToken;
 
 /// Each test owns this exact Task, runtime and scripted transport. No runner
@@ -133,11 +133,13 @@ pub(super) fn share_factory_binding(
     second: &mut DataStreamSinkOperator,
 ) {
     second.send_group = first.send_group.clone();
+    second.send_buffer = first.send_buffer.clone();
     second.send_observable = first.send_observable.clone();
     second.transmitter = first.transmitter.clone();
     second.edge_gates = first.edge_gates.clone();
     second.error_state = first.error_state.clone();
     second.finish_state = first.finish_state.clone();
+    second.output_groups = first.output_groups.clone();
     second.input.destinations = first.input.destinations.clone();
 }
 
@@ -149,6 +151,7 @@ struct TransportState {
     standalone_ends: usize,
     facts: BTreeMap<ExchangeStreamIdentity, ExchangeStreamFacts>,
     watches: BTreeMap<ExchangeStreamIdentity, ExchangeGrantWake>,
+    fenced_routes: BTreeSet<ExchangeStreamIdentity>,
     demands: Vec<ExchangeDemandEntry>,
     retries: VecDeque<Retry>,
     refusal: Option<FailureFact>,
@@ -184,6 +187,9 @@ impl UnitTransport {
     pub(super) fn fail_delivery(&self, fact: FailureFact) {
         self.state.lock().unwrap().refusal = Some(fact);
     }
+    pub(super) fn fence(&self, stream: ExchangeStreamIdentity) {
+        self.state.lock().unwrap().fenced_routes.insert(stream);
+    }
     pub(super) fn withhold_grants(&self) {
         self.grant.store(false, Ordering::Release);
     }
@@ -211,6 +217,30 @@ impl UnitTransport {
         for (wake, facts) in wakes {
             wake(ExchangeGrantNotice::Facts(facts));
         }
+    }
+    pub(super) fn grant_stream(&self, stream: ExchangeStreamIdentity) {
+        let (wake, facts) = {
+            let mut state = self.state.lock().unwrap();
+            for entry in state
+                .demands
+                .clone()
+                .into_iter()
+                .filter(|entry| entry.stream == stream)
+            {
+                if let ExchangeDemandOperation::Register(demand) = entry.operation {
+                    Self::grant_backlog(state.facts.entry(stream).or_default(), &demand);
+                }
+            }
+            (
+                state
+                    .watches
+                    .get(&stream)
+                    .expect("selected stream enrolled")
+                    .clone(),
+                state.facts[&stream],
+            )
+        };
+        wake(ExchangeGrantNotice::Facts(facts));
     }
     pub(super) fn demands(&self) -> Vec<ExchangeDemandEntry> {
         self.state.lock().unwrap().demands.clone()
@@ -306,6 +336,9 @@ impl ExchangeFrameTransmitter for UnitTransport {
             entries
                 .into_iter()
                 .map(|entry| {
+                    if state.fenced_routes.contains(&entry.stream) {
+                        return (entry.stream, Err(EXCHANGE_ROUTE_FAILURE_STOP));
+                    }
                     if let ExchangeDemandOperation::TerminalEnd(end) = &entry.operation {
                         state.ends.push((entry.stream, *end));
                         state.standalone_ends += 1;

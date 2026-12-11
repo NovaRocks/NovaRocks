@@ -228,6 +228,7 @@ fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> S
         vec![],
         layout.slots().to_vec(),
         StaticStreamContract {
+            order: novarocks_local_program::ExchangeInputOrder::Unordered,
             role,
             delivery: ExchangeDeliveryRequirement::MustDrain,
             routing: StaticStreamRouting::Ordinary,
@@ -493,7 +494,8 @@ fn state() -> RuntimeState {
                     driver_threads: 2,
                     driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
-                    exchange_max_transmit_batched_bytes: 1024,
+                    partitioning_buffer_bytes:
+                        crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1024,
                     local_exchange_max_buffered_rows: 1024,

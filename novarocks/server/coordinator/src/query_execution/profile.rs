@@ -753,10 +753,42 @@ pub(crate) fn format_counter_sums_from_profile_trees(
 /// property and progress contributors count F within one task, not across BEs.
 /// Missing counters stay absent instead of becoming guessed zero observations.
 pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTree]) -> Vec<String> {
+    format_operator_counters_from_profile_trees(
+        trees,
+        "JoinKeyWork",
+        &[
+            "JoinFullPartitions",
+            "JoinFullDirect",
+            "JoinGroupPartitions",
+            "JoinGroupDirect",
+            "JoinKAdvanceCalls",
+            "JoinKProgressSteps",
+            "JoinKProgressWorkers",
+        ],
+    )
+}
+
+pub(crate) fn format_exchange_output_from_profile_trees(
+    trees: &[RuntimeProfileTree],
+) -> Vec<String> {
+    format_operator_counters_from_profile_trees(
+        trees,
+        "ExchangeOutput",
+        &["UnitsPublished", "RowsPublished"],
+    )
+}
+
+fn format_operator_counters_from_profile_trees(
+    trees: &[RuntimeProfileTree],
+    label: &str,
+    names: &[&str],
+) -> Vec<String> {
     fn visit(
         node: &ProfileNode,
         scope: &ProfileNode,
         task_truncated: i64,
+        label: &str,
+        names: &[&str],
         lines: &mut Vec<String>,
     ) {
         if let Some(counters) = node
@@ -764,24 +796,17 @@ pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTre
             .iter()
             .find(|child| child.name == OPERATOR_COUNTERS)
         {
-            let mut parts = [
-                "JoinFullPartitions",
-                "JoinFullDirect",
-                "JoinGroupPartitions",
-                "JoinGroupDirect",
-                "JoinKAdvanceCalls",
-                "JoinKProgressSteps",
-                "JoinKProgressWorkers",
-            ]
-            .into_iter()
-            .filter_map(|name| {
-                counters
-                    .counters
-                    .iter()
-                    .find(|counter| counter.name == name)
-                    .map(|counter| format!("{name}={}", counter.value))
-            })
-            .collect::<Vec<_>>();
+            let mut parts = names
+                .iter()
+                .copied()
+                .filter_map(|name| {
+                    counters
+                        .counters
+                        .iter()
+                        .find(|counter| counter.name == name)
+                        .map(|counter| format!("{name}={}", counter.value))
+                })
+                .collect::<Vec<_>>();
             if !parts.is_empty() {
                 for (name, value) in [
                     (
@@ -795,7 +820,7 @@ pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTre
                     }
                 }
                 lines.push(format!(
-                    "JoinKeyWork: scope={:?} operator={:?} {}",
+                    "{label}: scope={:?} operator={:?} {}",
                     scope.name,
                     node.name,
                     parts.join(" ")
@@ -803,13 +828,20 @@ pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTre
             }
         }
         for child in &node.children {
-            visit(child, scope, task_truncated, lines);
+            visit(child, scope, task_truncated, label, names, lines);
         }
     }
     let mut lines = Vec::new();
     for tree in trees {
         let task_truncated = counter_in_node(&tree.root, OPERATOR_STATISTICS_TRUNCATED);
-        visit(&tree.root, &tree.root, task_truncated, &mut lines);
+        visit(
+            &tree.root,
+            &tree.root,
+            task_truncated,
+            label,
+            names,
+            &mut lines,
+        );
     }
     lines
 }
@@ -2102,6 +2134,32 @@ mod tests {
                 "TypedConnectorMetrics",
             ),
             Some("TypedConnectorMetrics: TypedConnectorPageSourcesOpened=2".to_owned()),
+        );
+    }
+
+    #[test]
+    fn exchange_output_preserves_each_task_and_missing_counter() {
+        let make_task = |name, rows: Option<i64>| {
+            let task = super::RuntimeProfile::new(name);
+            let counters = task
+                .child("EXCHANGE_SINK (plan_node_id=13)")
+                .child(super::OPERATOR_COUNTERS);
+            counters.counter_set_unit("UnitsPublished", 3);
+            if let Some(rows) = rows {
+                counters.counter_set_unit("RowsPublished", rows);
+            }
+            task.to_tree()
+        };
+        let trees = [
+            make_task("Task (stage=2 task=4)", Some(60)),
+            make_task("Task (stage=2 task=5)", None),
+        ];
+        assert_eq!(
+            super::format_exchange_output_from_profile_trees(&trees),
+            [
+                "ExchangeOutput: scope=\"Task (stage=2 task=4)\" operator=\"EXCHANGE_SINK (plan_node_id=13)\" UnitsPublished=3 RowsPublished=60",
+                "ExchangeOutput: scope=\"Task (stage=2 task=5)\" operator=\"EXCHANGE_SINK (plan_node_id=13)\" UnitsPublished=3",
+            ],
         );
     }
 

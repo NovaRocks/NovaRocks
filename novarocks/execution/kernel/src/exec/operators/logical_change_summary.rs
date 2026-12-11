@@ -1363,6 +1363,7 @@ pub(crate) mod tests {
             vec![],
             layout.slots().to_vec(),
             StaticStreamContract {
+                order: novarocks_local_program::ExchangeInputOrder::Unordered,
                 role: ProgramOutputRole::Summary(kind),
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
                 routing: StaticStreamRouting::Ordinary,

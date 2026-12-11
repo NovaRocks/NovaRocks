@@ -341,6 +341,7 @@ mod tests {
                 vec![],
                 columns,
                 StaticStreamContract {
+                    order: novarocks_local_program::ExchangeInputOrder::Unordered,
                     role,
                     delivery: ExchangeDeliveryRequirement::MustDrain,
                     routing: StaticStreamRouting::Ordinary,
@@ -422,6 +423,7 @@ mod tests {
                 Vec::new(),
                 vec![novarocks_local_program::SlotId::new(0)],
                 novarocks_local_program::StaticStreamContract {
+                    order: novarocks_local_program::ExchangeInputOrder::Unordered,
                     role: novarocks_local_program::ProgramOutputRole::Relational,
                     delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: novarocks_local_program::StaticStreamRouting::Ordinary,
@@ -648,6 +650,7 @@ mod tests {
                 vec![],
                 vec![SlotId::new(slot)],
                 StaticStreamContract {
+                    order: novarocks_local_program::ExchangeInputOrder::Unordered,
                     role: ProgramOutputRole::Relational,
                     delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: StaticStreamRouting::Ordinary,

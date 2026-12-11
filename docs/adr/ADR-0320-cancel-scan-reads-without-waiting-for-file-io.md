@@ -1,5 +1,5 @@
 ---
-id: ADR-0319
+id: ADR-0320
 title: "Cancel scan reads without waiting for file I/O"
 domain: [pipeline-execution, provider-spi, distributed-query-lifecycle]
 status: active

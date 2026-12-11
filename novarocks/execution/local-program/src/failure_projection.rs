@@ -102,6 +102,7 @@ mod tests {
             vec![],
             vec![SlotId::new(7), SlotId::new(7)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -116,6 +117,7 @@ mod tests {
             vec![],
             vec![SlotId::new(7); crate::sink::MAX_STATIC_SINK_COLUMNS + 1],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,

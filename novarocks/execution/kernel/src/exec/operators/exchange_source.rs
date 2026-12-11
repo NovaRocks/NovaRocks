@@ -500,7 +500,7 @@ impl SourceKernel for ExchangeSourceOperator {
                 };
                 let selection = OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows);
                 let control = ctx.kernel_control();
-                let accepted = self.builder.append_with_memory(
+                let accepted = self.builder.append_for_receiver(
                     &mut pending.chunk,
                     selection,
                     factory.as_ref(),
@@ -688,7 +688,7 @@ impl ExchangeSourceOperator {
             });
         let chunk = self
             .builder
-            .flush(factory, &ctx.kernel_control(), self.memory.as_ref())?
+            .flush_for_receiver(factory, &ctx.kernel_control(), self.memory.as_ref())?
             .expect("only a nonempty prefix can flush");
         if self.builder.is_empty() && self.pending.is_none() {
             self.position_source = None;
